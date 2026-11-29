@@ -1,7 +1,7 @@
 [package]
 name = "aegis-node"
-version = "0.9.0"
-description = "Aegis Android and Windows foundation"
+version = "0.10.0"
+description = "Aegis desktop and Android client"
 authors = ["Aegis contributors"]
 edition = "2021"
 rust-version = "1.94"
@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["native-runtime"]
 # Allows portable unit tests without linking a desktop WebView runtime.
-native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart"]
+native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart", "dep:notify-rust", "dep:zbus-secret-service-keyring-store"]
 tauri-plugin-notification = ["dep:tauri-plugin-notification"]
 tauri-plugin-autostart = ["dep:tauri-plugin-autostart"]
 # Disposable x86_64 emulator APK only; forbidden for distributable ARM64 builds.
@@ -46,8 +46,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 
-[target.'cfg(any(windows, target_os = "android"))'.dependencies]
+[target.'cfg(any(windows, target_os = "android", target_os = "linux"))'.dependencies]
 keyring-core = "1.0.0"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "4.18.1", optional = true }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "1.0.0"
@@ -66,7 +73,6 @@ tempfile = "3"
 windows-registry = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 windows-native-keyring-store = "1.1.0"
-tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2.13.1", optional = true }
 tauri-plugin-process = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }

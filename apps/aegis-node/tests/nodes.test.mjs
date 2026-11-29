@@ -18,12 +18,12 @@ function fixture() {
     createPairingCode: async () => ({ code: 'temporary', expiresAt: '2026-10-02T00:10:00Z' }),
     setStatus: value => status = value };
 }
-test('Node IPC capability is enabled only for the local main Android/Windows WebView', () => {
+test('Node IPC capability is enabled only for the local main Android/Linux/Windows WebView', () => {
   const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
   const capability = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/node-identity.json', import.meta.url)));
   assert.ok(config.app.security.capabilities.includes(capability.identifier), 'Node commands require an explicitly enabled capability');
   assert.deepEqual(capability.windows, ['main']);
-  assert.deepEqual(capability.platforms, ['android', 'windows']);
+  assert.deepEqual(capability.platforms, ['android', 'linux', 'windows']);
   assert.notEqual(capability.local, false);
   assert.equal(capability.remote, undefined);
   assert.deepEqual(capability.permissions, ['allow-node-status', 'allow-node-transport-status', 'allow-node-transport-reconnect', 'allow-node-pair', 'allow-node-list', 'allow-node-rename', 'allow-node-set-enabled', 'allow-node-set-target-priority', 'allow-node-resolve-target', 'allow-node-revoke', 'allow-node-create-pairing-code', 'allow-node-test-notification', 'allow-node-notification-settings', 'allow-node-request-notification-permission', 'allow-node-set-autostart', 'allow-node-exit', 'allow-node-set-reminders', 'allow-node-remove', 'allow-node-reminders', 'allow-node-places', 'allow-node-custom-instructions', 'allow-node-wake-dataset', 'allow-node-location', 'allow-node-geofences', 'allow-node-settings-open', 'allow-node-hide-keyboard', 'allow-node-read-visibility', 'allow-node-consume-reminder-open', 'core:event:allow-listen', 'core:event:allow-unlisten']);

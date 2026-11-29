@@ -6,6 +6,7 @@
   ],
   "platforms": [
     "android",
+    "linux",
     "windows"
   ],
   "permissions": [

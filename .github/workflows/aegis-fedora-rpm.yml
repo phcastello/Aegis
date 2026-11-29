@@ -1,0 +1,70 @@
+name: Aegis Fedora Test RPM
+
+on:
+  push:
+    branches: [feat/v0.10.0-fedora]
+    paths:
+      - .github/scripts/build-fedora-rpm.sh
+      - .github/workflows/aegis-fedora-rpm.yml
+      - apps/aegis-node/**
+      - packages/aegis-client/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fedora-test-rpm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rpm:
+    name: Build and install a Fedora x86_64 test RPM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    container:
+      image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    steps:
+      - name: Install Fedora build and package validation dependencies
+        run: >-
+          dnf -y install git gcc gcc-c++ make pkgconf-pkg-config openssl-devel
+          webkit2gtk4.1-devel libappindicator-gtk3-devel libxdo-devel librsvg2-devel
+          curl-minimal file which tar gzip xz rpm desktop-file-utils
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: '1.94.0'
+      - name: Install shared client and Node dependencies
+        run: |
+          npm ci --prefix packages/aegis-client
+          npm ci --prefix apps/aegis-node
+      - name: Build unsigned RPM and checksums
+        env:
+          AEGIS_RPM_TEST_RELEASE: 0.test.${{ github.run_number }}.${{ github.run_attempt }}
+        run: bash .github/scripts/build-fedora-rpm.sh
+      - name: Verify Fedora package installation, desktop entry and linked libraries
+        shell: bash
+        working-directory: artifacts/fedora-rpm
+        run: |
+          sha256sum --check SHA256SUMS
+          shopt -s nullglob
+          packages=(*.rpm)
+          test "${#packages[@]}" = 1
+          runtime_root=$(mktemp -d)
+          dnf -y --use-host-config --installroot "$runtime_root" install "$PWD/${packages[0]}"
+          installed_files=$(rpm --root "$runtime_root" -ql aegis)
+          desktop_file=$(awk '/^\/usr\/share\/applications\/.*\.desktop$/ { print }' <<< "$installed_files")
+          test -n "$desktop_file"
+          desktop-file-validate "$runtime_root$desktop_file"
+          chroot "$runtime_root" /lib64/ld-linux-x86-64.so.2 --list /usr/bin/aegis-node
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Aegis-Fedora-x86_64-test-${{ github.sha }}
+          path: artifacts/fedora-rpm/
+          if-no-files-found: error
+          retention-days: 14

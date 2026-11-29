@@ -11,6 +11,7 @@ export function useDiagnostics(services: DiagnosticServices = diagnosticServices
     switch (runtime.value?.platform) {
       case 'android': return 'Android';
       case 'windows': return 'Windows';
+      case 'linux': return 'Linux';
       case 'unsupported': return 'Unsupported';
       default: return 'Unknown';
     }

@@ -49,7 +49,7 @@
       "icons/icon.ico"
     ],
     "android": {
-      "versionCode": 9000999
+      "versionCode": 10000999
     },
     "createUpdaterArtifacts": true
   },

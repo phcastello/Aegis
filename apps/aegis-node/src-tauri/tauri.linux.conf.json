@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "targets": ["rpm"],
+    "createUpdaterArtifacts": false,
+    "category": "Utility",
+    "linux": {
+      "rpm": {
+        "depends": [
+          "gtk3",
+          "webkit2gtk4.1",
+          "libxdo",
+          "libappindicator-gtk3",
+          "gstreamer1-plugins-base",
+          "gstreamer1-plugins-good"
+        ]
+      }
+    }
+  }
+}

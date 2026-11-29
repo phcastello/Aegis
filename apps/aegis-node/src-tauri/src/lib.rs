@@ -5,6 +5,8 @@ mod hands_free_acl_contract;
 #[cfg(feature = "native-runtime")]
 mod hands_free;
 mod health;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_notifications;
 #[cfg(feature = "native-runtime")]
 mod native_notifications;
 mod node_capabilities;
@@ -176,20 +178,18 @@ pub fn run() {
     #[cfg(feature = "android-framework-fixture")]
     native_notifications::fixture_panic_diagnostics();
     let builder = tauri::Builder::default();
-    // One Windows process owns this installation's credential checkpoint at a time.
+    // One desktop process owns this installation's credential checkpoint at a time.
     // Register first so a second launch exits before secure-store initialization.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        #[cfg(windows)]
         if node_window_activation::background_launch(&args) {
             windows_notifications::activate(app, &args);
             return;
         }
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        #[cfg(target_os = "linux")]
+        let _ = args;
+        native_notifications::open(app);
     }));
     let builder = builder.plugin(
         tauri_plugin_opener::Builder::new()
@@ -252,7 +252,7 @@ pub fn run() {
                         )),
                 )
                 .on_navigation(move |url| {
-                    url.origin().ascii_serialization() == "https://tauri.localhost"
+                    platform::current().allows_local_navigation(url)
                         || (cfg!(debug_assertions)
                             && dev_origin
                                 .as_ref()
@@ -260,9 +260,10 @@ pub fn run() {
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .on_permission_request(|_, kind| match kind {
-                    PermissionKind::Microphone | PermissionKind::Autoplay => {
-                        PermissionResponse::Default
-                    }
+                    // WebKitGTK denies unhandled capture. Only the local app can navigate
+                    // this WebView, which starts manual recording on user action.
+                    PermissionKind::Microphone if cfg!(target_os = "linux") => PermissionResponse::Allow,
+                    PermissionKind::Microphone | PermissionKind::Autoplay => PermissionResponse::Default,
                     _ => PermissionResponse::Deny,
                 })
                 .build()?;

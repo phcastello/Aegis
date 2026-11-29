@@ -100,7 +100,7 @@ export function synchronize(write = false, options = {}) {
   const nextCargo = cargo.replace(/^(version = )"[^"]+"/m, `$1"${version}"`);
   const cargoLockPath = new URL('src-tauri/Cargo.lock', root);
   const cargoLock = readFileSync(cargoLockPath, 'utf8');
-  const nextCargoLock = cargoLock.replace(/(name = "aegis-node"\nversion = )"[^"]+"/, `$1"${version}"`);
+  const nextCargoLock = cargoLock.replace(/(name = "aegis-node"\r?\nversion = )"[^"]+"/, `$1"${version}"`);
   const npmLockPath = new URL('package-lock.json', root);
   const npmLock = JSON.parse(readFileSync(npmLockPath, 'utf8'));
   // The second manifest belongs to the HTTP gateway/legacy worker, not a browser chat client.

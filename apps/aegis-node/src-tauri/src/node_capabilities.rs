@@ -8,7 +8,7 @@ pub struct NodeCapability {
 }
 pub(crate) struct CapabilityRegistry;
 impl CapabilityRegistry {
-    // Both supported Tauri builds embed shared push-to-talk/MediaRecorder and PCM/WebAudio.
+    // Supported Tauri builds embed shared push-to-talk/MediaRecorder and PCM/WebAudio.
     // Unknown/unsupported builds advertise nothing. No notification/location placeholders.
     pub fn current() -> Vec<NodeCapability> {
         match crate::platform::current() {
@@ -47,6 +47,23 @@ impl CapabilityRegistry {
                 capabilities
             }
             crate::platform::Platform::Unsupported => Vec::new(),
+            crate::platform::Platform::Linux => {
+                let mut capabilities = Self::audio(true, true);
+                if cfg!(feature = "native-runtime") {
+                    capabilities.extend(
+                        [
+                            "notification.show",
+                            "conversation.notify",
+                            "conversation.sync",
+                        ]
+                        .map(|name| NodeCapability {
+                            name: name.into(),
+                            version: 1,
+                        }),
+                    );
+                }
+                capabilities
+            }
         }
     }
     pub fn audio(input: bool, output: bool) -> Vec<NodeCapability> {
@@ -112,6 +129,17 @@ mod tests {
                 capabilities
             }
             crate::platform::Platform::Unsupported => Vec::new(),
+            crate::platform::Platform::Linux => {
+                let mut capabilities = vec![("audio.input", 1), ("audio.output", 1)];
+                if cfg!(feature = "native-runtime") {
+                    capabilities.extend([
+                        ("notification.show", 1),
+                        ("conversation.notify", 1),
+                        ("conversation.sync", 1),
+                    ]);
+                }
+                capabilities
+            }
         }
         .into_iter()
         .map(|(name, version)| (name.to_owned(), version))

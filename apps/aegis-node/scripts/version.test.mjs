@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { getReleaseIdentity } from '../../../packages/aegis-client/src/services/releaseIdentity.ts';
 import { androidVersionCode, synchronize, parseDistributionVersion, compareVersions, rollbackVersion, allocateVersionCode, validateVersionCode } from './version.mjs';
@@ -21,6 +22,8 @@ test('checked-in versions and locks agree with the source of truth', () => {
   const { version, versionCode } = synchronize();
   assert.equal(validateVersionCode(versionCode), versionCode);
   assert.ok(parseDistributionVersion(version));
+  const cargoLock = readFileSync(new URL('../src-tauri/Cargo.lock', import.meta.url), 'utf8');
+  assert.equal(/^name = "aegis-node"\r?\nversion = "([^"]+)"/m.exec(cargoLock)?.[1], version);
   // Preview preparation may use an older trusted synchronizer from main.
   const codename = getReleaseIdentity(version).codename;
   assert.ok(codename?.trim() && codename.trim() !== getReleaseIdentity().codename,

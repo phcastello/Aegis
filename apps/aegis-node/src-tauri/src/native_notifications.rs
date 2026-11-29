@@ -88,6 +88,11 @@ impl NotificationSink for NativeSink {
                 let _ = clock;
                 crate::windows_notifications::show(&self.0, command)
             }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = clock;
+                crate::linux_notifications::show(&self.0, command).await
+            }
             #[cfg(target_os = "android")]
             {
                 use crate::node_notification::AndroidDiagnosticCode as Code;
@@ -111,7 +116,7 @@ impl NotificationSink for NativeSink {
                     Err(code) => NotificationResult::diagnostic(NotificationStatus::Failed, code),
                 }
             }
-            #[cfg(not(any(windows, target_os = "android")))]
+            #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
             {
                 let _ = (command, clock);
                 NotificationResult::new(NotificationStatus::Unsupported)
@@ -297,7 +302,14 @@ pub async fn node_notification_settings(app: AppHandle) -> NotificationSettings 
     {
         let _ = app;
         NotificationSettings {
-            granted: false,
+            granted: {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::linux_notifications::available().await
+                }
+                #[cfg(not(target_os = "linux"))]
+                false
+            },
             push_configured: false,
             autostart: false,
             pending_actions: 0,
@@ -345,7 +357,7 @@ pub fn node_set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
         Err("Disponível somente no Windows.".into())
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn open(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();

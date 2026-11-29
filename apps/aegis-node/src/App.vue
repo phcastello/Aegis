@@ -70,7 +70,7 @@ async function subscribeDesktopVoiceStream() {
 let desktopSyncListener: UnlistenFn | undefined;
 let desktopSyncRevision = 0;
 async function subscribeDesktopConversationSync() {
-  if (props.runtime.platform !== 'windows') return;
+  if (props.runtime.platform !== 'windows' && props.runtime.platform !== 'linux') return;
   try {
     const stop = await listen<unknown>('aegis-conversation-sync', event => {
       if (disposed || !event.payload || typeof event.payload !== 'object') return;
@@ -185,13 +185,17 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event" />
     <PlacesPanel v-else-if="section === 'places'" ref="placesPanel" :platform="runtime.platform" @dirty="dirty = $event" />
+    <section v-else-if="section === 'updates' && runtime.platform === 'linux'">
+      <h2>Atualizações</h2>
+      <p class="settings-muted">Versão instalada: {{ runtime.version }}. Atualize instalando o próximo RPM pelo gerenciador de pacotes do Fedora.</p>
+    </section>
     <section v-else-if="section === 'updates'"><h2>Atualizações</h2><p class="settings-muted">Versão instalada: {{ runtime.version }}. O download e a instalação precisam de sua ação.</p><UpdateNotice :updates="updates" :work-active="activity" /><div class="settings-actions"><button :disabled="updates.state.value === 'checking' || updates.state.value === 'installing'" @click="updates.start(true)">{{ updates.state.value === 'checking' ? 'Verificando…' : 'Verificar atualizações' }}</button></div><p v-if="updates.checkedMessage.value" role="status">{{ updates.checkedMessage.value }}</p><p v-if="updates.checkedAt.value" class="settings-muted">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></p><details class="update-recovery"><summary>Recuperar este Node</summary><p>Uma atualização de recuperação publicada aparece acima e pode ser instalada pelo mesmo fluxo, preservando os dados deste Node.</p><button :disabled="updates.state.value === 'checking' || updates.state.value === 'installing'" @click="updates.start(true)">Buscar atualização de recuperação</button><p>Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação. Não instale um pacote antigo por cima da versão atual.</p><button @click="openRecoveryPublication">Abrir publicação de recuperação</button><p v-if="recoveryLinkError" role="alert">{{ recoveryLinkError }}</p><p class="settings-muted">Se a Aegis não iniciar, instale por cima o instalador oficial da recuperação publicada, sem desinstalar ou apagar os dados. Consulte o procedimento de recuperação na documentação de distribuição.</p></details><details v-if="runtime.platform === 'android'"><summary>Downloads antigos do navegador</summary><p>APKs baixados anteriormente pelo navegador continuam na pasta Downloads. Você pode removê-los uma vez pelo gerenciador de arquivos do Android. A Aegis não procura nem apaga arquivos pessoais nessa pasta.</p></details></section>
     <section v-else-if="section === 'about'">
       <div class="about-brand"><div><AegisMark /></div><div><h2>Sobre a Aegis</h2><span class="settings-badge">{{ releaseIdentity.versionLabel }}</span></div></div>
       <p class="about-release-codename">{{ releaseIdentity.codename }}</p>
       <p v-if="releaseIdentity.tagline" class="about-release-tagline settings-muted">{{ releaseIdentity.tagline }}</p>
       <p class="settings-muted">Aegis é sua assistente pessoal baseada em IA, com conversa por texto e voz, memória persistente e integrações. Usa modelos acessados por API e recursos contextuais dos dispositivos pareados para ajudar nas tarefas do dia a dia.</p>
-      <dl><div><dt>Aplicativo</dt><dd>{{ runtime.platform === 'android' ? 'Android' : runtime.platform === 'windows' ? 'Windows' : 'Plataforma não suportada' }}</dd></div><div><dt>Identidade do dispositivo</dt><dd>{{ identity?.state === 'paired' ? 'Pareada' : 'Verificar em Dispositivos' }}</dd></div></dl>
+      <dl><div><dt>Aplicativo</dt><dd>{{ runtime.platform === 'android' ? 'Android' : runtime.platform === 'windows' ? 'Windows' : runtime.platform === 'linux' ? 'Linux' : 'Plataforma não suportada' }}</dd></div><div><dt>Identidade do dispositivo</dt><dd>{{ identity?.state === 'paired' ? 'Pareada' : 'Verificar em Dispositivos' }}</dd></div></dl>
       <details><summary>Diagnóstico técnico</summary><ReminderActionSync :settings="actionSettings" /><DiagnosticsPanel /></details>
     </section>
   </SettingsShell>

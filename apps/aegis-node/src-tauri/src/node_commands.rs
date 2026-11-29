@@ -44,18 +44,11 @@ impl NodeRuntime {
             let origin = crate::config::configured_endpoint()?.base_url();
             let vault = OsVault::initialize()?;
             let api = HttpApi::new(origin.clone())?;
-            let platform = if cfg!(target_os = "android") {
-                "android"
-            } else if cfg!(windows) {
-                "windows"
-            } else {
-                "unsupported"
-            };
             Ok(Identity::new(
                 vault,
                 api,
                 origin,
-                platform.into(),
+                crate::platform::current().as_str().into(),
                 env!("CARGO_PKG_VERSION").into(),
             ))
         })();
@@ -71,7 +64,7 @@ impl NodeRuntime {
             });
         if let Some(config) = config.as_mut() {
             config.notifications = Some(crate::native_notifications::executor(&app));
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri::Emitter;
                 let app = app.clone();
