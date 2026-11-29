@@ -13,7 +13,7 @@ const fixture = { schema: 2, version,
   platforms: { 'windows-x86_64': { url: base + 'Aegis-Windows-x86_64-Setup.exe', sha256: 'a'.repeat(64) } },
   android: { aarch64: { url: base + 'Aegis-Android-arm64.apk', sha256: 'b'.repeat(64) } }
 };
-const rpm = 'Aegis-0.10.0-0.test.1.1.x86_64.rpm';
+const rpm = 'Aegis-0.10.0-0.test.2.1.x86_64.rpm';
 const rpmPath = '/assets/downloads/' + rpm;
 const files = {
   '/': ['index.html', 'text/html'], '/landing.css': ['landing.css', 'text/css'],
