@@ -370,10 +370,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Resumed) {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    handle
-                        .state::<node_commands::NodeRuntime>()
-                        .lifecycle(true)
-                        .await;
+                    // The first desktop resume can precede setup. Setup initializes transport.
+                    if let Some(runtime) = handle.try_state::<node_commands::NodeRuntime>() {
+                        runtime.lifecycle(true).await;
+                    }
                 });
             }
             if matches!(
