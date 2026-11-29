@@ -1,6 +1,6 @@
 namespace Aegis.Domain.Entities;
 
-public enum NodePlatform { Android, Windows }
+public enum NodePlatform { Android, Windows, Linux }
 
 public sealed class AegisNode : AuditableEntity
 {

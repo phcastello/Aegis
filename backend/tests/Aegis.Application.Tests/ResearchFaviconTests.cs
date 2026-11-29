@@ -80,7 +80,7 @@ public sealed class ResearchFaviconTests
         }));
         using var resolver = new ResearchFaviconDiscovery(TimeProvider.System, transport);
         Assert.Equal(ResearchFaviconDiscovery.Status.Found, (await resolver.FindAsync(Host)).Status);
-        Assert.Equal([Origin + "/", Origin + "/blank.gif", Origin + "/good.png"], transport.Requests);
+        Assert.Equal<string>([Origin + "/", Origin + "/blank.gif", Origin + "/good.png"], transport.Requests);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public sealed class ResearchFaviconTests
         }));
         using var resolver = new ResearchFaviconDiscovery(TimeProvider.System, transport);
         Assert.Equal(ResearchFaviconDiscovery.Status.Found, (await resolver.FindAsync(Host)).Status);
-        Assert.Equal([Origin + "/", Origin + "/redirect.png", Origin + "/favicon.ico"], transport.Requests);
+        Assert.Equal<string>([Origin + "/", Origin + "/redirect.png", Origin + "/favicon.ico"], transport.Requests);
 
         Assert.Equal(ResearchFaviconDiscovery.Status.InvalidHost, (await resolver.FindAsync("http://" + Host)).Status);
         Assert.Equal(ResearchFaviconDiscovery.Status.InvalidHost, (await resolver.FindAsync("127.0.0.1")).Status);
@@ -132,7 +132,7 @@ public sealed class ResearchFaviconTests
         Assert.Equal(ResearchFaviconDiscovery.Status.InvalidHost, (await resolver.FindAsync("api.example.org")).Status);
         Assert.Empty(transport.Requests);
         Assert.Equal(ResearchFaviconDiscovery.Status.Found, (await resolver.FindAsync(Host)).Status);
-        Assert.Equal([Origin + "/", Origin + "/icons/redirect.png", Origin + "/favicon.ico"], transport.Requests);
+        Assert.Equal<string>([Origin + "/", Origin + "/icons/redirect.png", Origin + "/favicon.ico"], transport.Requests);
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public sealed class ResearchFaviconTests
         }));
         using var resolver = new ResearchFaviconDiscovery(TimeProvider.System, transport);
         Assert.Equal(ResearchFaviconDiscovery.Status.Found, (await resolver.FindAsync(Host)).Status);
-        Assert.Equal([Origin + "/", Origin + "/favicon.ico", "https://www." + Host + "/", "https://www." + Host + "/icon.png"],
+        Assert.Equal<string>([Origin + "/", Origin + "/favicon.ico", "https://www." + Host + "/", "https://www." + Host + "/icon.png"],
             transport.Requests);
         Assert.Equal(ResearchFaviconDiscovery.Status.Missing, (await resolver.FindAsync("missing.example.org")).Status);
         var count = transport.Requests.Count;

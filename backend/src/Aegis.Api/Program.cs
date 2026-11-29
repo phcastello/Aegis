@@ -28,7 +28,8 @@ builder.Services.AddCors(options =>
                 "https://localhost:3000",
                 "http://localhost:1420",
                 "https://localhost:1420",
-                "https://tauri.localhost")
+                "https://tauri.localhost",
+                "tauri://localhost")
             .WithOrigins(ClientCors.AdditionalOrigins(builder.Configuration["AEGIS_CORS_ORIGINS"]))
             .WithExposedHeaders("X-Aegis-Audio-Format", "X-Aegis-Sample-Rate", "X-Aegis-Channels");
     });
