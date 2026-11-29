@@ -1,20 +1,23 @@
 # Fedora na v0.10.0 — Glad You Didn’t Ask
 
-A etapa 0 prepara o cliente nativo para **Fedora 44 x86_64**, com a interface
-compartilhada dos Nodes. O primeiro RPM é um artefato de teste sem assinatura,
-disponibilizado pelo workflow **Aegis Fedora Test RPM**. O canal oficial dos
-Nodes continua seguindo o [fluxo de distribuição protegido](../publish-dev.md).
+A etapa 0 prepara o cliente nativo para **Fedora x86_64**, com a interface
+compartilhada dos Nodes. O workflow **Aegis Fedora Test RPM** compila um pacote
+de teste sem assinatura no Fedora 44. A instalação e a inicialização são
+testadas no Fedora 42 e 44. O canal oficial dos Nodes segue o
+[fluxo de distribuição protegido](../publish-dev.md).
 
 ## Instalação e atualização
 
-Na execução do workflow para o commit que deseja testar, baixe e extraia o
-artefato `Aegis-Fedora-x86_64-test-<SHA>`. No diretório extraído, confira os
-bytes e instale o pacote:
+Baixe o RPM e o arquivo SHA-256 no [portal da Aegis](https://aegis.phcastello.com/).
+No diretório com os dois arquivos, confira os bytes e instale o pacote:
 
 ```sh
-sha256sum --check SHA256SUMS
+sha256sum --check ./*.rpm.sha256
 sudo dnf install ./Aegis-*.x86_64.rpm
 ```
+
+Os artefatos da CI usam o nome `Aegis-Fedora-x86_64-test-<SHA>` e incluem
+o checksum em `SHA256SUMS`.
 
 Abra **Aegis** no menu do desktop. Para atualizar, feche o aplicativo e instale
 o RPM do próximo build pelo mesmo procedimento. O campo `Release` dos RPMs da
@@ -48,11 +51,13 @@ da CI está fixada por digest. [Pré-requisitos Tauri](https://v2.tauri.app/star
 
 ## Verificação e limites
 
-- A CI foi configurada para conferir o pacote e seu checksum, instalar em uma
-  raiz Fedora vazia, validar a entrada de menu e verificar se todas as
-  bibliotecas do executável estão disponíveis lá. Sintaxe Bash e YAML,
-  regras de CI e o contrato simulado do script foram verificados localmente.
-  [DNF5 installroot](https://dnf5.readthedocs.io/en/stable/misc/installroot.7.html).
+- A CI confere o pacote e o checksum, instala o RPM, valida a entrada de menu
+  e verifica as bibliotecas do executável. Em uma sessão gráfica isolada com
+  Xvfb e D-Bus, inicia o executável instalado como usuário comum e exige que a
+  janela da Aegis apareça com o processo ainda ativo.
+- A primeira prévia podia abortar ao receber um evento de retomada antes de
+  registrar o estado do Node. A inicialização do transporte acontece no
+  `setup`, e a retomada usa o estado quando ele estiver disponível.
 - A homologação gráfica deve cobrir pareamento e preservação do NodeId após
   reinício, conversa sincronizada, pesquisa com fontes, anexos, arquivos
   gerados pelo workspace, voz manual e notificações do desktop. Deve incluir
@@ -62,6 +67,3 @@ da CI está fixada por digest. [Pré-requisitos Tauri](https://v2.tauri.app/star
   aplicativo fechado e atualização no feed precisam de validação ou
   implementação própria antes de contar como paridade. Os trabalhos executados
   pelo backend são independentes do processo local.
-- Fedora 43 está fora da cobertura inicial. Ele usa glibc 2.42 e o ambiente de
-  build Fedora 44 usa 2.43. A compatibilidade depende do binário produzido e
-  precisa de instalação e execução nessa versão. [Fedora 43](https://packages.fedoraproject.org/pkgs/glibc/glibc/fedora-43-updates.html) · [Fedora 44](https://packages.fedoraproject.org/pkgs/glibc/glibc/fedora-44-updates.html).

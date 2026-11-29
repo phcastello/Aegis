@@ -5,6 +5,7 @@ on:
     branches: [feat/v0.10.0-fedora]
     paths:
       - .github/scripts/build-fedora-rpm.sh
+      - .github/scripts/smoke-fedora-rpm.sh
       - .github/workflows/aegis-fedora-rpm.yml
       - apps/aegis-node/**
       - packages/aegis-client/**
@@ -19,17 +20,19 @@ concurrency:
 
 jobs:
   rpm:
-    name: Build and install a Fedora x86_64 test RPM
+    name: Build a Fedora x86_64 test RPM
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     container:
       image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    outputs:
+      candidate-id: ${{ steps.candidate.outputs.artifact-id }}
     steps:
       - name: Install Fedora build and package validation dependencies
         run: >-
           dnf -y install git gcc gcc-c++ make pkgconf-pkg-config openssl-devel
           webkit2gtk4.1-devel libappindicator-gtk3-devel libxdo-devel librsvg2-devel
-          curl-minimal file which tar gzip xz rpm desktop-file-utils
+          curl-minimal file which tar gzip xz rpm
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -47,7 +50,41 @@ jobs:
         env:
           AEGIS_RPM_TEST_RELEASE: 0.test.${{ github.run_number }}.${{ github.run_attempt }}
         run: bash .github/scripts/build-fedora-rpm.sh
-      - name: Verify Fedora package installation, desktop entry and linked libraries
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: candidate
+        with:
+          name: Aegis-Fedora-x86_64-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/fedora-rpm/
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: Launch the test RPM on Fedora ${{ matrix.release }}
+    needs: rpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: '42'
+            image: registry.fedoraproject.org/fedora:42@sha256:e78cd1a688cd079c23864f289a89a49a3f4ad66d817864e325e1d058310ee95c
+          - release: '44'
+            image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    container:
+      image: ${{ matrix.image }}
+      options: --add-host aegis.phcastello.com:127.0.0.1
+    steps:
+      - name: Prepare source checkout
+        run: dnf -y install git
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.rpm.outputs.candidate-id }}
+          path: artifacts/fedora-rpm
+      - name: Install the same RPM and verify its linked libraries
         shell: bash
         working-directory: artifacts/fedora-rpm
         run: |
@@ -55,13 +92,39 @@ jobs:
           shopt -s nullglob
           packages=(*.rpm)
           test "${#packages[@]}" = 1
-          runtime_root=$(mktemp -d)
-          dnf -y --use-host-config --installroot "$runtime_root" install "$PWD/${packages[0]}"
-          installed_files=$(rpm --root "$runtime_root" -ql aegis)
+          dnf -y install "$PWD/${packages[0]}"
+          /lib64/ld-linux-x86-64.so.2 --list /usr/bin/aegis-node
+      - name: Install Fedora desktop test tools
+        run: >-
+          dnf -y install desktop-file-utils shadow-utils util-linux dbus-daemon xdotool
+          xorg-x11-server-Xvfb xorg-x11-xauth
+      - name: Verify the desktop entry and open Aegis as a regular user
+        shell: bash
+        run: |
+          installed_files=$(rpm -ql aegis)
           desktop_file=$(awk '/^\/usr\/share\/applications\/.*\.desktop$/ { print }' <<< "$installed_files")
           test -n "$desktop_file"
-          desktop-file-validate "$runtime_root$desktop_file"
-          chroot "$runtime_root" /lib64/ld-linux-x86-64.so.2 --list /usr/bin/aegis-node
+          desktop-file-validate "$desktop_file"
+          useradd --create-home aegis-smoke
+          runtime_directory=$(mktemp -d)
+          chown aegis-smoke "$runtime_directory"
+          runuser -u aegis-smoke -- env HOME=/home/aegis-smoke GDK_BACKEND=x11 XDG_RUNTIME_DIR="$runtime_directory" \
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1280x800x24' \
+              dbus-run-session -- bash "$GITHUB_WORKSPACE/.github/scripts/smoke-fedora-rpm.sh"
+
+  verified-artifact:
+    name: Make the tested RPM available
+    needs: [rpm, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.rpm.outputs.candidate-id }}
+          path: artifacts/fedora-rpm
+      - name: Check the verified artifact bytes
+        working-directory: artifacts/fedora-rpm
+        run: sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Aegis-Fedora-x86_64-test-${{ github.sha }}
