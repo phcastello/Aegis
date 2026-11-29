@@ -376,11 +376,23 @@ class NodeGeofenceReceiverFrameworkTest {
    await("Unexpected provider failure is closed and sanitized"){activeSession()?.optString("status")=="monitoring_provider_failed"}
    stopped();assertEquals("provider_error",activeSession()?.optString("lastResult"));assertEquals(0,activeSession()?.optInt("acquired"));assertEquals(2,events(ruleId).size)
    approach("inside")
-   await("Two independent bounded session fixes create one real arrival",timeoutMillis=45000){events(ruleId).size==3}
+   // Reservations are 30 s apart. If the first acquisition takes longer than
+   // the second, the fix timestamps can be closer and a third fix is needed.
+   try {
+    await("Two independent bounded session fixes create one real arrival",timeoutMillis=90000){events(ruleId).size>=3}
+   } catch (failure:AssertionError) {
+    val session=activeSession()
+    val status=session?.optString("status")?.takeIf{it.matches(Regex("[a-z_]{1,64}"))}?:"missing"
+    throw AssertionError("${failure.message} (status=$status, attempts=${session?.optInt("attempts")}, acquired=${session?.optInt("acquired")}, rows=${events(ruleId).size})",failure)
+   }
    stopped()
-   assertEquals("monitoring_transition_accepted",activeSession()?.getString("status"))
-   assertTrue((activeSession()?.optInt("attempts")?:100)<=9)
-   val hybridEvent=events(ruleId).last();occurrences.add(hybridEvent.getString("occurrenceId"))
+   val completedSession=checkNotNull(activeSession())
+   assertEquals("monitoring_transition_accepted",completedSession.getString("status"))
+   assertTrue(completedSession.getInt("acquired")>=2)
+   assertTrue(completedSession.getInt("attempts")<=9)
+   val arrivals=events(ruleId)
+   assertEquals("The monitoring session records exactly one new arrival",3,arrivals.size)
+   val hybridEvent=arrivals.last();occurrences.add(hybridEvent.getString("occurrenceId"))
    awaitFrameworkReminder(notifications,hybridEvent.getString("occurrenceId"),1)
    callback(1,listOf(operationalId),longitude=null);settled();assertEquals(3,events(ruleId).size)
    requireRecorded("real_area_enter_accepted")
