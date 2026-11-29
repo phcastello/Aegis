@@ -154,8 +154,10 @@ public sealed class NodeApiTests
         AssertNoVoiceTimings(disabled);
     }
 
+    private sealed record LegacyVoiceActivationDecision(Guid ActivationId, string Decision);
+
     [Fact]
-    public async Task VoiceActivationDetectionAgeUsesStrictOptionalHeaderWithoutChangingTheJsonContract()
+    public async Task VoiceActivationDetectionAgeUsesStrictOptionalHeaderWithAnAdditiveEpisodeResponse()
     {
         var (app, client, registry) = await Host();
         await using var dispose = app;
@@ -184,6 +186,7 @@ public sealed class NodeApiTests
             AssertNoVoiceTimings(reply);
         }
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, new { claim.ActivationId, detectionAgeMs = 300 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, new { claim.ActivationId, episodeId = Guid.NewGuid() })).StatusCode);
         await Task.Delay(VoiceActivationArbiter.CatchUpWindow);
         using var valid = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(claim) };
         Assert.True(valid.Headers.TryAddWithoutValidation(NodeVoiceActivationController.DetectionAgeHeader, "300"));
@@ -194,9 +197,12 @@ public sealed class NodeApiTests
         Assert.True(long.TryParse(Assert.Single(values), NumberStyles.None, CultureInfo.InvariantCulture, out var waitedMs));
         Assert.InRange(waitedMs, 0, 299);
         using var body = JsonDocument.Parse(await granted.Content.ReadAsStringAsync());
-        Assert.Equal(new[] { "activationId", "decision" }, body.RootElement.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(new[] { "activationId", "decision", "episodeId" }, body.RootElement.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(claim.ActivationId, body.RootElement.GetProperty("activationId").GetGuid());
         Assert.Equal("granted", body.RootElement.GetProperty("decision").GetString());
+        Assert.NotEqual(Guid.Empty, body.RootElement.GetProperty("episodeId").GetGuid());
+        Assert.Equal(new LegacyVoiceActivationDecision(claim.ActivationId, "granted"),
+            body.RootElement.Deserialize<LegacyVoiceActivationDecision>(new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 
     [Fact]
@@ -219,16 +225,31 @@ public sealed class NodeApiTests
         Assert.Equal(new(cancelled.ActivationId, "suppressed"), await tombstoned.Content.ReadFromJsonAsync<VoiceActivationDecision>());
         var first = new VoiceActivationClaim(Guid.NewGuid(), 1, .2);
         using var granted = await client.PostAsJsonAsync(path + "/claim", first);
-        Assert.Equal(new(first.ActivationId, "granted"), await granted.Content.ReadFromJsonAsync<VoiceActivationDecision>());
+        var firstDecision = (await granted.Content.ReadFromJsonAsync<VoiceActivationDecision>())!;
+        Assert.NotNull(firstDecision.EpisodeId);
+        Assert.NotEqual(Guid.Empty, firstDecision.EpisodeId.Value);
+        Assert.Equal(new(first.ActivationId, "granted", firstDecision.EpisodeId), firstDecision);
         AssertVoicePreparationTimings(granted);
         using var lostResponseCleanup = await client.DeleteAsync(path + "/" + first.ActivationId);
         Assert.Equal(HttpStatusCode.NoContent, lostResponseCleanup.StatusCode);
         AssertNoVoiceTimings(lostResponseCleanup);
         var strongerLater = new VoiceActivationClaim(Guid.NewGuid(), 40, 1);
         using var suppressed = await pcHttp.PostAsJsonAsync(path + "/claim", strongerLater);
-        Assert.Equal(new(strongerLater.ActivationId, "suppressed"), await suppressed.Content.ReadFromJsonAsync<VoiceActivationDecision>());
+        var suppressedDecision = new VoiceActivationDecision(strongerLater.ActivationId, "suppressed", firstDecision.EpisodeId);
+        Assert.Equal(suppressedDecision, await suppressed.Content.ReadFromJsonAsync<VoiceActivationDecision>());
         using var replay = await client.PostAsJsonAsync(path + "/claim", first);
-        Assert.Equal(new(first.ActivationId, "granted"), await replay.Content.ReadFromJsonAsync<VoiceActivationDecision>());
+        Assert.Equal(firstDecision, await replay.Content.ReadFromJsonAsync<VoiceActivationDecision>());
+        await Task.Delay(VoiceActivationArbiter.CatchUpWindow);
+        var nextClaim = new VoiceActivationClaim(Guid.NewGuid());
+        using var next = await pcHttp.PostAsJsonAsync(path + "/claim", nextClaim);
+        var nextDecision = (await next.Content.ReadFromJsonAsync<VoiceActivationDecision>())!;
+        Assert.NotNull(nextDecision.EpisodeId);
+        Assert.NotEqual(firstDecision.EpisodeId, nextDecision.EpisodeId);
+        Assert.Equal(new(nextClaim.ActivationId, "granted", nextDecision.EpisodeId), nextDecision);
+        using var lateReplay = await client.PostAsJsonAsync(path + "/claim", first);
+        Assert.Equal(firstDecision with { Decision = "suppressed" }, await lateReplay.Content.ReadFromJsonAsync<VoiceActivationDecision>());
+        using var suppressedReplay = await pcHttp.PostAsJsonAsync(path + "/claim", strongerLater);
+        Assert.Equal(suppressedDecision, await suppressedReplay.Content.ReadFromJsonAsync<VoiceActivationDecision>());
         await registry.RevokeAsync(phone.Node.Id, desktop.Node.Id);
         using var revoked = await pcHttp.PostAsJsonAsync(path + "/claim", strongerLater);
         Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
