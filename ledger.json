@@ -2454,8 +2454,8 @@
     }
   ],
   "recommended": {
-    "version": "0.9.0-unstable.24",
-    "versionCode": 9000024,
-    "sha256": "472d10d8001da8500010bd90fd41af45b189cc5dffffd31a312e0519ccc67a1e"
+    "version": "0.9.0-unstable.25",
+    "versionCode": 9000025,
+    "sha256": "3c6734ed18ae19ef6294b9d7f584f0d6c071273f89ade59692bdc16fd9a6f1e8"
   }
 }
