@@ -61,6 +61,12 @@ Veja a [filosofia de desenvolvimento](README.md#filosofia-de-desenvolvimento).
   Push ou build bem-sucedido não conclui uma tarefa destinada a teste. Bloqueie
   operações sensíveis quando dependerem de ação administrativa ou risco aos dados;
   conclua o trabalho independente e informe precisamente a evidência e o bloqueio.
+- Depois de publicar uma versão estável, confirme que seus instaladores estão
+  disponíveis e que os feeds recomendados apontam para a distribuição estável.
+  Em seguida, exclua do GitHub as páginas e os assets das pré-releases `unstable`,
+  incluindo as sobras de linhas anteriores. Preserve as tags Git, o histórico,
+  o ledger de distribuição, as releases estáveis e os assets dos feeds vigentes.
+  Confira os feeds e os instaladores estáveis novamente após a limpeza.
 - Consulte [distribuição e CI](docs/distribuicao-e-ci.md) antes de alterar workflows,
   assinatura, identidade, versões ou atualização dos aplicativos. Use o mecanismo
   existente de sincronização de versão e preserve códigos Android monotônicos.
