@@ -22,6 +22,8 @@ import uuid
 
 REPOSITORY = "phcastello/Aegis"
 REVISION = "org.opencontainers.image.revision"
+LINUX_PAIRING_MIGRATION = "20261129215953_AllowLinuxNodePairing"
+LINUX_READ_COMPATIBLE_API = "4301c1841144369878fb35ec73ab7f9b64fb702f"
 # Reviewed Up: additive columns with defaults, new tables and indexes; replaces
 # a nonunique ConversationId index with a prefix-compatible composite index.
 # The UPDATE initializes NEW columns only. Down is never executed.
@@ -52,6 +54,10 @@ SAFE_MIGRATIONS = {
     # keys belong to new tables; existing attachments and their bytes stay intact.
     "20261127155758_ChunkedChatUploads":
         "94b646a46d0b4d07b95c75d31bc183eb89df45849c4c4e0c5b8714317ff676be",
+    # Up widens two platform check constraints without changing stored rows.
+    # The recovery API must be able to read Linux identities after pairing.
+    LINUX_PAIRING_MIGRATION:
+        "10cb3773377a90dc44e5e3afdf0f3606e7080e60cd433b1ab2eddbd0bcbec453",
 }
 
 
@@ -414,6 +420,13 @@ class PrivateHost:
     def preflight(self, plan):
         self.git("worktree", "add", "--detach", str(self.source), plan["sha"])
         migration_policy(self.source, plan["pending"])
+        if LINUX_PAIRING_MIGRATION in plan["pending"]:
+            previous_backend = plan["previous"]["backend"]["sha"]
+            require(previous_backend, "Deploy a Linux-readable API before enabling Linux pairing.")
+            try:
+                self.git("merge-base", "--is-ancestor", LINUX_READ_COMPATIBLE_API, previous_backend)
+            except Blocked:
+                raise Blocked("Deploy a Linux-readable API before enabling Linux pairing.") from None
         comparison = self.gh(f"compare/{plan['sha']}...{plan['branch']}")
         require(comparison["status"] in ("ahead", "identical"), "Selected SHA is not on the pushed branch.")
         if "native" in plan["components"]:
