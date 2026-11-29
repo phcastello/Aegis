@@ -1,14 +1,17 @@
-# Aegis — I Miss the Peace and Quiet
+# Aegis v0.9.0 — Thinking Outside
 
 Aegis é uma assistente pessoal desenvolvida para uso próprio, com foco em privacidade, controle e uma personalidade própria. Reúne conversa por texto e voz, memória, integrações com Google, lembretes e ações nos dispositivos pareados.
 
 O backend e os dados são administrados pelo proprietário. Os modelos de linguagem são acessados por API; a Aegis não é uma IA inteiramente local nem um serviço público de cadastro.
 
-**v0.8.0.** [Notas do lançamento](docs/v0.8.0-release-notes.md)
+**Versão estável.** [Notas da v0.9.0](https://github.com/phcastello/Aegis/releases/tag/v0.9.0)
 
 ## O que ela faz
 
 - **Conversa:** respostas em streaming, histórico, transcrição de voz e reprodução por TTS.
+- **Pesquisa web** com citações e trabalhos que podem continuar em segundo plano.
+- **Anexos e Python** para ler documentos, imagens, planilhas e vídeos, cruzar dados e entregar arquivos na conversa.
+- **Instruções personalizadas** para ajustar como a Aegis responde.
 - **Hands-free:** ativação local por “Aegis” no Android e Windows, continuidade de conversa, interrupção por voz e coordenação para um Node responder à chamada.
 - **Memória e integrações:** recuperação de informações pessoais e operações conversacionais com Gmail e Google Calendar.
 - **Lembretes:** avisos únicos ou recorrentes, reconhecimento e adiamento, com entrega aos dispositivos elegíveis.
@@ -19,21 +22,21 @@ Cada instalação nativa pareada é um **Node**: um dispositivo com identidade, 
 
 ## Plataformas
 
-| Cliente | Disponível hoje |
+| Cliente | Disponível na versão estável |
 | --- | --- |
 | Android ARM64 | Chat, hands-free, notificações nativas, lembretes e monitoramento geográfico em segundo plano. |
 | Windows x86_64 | Chat, hands-free, notificações nativas, gerenciamento dos dispositivos e execução na bandeja. |
 
-Não há distribuição nativa para Linux, macOS ou iOS nesta versão. Com a v0.8.0, o antigo chat Web/PWA dá lugar a uma página de downloads e retorno das autorizações Google; a conversa é feita nos aplicativos nativos.
+O antigo chat Web/PWA deu lugar a uma página de downloads e retorno das autorizações Google na v0.8.0. A conversa é feita nos aplicativos nativos.
 
 ## Baixar e atualizar
 
 | Plataforma | Instalador oficial |
 | --- | --- |
-| Android | [Aegis-Android-arm64.apk](https://github.com/phcastello/Aegis/releases/download/node-v0.8.0/Aegis-Android-arm64.apk) |
-| Windows | [Aegis-Windows-x86_64-Setup.exe](https://github.com/phcastello/Aegis/releases/download/node-v0.8.0/Aegis-Windows-x86_64-Setup.exe) |
+| Android | [Aegis-Android-arm64.apk](https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Android-arm64.apk) |
+| Windows | [Aegis-Windows-x86_64-Setup.exe](https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Windows-x86_64-Setup.exe) |
 
-As assinaturas e os hashes acompanham a [distribuição nativa](https://github.com/phcastello/Aegis/releases/tag/node-v0.8.0). Os instaladores são configurados para o backend pessoal do projeto; baixá-los não cria uma instância independente.
+As assinaturas e os hashes acompanham os instaladores, configurados para o backend pessoal do projeto. [Distribuição nativa da v0.9.0](https://github.com/phcastello/Aegis/releases/tag/node-v0.9.0)
 
 **Atualize por Configurações → Atualizações ou instale sobre a versão existente. Não desinstale para atualizar.** O Android solicita confirmação para instalar o APK. No Windows, o SmartScreen pode indicar editor desconhecido: a assinatura do updater é independente de um certificado comercial de editor.
 
@@ -53,7 +56,7 @@ A área real representa o lugar. Uma área de proximidade, aprovada separadament
 
 | Diretório | Responsabilidade |
 | --- | --- |
-| `backend/` | API e serviços .NET: conversa, integrações, memória, lembretes e gerenciamento de Nodes. |
+| `backend/` | API e serviços .NET para conversa, integrações, memória, pesquisa, análise de arquivos, lembretes e gerenciamento de Nodes. |
 | `apps/aegis-node/` | Aplicativo Tauri 2 para Android e Windows, com Rust e integração nativa Android. |
 | `packages/aegis-client/` | Interface Vue compartilhada pelos aplicativos Android e Windows. |
 | `frontend/aegis-pwa/` | Gateway estático de downloads e retorno OAuth, proxy HTTP da API e transição do antigo service worker (nome de diretório legado). |
@@ -80,10 +83,33 @@ Preferimos soluções que continuem funcionando quando o proprietário trocar de
 O projeto é pessoal e usa configuração própria de infraestrutura. Revise [`.env.example`](.env.example), [`docker-compose.yml`](docker-compose.yml) e o [procedimento de operação privada](docs/operacao-privada.md), incluindo migrations, antes de executar uma instância. O [índice técnico](docs/README.md) reúne desenvolvimento, testes e histórico.
 
 - [Cliente nativo: comandos de desenvolvimento e build](apps/aegis-node/README.md)
-- [Funcionalidades introduzidas na v0.7.0](docs/v0.7.0-release-notes.md)
-- [Correção da v0.7.1](docs/v0.7.1-release-notes.md)
-- [Novidades e atualização da v0.7.2](docs/v0.7.2-release-notes.md)
-- [Novidades e atualização da v0.8.0](docs/v0.8.0-release-notes.md)
 - [Histórico técnico da implementação](docs/v0.7.0-completion.md)
 
 O [registro técnico da v0.7.2](docs/v0.7.2-implementation.md) preserva as etapas de desenvolvimento e suas evidências. Os relatos antigos ficam no [arquivo histórico](docs/arquivo/README-ate-v0.7.1.md).
+
+## Histórico de versões estáveis
+
+| Versão | Codinome | Principais mudanças |
+| --- | --- | --- |
+| [v0.9.0](https://github.com/phcastello/Aegis/releases/tag/v0.9.0) | Thinking Outside | Pesquisa web com fontes, anexos multimodais, análises em Python e instruções personalizadas. |
+| [v0.8.0](docs/v0.8.0-release-notes.md) | I Miss the Peace and Quiet | Ativação por voz, continuidade da conversa e coordenação entre Nodes. |
+| [v0.7.2](docs/v0.7.2-release-notes.md) | It's Not Stalking. It's a Feature. | Avisos proativos, conversas simultâneas e feed único de atualizações. |
+| [v0.7.1](docs/v0.7.1-release-notes.md) | It's Not Stalking. It's a Feature. | Corrigiu a exibição do codinome na barra lateral e em Sobre. |
+| [v0.7.0](docs/v0.7.0-release-notes.md) | It's Not Stalking. It's a Feature. | Apps Android e Windows, Nodes pareados, lembretes recorrentes e geográficos. |
+| [v0.6.1](https://github.com/phcastello/Aegis/tree/v0.6.1) | Yeah, I know. | Conversas mais naturais, busca de memória no chat e recuperação de integrações. |
+| [v0.6.0](https://github.com/phcastello/Aegis/tree/v0.6.0) | Yeah, I know. | Memória persistente com extração automática e recuperação híbrida. |
+| [v0.5.1](https://github.com/phcastello/Aegis/tree/v0.5.1) | — | Criação de eventos recorrentes no Google Calendar. |
+| [v0.5.0](https://github.com/phcastello/Aegis/tree/v0.5.0) | Knock Knock | Lembretes pontuais, notificações Web Push e confirmação de recebimento. |
+| [v0.4.1](https://github.com/phcastello/Aegis/tree/v0.4.1) | Booked! | Polimento da interface e proatividade seletiva ao usar ferramentas. |
+| [v0.4.0](https://github.com/phcastello/Aegis/tree/v0.4.0) | Booked! | Integração conversacional com o Google Calendar. |
+| [v0.3.3](https://github.com/phcastello/Aegis/tree/v0.3.3) | Now We're Talking! | Interface redesenhada com visual mais limpo. |
+| [v0.3.2](https://github.com/phcastello/Aegis/tree/v0.3.2) | Now We're Talking! | Uso de ferramentas, streaming e integração com Gmail mais confiáveis. |
+| [v0.3.1](https://github.com/phcastello/Aegis/tree/v0.3.1) | Now We're Talking! | Entrada por voz com botão e melhorias nos controles de conversa. |
+| [v0.3.0](https://github.com/phcastello/Aegis/tree/v0.3.0) | Now We're Talking! | Resposta falada, reprodução persistente e cancelamento de turnos. |
+| [v0.2.1](https://github.com/phcastello/Aegis/tree/v0.2.1) | Inbox Familiar | Conexão ao Gmail, resumos de e-mails e organização da caixa de entrada. |
+| [v0.2.0](https://github.com/phcastello/Aegis/tree/v0.2.0) | Neural Uplink | Adoção de modelos da OpenAI para interpretar e responder aos pedidos. |
+| [v0.1.4](https://github.com/phcastello/Aegis/tree/v0.1.4) | Where Were We? | Histórico de conversas com títulos automáticos. |
+| [v0.1.3](https://github.com/phcastello/Aegis/tree/v0.1.3) | Finally, It's Raining! | Respostas em streaming e suporte a Markdown. |
+| [v0.1.2](https://github.com/phcastello/Aegis/tree/v0.1.2) | Bonk the Bot! | Avaliação das respostas da assistente. |
+| [v0.1.1](https://github.com/phcastello/Aegis/tree/v0.1.1) | Finding My Voice | Ajustes de comportamento e tom da conversa. |
+| [v0.1.0](https://github.com/phcastello/Aegis/tree/v0.1.0) | Hello, Aegis | Primeira versão funcional e acessível. |

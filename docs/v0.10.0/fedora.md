@@ -1,4 +1,4 @@
-# Fedora na v0.10.0 — I Had a Hunch
+# Fedora na v0.10.0 — Glad You Didn’t Ask
 
 A etapa 0 prepara o cliente nativo para **Fedora 44 x86_64**, com a interface
 compartilhada dos Nodes. O primeiro RPM é um artefato de teste sem assinatura,
