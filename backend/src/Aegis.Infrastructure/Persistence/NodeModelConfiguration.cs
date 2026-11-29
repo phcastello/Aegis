@@ -8,7 +8,7 @@ internal static class NodeModelConfiguration
     {
         model.Entity<AegisNode>(e =>
         {
-            e.ToTable("aegis_nodes", t => { t.HasCheckConstraint("ck_node_target_priority", "\"TargetPriority\" BETWEEN -1000 AND 1000"); t.HasCheckConstraint("ck_node_platform", "\"Platform\" IN ('Android', 'Windows')");
+            e.ToTable("aegis_nodes", t => { t.HasCheckConstraint("ck_node_target_priority", "\"TargetPriority\" BETWEEN -1000 AND 1000"); t.HasCheckConstraint("ck_node_platform", "\"Platform\" IN ('Android', 'Windows', 'Linux')");
                 t.HasCheckConstraint("ck_node_protocol", "\"ProtocolVersion\" = 1");
                 t.HasCheckConstraint("ck_node_name", "length(trim(\"Name\")) BETWEEN 1 AND 100");
                 t.HasCheckConstraint("ck_node_revoked_disabled", "\"RevokedAt\" IS NULL OR NOT \"Enabled\""); });
@@ -44,7 +44,7 @@ internal static class NodeModelConfiguration
         });
         model.Entity<NodePairingAttempt>(e =>
         {
-            e.ToTable("node_pairing_attempts", t => { t.HasCheckConstraint("ck_node_attempt_platform", "\"Platform\" IN ('Android', 'Windows')");
+            e.ToTable("node_pairing_attempts", t => { t.HasCheckConstraint("ck_node_attempt_platform", "\"Platform\" IN ('Android', 'Windows', 'Linux')");
                 t.HasCheckConstraint("ck_node_attempt_hashes", "octet_length(\"RecoveryHash\") = 32 AND octet_length(\"CredentialHash\") = 32"); });
             e.HasKey(a => a.Id); e.HasIndex(a => a.NodeId).IsUnique(); e.HasIndex(a => a.PairingCodeId).IsUnique(); e.HasIndex(a => a.ExpiresAt);
             e.Property(a => a.Name).HasMaxLength(100).IsRequired(); e.Property(a => a.Platform).HasConversion<string>().HasMaxLength(16);

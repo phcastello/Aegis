@@ -85,7 +85,7 @@ namespace Aegis.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("ck_node_name", "length(trim(\"Name\")) BETWEEN 1 AND 100");
 
-                            t.HasCheckConstraint("ck_node_platform", "\"Platform\" IN ('Android', 'Windows')");
+                            t.HasCheckConstraint("ck_node_platform", "\"Platform\" IN ('Android', 'Windows', 'Linux')");
 
                             t.HasCheckConstraint("ck_node_protocol", "\"ProtocolVersion\" = 1");
 
@@ -1338,7 +1338,7 @@ namespace Aegis.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("ck_node_attempt_hashes", "octet_length(\"RecoveryHash\") = 32 AND octet_length(\"CredentialHash\") = 32");
 
-                            t.HasCheckConstraint("ck_node_attempt_platform", "\"Platform\" IN ('Android', 'Windows')");
+                            t.HasCheckConstraint("ck_node_attempt_platform", "\"Platform\" IN ('Android', 'Windows', 'Linux')");
                         });
                 });
 
