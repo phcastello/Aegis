@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -12,7 +13,14 @@ const fixture = { schema: 2, version,
   platforms: { 'windows-x86_64': { url: base + 'Aegis-Windows-x86_64-Setup.exe', sha256: 'a'.repeat(64) } },
   android: { aarch64: { url: base + 'Aegis-Android-arm64.apk', sha256: 'b'.repeat(64) } }
 };
-const files = { '/': ['index.html', 'text/html'], '/landing.css': ['landing.css', 'text/css'], '/landing.js': ['landing.js', 'text/javascript'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+const rpm = 'Aegis-0.10.0-0.test.1.1.x86_64.rpm';
+const rpmPath = '/assets/downloads/' + rpm;
+const files = {
+  '/': ['index.html', 'text/html'], '/landing.css': ['landing.css', 'text/css'],
+  '/landing.js': ['landing.js', 'text/javascript'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  [rpmPath]: ['assets/downloads/' + rpm, 'application/octet-stream'],
+  [rpmPath + '.sha256']: ['assets/downloads/' + rpm + '.sha256', 'text/plain']
+};
 const server = http.createServer(async (request, response) => {
   const file = files[new URL(request.url, 'http://localhost').pathname];
   if (!file) { response.writeHead(404); response.end(); return; }
@@ -36,6 +44,21 @@ try {
     await page.getByRole('link', { name: 'Baixar para Windows' }).waitFor();
     assert.equal(await page.locator('#android-download').getAttribute('href'), fixture.android.aarch64.url);
     assert.equal(await page.locator('#windows-download').getAttribute('href'), fixture.platforms['windows-x86_64'].url);
+    const linux = page.getByRole('link', { name: 'Baixar RPM' });
+    assert.equal(await linux.getAttribute('href'), rpmPath);
+    assert.equal(await page.getByRole('link', { name: 'Baixar checksum SHA-256 do RPM' }).getAttribute('href'), rpmPath + '.sha256');
+    for (const name of ['macOS', 'iPhone']) {
+      const stub = page.locator('.platform-stub').filter({ has: page.getByRole('heading', { name, exact: true }) });
+      assert.match(await stub.textContent(), /Indisponível/);
+      assert.equal(await stub.locator('a, button, [tabindex]').count(), 0);
+    }
+    if (width === 1440) {
+      const [download] = await Promise.all([page.waitForEvent('download'), linux.click()]);
+      assert.equal(download.suggestedFilename(), rpm);
+      const bytes = await readFile(await download.path());
+      const checksum = await (await page.request.get(origin + rpmPath + '.sha256')).text();
+      assert.equal(checksum.trim(), createHash('sha256').update(bytes).digest('hex') + '  ' + rpm);
+    }
     assert.equal(await page.locator('#release-label').textContent(), 'Última versão · v0.8.0-unstable.45');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.equal(await page.locator('link[rel=manifest], textarea, form').count(), 0);
@@ -58,6 +81,7 @@ try {
   await page.goto(origin);
   assert.equal(await page.locator('#windows-download').getAttribute('href'), 'https://github.com/phcastello/Aegis/releases');
   assert.equal(await page.locator('#android-download').getAttribute('href'), 'https://github.com/phcastello/Aegis/releases');
+  assert.equal(await page.locator('#linux-download').getAttribute('href'), rpmPath);
   await context.close();
   console.log('Landing passed: responsive layouts, native links, fallback, OAuth result, no browser application/registration.');
 } finally {

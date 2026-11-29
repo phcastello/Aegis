@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#101827" />
     <meta name="aegis-deployment" content="native-gateway" />
-    <meta name="description" content="Acesso e instalação dos aplicativos Aegis para Windows e Android." />
+    <meta name="description" content="Baixe a Aegis para Windows, Android ou Linux Fedora." />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/landing.css" />
@@ -26,8 +26,8 @@
         <section id="oauth" class="oauth" hidden role="status"></section>
         <section class="hero" aria-labelledby="title">
           <h1 id="title">Acesse a Aegis</h1>
-          <p class="lead">O chat pelo navegador foi descontinuado. Acesse suas conversas pelos aplicativos Windows e Android.</p>
-          <div class="downloads" aria-label="Aplicativos disponíveis">
+          <p class="lead">O chat pelo navegador foi descontinuado. Instale a Aegis para acessar suas conversas.</p>
+          <div class="downloads" role="group" aria-label="Aplicativos disponíveis">
             <article class="download-card">
               <div class="platform-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 2.5h9.4v9.4H2zm10.5 0H22v9.4h-9.5zM2 13h9.4v8.5H2zm10.5 0H22v8.5h-9.5z"/></svg></div>
               <div class="platform-copy"><h2>Windows</h2><p>Aplicativo para desktop · x64</p></div>
@@ -41,6 +41,27 @@
               <a id="android-download" class="download" href="https://github.com/phcastello/Aegis/releases" rel="noreferrer">
                 <span>Ver versões</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14" /></svg>
               </a>
+            </article>
+            <article class="download-card">
+              <div class="platform-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg></div>
+              <div class="platform-copy">
+                <h2>Linux</h2>
+                <p>Fedora 44 · x86_64</p>
+                <p>Prévia v0.10.0 · <a class="checksum-link" href="/assets/downloads/Aegis-0.10.0-0.test.1.1.x86_64.rpm.sha256" download aria-label="Baixar checksum SHA-256 do RPM">SHA-256</a></p>
+              </div>
+              <a id="linux-download" class="download" href="/assets/downloads/Aegis-0.10.0-0.test.1.1.x86_64.rpm" download>
+                <span>Baixar RPM</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m-5-5 5 5 5-5M5 20h14" /></svg>
+              </a>
+            </article>
+          </div>
+          <div class="platform-stubs" role="group" aria-label="Plataformas sem aplicativo disponível">
+            <article class="download-card platform-stub">
+              <div class="platform-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-4 0h8"/></svg></div>
+              <div class="platform-copy"><h2>macOS</h2><p>Indisponível</p></div>
+            </article>
+            <article class="download-card platform-stub">
+              <div class="platform-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17h2"/></svg></div>
+              <div class="platform-copy"><h2>iPhone</h2><p>Indisponível</p></div>
             </article>
           </div>
           <div class="release"><span id="release-label">Distribuições oficiais no GitHub</span><span class="separator" aria-hidden="true">·</span><a id="release-link" href="https://github.com/phcastello/Aegis/releases" rel="noreferrer">Todas as versões ↗</a></div>
