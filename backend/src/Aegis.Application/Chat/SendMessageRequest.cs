@@ -16,12 +16,25 @@ public sealed class SendMessageRequest
     public bool AllowSilentIgnore { get; init; }
 
     public bool VoiceSegments { get; init; }
+    public bool IncludeWebResearchSources { get; init; }
 
     public Aegis.Application.Voice.VoicePlaybackInterruption? InterruptedPlayback { get; init; }
 
     public VoiceGenerationInterruption? InterruptedGeneration { get; init; }
 
+    public Guid? InterruptionReceipt { get; init; }
+    public Guid? ResearchJobId { get; init; }
+
     public string Content { get; init; } = string.Empty;
+    public IReadOnlyList<ChatAttachmentRequest>? Attachments { get; init; }
+    public IReadOnlyList<Guid>? AttachmentUploadIds { get; init; }
+    public IReadOnlyList<string>? AttachmentLinks { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasAttachments => Attachments is { Count: > 0 } || AttachmentUploadIds is { Count: > 0 } || AttachmentLinks is { Count: > 0 };
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasMessage => !string.IsNullOrWhiteSpace(Content) || HasAttachments;
 }
 
 /// <summary>A new utterance cut off a voice turn before any audio was played.

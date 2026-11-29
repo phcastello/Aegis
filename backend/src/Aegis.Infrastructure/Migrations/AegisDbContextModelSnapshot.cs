@@ -154,6 +154,43 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("calendar_action_audits", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.ChatAttachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId", "Position")
+                        .IsUnique();
+
+                    b.ToTable("chat_attachments", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.ChatMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -203,6 +240,23 @@ namespace Aegis.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("chat_messages", (string)null);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.ChatUploadChunk", b =>
+                {
+                    b.Property<Guid>("UploadId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("UploadId", "Position");
+
+                    b.ToTable("chat_upload_chunks", (string)null);
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.Conversation", b =>
@@ -1379,6 +1433,33 @@ namespace Aegis.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.OwnerPreferences", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CustomInstructions")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("owner_preferences", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            CustomInstructions = "",
+                            Revision = new Guid("00000000-0000-0000-0000-000000000000")
+                        });
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.PendingCalendarAction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2110,6 +2191,65 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("reminder_series", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.ResearchJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DeadlineAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Phase")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid?>("ResultMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourcesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserMessageId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ResultMessageId");
+
+                    b.HasIndex("UserMessageId");
+
+                    b.HasIndex("ConversationId", "CreatedAt");
+
+                    b.HasIndex("State", "CreatedAt");
+
+                    b.HasIndex("State", "DeadlineAt");
+
+                    b.ToTable("research_jobs", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.SharedReminderIncident", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2257,6 +2397,76 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("tool_context_entries", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.UploadedChatFile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AttachmentId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AttachmentId")
+                        .IsUnique();
+
+                    b.HasIndex("ExpiresAt")
+                        .HasFilter("\"AttachmentId\" IS NULL");
+
+                    b.ToTable("chat_uploads", (string)null);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.WebSearchUsageEntry", b =>
+                {
+                    b.Property<string>("CallId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("ActionType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("FirstObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResponseId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("CallId");
+
+                    b.HasIndex("FirstObservedAt");
+
+                    b.ToTable("web_search_usage", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.CalendarActionAudit", b =>
                 {
                     b.HasOne("Aegis.Domain.Entities.Conversation", "Conversation")
@@ -2275,6 +2485,17 @@ namespace Aegis.Infrastructure.Migrations
                     b.Navigation("UserConfirmationMessage");
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.ChatAttachment", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.ChatMessage", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.ChatMessage", b =>
                 {
                     b.HasOne("Aegis.Domain.Entities.Conversation", "Conversation")
@@ -2284,6 +2505,15 @@ namespace Aegis.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Conversation");
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.ChatUploadChunk", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.UploadedChatFile", null)
+                        .WithMany()
+                        .HasForeignKey("UploadId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.EmailActionAudit", b =>
@@ -2647,6 +2877,26 @@ namespace Aegis.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.ResearchJob", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.Conversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
+                        .WithMany()
+                        .HasForeignKey("ResultMessageId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
+                        .WithMany()
+                        .HasForeignKey("UserMessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.SharedReminderIncident", b =>
                 {
                     b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
@@ -2664,6 +2914,19 @@ namespace Aegis.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Conversation");
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.UploadedChatFile", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.ChatAttachment", null)
+                        .WithOne("Upload")
+                        .HasForeignKey("Aegis.Domain.Entities.UploadedChatFile", "AttachmentId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.ChatAttachment", b =>
+                {
+                    b.Navigation("Upload");
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.Conversation", b =>

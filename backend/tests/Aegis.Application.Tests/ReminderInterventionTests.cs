@@ -226,7 +226,13 @@ public sealed class ReminderInterventionTests
         using var data = JsonDocument.Parse(input[1].GetProperty("content").GetString()!);
         Assert.Contains("localização em segundo plano", data.RootElement.GetProperty("Diagnosis").GetString());
         Assert.Contains("Me lembra de comprar leite", input[1].GetProperty("content").GetString());
-        Assert.Contains("DADO NÃO CONFIÁVEL", input[0].GetProperty("content").GetString());
+        Assert.Equal("developer", input[0].GetProperty("role").GetString());
+        var policy = input[0].GetProperty("content").GetString();
+        Assert.Contains("Comece pelo impacto confirmado", policy);
+        Assert.Contains("qual ação o usuário precisa tomar", policy);
+        Assert.StartsWith("Você é Aegis, uma assistente feminina.", policy);
+        Assert.Contains("Uma solicitação aceita não comprova instalação", policy);
+        Assert.Contains("DADO NÃO CONFIÁVEL", policy);
         Assert.DoesNotContain("Comprar leite", model.Request.Request.AuditInputItems![1].GetRawText());
     }
     [Fact] public async Task NotificationFailureCannotRemoveMessageOrCreateRecursiveIncidentAndReadNeverReordersHistory() {

@@ -1,6 +1,7 @@
 package com.aegis.node
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import okhttp3.Call
@@ -19,14 +20,39 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** PCM uses the existing voice endpoint's format: signed little endian, mono, 24 kHz. */
 data class HandsFreeTurn(val conversationId: String?, val playedAudio: Boolean, val continueListening: Boolean,
-                         val ignored: Boolean = false)
+                         val ignored: Boolean = false, val readingStopped: Boolean = false)
+
+internal data class VoiceInterruptionContext(
+  val voiceSessionId: String,
+  val conversationId: String?,
+  val generation: HandsFreeGenerationInterruption?,
+  val playback: HandsFreePlaybackInterruption?,
+  val researchJobId: String?
+) {
+  fun applyTo(request: JSONObject): JSONObject = request.put("voiceSessionId", voiceSessionId)
+    .put("conversationId", conversationId ?: JSONObject.NULL).apply {
+      generation?.let { put("interruptedGeneration", it.toJson()) }
+      playback?.let { put("interruptedPlayback", it.toJson()) }
+      researchJobId?.let { put("researchJobId", it) }
+    }
+}
+
+internal enum class VoiceInterruptionDisposition { RESUME, STOP, REPLACE }
+
+internal data class PreparedVoiceInterruption(val context: VoiceInterruptionContext, val transcript: String, val receipt: String)
+
+internal data class VoiceInterruptionDecision(
+  val disposition: VoiceInterruptionDisposition, val replacement: PreparedVoiceInterruption? = null
+)
 
 /** One instance belongs to one native session; it never reads the WebView's draft or destination. */
 class NodeHandsFreeBackend internal constructor(
   private val readSession: () -> NodeNativeSession.Session?,
   private val onStage: (String, Long) -> Unit = { _, _ -> },
   private val ttsDeadlineMilliseconds: Long = 300000,
-  private val onConversationChanged: (NodeNativeSession.Session, String) -> Unit = NodeConversationChanges::changed
+  private val onConversationChanged: (NodeNativeSession.Session, String) -> Unit = NodeConversationChanges::changed,
+  private val onVoiceSearchProgress: (NodeNativeSession.Session, JSONObject) -> Unit = NodeConversationChanges::voiceSearchProgress,
+  private val onResearchDelegated: (NodeNativeSession.Session, String, String, String) -> Unit = { _, _, _, _ -> }
 ) {
   constructor(context: Context, onStage: (String, Long) -> Unit = { _, _ -> }) :
     this({ NodeNativeSession.read(context.applicationContext) }, onStage)
@@ -34,6 +60,9 @@ class NodeHandsFreeBackend internal constructor(
   private val cancelled = AtomicBoolean(false)
   private val executing = AtomicBoolean(false)
   private val activeCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<Call>()
+  private val audioCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<Call>()
+  private val readingStopped = AtomicBoolean(false)
+  @Volatile private var independentResearchPlayback = false
   @Volatile private var realtime: HandsFreeRealtimeTranscription? = null
   private val segmentDownloads = java.util.concurrent.ConcurrentHashMap.newKeySet<SegmentDownload>()
   @Volatile private var activePcm: HandsFreePcmSink? = null
@@ -46,10 +75,12 @@ class NodeHandsFreeBackend internal constructor(
   private var pinnedConversationId: String? = null
   private val playbackProgress = HandsFreePlaybackProgress()
   @Volatile private var generationSnapshot:HandsFreeGenerationInterruption?=null
+  @Volatile private var originalTranscription = java.util.concurrent.CountDownLatch(0)
 
   internal fun playbackInterruption(playedFrames: Long) = playbackProgress.at(playedFrames)
   /** Present only after the prior command was actually transcribed. */
   internal fun generationInterruption()=generationSnapshot
+  internal fun awaitOriginalTranscription(): Boolean = originalTranscription.await(12, TimeUnit.SECONDS)
   internal fun processingInProgress()=executing.get() && !cancelled.get()
 
   private fun conversationChanged(id: String) {
@@ -62,6 +93,37 @@ class NodeHandsFreeBackend internal constructor(
     }
   }
 
+  /** Transient presentation can fail without changing the authoritative voice turn. */
+  private fun voiceSearchProgress(event:JSONObject, terminal:Boolean=false) {
+    try {
+      synchronized(NodeConversationChanges) {
+        val pinned=scope ?: return
+        val current=readSession() ?: return
+        if(current.nodeId!=pinned.nodeId || current.origin!=pinned.origin || current.credential!=pinned.credential ||
+          !terminal && cancelled.get()) return
+        onVoiceSearchProgress(pinned,event)
+      }
+    }catch(_:Exception){}
+  }
+
+  private fun webResearchSources(event: JSONObject): JSONArray? {
+    val sources = event.optJSONArray("sources") ?: return null
+    if (sources.length() !in 1..8) return null
+    val valid = JSONArray()
+    for (index in 0 until sources.length()) {
+      val source = sources.optJSONObject(index) ?: continue
+      val url = source.opt("url") as? String ?: continue
+      val count = source.opt("count") as? Int ?: continue
+      if (count < 1 || url.length !in 1..1024 || url.contains('\\') ||
+          url.any { it.isWhitespace() || it.isISOControl() }) continue
+      val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: continue
+      val authority = parsed.rawAuthority ?: continue
+      if (parsed.scheme !in listOf("http", "https") || authority.isBlank() || '@' in authority) continue
+      valid.put(JSONObject().put("url", url).put("count", count))
+    }
+    return valid.takeIf { it.length() > 0 }
+  }
+
   private fun checkNotCancelled() {if(cancelled.get())throw CancellationException()}
 
   private fun checkCurrent() {
@@ -72,7 +134,7 @@ class NodeHandsFreeBackend internal constructor(
       throw NodeNativeSession.IdentityUnavailable()
   }
 
-  private fun request(path: String, body: ByteArray, contentType: String, limit: Int, timeoutSeconds: Int,
+  private fun request(path: String, body: ByteArray, contentType: String, limit: Int?, timeoutSeconds: Int,
                       pcm: HandsFreePcmSink? = null, onFirstPcm: () -> Unit = {}, method: String = "POST", cleanup: Boolean = false, onLine: ((JSONObject) -> Unit)? = null, pcmDeliveryMetrics:Boolean=true, onFirstByte:()->Unit={}, onPcmAvailable:()->Unit={}, onNoContent:(()->Unit)?=null): ByteArray {
     val pinned = scope ?: throw NodeNativeSession.IdentityUnavailable()
     require(path.startsWith("/api/") && !path.contains("..") && !path.contains("?"))
@@ -82,7 +144,7 @@ class NodeHandsFreeBackend internal constructor(
     val client = transport.newBuilder()
       .callTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
       .connectTimeout(if (cleanup) 3 else 10, TimeUnit.SECONDS)
-      .readTimeout((if (cleanup) 3 else minOf(timeoutSeconds,120)).toLong(), TimeUnit.SECONDS)
+      .readTimeout((if (cleanup) 3 else if (timeoutSeconds == 0) 120 else minOf(timeoutSeconds,120)).toLong(), TimeUnit.SECONDS)
       .writeTimeout(if (cleanup) 3 else 10, TimeUnit.SECONDS)
       .apply {
         if(trace!=null && requestStage!=null)eventListener(object:okhttp3.EventListener() {
@@ -97,11 +159,17 @@ class NodeHandsFreeBackend internal constructor(
       .header("Accept", if (pcm != null) "application/octet-stream" else "application/json")
       .header("Cache-Control", "no-store")
     correlationId?.let{builder.header("X-Aegis-Turn-Id",it)}
-    if (method == "DELETE") builder.delete() else builder.method(method,body.toRequestBody(contentType.toMediaType()))
+    when (method) {
+      "GET" -> builder.get()
+      "DELETE" -> builder.delete()
+      else -> builder.method(method,body.toRequestBody(contentType.toMediaType()))
+    }
     val call = client.newCall(builder.build())
     if (!cleanup) activeCalls.add(call)
+    if (pcm != null) audioCalls.add(call)
     try {
       if (!cleanup) checkCurrent()
+      if (pcm != null && readingStopped.get()) throw CancellationException()
       call.execute().use { response ->
         if (!response.isSuccessful) throw NodeNativeSession.HttpFailure(response.code)
         if (response.code == 204 && onNoContent != null) {
@@ -112,7 +180,7 @@ class NodeHandsFreeBackend internal constructor(
         if (pcm != null) checkCurrent()
         val payload = response.body ?: error("empty_response_body")
         val advertised = payload.contentLength()
-        require(advertised <= limit)
+        require(limit == null || advertised <= limit)
         val output = if (pcm == null) ByteArrayOutputStream() else null
         val line = if(onLine != null) ByteArrayOutputStream() else null
         val pcmTrace=if(pcmDeliveryMetrics)trace else null
@@ -138,7 +206,7 @@ class NodeHandsFreeBackend internal constructor(
               if (!cleanup && pcm != null && System.nanoTime() - checkedIdentityAt >= 1_000_000_000L) {
                 checkCurrent(); checkedIdentityAt = System.nanoTime()
               }
-              require(total + count <= limit); total += count
+              require(limit == null || total + count <= limit); total += count
               if (onLine != null) {
                 for (index in 0 until count) {
                   if (block[index] == 10.toByte()) {
@@ -159,7 +227,7 @@ class NodeHandsFreeBackend internal constructor(
           return output?.toByteArray() ?: ByteArray(0)
         } finally { block.fill(0); framer?.clear() }
       }
-    } finally { activeCalls.remove(call); call.cancel() }
+    } finally { activeCalls.remove(call); audioCalls.remove(call); call.cancel() }
   }
 
   private fun chatJson(body: JSONObject): JSONObject? {
@@ -194,10 +262,14 @@ class NodeHandsFreeBackend internal constructor(
                        interruptedPlayback: HandsFreePlaybackInterruption? = null,
                        interruptedGeneration: HandsFreeGenerationInterruption? = null,
                        onProcessing:()->Unit={},
+                       closeResearchOnAcknowledgement:Boolean=false,
+                       preparedInterruption: PreparedVoiceInterruption? = null,
                        onConversation:(String)->Unit={}):HandsFreeTurn {
     check(executing.compareAndSet(false, true)) { "A voice turn is already running." }
+    readingStopped.set(false)
     playbackProgress.reset()
     generationSnapshot=null
+    originalTranscription=java.util.concurrent.CountDownLatch(1)
     latencyTrace=trace
     activePcm = pcm
     val conversationReportLock = Any()
@@ -216,7 +288,8 @@ class NodeHandsFreeBackend internal constructor(
     try {
       require(interruptedPlayback==null || interruptedGeneration==null)
       onProcessing()
-      return executeTurn(wav, sessionId, conversationId, pcm, incremental, interruptedPlayback, interruptedGeneration, reportConversation)
+      return executeTurn(wav, sessionId, conversationId, pcm, incremental, interruptedPlayback, interruptedGeneration,
+        closeResearchOnAcknowledgement, preparedInterruption, reportConversation)
     } catch (error: Exception) {
       pcm.abort()
       if (cancelled.get()) throw CancellationException()
@@ -224,12 +297,15 @@ class NodeHandsFreeBackend internal constructor(
     }
     finally {
       if (activePcm === pcm) activePcm = null
+      originalTranscription.countDown()
       try { pcm.close() } finally { abortCapture();latencyTrace=null;correlationId=null;executing.set(false) }
     }
   }
 
   private fun executeTurn(wav: ByteArray, sessionId: String, conversationId: String?, pcm: HandsFreePcmSink, incremental: Boolean,
                           interruptedPlayback: HandsFreePlaybackInterruption?, interruptedGeneration:HandsFreeGenerationInterruption?,
+                          closeResearchOnAcknowledgement:Boolean,
+                          preparedInterruption:PreparedVoiceInterruption?,
                           reportConversation:(String)->Unit): HandsFreeTurn {
     require(UUID.fromString(sessionId).toString() == sessionId)
     conversationId?.let { require(UUID.fromString(it).toString() == it) }
@@ -250,14 +326,14 @@ class NodeHandsFreeBackend internal constructor(
       onStage("transcription_started", 0)
       val realtimeAttempt = realtime
       val streamed = try { realtimeAttempt?.awaitFinal() } finally { realtimeAttempt?.close();if(realtime===realtimeAttempt)realtime=null }
-      val transcript = streamed ?: run {
+      val transcript = preparedInterruption?.transcript ?: streamed ?: run {
         if (realtimeAttempt != null) trace?.mark("stt_batch_fallback")
         transcribeBatch(wav)
       }
       onStage("transcription_final", 0)
       // Wake word alone and empty STT never create a conversation or reach the model.
-      val command = stripWakeWord(transcript)
-      if (command.isBlank()) {
+      val command = if (preparedInterruption == null) stripWakeWord(transcript) else transcript
+      if (command.isBlank() || (closeResearchOnAcknowledgement && handsFreeClosesResearchReply(command))) {
         onStage("empty", 0)
         return HandsFreeTurn(conversationId, false, false)
       }
@@ -265,7 +341,9 @@ class NodeHandsFreeBackend internal constructor(
       checkCurrent()
       turnId = id
       generationSnapshot=HandsFreeGenerationInterruption(id,command)
-      if (incremental) return executeSegmented(command, sessionId, conversationId, id, pcm, interruptedPlayback, interruptedGeneration, reportConversation)
+      originalTranscription.countDown()
+      if (incremental) return executeSegmented(command, sessionId, conversationId, id, pcm, interruptedPlayback,
+        interruptedGeneration, preparedInterruption, reportConversation)
       val result = timed("chat") {
         trace?.mark("chat_request_started")
         chatJson(JSONObject().put("turnId", id).put("conversationId", conversationId ?: JSONObject.NULL)
@@ -340,7 +418,33 @@ class NodeHandsFreeBackend internal constructor(
     return HandsFreeTurn(conversationId, false, false, ignored = true)
   }
 
-  private fun transcribeBatch(wav:ByteArray):String {
+  internal fun classifyInterruption(wav: ByteArray, predecessor: () -> VoiceInterruptionContext?): VoiceInterruptionDecision {
+    validateWav(wav)
+    if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+    val transcript = stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12))
+    if (transcript.isBlank()) return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
+    val context = predecessor() ?: return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
+    requireUuid(context.voiceSessionId)
+    val body = context.applyTo(JSONObject().put("content", transcript)).toString().toByteArray(Charsets.UTF_8)
+    try {
+      val result = request("/api/voice/interruptions/classify", body, "application/json", 8192, 12)
+      return try {
+        val response = JSONObject(String(result, Charsets.UTF_8))
+        when (response.getString("disposition")) {
+          "resume" -> VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
+          "stop" -> VoiceInterruptionDecision(VoiceInterruptionDisposition.STOP)
+          "replace" -> {
+            val receipt = response.getString("receipt")
+            requireUuid(receipt)
+            VoiceInterruptionDecision(VoiceInterruptionDisposition.REPLACE, PreparedVoiceInterruption(context, transcript, receipt))
+          }
+          else -> error("invalid_voice_interruption_disposition")
+        }
+      } finally { result.fill(0) }
+    } finally { body.fill(0) }
+  }
+
+  private fun transcribeBatch(wav:ByteArray, timeoutSeconds: Int = 90):String {
     val trace=latencyTrace
     val transcriptionId = UUID.randomUUID().toString()
     trace?.transcription(transcriptionId);trace?.mark("stt_multipart_started")
@@ -353,7 +457,7 @@ class NodeHandsFreeBackend internal constructor(
     prefix.copyInto(multipart); wav.copyInto(multipart, prefix.size); suffix.copyInto(multipart, prefix.size + wav.size)
     try { return timed("stt") {
       trace?.mark("stt_request_started")
-      val response=request("/api/voice/transcriptions",multipart,"multipart/form-data; boundary=$boundary",65536,90)
+      val response=request("/api/voice/transcriptions",multipart,"multipart/form-data; boundary=$boundary",65536,timeoutSeconds)
       try {
         val result=JSONObject(String(response,Charsets.UTF_8))
         require(result.getString("transcriptionRequestId")==transcriptionId)
@@ -376,6 +480,7 @@ class NodeHandsFreeBackend internal constructor(
   /** Two synthesis slots, bounded PCM pipes and one writer keep playback continuous. */
   private fun executeSegmented(command:String, sessionId:String, conversationId:String?, id:String, pcm:HandsFreePcmSink,
                                interruptedPlayback: HandsFreePlaybackInterruption?, interruptedGeneration:HandsFreeGenerationInterruption?,
+                               preparedInterruption: PreparedVoiceInterruption?,
                                reportConversation:(String)->Unit):HandsFreeTurn {
     val trace=latencyTrace
     val events=java.util.concurrent.ArrayBlockingQueue<JSONObject>(2)
@@ -384,6 +489,19 @@ class NodeHandsFreeBackend internal constructor(
     val readerFailure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
     val schedulerFailure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
     val stopped=AtomicBoolean(false)
+    val searchDestination=java.util.concurrent.atomic.AtomicReference<String?>()
+    fun presentation(type:String,destination:String,messageId:String?=null)=JSONObject()
+      .put("type",type).put("turnId",id).put("conversationId",destination).put("assistantMessageId",messageId?:JSONObject.NULL)
+    fun reportSearchPresentation(destination: String, event: JSONObject) {
+      if (searchDestination.compareAndSet(null, destination))
+        voiceSearchProgress(presentation("conversation", destination))
+      voiceSearchProgress(event)
+    }
+    fun finishSearchPresentation(type:String,messageId:String?=null) {
+      searchDestination.getAndSet(null)?.let { destination ->
+        voiceSearchProgress(presentation(type,destination,messageId),terminal=true)
+      }
+    }
     fun failPipeline(error:Throwable) {
       if(stopped.get())return
       schedulerFailure.compareAndSet(null,error)
@@ -391,21 +509,25 @@ class NodeHandsFreeBackend internal constructor(
     }
     val bytes=JSONObject().put("turnId",id).put("conversationId",conversationId?:JSONObject.NULL)
       .put("content",command).put("origin","hands_free").put("voiceSessionId",sessionId).put("voiceSegments",true)
-      .put("allowSilentIgnore",true)
+      .put("allowSilentIgnore",true).put("includeWebResearchSources",true)
       .apply { interruptedPlayback?.takeIf { it.conversationId == conversationId }?.let { put("interruptedPlayback", it.toJson()) } }
       .apply { interruptedGeneration?.let { put("interruptedGeneration",it.toJson()) } }
+      .apply { preparedInterruption?.let { it.context.applyTo(this); put("interruptionReceipt",it.receipt) } }
       .toString().toByteArray(Charsets.UTF_8)
     val reader=Thread({
       var persistedDestination=conversationId
       var persistedMessage:String?=null
       var persistedSequence=0
       var hasEvent=false
+      var accepted=false
+      var terminalSeen=false
       var ignored=false
       try {
         trace?.mark("chat_request_started")
         request("/api/chat/messages/stream",bytes,"application/json",1048576,180,onLine={ event ->
           checkCurrent();require(event.getString("turnId")==id)
           require(!ignored){"events_after_ignored"}
+          require(!terminalSeen){"events_after_done"}
           val firstEvent = !hasEvent
           hasEvent = true
           when(event.getString("type")) {
@@ -420,6 +542,7 @@ class NodeHandsFreeBackend internal constructor(
               val destination=event.getString("conversationId");requireUuid(destination)
               require(persistedDestination==null || persistedDestination==destination)
               persistedDestination=destination
+              accepted=true
               conversationChanged(destination)
               reportConversation(destination)
             }
@@ -431,14 +554,47 @@ class NodeHandsFreeBackend internal constructor(
                 val message=event.getString("assistantMessageId");requireUuid(message)
                 require(persistedMessage==null || persistedMessage==message)
                 if(event.getString("type")=="final_segment") require(event.getInt("sequence")==persistedSequence++)
-                else require(persistedSequence>0)
+                else {
+                  require(persistedSequence>0)
+                  val jobId = event.opt("researchJobId") as? String
+                  if (jobId != null && isUuid(jobId)) {
+                    // The durable job is independent of this announcement's playback.
+                    // Scheduling is allowed to fail without breaking the spoken turn.
+                    runCatching { onResearchDelegated(checkNotNull(scope), jobId,
+                      preparedInterruption?.context?.voiceSessionId ?: sessionId, destination) }
+                  }
+                }
                 persistedDestination=destination;persistedMessage=message
+                accepted=true
                 conversationChanged(destination)
               }
+              terminalSeen=event.getString("type")!="final_segment"
               while(!stopped.get() && !events.offer(event,200,TimeUnit.MILLISECONDS)) checkNotCancelled()
               if(stopped.get())throw CancellationException()
             }
-            "tool_status","memory_activity","token" -> Unit
+            "tool_status" -> {
+              // A pinned destination is not acceptance; speculative or unrelated status stays private.
+              val destination=persistedDestination
+              val category=event.opt("category")
+              val state=event.opt("state")
+              val statusMessage=event.opt("message")
+              if(accepted && !stopped.get() && destination!=null && (category=="web_search" || category=="python" || category=="video") &&
+                (event.isNull("conversationId") || event.opt("conversationId")==destination) &&
+                state is String && state in listOf("started","completed","failed") && statusMessage is String &&
+                statusMessage.isNotBlank() && statusMessage.length<=256 && statusMessage.none{it.isISOControl()}) {
+                reportSearchPresentation(destination, presentation("tool_status",destination).put("toolStatus",
+                  JSONObject().put("category",category).put("state",state).put("message",statusMessage)))
+              }
+            }
+            "web_research_sources" -> {
+              val destination = persistedDestination
+              if (accepted && !stopped.get() && destination != null && event.opt("conversationId") == destination) {
+                webResearchSources(event)?.let { sources ->
+                  reportSearchPresentation(destination, presentation("web_research_sources", destination).put("sources", sources))
+                }
+              }
+            }
+            "memory_activity","token" -> Unit
             else -> error("invalid_chat_event")
           }
         })
@@ -485,12 +641,22 @@ class NodeHandsFreeBackend internal constructor(
               trace?.mark("first_final_segment_received")
               // Prior acceptance orders claims. Next synthesis begins while current PCM plays.
               previous?.let {prior->
-                while(!stopped.get() && !prior.firstByte.await(200,TimeUnit.MILLISECONDS)) {
+                while(!stopped.get() && !readingStopped.get() && !prior.firstByte.await(200,TimeUnit.MILLISECONDS)) {
                   checkNotCancelled();prior.failure.get()?.let{throw it}
                   check(prior.completed.count>0){"empty_previous_segment"}
                 }
               }
-              while(!stopped.get() && !permits.tryAcquire(200,TimeUnit.MILLISECONDS)){checkNotCancelled();readerFailure.get()?.let{throw it}}
+              if (readingStopped.get()) { sequence++; continue }
+              var acquired = false
+              while(!stopped.get() && !readingStopped.get()) {
+                if (permits.tryAcquire(200,TimeUnit.MILLISECONDS)) { acquired = true; break }
+                checkNotCancelled();readerFailure.get()?.let{throw it}
+              }
+              if (readingStopped.get()) {
+                if (acquired) permits.release()
+                sequence++
+                continue
+              }
               if(stopped.get())throw CancellationException()
               val unit=SegmentDownload(event);segmentDownloads.add(unit);previous=unit
               val speech=UUID.randomUUID().toString();trace?.speech(speech)
@@ -500,7 +666,12 @@ class NodeHandsFreeBackend internal constructor(
               unit.worker=Thread({
                 var synthesizedFrames = 0L
                 val pipe=object:HandsFreePcmSink {
-                  override fun write(bytes:ByteArray,offset:Int,count:Int){unit.output.write(bytes,offset,count);synthesizedFrames += count / 2}
+                  override fun write(bytes:ByteArray,offset:Int,count:Int) {
+                    unit.output.write(bytes,offset,count)
+                    // Wake a reader on the empty pipe without waiting for its timeout.
+                    unit.output.flush()
+                    synthesizedFrames += count / 2
+                  }
                   override fun finish()=Unit
                   override fun abort()=unit.close()
                   override fun close()=Unit
@@ -511,7 +682,7 @@ class NodeHandsFreeBackend internal constructor(
                     pcmDeliveryMetrics=false,onFirstByte={unit.firstByte.countDown();if(unitSequence==0)trace?.mark("tts_first_byte")},
                     onPcmAvailable={if(unitSequence==0)trace?.mark("tts_first_pcm_available")})
                   playbackProgress.synthesized(segmentId, synthesizedFrames)
-                }catch(error:Throwable){unit.failure.set(error);failPipeline(error)}
+                }catch(error:Throwable){unit.failure.set(error);if(!readingStopped.get())failPipeline(error)}
                 finally{body.fill(0);try{unit.output.close()}catch(_:Exception){};unit.completed.countDown()}
               },"AegisSegmentPcm-$sequence").apply{isDaemon=true;start()}
               while(!stopped.get() && !units.offer(unit,200,TimeUnit.MILLISECONDS))checkNotCancelled()
@@ -552,25 +723,39 @@ class NodeHandsFreeBackend internal constructor(
             return ignoredTurn(conversationId).also { ignored = true }
           }
           if(unit.event.getString("type")=="done") {
-            framer.verifyComplete();pcm.finish();trace?.mark("playback_finished");checkCurrent()
+            if(!readingStopped.get()) {
+              try { framer.verifyComplete();pcm.finish();trace?.mark("playback_finished") }
+              catch(error:Exception){if(!readingStopped.get())throw error}
+            }
+            checkCurrent()
             val destination=unit.event.getString("conversationId")
             // Best effort acknowledgement after the real playback head, without delaying onset.
             try{completionCleanup.execute{try{request("/api/chat/turns/$id/complete",ByteArray(0),"application/json",65536,3,cleanup=true)}catch(_:Exception){}}}
             catch(_:java.util.concurrent.RejectedExecutionException){}
             pinnedConversationId=destination;speechId=null;turnId=null
-            return HandsFreeTurn(destination,true,unit.event.optString("voiceContinuation")=="continue")
+            finishSearchPresentation("done",unit.event.getString("assistantMessageId"))
+            val speechStopped = readingStopped.get()
+            return HandsFreeTurn(destination,!speechStopped,!speechStopped && unit.event.optString("voiceContinuation")=="continue",
+              readingStopped=speechStopped)
           }
-          playbackProgress.begin(unit.event.getString("conversationId"), id, unit.event.getString("assistantMessageId"),
-            unit.event.getString("segmentId"), unit.event.getInt("sequence"), framer.samples)
+          if (!readingStopped.get()) playbackProgress.begin(unit.event.getString("conversationId"), id,
+            unit.event.getString("assistantMessageId"),unit.event.getString("segmentId"),
+            unit.event.getInt("sequence"),framer.samples)
+          // Closing an already-open legacy segment request can cancel its parent
+          // server turn. Drain its bounded PCM pipe silently and fetch no successor.
           while(true) {
-            checkNotCancelled();schedulerFailure.get()?.let{throw it};unit.failure.get()?.let{throw it}
+            checkNotCancelled();schedulerFailure.get()?.let{throw it}
+            if(!readingStopped.get())unit.failure.get()?.let{throw it}
             if(System.nanoTime()-identityCheckedAt>=1000000000L){checkCurrent();identityCheckedAt=System.nanoTime()}
             val count=unit.input.read(block)
             if(count<0)break
-            framer.accept(block,count)
+            if (!readingStopped.get()) {
+              try { framer.accept(block,count) }
+              catch(error:Exception){if(!readingStopped.get() || cancelled.get())throw error}
+            }
           }
           check(unit.completed.await(3000,TimeUnit.MILLISECONDS)){"segment_download_did_not_finish"}
-          unit.failure.get()?.let{throw it}
+          if(!readingStopped.get())unit.failure.get()?.let{throw it}
         } finally {unit.close();segmentDownloads.remove(unit);if(unit.event.getString("type")=="final_segment")permits.release()}
       }
     } finally {
@@ -581,6 +766,7 @@ class NodeHandsFreeBackend internal constructor(
       while(true){val abandoned=units.poll()?:break;abandoned.close()}
       val withinDeadline=deadlineArmed.getAndSet(false);deadline.cancel(false)
       if(!withinDeadline)requestCancellation()
+      finishSearchPresentation(if(cancelled.get())"interrupted" else "error")
       if(!ignored)onStage("tts_total",(System.nanoTime()-started)/1000000)
     }
   }
@@ -599,7 +785,60 @@ class NodeHandsFreeBackend internal constructor(
     finally {armed.set(false);deadline.cancel(false);body.fill(0);pcm.close();activePcm=null;executing.set(false);turnId=null;speechId=null}
   }
 
-  private fun requireUuid(value:String) {require(UUID.fromString(value).toString()==value)}
+  internal fun researchJobState(jobId: String): String {
+    requireUuid(jobId)
+    if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+    val bytes = request("/api/chat/research-jobs/$jobId", ByteArray(0), "application/json", 262144, 12, method = "GET")
+    return try {
+      val record = JSONObject(String(bytes, Charsets.UTF_8))
+      require(record.opt("id") == jobId)
+      record.getString("state")
+    } finally { bytes.fill(0) }
+  }
+
+  internal fun speakResearch(jobId: String, voiceSessionId: String, pcm: HandsFreePcmSink,
+                             onFirstPcm: () -> Unit = {}, onProcessing: () -> Unit = {}): Boolean {
+    requireUuid(jobId); requireUuid(voiceSessionId)
+    check(executing.compareAndSet(false, true))
+    readingStopped.set(false)
+    independentResearchPlayback = true
+    activePcm = pcm
+    val body = JSONObject().put("voiceSessionId", voiceSessionId).toString().toByteArray(Charsets.UTF_8)
+    try {
+      if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+      onProcessing()
+      // The backend streams the whole answer in bounded synthesis chunks. Retain the
+      // ordinary idle network deadline and cancellation, without a whole-answer cutoff.
+      request("/api/chat/research-jobs/$jobId/speech", body, "application/json", null, 0, pcm = pcm,
+        onFirstPcm = { onStage("tts_first_audio", 0); onFirstPcm() })
+      checkCurrent()
+      pcm.finish()
+      checkCurrent()
+    } catch (error: Exception) {
+      pcm.abort()
+      if (!readingStopped.get() || cancelled.get()) throw error
+    } finally {
+      body.fill(0)
+      try { pcm.close() } finally {
+        independentResearchPlayback = false
+        activePcm = null
+        executing.set(false)
+      }
+    }
+    return !readingStopped.get()
+  }
+
+  private fun isUuid(value: String): Boolean =
+    try { UUID.fromString(value).toString() == value } catch (_: IllegalArgumentException) { false }
+
+  private fun requireUuid(value:String) {require(isUuid(value))}
+
+  /** The reply can finish saving its transcript and facts without a PCM consumer. */
+  internal fun stopReading() {
+    readingStopped.set(true)
+    activePcm?.abort()
+    if (independentResearchPlayback) audioCalls.forEach { it.cancel() }
+  }
 
   /** Immediate, nonblocking invalidation even while an older remote cleanup is queued. */
   fun requestCancellation() {
@@ -655,5 +894,19 @@ class NodeHandsFreeBackend internal constructor(
     // Only a leading invocation is removed; quoted names elsewhere remain part of the request.
     internal fun stripWakeWord(text: String): String = text.replaceFirst(
       Regex("^\\s*(?:aegis|aégis|aéjis|égis)(?=$|[\\s,.:;!?–—-])[\\s,.:;!?–—-]*", RegexOption.IGNORE_CASE), "").trim()
+  }
+}
+
+private val researchAcknowledgements = setOf(
+  "ok", "okay", "beleza", "valeu", "obrigado", "obrigada", "tá bom", "ta bom", "está bom", "esta bom",
+  "ah não", "ah nao", "pode parar", "já deu", "ja deu", "é só isso", "e so isso"
+)
+private val acknowledgementDelimiter = Regex("[^\\p{L}\\p{N}]+")
+private val acknowledgementPrefixes = listOf("ok ", "okay ", "beleza ", "ah não ", "ah nao ")
+
+internal fun handsFreeClosesResearchReply(content: String): Boolean {
+  val normalized = content.lowercase().replace(acknowledgementDelimiter, " ").trim()
+  return normalized in researchAcknowledgements || acknowledgementPrefixes.any { prefix ->
+    normalized.startsWith(prefix) && normalized.removePrefix(prefix) in researchAcknowledgements
   }
 }

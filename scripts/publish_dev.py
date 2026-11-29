@@ -34,6 +34,24 @@ SAFE_MIGRATIONS = {
     # must preserve row hashes and prove old API/migrator compatibility.
     "20261027073015_SharedReminderIncidents":
         "c0f4a2591bbfe47a31b7c48f66b90b3b5a7104836108cf5db3af42c7dda94a78",
+    # Reviewed Up: creates an independent usage table and an index on that
+    # table only. It does not reference or modify any existing schema or rows.
+    "20261126180000_AddWebSearchUsage":
+        "7425c574af1898d36c88e28627db2738bce67afa7df3556acf2a42b7545a7622",
+    # Reviewed Up creates only the background jobs table, its indexes and
+    # relationships to existing conversations/messages. No historical rows
+    # or definitions of previously deployed tables are changed.
+    "20261126202048_AddBackgroundResearchJobs":
+        "7cb9e393e04f6ba0de0af3c83aa2119e9e0f2e502981960134921ca3373e37f9",
+    # Reviewed Up creates attachment rows referencing existing messages, their
+    # unique position index, and a new preferences table with one empty row.
+    # Existing rows and table definitions are preserved.
+    "20261127152245_ChatAttachmentsAndOwnerPreferences":
+        "6595a88847b6363b3facbc4b587585dfd14ce57e0370d266aad26f807ea1f816",
+    # Up adds upload metadata and binary chunks. Both indexes and foreign
+    # keys belong to new tables; existing attachments and their bytes stay intact.
+    "20261127155758_ChunkedChatUploads":
+        "94b646a46d0b4d07b95c75d31bc183eb89df45849c4c4e0c5b8714317ff676be",
 }
 
 
@@ -54,7 +72,11 @@ def save(path, value):
 
 
 def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def scope(paths):
@@ -102,12 +124,84 @@ def reconciled_reasoning_default(paths, before, after, runtime_env):
             and after == before.replace(old, new, 1))
 
 
+def reconciled_web_search_defaults(paths, before, after, runtime_env, appsettings):
+    """Allow only the reviewed additive variables and already-active model defaults."""
+    old = """      AEGIS_CHAT_MODEL: ${AEGIS_CHAT_MODEL:-gpt-6-luna}
+      AEGIS_CHAT_REASONING_EFFORT: ${AEGIS_CHAT_REASONING_EFFORT:-low}
+      AEGIS_TITLE_MODEL: ${AEGIS_TITLE_MODEL:-gpt-5-nano}
+      AEGIS_TITLE_REASONING_EFFORT: ${AEGIS_TITLE_REASONING_EFFORT:-minimal}
+"""
+    new = """      AEGIS_WEB_SEARCH_ENABLED: ${AEGIS_WEB_SEARCH_ENABLED:-true}
+      AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS: ${AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS:-${AEGIS_WEB_SEARCH_MAX_CALLS:-20}}
+      AEGIS_CHAT_MODEL: ${AEGIS_CHAT_MODEL:-gpt-6.1-terra}
+      AEGIS_CHAT_REASONING_EFFORT: ${AEGIS_CHAT_REASONING_EFFORT:-low}
+      AEGIS_TITLE_MODEL: ${AEGIS_TITLE_MODEL:-gpt-6-luna}
+      AEGIS_TITLE_REASONING_EFFORT: ${AEGIS_TITLE_REASONING_EFFORT:-none}
+"""
+    expected_models = {
+        "AEGIS_CHAT_MODEL": "gpt-6.1-terra", "AEGIS_CHAT_REASONING_EFFORT": "low",
+        "AEGIS_TITLE_MODEL": "gpt-6-luna", "AEGIS_TITLE_REASONING_EFFORT": "none",
+    }
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and all(runtime_env.get(key) == value for key, value in expected_models.items())
+            and not any(key in runtime_env for key in (
+                "AEGIS_WEB_SEARCH_ENABLED", "AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS",
+                "AEGIS_WEB_SEARCH_MAX_CALLS", "AegisWebSearch__Enabled",
+                "AegisWebSearch__MaxSearchActionsPerTurn"))
+            and appsettings.get("AegisWebSearch") == {"Enabled": True, "MaxSearchActionsPerTurn": 20})
+
+
 def migration_policy(source, pending):
     for migration in pending:
         path = source / "backend/src/Aegis.Infrastructure/Migrations" / (migration + ".cs")
         require(migration in SAFE_MIGRATIONS and path.is_file()
                 and sha256(path) == SAFE_MIGRATIONS[migration],
                 "Migration destructive or uncertain; specific review/authorization required: " + migration)
+
+
+# The private installation is reconstructed from its resolved Compose snapshot.
+# Apply only these reviewed additions to the candidate, keeping rollback's snapshot intact.
+FILE_VOLUMES = {"script_workspaces": "/var/lib/aegis/script-workspaces", "wake_dataset": "/var/lib/aegis/wake-dataset"}
+SCRIPT_TMPFS = "/run/aegis-script:rw,nosuid,nodev,noexec,size=1073741824,nr_inodes=16384,mode=0700"
+
+
+def adds_file_volumes(before, after):
+    anchor = "      - ${AEGIS_FCM_CREDENTIALS_DIR:-./.runtime-secrets/fcm}:/run/aegis-fcm:ro\n"
+    if before.count(anchor) != 1 or not before.endswith("  data_protection_keys:\n"):
+        return False
+    mounts = "".join(f"      - {name}:{target}\n" for name, target in FILE_VOLUMES.items())
+    expected = before.replace(anchor, anchor + mounts + "    tmpfs:\n      - " + SCRIPT_TMPFS + "\n")
+    return after == expected + "".join(f"  {name}:\n" for name in FILE_VOLUMES)
+
+
+def add_file_mounts(config, project):
+    api = config["services"]["aegis-api"]
+    tmp_target = SCRIPT_TMPFS.partition(":")[0]
+    destinations = {v["target"] for v in api.get("volumes", [])}
+    destinations.update(t.partition(":")[0] for t in api.get("tmpfs", []))
+    require(not destinations.intersection([*FILE_VOLUMES.values(), tmp_target]) and
+            not FILE_VOLUMES.keys() & config.get("volumes", {}).keys(),
+            "Existing private storage conflicts with the new dataset/workspace mounts.")
+    for name, target in FILE_VOLUMES.items():
+        config.setdefault("volumes", {})[name] = {"name": f"{project}_{name}"}
+        api.setdefault("volumes", []).append({"type": "volume", "source": name, "target": target})
+    api.setdefault("tmpfs", []).append(SCRIPT_TMPFS)
+
+
+def validate_mounts(previous, current, project, added):
+    mounts = {v["Destination"]: v for v in current["Mounts"]}
+    if added:
+        for name, target in FILE_VOLUMES.items():
+            mount = mounts.pop(target, {})
+            require(mount.get("Type") == "volume" and mount.get("Name") == f"{project}_{name}" and mount.get("RW"),
+                    "New private volume missing or incompatible: " + name)
+        target, _, options = SCRIPT_TMPFS.partition(":")
+        scratch = mounts.pop(target, None)
+        actual = (current["HostConfig"].get("Tmpfs") or {}).get(target, "")
+        require((scratch is None or scratch["Type"] == "tmpfs") and
+                set(options.split(",")) <= set(actual.split(",")), "Bounded script tmpfs is missing or incompatible.")
+    require(mounts == {v["Destination"]: v for v in previous["Mounts"]}, "Persistent mounts changed.")
 
 
 def publish(port, plan, journal):
@@ -191,12 +285,12 @@ class PrivateHost:
         self.images = {}
         self.current = json.loads((state / "current.json").read_text()) if (state / "current.json").exists() else {}
 
-    def run(self, args, *, cwd=None, data=None, output=None, env=None):
+    def run(self, args, *, cwd=None, data=None, stdin=None, output=None, env=None):
         # Never display command output: Compose, pg tools and API errors can
         # contain credentials or personal data. All logs stay owner-only.
         with (self.op / "operations.private.log").open("ab") as log:
             result = subprocess.run(list(map(str, args)), cwd=cwd or self.root,
-                                    input=data, stdout=output or subprocess.PIPE,
+                                    input=data, stdin=stdin, stdout=output or subprocess.PIPE,
                                     stderr=log, env=env)
             if result.returncode:
                 if result.stdout:
@@ -330,17 +424,38 @@ class PrivateHost:
                                       "docker-compose.yml", "docker-compose.private.yml")
             if config_changes:
                 paths = config_changes.splitlines()
-                reconciled = False
+                reviewed_change = None
                 if paths == ["docker-compose.yml"]:
                     # Keep complete bytes, including whitespace: a second edit must
                     # not be hidden by the git helper's normal output stripping.
                     previous_sha = plan["previous"]["backend"]["sha"]
                     before = self.run(["git", "show", previous_sha + ":docker-compose.yml"])
                     after = self.run(["git", "show", plan["sha"] + ":docker-compose.yml"])
-                    reconciled = reconciled_reasoning_default(paths, before, after, self.api_env)
-                require(reconciled, "Compose changes require reconciliation with the real installation before image publication.")
+                    if reconciled_reasoning_default(paths, before, after, self.api_env):
+                        reviewed_change = "conversation-reasoning-default-medium-to-low"
+                    elif adds_file_volumes(before, after):
+                        reviewed_change = "private-workspace-and-wake-dataset-storage"
+                        # Detect target collisions before building images. Existing named volumes
+                        # may belong to a previous unsuccessful attempt for this same project.
+                        import copy
+                        add_file_mounts(copy.deepcopy(self.config), self.project)
+                        existing = set(self.run(["docker", "volume", "ls", "--format", "{{.Name}}"]).splitlines())
+                        for name in FILE_VOLUMES:
+                            volume_name = f"{self.project}_{name}"
+                            if volume_name in existing:
+                                labels = json.loads(self.run(["docker", "volume", "inspect", volume_name]))[0].get("Labels") or {}
+                                require(labels.get("com.docker.compose.project") == self.project and
+                                        labels.get("com.docker.compose.volume") == name,
+                                        "New mount name is already used by another volume.")
+                        self.add_file_volumes = True
+                    else:
+                        settings = self.source / "backend/src/Aegis.Api/appsettings.json"
+                        if settings.is_file() and reconciled_web_search_defaults(
+                                paths, before, after, self.api_env, json.loads(settings.read_text())):
+                            reviewed_change = "web-search-app-defaults-and-existing-model-defaults"
+                require(reviewed_change, "Compose changes require reconciliation with the real installation before image publication.")
                 save(self.op / "compose-reconciliation.json", {
-                    "reviewedChange": "conversation-reasoning-default-medium-to-low",
+                    "reviewedChange": reviewed_change,
                     "runtimeReasoningEffort": self.api_env["AEGIS_CHAT_REASONING_EFFORT"],
                     "previousBackendCommit": previous_sha, "sourceCommit": plan["sha"]})
         checks = self.gh(f"commits/{plan['sha']}/check-runs?per_page=100")
@@ -372,17 +487,26 @@ class PrivateHost:
             self.images[component] = self.inspect(tag)["Id"]
         self.recovery_proved = not plan["pending"]
 
+    def start_disposable(self, args):
+        # Register the exact container (and its anonymous volumes) before start can fail.
+        container_id = self.run(["docker", "create", *args]).strip()
+        self.disposable.append(container_id)
+        self.run(["docker", "start", container_id])
+
     def test_db(self):
         if self.network:
             return
-        self.network = "aegis-publish-test-" + self.op.name.lower()
-        self.db = self.network + "-pg"
-        self.run(["docker", "network", "create", "--internal", self.network])
-        self.run(["docker", "run", "-d", "--name", self.db, "--network", self.network,
-                  "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,size=1g",
-                  "-e", "POSTGRES_USER=test", "-e", "POSTGRES_PASSWORD=disposable_only",
-                  "-e", "POSTGRES_DB=aegis_operation_test", self.pg["Image"]])
-        self.disposable.append(self.db)
+        network = "aegis-publish-test-" + self.op.name.lower()
+        self.db = network + "-pg"
+        # Large originals can outgrow a RAM-backed recovery database, including its WAL.
+        size = int(self.sql("SELECT pg_database_size(current_database());"))
+        storage = (["--tmpfs", "/var/lib/postgresql/data:rw,nosuid,size=1g"] if size <= 256 * 1024 * 1024
+                   else ["--volume", "/var/lib/postgresql/data"])
+        self.run(["docker", "network", "create", "--internal", network])
+        self.network = network
+        self.start_disposable(["--name", self.db, "--network", self.network, *storage,
+                               "-e", "POSTGRES_USER=test", "-e", "POSTGRES_PASSWORD=disposable_only",
+                               "-e", "POSTGRES_DB=aegis_operation_test", self.pg["Image"]])
         for _ in range(60):
             try:
                 # The entrypoint's temporary initializer accepts Unix sockets
@@ -442,8 +566,9 @@ class PrivateHost:
             if mount["Destination"] == "/run/aegis-fcm":
                 shutil.copytree(mount["Source"], backup / "fcm", dirs_exist_ok=True)
         self.run(["docker", "exec", self.db, "createdb", "-U", "test", "recovery"])
-        self.run(["docker", "exec", "-i", self.db, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "-U", "test", "-d", "recovery"],
-                 data=(backup / "postgres.dump").read_bytes())
+        with (backup / "postgres.dump").open("rb") as dump:
+            self.run(["docker", "exec", "-i", self.db, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "-U", "test", "-d", "recovery"],
+                     stdin=dump)
         require(self.inventory(rehearsal=True) == self.before, "Backup restore differs from production.")
         self.admin(self.images["backend"], rehearsal=True)
         self.admin(self.images["backend"], rehearsal=True)  # idempotence
@@ -463,12 +588,11 @@ class PrivateHost:
         name = self.network + "-previous-api"
         # Only the disposable restored database is reachable. No production
         # environment, FCM file, identity/keyring volume or published host port.
-        self.run(["docker", "run", "-d", "--name", name, "--network", self.network,
-                  "-e", "ASPNETCORE_ENVIRONMENT=Production", "-e", "ASPNETCORE_URLS=http://+:8090",
-                  "-e", "ConnectionStrings__AegisDatabase=Host=" + self.db + ";Database=recovery;Username=test;Password=disposable_only",
-                  "-e", "AEGIS_MEMORY_SEMANTIC_ENABLED=false", "-e", "AEGIS_MEMORY_GRAPH_ENABLED=false",
-                  "-e", "AEGIS_MEMORY_AUTOMATIC_WRITES_ENABLED=false", "--entrypoint", "dotnet", self.api["Image"], "/app/Aegis.Api.dll"])
-        self.disposable.append(name)
+        self.start_disposable(["--name", name, "--network", self.network,
+                               "-e", "ASPNETCORE_ENVIRONMENT=Production", "-e", "ASPNETCORE_URLS=http://+:8090",
+                               "-e", "ConnectionStrings__AegisDatabase=Host=" + self.db + ";Database=recovery;Username=test;Password=disposable_only",
+                               "-e", "AEGIS_MEMORY_SEMANTIC_ENABLED=false", "-e", "AEGIS_MEMORY_GRAPH_ENABLED=false",
+                               "-e", "AEGIS_MEMORY_AUTOMATIC_WRITES_ENABLED=false", "--entrypoint", "dotnet", self.api["Image"], "/app/Aegis.Api.dll"])
         address = self.inspect(name)["NetworkSettings"]["Networks"][self.network]["IPAddress"]
         for attempt in range(45):
             try:
@@ -493,6 +617,8 @@ class PrivateHost:
 
     def deploy(self, plan):
         config = json.loads(json.dumps(self.config))
+        if getattr(self, "add_file_volumes", False):
+            add_file_mounts(config, self.project)
         for component, image in self.images.items():
             service = "aegis-api" if component == "backend" else "aegis-pwa"
             config["services"][service]["image"] = image
@@ -541,7 +667,8 @@ class PrivateHost:
             current = self.inspect(service)
             expected = old["Image"] if initial else self.images.get(component, old["Image"])
             require(current["State"]["Running"] and current["Image"] == expected, "Running image differs from selected image.")
-            require(current["Mounts"] == old["Mounts"], "Persistent mounts changed.")
+            validate_mounts(old, current, self.project, not initial and component == "backend" and
+                            getattr(self, "add_file_volumes", False))
             if not initial and component in self.images:
                 require(current["Config"]["Labels"].get(REVISION) == plan["sha"], "Running SHA differs from candidate.")
         is_gateway = self.validate_gateway(initial)
@@ -683,10 +810,17 @@ class PrivateHost:
             (self.state / "current.json").unlink()
 
     def cleanup(self):
-        for name in reversed(self.disposable):
-            self.run(["docker", "rm", "-f", name])  # only our disposable tmpfs test database
+        commands = [["docker", "rm", "-fv", container_id] for container_id in reversed(self.disposable)]
         if self.network:
-            self.run(["docker", "network", "rm", self.network])
+            commands.append(["docker", "network", "rm", self.network])
+        failures = []
+        for command in commands:
+            try:
+                self.run(command)
+            except (Blocked, OSError) as error:
+                failures.append(str(error))
+        if failures:
+            raise Blocked("Rehearsal cleanup failed: " + "; ".join(failures))
         # Preserve pinned source and private evidence for diagnostics/recovery.
 
 

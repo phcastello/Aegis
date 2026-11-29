@@ -55,8 +55,11 @@ public static class DependencyInjection
         services.AddSingleton<AegisMetrics>();
         services.AddScoped<IVoiceService, VoiceService>();
         services.AddScoped<ISpeechTranscriptionService, SpeechTranscriptionService>();
+        services.AddScoped<IVideoAttachmentAudio, VideoAttachmentAudio>();
         services.AddSingleton<VoiceStatusCache>();
         services.AddSingleton<IActiveTurnRegistry, ActiveTurnRegistry>();
+        services.AddSingleton<VoiceInterruptionReceipts>();
+        services.AddScoped<VoiceInterruptionDecisionService>();
         services.AddScoped<IConversationTitleService, ConversationTitleService>();
         services.AddScoped<IMessageFeedbackService, MessageFeedbackService>();
         services.AddScoped<CalendarToolContextService>();
@@ -74,6 +77,9 @@ public static class DependencyInjection
         services.AddScoped<IEmailToolContextService, EmailToolContextService>();
         services.AddScoped<IAegisToolLoop, AegisToolLoop>();
         services.AddScoped<IAegisToolRegistry, AegisToolRegistry>();
+        services.AddScoped<IAegisTool, AttachmentReadTool>();
+        services.AddScoped<AttachmentVideoTool>();
+        services.AddScoped<IAegisTool>(provider => provider.GetRequiredService<AttachmentVideoTool>());
         services.AddScoped<IAegisTool, EmailGetStatusTool>();
         services.AddScoped<IAegisTool, EmailCreateConnectLinkTool>();
         services.AddScoped<IAegisTool, EmailSearchTool>();
@@ -89,7 +95,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, EmailCancelPendingActionTool>();
         services.AddSingleton<IConversationTitleJobQueue, ConversationTitleJobQueue>();
         services.AddSingleton<IRuntimeContextProvider, RuntimeContextProvider>();
-        services.AddSingleton<IPromptBuilder, PromptBuilder>();
+        services.AddScoped<IPromptBuilder, PromptBuilder>();
 
         return services;
     }

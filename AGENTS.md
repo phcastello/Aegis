@@ -29,13 +29,19 @@ Veja a [filosofia de desenvolvimento](README.md#filosofia-de-desenvolvimento).
   persistência, observabilidade e tratamento de falhas.
 - Nunca exponha credenciais, dados pessoais ou segredos em código, logs ou artefatos.
 
+## Identidade de versões
+
+- Antes de iniciar uma nova versão, confirme com o proprietário o número da versão. O agente deve perguntar sempre que essa decisão ainda estiver em aberto. Nunca proponha nem escolha por iniciativa própria uma versão ou um número de versão.
+- Ao iniciar uma nova família major/minor, pergunte também qual é o codinome. Registre somente o codinome escolhido pelo proprietário. Ideias de nomes podem ser apresentadas quando o proprietário as pedir. A família mantém seu codinome nos patches e nas prévias.
+- Toda versão candidata a build ou distribuição deve ter uma identidade editorial definida e passar a validação de codinome. A interface pode mostrar que a identidade é indisponível para uma versão desconhecida, mas uma nova release conhecida pelo projeto exige codinome explícito.
+
 ## Branches e distribuição
 
 - Trabalhe na branch designada; preserve a worktree original, alterações locais e
   outras branches. Use uma worktree isolada quando necessário.
 - Não modifique diretamente a `main`, não use force push e não faça merge sem
   autorização. Preserve as regras de proteção e os checks obrigatórios.
-- Não abra um PR automaticamente a cada push. Preserve o estado draft quando pedido.
+- Desenvolva cada versão na branch autorizada, com commits e pushes incrementais. Publique as unstables para teste pelo `publish-dev` nessa branch. Não abra pull requests durante esse ciclo, inclusive para disparar a CI. Abra um PR somente quando o proprietário autorizar explicitamente sua criação para integração. Preserve o estado draft quando pedido.
 - Faça commits por responsabilidade e push na branch de desenvolvimento quando
   isso fizer parte da tarefa solicitada, após as verificações pertinentes.
 - Implementação comum: implemente, teste, corrija, faça commit e push na branch

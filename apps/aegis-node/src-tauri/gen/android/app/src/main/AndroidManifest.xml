@@ -42,6 +42,13 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <!-- Any granted file can be preserved as an attachment, including videos and Office documents. -->
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <service android:name=".NodeVoiceInteractionService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION" android:foregroundServiceType="microphone">

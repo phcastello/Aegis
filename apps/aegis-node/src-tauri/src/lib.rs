@@ -35,6 +35,8 @@ mod windows_voice_backend;
 mod windows_hands_free;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_wakeword;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_wake_dataset;
 #[cfg(any(test, all(feature = "native-runtime", windows)))]
 mod windows_voice_signal;
 #[cfg(any(test, all(feature = "native-runtime", windows)))]
@@ -214,11 +216,13 @@ pub fn run() {
     let builder = builder.plugin(native_notifications::plugin());
     let mut context = tauri::generate_context!();
     if let Ok(endpoint) = config::configured_endpoint() {
-        if let Some(csp) = context.config_mut().app.security.csp.as_mut() {
-            *csp = tauri::utils::config::Csp::Policy(csp.to_string().replace(
-                "connect-src ",
-                &format!("connect-src {} ", endpoint.base_url()),
-            ));
+        let security = &mut context.config_mut().app.security;
+        for csp in [&mut security.csp, &mut security.dev_csp]
+            .into_iter()
+            .flatten()
+        {
+            *csp =
+                tauri::utils::config::Csp::Policy(endpoint.client_content_policy(&csp.to_string()));
         }
     }
     builder
@@ -345,12 +349,16 @@ pub fn run() {
             node_commands::node_remove,
             node_domains::node_reminders,
             node_domains::node_places,
+            node_domains::node_custom_instructions,
+            node_domains::node_wake_dataset,
             node_domains::node_location,
             node_domains::node_geofences,
             node_domains::node_settings_open,
             node_domains::node_hide_keyboard,
             node_domains::node_read_visibility,
             node_domains::node_consume_reminder_open,
+            node_domains::node_take_shared_attachments,
+            node_domains::node_shared_attachment,
             install_android_update
         ])
         .build(context)

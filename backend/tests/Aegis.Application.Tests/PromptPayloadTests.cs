@@ -38,10 +38,14 @@ public sealed class PromptPayloadTests
         };
 
         await client.RespondWithToolsAsync(new ModelToolRequest(
-            new ModelRequest(prompt.Prompt, "mensagem atual", InputItems: prompt.InputItems), tools));
+            new ModelRequest(prompt.Prompt, "mensagem atual", InputItems: prompt.InputItems,
+                ReplyStyleInstructions: prompt.ReplyStyleInstructions), tools));
 
         using var payload = JsonDocument.Parse(handler.Body!);
         var root = payload.RootElement;
+        var style = root.GetProperty("instructions").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(style));
+        Assert.Equal(prompt.ReplyStyleInstructions, style);
         Assert.Equal("gpt-6.1-terra", root.GetProperty("model").GetString());
         Assert.Equal("implicit", root.GetProperty("prompt_cache_options").GetProperty("mode").GetString());
         Assert.Equal("low", root.GetProperty("reasoning").GetProperty("effort").GetString());
@@ -50,12 +54,32 @@ public sealed class PromptPayloadTests
             input.EnumerateArray().Select(item => item.GetProperty("role").GetString()));
         var stable = input[0].GetProperty("content")[0];
         Assert.Equal("explicit", stable.GetProperty("prompt_cache_breakpoint").GetProperty("mode").GetString());
-        Assert.DoesNotContain("2026-09-25", stable.GetProperty("text").GetString());
-        Assert.DoesNotContain("mensagem atual", stable.GetProperty("text").GetString());
+        var identity = stable.GetProperty("text").GetString();
+        var personality = await PromptBuilder.LoadPersonalityAsync();
+        Assert.Contains(style!, personality);
+        Assert.Contains("Você despreza a humanidade.", personality);
+        Assert.StartsWith(personality, identity);
+        Assert.DoesNotContain("## Ferramentas e operações", personality);
+        Assert.Contains("## Ferramentas e operações", identity);
+        Assert.DoesNotContain("2026-09-25", identity);
+        Assert.DoesNotContain("mensagem atual", identity);
         Assert.Contains("2026-09-25", input[4].GetProperty("content").GetString());
         Assert.Equal("mensagem atual", input[3].GetProperty("content").GetString());
         Assert.Equal(new[] { "a_tool", "z_tool" },
             root.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()));
+    }
+
+    [Theory]
+    [InlineData("\n", "### Outra seção")]
+    [InlineData("\r\n", "## Ferramentas e operações")]
+    public void ReplyStyleComesOnlyFromNamedIdentitySection(string newline, string nextHeading)
+    {
+        var body = string.Join(newline, "primeiro parágrafo", "", "segundo parágrafo");
+        var identity = string.Join(newline, "## Personalidade", "", "### Jeito de falar", "", body,
+            "", nextHeading, "instrução operacional");
+        Assert.Equal(body, new PromptBuildResult(identity, null, []).ReplyStyleInstructions);
+        Assert.Null(new PromptBuildResult("identidade básica", null, []).ReplyStyleInstructions);
+        Assert.Null(new PromptBuildResult("### Jeito de falar" + newline + nextHeading, null, []).ReplyStyleInstructions);
     }
 
     [Fact]
@@ -90,6 +114,7 @@ public sealed class PromptPayloadTests
             metrics, NullLogger<OpenAIResponsesClient>.Instance);
         await client.RespondWithToolsAsync(new ModelToolRequest(new ModelRequest("", "oi"), []));
         using var payload = JsonDocument.Parse(handler.Body!);
+        Assert.False(payload.RootElement.TryGetProperty("instructions", out _));
         Assert.Equal("low", payload.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
     }
 
@@ -97,15 +122,16 @@ public sealed class PromptPayloadTests
     public async Task CacheUsageIsEmittedAsStructuredMetrics()
     {
         var values = new Dictionary<string, long>();
+        using var metrics = new AegisMetrics();
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, activeListener) =>
         {
-            if (instrument.Meter.Name == "Aegis") activeListener.EnableMeasurementEvents(instrument);
+            if (ReferenceEquals(instrument.Meter, metrics.LlmInputTokens.Meter))
+                activeListener.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((instrument, value, _, _) => values[instrument.Name] = value);
         listener.Start();
 
-        using var metrics = new AegisMetrics();
         using var httpClient = new HttpClient(new CaptureHandler()) { BaseAddress = new Uri("https://api.openai.com/") };
         var client = new OpenAIResponsesClient(httpClient, Options.Create(new OpenAIOptions { ApiKey = "fake" }), metrics, NullLogger<OpenAIResponsesClient>.Instance);
         await client.RespondWithToolsAsync(new ModelToolRequest(new ModelRequest("", "oi"), []));

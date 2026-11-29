@@ -11,13 +11,47 @@ export interface MemoryActivitySnapshot {
   sections: MemoryActivitySection[];
 }
 
+export interface WebResearchSource {
+  url: string;
+  title?: string | null;
+  kind: 'consulted' | 'opened' | 'citation';
+  cited?: boolean;
+}
+
+export interface WebResearchCitation {
+  url: string;
+  title?: string | null;
+  startIndex: number;
+  endIndex: number;
+}
+
+export interface WebResearch {
+  sources: WebResearchSource[];
+  citations: WebResearchCitation[];
+}
+
+export interface WebResearchSourceCount {
+  url: string;
+  count: number;
+}
+
+export interface ChatAttachment {
+  id: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  linkUrl?: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
   role: ChatRole;
   content: string;
+  attachments?: ChatAttachment[];
   createdAt: string;
   model?: string | null;
+  webResearch?: WebResearch | null;
   memoryActivity?: MemoryActivitySnapshot | null;
   isProactive?: boolean;
   proactiveSequence?: number | null;
@@ -53,6 +87,8 @@ export interface SendMessageRequest {
   turnId?: string;
   conversationId?: string | null;
   content: string;
+  attachmentUploadIds?: string[];
+  attachmentLinks?: string[];
 }
 
 export interface SendMessageResponse {
@@ -76,6 +112,7 @@ export interface ChatStreamHandlers {
   onConversation: (turnId: string, conversationId: string) => void;
   onToken: (turnId: string, content: string) => void;
   onToolStatus?: (turnId: string, status: { category: string; state: 'started' | 'completed' | 'failed'; message: string }) => void;
+  onWebResearchSources?: (turnId: string, sources: WebResearchSourceCount[]) => void;
   onDone: (event: {
     turnId: string;
     conversationId: string;
@@ -83,6 +120,8 @@ export interface ChatStreamHandlers {
     conversationTitle?: string | null;
     titleSource?: string | null;
     memoryActivity?: MemoryActivitySnapshot | null;
+    webResearch?: WebResearch | null;
+    attachments?: ChatAttachment[];
   isProactive?: boolean;
   proactiveSequence?: number | null;
   }) => void;

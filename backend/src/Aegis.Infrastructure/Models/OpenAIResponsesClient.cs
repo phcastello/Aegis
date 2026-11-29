@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace Aegis.Infrastructure.Models;
 
@@ -17,11 +18,14 @@ public sealed class OpenAIResponsesClient(
     HttpClient httpClient,
     IOptions<OpenAIOptions> options,
     AegisMetrics metrics,
-    ILogger<OpenAIResponsesClient> logger) : IAegisModelClient
+    ILogger<OpenAIResponsesClient> logger,
+    IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
 {
     private const string Provider = "openai";
     private const string FriendlyFailureMessage = "Tive um problema para responder agora. Tenta de novo em alguns segundos.";
     private const string FinalAnswerPhase = "final_answer";
+    private static readonly Regex PythonToolResponse = new(
+        @"""name""\s*:\s*""(?:run_python|delegate_python)""", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -40,20 +44,21 @@ public sealed class OpenAIResponsesClient(
             request.Tools,
             request.PreviousResponseId,
             request.ToolOutputs,
-            request.InputItems);
+            request.InputItems, request.NativeSearchActionBudget);
         var requestPayloadJson = JsonSerializer.Serialize(payload, JsonOptions);
         var realPayloadJson = requestPayloadJson;
         requestPayloadJson = JsonSerializer.Serialize(CreateRequestPayload(
             request.Request with { Purpose = ModelPurpose.Chat,
                 InputItems = request.Request.AuditInputItems ?? request.Request.InputItems },
             model, stream: false, request.Tools, request.PreviousResponseId,
-            request.ToolOutputs, request.AuditInputItems ?? request.Request.AuditInputItems), JsonOptions);
+            request.ToolOutputs, request.AuditInputItems ?? request.Request.AuditInputItems, request.NativeSearchActionBudget), JsonOptions);
         TurnLatencyProfile.Mark("model.request_characters", realPayloadJson.Length);
         TurnLatencyProfile.Mark("model.request_start");
         metrics.LlmModelCalls.Add(1);
         var stopwatch = Stopwatch.StartNew();
         int? httpStatusCode = null;
         string? responseBody = null;
+        var usageCollector = new WebSearchUsageCollector(webSearchUsage);
 
         try
         {
@@ -65,10 +70,12 @@ public sealed class OpenAIResponsesClient(
 
             if (!response.IsSuccessStatusCode)
             {
+                await usageCollector.ObserveFailureBodyAsync(responseBody);
                 throw new InvalidOperationException($"Model tool request failed with HTTP {httpStatusCode}.");
             }
 
             using var document = JsonDocument.Parse(responseBody);
+            await usageCollector.ObserveResponseAsync(document.RootElement);
             RecordUsage(document.RootElement);
             var content = ExtractOutputText(document.RootElement);
             var toolCalls = ExtractToolCalls(document.RootElement);
@@ -125,14 +132,14 @@ public sealed class OpenAIResponsesClient(
             request.Tools,
             request.PreviousResponseId,
             request.ToolOutputs,
-            request.InputItems);
+            request.InputItems, request.NativeSearchActionBudget);
         var requestPayloadJson = JsonSerializer.Serialize(payload, JsonOptions);
         var realPayloadJson = requestPayloadJson;
         requestPayloadJson = JsonSerializer.Serialize(CreateRequestPayload(
             request.Request with { Purpose = ModelPurpose.Chat,
                 InputItems = request.Request.AuditInputItems ?? request.Request.InputItems },
             model, stream: true, request.Tools, request.PreviousResponseId,
-            request.ToolOutputs, request.AuditInputItems ?? request.Request.AuditInputItems), JsonOptions);
+            request.ToolOutputs, request.AuditInputItems ?? request.Request.AuditInputItems, request.NativeSearchActionBudget), JsonOptions);
         TurnLatencyProfile.Mark("model.request_characters", realPayloadJson.Length);
         TurnLatencyProfile.Mark("model.request_start");
         metrics.LlmModelCalls.Add(1);
@@ -149,6 +156,11 @@ public sealed class OpenAIResponsesClient(
         var segmentParser = request.Tools.Any(t => t.Name == FinalSpeechSegments.ToolName) ? new FinalSpeechSegmentParser() : null;
         string? terminalItemId = null;
         var functionItemIds = new HashSet<string>(StringComparer.Ordinal);
+        var webSearchStates = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usageCollector = new WebSearchUsageCollector(webSearchUsage);
+        var trackWebSearch = request.NativeSearchActionBudget.HasValue &&
+            !request.Tools.Any(tool => tool.Name == HandsFreeDirection.IgnoreToolName);
+        var researchEvidence = trackWebSearch ? new WebResearchStreamEvidence() : null;
         var outputPhasesByIndex = new Dictionary<int, string?>();
         var outputPhasesByItemId = new Dictionary<string, string?>(StringComparer.Ordinal);
 
@@ -164,6 +176,7 @@ public sealed class OpenAIResponsesClient(
             if (!response.IsSuccessStatusCode)
             {
                 responseBody.Append(await response.Content.ReadAsStringAsync(cancellationToken));
+                await usageCollector.ObserveFailureBodyAsync(responseBody.ToString());
                 throw new InvalidOperationException($"Model tool stream request failed with HTTP {httpStatusCode}.");
             }
         }
@@ -276,6 +289,9 @@ public sealed class OpenAIResponsesClient(
                         var eventType = root.TryGetProperty("type", out var typeElement)
                             ? typeElement.GetString()
                             : null;
+                        // Persist each provider-observed action before passing any status
+                        // or token to the caller, even if the stream is later interrupted.
+                        await usageCollector.ObserveEventAsync(root, eventType);
 
                         if (!firstArguments && eventType == "response.function_call_arguments.delta" &&
                             root.TryGetProperty("delta", out var argumentDelta) && !string.IsNullOrWhiteSpace(argumentDelta.GetString()))
@@ -303,6 +319,14 @@ public sealed class OpenAIResponsesClient(
                                 yield return new ModelToolStreamChunk(null, false, [], [], FinalSpeechSegment: segment);
                             }
                         }
+                        if (trackWebSearch &&
+                            ReadWebSearchStatus(root, eventType, webSearchStates) is { } searchStatus)
+                        {
+                            yield return new ModelToolStreamChunk(null, false, [], [], ToolStatus: searchStatus);
+                        }
+                        if (researchEvidence is not null)
+                            foreach (var sources in researchEvidence.Observe(root, eventType))
+                                yield return new ModelToolStreamChunk(null, false, [], [], WebResearchSources: sources);
                         TrackOutputItemPhase(root, outputPhasesByIndex, outputPhasesByItemId);
 
                         if (string.Equals(eventType, "response.output_text.delta", StringComparison.Ordinal) &&
@@ -407,6 +431,45 @@ public sealed class OpenAIResponsesClient(
                 ErrorType: null));
     }
 
+    private static ToolStatus? ReadWebSearchStatus(
+        JsonElement root, string? eventType, IDictionary<string, string> states)
+    {
+        string? state = eventType switch
+        {
+            "response.web_search_call.in_progress" or "response.web_search_call.searching" => "started",
+            "response.web_search_call.completed" => "completed",
+            _ => null
+        };
+        string? itemId = null;
+        if (state is not null && root.TryGetProperty("item_id", out var id) && id.ValueKind == JsonValueKind.String)
+        {
+            itemId = id.GetString();
+        }
+        else if (eventType == "response.output_item.done" &&
+            root.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object &&
+            item.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+            type.GetString() == "web_search_call" &&
+            item.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String &&
+            status.GetString() is "failed" or "incomplete" &&
+            item.TryGetProperty("id", out var completedId) && completedId.ValueKind == JsonValueKind.String)
+        {
+            state = "failed";
+            itemId = completedId.GetString();
+        }
+        if (state is null || string.IsNullOrWhiteSpace(itemId)) return null;
+
+        if (states.TryGetValue(itemId, out var previous) &&
+            (previous == state || previous is "completed" or "failed")) return null;
+        states[itemId] = state;
+
+        return new ToolStatus("web_search", state, state switch
+        {
+            "started" => "Pesquisando na web…",
+            "completed" => "Busca concluída",
+            _ => "Não foi possível concluir a busca"
+        });
+    }
+
     private HttpRequestMessage CreateHttpRequest(string requestPayloadJson)
     {
         var apiKey = options.Value.ApiKey;
@@ -455,7 +518,8 @@ public sealed class OpenAIResponsesClient(
         IReadOnlyList<ModelToolDefinition>? tools,
         string? previousResponseId = null,
         IReadOnlyList<ModelToolOutput>? toolOutputs = null,
-        IReadOnlyList<JsonElement>? inputItems = null)
+        IReadOnlyList<JsonElement>? inputItems = null,
+        int? nativeSearchActionBudget = null)
     {
         var openAIOptions = options.Value;
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -485,30 +549,43 @@ public sealed class OpenAIResponsesClient(
             ? request.InputItems
             : request.Input;
 
+        // Hosted tools must not run before an undecided hands-free turn is accepted.
+        var webSearchEnabled = nativeSearchActionBudget.HasValue &&
+            !(tools?.Any(tool => tool.Name == HandsFreeDirection.IgnoreToolName) ?? false);
+        var providerTools = tools?.OrderBy(tool => tool.Name, StringComparer.Ordinal).Select(tool => (object)new
+        {
+            type = "function",
+            name = tool.Name,
+            description = tool.Description,
+            parameters = tool.ParametersSchema,
+            strict = tool.Name is FinalSpeechSegments.ToolName or HandsFreeDirection.IgnoreToolName
+        }).ToList();
+        if (webSearchEnabled)
+        {
+            providerTools ??= [];
+            providerTools.Add(new { type = "web_search" });
+        }
+
         return new
         {
             model,
             input,
+            instructions = request.ReplyStyleInstructions,
             reasoning = new { effort = openAIOptions.ChatReasoningEffort },
             prompt_cache_options = new { mode = "implicit" },
             stream,
             max_output_tokens = Math.Max(1, openAIOptions.MaxOutputTokens),
-            store = openAIOptions.StoreResponses && !(tools?.Any(tool => tool.Name == HandsFreeDirection.IgnoreToolName) ?? false),
+            store = openAIOptions.StoreResponses && !(tools?.Any(tool =>
+                tool.Name is HandsFreeDirection.IgnoreToolName or VoiceInterruptionDecisionService.ToolName) ?? false),
             previous_response_id = string.IsNullOrWhiteSpace(previousResponseId) ? null : previousResponseId,
             service_tier = string.IsNullOrWhiteSpace(openAIOptions.ServiceTier)
                 ? null
                 : openAIOptions.ServiceTier,
             metadata,
-            tools = tools?.OrderBy(tool => tool.Name, StringComparer.Ordinal).Select(tool => new
-            {
-                type = "function",
-                name = tool.Name,
-                description = tool.Description,
-                parameters = tool.ParametersSchema,
-                strict = tool.Name is FinalSpeechSegments.ToolName or HandsFreeDirection.IgnoreToolName
-            }),
+            tools = providerTools,
+            include = webSearchEnabled ? new[] { "web_search_call.action.sources" } : null,
             parallel_tool_calls = tools is { Count: > 0 } ? false : (bool?)null,
-            tool_choice = tools is { Count: > 0 } ? "auto" : null
+            tool_choice = providerTools is { Count: > 0 } ? "auto" : null
         };
     }
 
@@ -759,7 +836,8 @@ public sealed class OpenAIResponsesClient(
             requestPayloadJson,
             httpStatusCode,
             SafeAuditResponse(requestPayloadJson, responseBody),
-            IsMemoryAudit(requestPayloadJson) ? "model_request_failed" : exception.Message,
+            IsMemoryAudit(requestPayloadJson) || IsPythonAudit(requestPayloadJson, responseBody)
+                ? "model_request_failed" : exception.Message,
             exception.GetType().FullName);
 
         return new LlmRequestException(FriendlyFailureMessage, auditData, exception);
@@ -770,8 +848,16 @@ public sealed class OpenAIResponsesClient(
         payload.Contains("[memory_tool_output_redacted]", StringComparison.Ordinal) ||
         payload.Contains("[memory_tool_arguments_redacted]", StringComparison.Ordinal);
 
-    private static string? SafeAuditResponse(string payload, string? response) =>
-        payload.Contains("[reminder_intervention_context_redacted]", StringComparison.Ordinal) && response is not null
-            ? "[reminder_intervention_response_redacted]"
-            : IsMemoryAudit(payload) && response is not null ? "[memory_response_redacted]" : response;
+    private static bool IsPythonAudit(string payload, string? response) =>
+        payload.Contains("[python_tool_", StringComparison.Ordinal) ||
+        (response is not null && PythonToolResponse.IsMatch(response));
+
+    private static string? SafeAuditResponse(string payload, string? response)
+    {
+        if (response is null) return null;
+        if (IsPythonAudit(payload, response)) return "[python_tool_response_redacted]";
+        if (payload.Contains("[reminder_intervention_context_redacted]", StringComparison.Ordinal))
+            return "[reminder_intervention_response_redacted]";
+        return IsMemoryAudit(payload) ? "[memory_response_redacted]" : response;
+    }
 }

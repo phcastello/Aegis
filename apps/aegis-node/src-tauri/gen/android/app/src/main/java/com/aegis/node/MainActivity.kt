@@ -40,7 +40,12 @@ class MainActivity : TauriActivity() {
   }
   override fun onNewIntent(intent:android.content.Intent) {
     super.onNewIntent(intent)
+    receiveShare(intent)
     openReminder(intent)
+  }
+  private fun receiveShare(intent: android.content.Intent?) {
+    if (SharedChatAttachments.accept(intent))
+      currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
   }
   private fun openReminder(intent:android.content.Intent?) {
     intent?.getStringExtra("conversationId")?.let { id ->
@@ -65,6 +70,7 @@ class MainActivity : TauriActivity() {
     NodeNativeNotifications.initialize(this)
     onBackPressedDispatcher.addCallback(this,settingsBack)
     NodeUpdates.cleanup(this)
+    receiveShare(intent)
     openReminder(intent)
   }
 
@@ -72,6 +78,18 @@ class MainActivity : TauriActivity() {
   private val conversationChanged: (org.json.JSONObject) -> Unit = { event ->
     val payload=event.toString()
     currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-conversation-changed',{detail:$payload}))",null) }
+  }
+  @Volatile private var voiceSearchGeneration=0L
+  private val voiceSearchProgress: (String, org.json.JSONObject) -> Unit = progress@ { fingerprint,event ->
+    val payload=org.json.JSONObject.quote(event.toString())
+    val view=currentWebView ?: return@progress
+    val generation=voiceSearchGeneration
+    view.post {
+      // An observer queued before a pause or identity replacement must not appear in the next session.
+      if(readResumed && currentWebView===view && voiceSearchGeneration==generation &&
+        try { NodeNativeSession.read(this)?.let{NodeNativeSession.fingerprint(it)}==fingerprint }catch(_:Exception){false})
+        view.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-android-voice-chat-stream',{detail:JSON.parse($payload)}))",null)
+    }
   }
   // Native Rust JNI only; replay is read-only so a failed WebView fetch never consumes an event.
   fun conversationChanges(payload:String):String = synchronized(NodeConversationChanges) {
@@ -81,6 +99,8 @@ class MainActivity : TauriActivity() {
     super.onResume()
     readResumed=true
     NodeConversationChanges.listener=conversationChanged
+    voiceSearchGeneration++
+    NodeConversationChanges.voiceSearchListener=voiceSearchProgress
     notifyReadVisibility()
     NodeBackgroundWork.actionsChanged={currentWebView?.post{currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-reminder-actions-changed'))",null)}}
     if(connectivityCallback==null) {
@@ -97,6 +117,8 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     readResumed=false
     if(NodeConversationChanges.listener===conversationChanged)NodeConversationChanges.listener=null
+    voiceSearchGeneration++
+    if(NodeConversationChanges.voiceSearchListener===voiceSearchProgress)NodeConversationChanges.voiceSearchListener=null
     notifyReadVisibility()
     NodeBackgroundWork.actionsChanged=null
     connectivityCallback?.let{try{getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it)}catch(_:Exception){}}

@@ -978,7 +978,6 @@ button:disabled {
 
 .markdown-message {
   max-width: 100%;
-  overflow-x: auto;
   overflow-wrap: anywhere;
   color: #e5eaf4;
   font-size: 0.92rem;
@@ -1030,15 +1029,30 @@ button:disabled {
   border-color: var(--line);
 }
 
-.markdown-message table {
+.markdown-message .markdown-table-scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
   margin-bottom: 0.85em;
+}
+
+.markdown-message .markdown-table-scroll:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+
+.markdown-message table {
+  inline-size: 100%;
   border-collapse: collapse;
 }
 
 .markdown-message th,
 .markdown-message td {
+  min-inline-size: 7rem;
+  max-inline-size: 20rem;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
+  overflow-wrap: break-word;
   text-align: left;
 }
 
@@ -1094,6 +1108,7 @@ button:disabled {
 
 .composer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   padding: 14px var(--conversation-inset) 16px;
 }
@@ -1133,9 +1148,59 @@ button:disabled {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
+.attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin: 0 0 6px;
+  list-style: none;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 9px;
+  background: var(--surface-soft);
+  font-size: .86rem;
+}
+.attachment-name { overflow-wrap: anywhere; }
+.attachment-chip small { white-space: nowrap; color: var(--muted); }
+.attachment-chip a { color: var(--accent-strong); }
+
 .composer-field:focus-within {
   border-color: rgba(157, 177, 230, 0.5);
   box-shadow: 0 0 0 3px rgba(145, 169, 238, 0.08);
+}
+
+.composer-box--with-files {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-soft);
+}
+.composer-box--with-files:focus-within {
+  border-color: rgba(157, 177, 230, .5);
+  box-shadow: 0 0 0 3px rgba(145, 169, 238, .08);
+}
+.composer-box--with-files .composer-field {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.attachment-previews {
+  --preview-size: clamp(88px, 20vw, 112px);
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  list-style: none;
+  margin: 0;
+  padding: 12px 12px 2px;
 }
 
 .composer textarea {
@@ -1200,6 +1265,7 @@ button:disabled {
   transition: filter 150ms ease, transform 150ms ease, opacity 150ms ease;
 }
 
+.attachment-button,
 .record-button,
 .record-discard-button {
   width: 42px;
@@ -1218,12 +1284,14 @@ button:disabled {
   transition: color 150ms ease, background 150ms ease, transform 150ms ease;
 }
 
+.attachment-button:hover,
 .record-button:hover:not(:disabled),
 .record-discard-button:hover {
   color: #e0e7ff;
   background: rgba(145, 169, 238, 0.12);
 }
 
+.attachment-button:focus-visible,
 .record-button:focus-visible,
 .record-discard-button:focus-visible {
   outline: 2px solid #a9baf0;
@@ -1235,6 +1303,7 @@ button:disabled {
   opacity: 0.42;
 }
 
+.attachment-button svg,
 .record-button svg,
 .record-discard-button svg {
   width: 20px;

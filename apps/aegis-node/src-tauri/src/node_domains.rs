@@ -3,6 +3,73 @@ use crate::node_commands::NodeRuntime;
 use crate::node_domain_routes::route;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct InstructionSettings {
+    text: String,
+    revision: uuid::Uuid,
+}
+
+#[tauri::command]
+pub async fn node_custom_instructions(
+    runtime: tauri::State<'_, NodeRuntime>,
+    settings: Option<InstructionSettings>,
+) -> Result<Value, String> {
+    let path = "/settings/custom-instructions".to_owned();
+    if let Some(settings) = settings {
+        if settings.text.encode_utf16().count() > 2000 || settings.text.contains('\0') {
+            return Err("Informe instruções válidas de até 2.000 caracteres.".into());
+        }
+        runtime.domain_call(reqwest::Method::PUT, path, json!(settings)).await
+    } else {
+        runtime.domain_call(reqwest::Method::GET, path, Value::Null).await
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum WakeDatasetRequest {
+    List { node_id: Option<uuid::Uuid>, filter: Option<String>, offset: i32 },
+    Audio { node_id: uuid::Uuid, event_id: uuid::Uuid, command: bool },
+    Label { node_id: uuid::Uuid, event_id: uuid::Uuid, human_label: Option<String>, command_label: Option<String> },
+    Delete { node_id: uuid::Uuid, event_id: uuid::Uuid },
+}
+
+#[tauri::command]
+pub async fn node_wake_dataset(
+    runtime: tauri::State<'_, NodeRuntime>,
+    request: WakeDatasetRequest,
+) -> Result<Value, String> {
+    const ROOT: &str = "/settings/wake-dataset";
+    let (method, path, payload) = match request {
+        WakeDatasetRequest::List { node_id, filter, offset } => {
+            if offset < 0 || !matches!(filter.as_deref(), None | Some("unreviewed" | "ignored" | "election_lost" | "verifier_rejected" | "false_positive" | "correct" | "not_directed")) {
+                return Err("Selecione um filtro válido de ativações.".into());
+            }
+            let mut path = format!("{ROOT}?offset={offset}");
+            if let Some(node_id) = node_id { path.push_str(&format!("&nodeId={node_id}")); }
+            if let Some(filter) = filter { path.push_str(&format!("&filter={filter}")); }
+            (reqwest::Method::GET, path, Value::Null)
+        }
+        WakeDatasetRequest::Audio { node_id, event_id, command } => {
+            let clip = if command { "command" } else { "trigger" };
+            (reqwest::Method::GET, format!("{ROOT}/{node_id}/{event_id}/audio/{clip}"), Value::Null)
+        }
+        WakeDatasetRequest::Label { node_id, event_id, human_label, command_label } => {
+            if !matches!(human_label.as_deref(), None | Some("correct" | "false_positive" | "uncertain")) ||
+                !matches!(command_label.as_deref(), None | Some("directed" | "not_directed" | "uncertain")) {
+                return Err("Selecione rótulos válidos para a amostra.".into());
+            }
+            (reqwest::Method::PUT, format!("{ROOT}/{node_id}/{event_id}/labels"),
+                json!({"humanLabel": human_label, "commandLabel": command_label}))
+        }
+        WakeDatasetRequest::Delete { node_id, event_id } => {
+            (reqwest::Method::DELETE, format!("{ROOT}/{node_id}/{event_id}"), Value::Null)
+        }
+    };
+    runtime.domain_call(method, path, payload).await
+}
+
 async fn call(
     runtime: &NodeRuntime,
     domain: &str,
@@ -233,6 +300,79 @@ pub async fn node_read_visibility(app: AppHandle) -> Result<bool, String> {
     {
         let _ = app;
         Err("Consulta disponível somente no Android.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn node_take_shared_attachments(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Compartilhamento indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async("takeSharedAttachments", ())
+            .await
+            .map_err(|_| "Não foi possível receber os arquivos compartilhados.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(json!({"files":[]}))
+    }
+}
+
+#[tauri::command]
+pub async fn node_shared_attachment(
+    app: AppHandle,
+    operation: String,
+    handle: uuid::Uuid,
+    request_id: Option<uuid::Uuid>,
+    upload_id: Option<uuid::Uuid>,
+    index: Option<u32>,
+    chunk_size: Option<u32>,
+) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let valid = match operation.as_str() {
+            "release" => true,
+            "cancel" => request_id.is_some(),
+            "upload" => {
+                request_id.is_some()
+                    && upload_id.is_some()
+                    && index.is_some()
+                    && matches!(chunk_size, Some(1..=4_194_304))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err("Operação de anexo inválida.".into());
+        }
+        let origin = crate::config::configured_endpoint()?.base_url();
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Compartilhamento indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async(
+                "sharedAttachment",
+                json!({
+                    "operation": operation, "handle": handle, "requestId": request_id,
+                    "uploadId": upload_id, "index": index, "chunkSize": chunk_size, "origin": origin
+                }),
+            )
+            .await
+            .map_err(|_| {
+                "Não foi possível enviar o arquivo compartilhado. Tente novamente.".into()
+            });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (
+            app, operation, handle, request_id, upload_id, index, chunk_size,
+        );
+        Err("Compartilhamento disponível somente no Android.".into())
     }
 }
 

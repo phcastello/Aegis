@@ -1,4 +1,5 @@
 using Aegis.Application.Memory;
+using Aegis.Application.Models;
 
 namespace Aegis.Application.Chat;
 
@@ -17,7 +18,11 @@ public sealed record ChatStreamEvent(
     MemoryActivitySnapshot? MemoryActivity = null,
     string? VoiceContinuation = null,
     Guid? SegmentId = null,
-    int? Sequence = null)
+    int? Sequence = null,
+    WebResearchEvidence? WebResearch = null,
+    IReadOnlyList<WebResearchSourceCount>? Sources = null,
+    Guid? ResearchJobId = null,
+    IReadOnlyList<ChatAttachmentResponse>? Attachments = null)
 {
     public static ChatStreamEvent Ignored(Guid turnId) => new("ignored", turnId);
 
@@ -33,6 +38,9 @@ public sealed record ChatStreamEvent(
     public static ChatStreamEvent ToolStatus(Guid turnId, string category, string state, string message) =>
         new("tool_status", turnId, Category: category, State: state, Message: message);
 
+    public static ChatStreamEvent WebResearchSources(Guid turnId, Guid conversationId, IReadOnlyList<WebResearchSourceCount> sources) =>
+        new("web_research_sources", turnId, conversationId, Sources: sources);
+
     public static ChatStreamEvent Done(
         Guid turnId,
         Guid conversationId,
@@ -40,7 +48,10 @@ public sealed record ChatStreamEvent(
         string? conversationTitle,
         string? titleSource,
         MemoryActivitySnapshot? memoryActivity = null,
-        string? voiceContinuation = null) =>
+        string? voiceContinuation = null,
+        WebResearchEvidence? webResearch = null,
+        Guid? researchJobId = null,
+        IReadOnlyList<ChatAttachmentResponse>? attachments = null) =>
         new(
             "done",
             turnId,
@@ -50,5 +61,8 @@ public sealed record ChatStreamEvent(
             ConversationTitle: conversationTitle,
             TitleSource: titleSource,
             MemoryActivity: memoryActivity,
-            VoiceContinuation: voiceContinuation);
+            VoiceContinuation: voiceContinuation,
+            WebResearch: webResearch,
+            ResearchJobId: researchJobId,
+            Attachments: attachments);
 }

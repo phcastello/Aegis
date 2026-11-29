@@ -1,10 +1,12 @@
 import type {
+  ChatAttachment,
   ChatStreamHandlers,
   Conversation,
   ConversationPage,
   ConversationSummary,
   MessageFeedbackResponse,
   MemoryActivitySnapshot,
+  WebResearch,
   SendMessageRequest,
   SendMessageResponse,
   StartSpeechRequest,
@@ -15,6 +17,7 @@ import type {
 } from '../types/chat';
 
 import { clientEnvironment } from './clientEnvironment';
+import { parseWebResearchSourceCounts } from './streamTextPresentation';
 
 function getApiBaseUrl(): string {
   return clientEnvironment().apiBaseUrl;
@@ -73,7 +76,7 @@ export async function sendMessageStream(
       Accept: 'application/x-ndjson',
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify(request),
+    body: JSON.stringify({ ...request, includeWebResearchSources: true }),
     signal
   });
 
@@ -113,6 +116,9 @@ export async function sendMessageStream(
       conversationTitle?: string | null;
       titleSource?: string | null;
       memoryActivity?: MemoryActivitySnapshot | null;
+      webResearch?: WebResearch | null;
+      attachments?: ChatAttachment[];
+      sources?: unknown;
     };
 
     switch (event.type) {
@@ -137,6 +143,11 @@ export async function sendMessageStream(
           });
         }
         break;
+      case 'web_research_sources': {
+        const sources = parseWebResearchSourceCounts(event.sources);
+        if (event.turnId && sources.length) handlers.onWebResearchSources?.(event.turnId, sources);
+        break;
+      }
       case 'done':
         if (event.turnId && event.conversationId && (event.assistantMessageId || event.messageId)) {
           receivedDone = true;
@@ -146,7 +157,9 @@ export async function sendMessageStream(
             messageId: event.assistantMessageId || event.messageId!,
             conversationTitle: event.conversationTitle,
             titleSource: event.titleSource,
-            memoryActivity: event.memoryActivity
+            memoryActivity: event.memoryActivity,
+            webResearch: event.webResearch,
+            attachments: event.attachments
           });
         }
         break;

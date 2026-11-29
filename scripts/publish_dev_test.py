@@ -117,6 +117,29 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(dev.Blocked, "Unclassified"):
             dev.scope(["new-runtime/runtime.conf"])
 
+    def test_private_file_storage_additions_only(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        added = [f"      - {k}:{v}\n" for k, v in dev.FILE_VOLUMES.items()]
+        added += [f"    tmpfs:\n      - {dev.SCRIPT_TMPFS}\n", *(f"  {k}:\n" for k in dev.FILE_VOLUMES)]
+        before = after
+        for line in added:
+            before = before.replace(line, "")
+        self.assertTrue(dev.adds_file_volumes(before, after))
+        self.assertFalse(dev.adds_file_volumes(before, after.replace("size=1073741824", "size=9999999999")))
+        self.assertFalse(dev.adds_file_volumes(before, after + "  other:\n"))
+        config = {"services": {"aegis-api": {"volumes": [{"type": "volume", "source": "keys", "target": "/keys"}]}}}
+        dev.add_file_mounts(config, "aegis")
+        with self.assertRaises(dev.Blocked):
+            dev.add_file_mounts(config, "aegis")
+        old = {"Mounts": [{"Type": "volume", "Name": "aegis_keys", "Destination": "/keys", "RW": True}]}
+        new = {"Mounts": old["Mounts"] + [{"Type": "volume", "Name": "aegis_" + k, "Destination": v, "RW": True}
+                                           for k, v in dev.FILE_VOLUMES.items()],
+               "HostConfig": {"Tmpfs": dict([dev.SCRIPT_TMPFS.split(":", 1)])}}
+        dev.validate_mounts(old, new, "aegis", True)
+        new["Mounts"].pop(0)
+        with self.assertRaises(dev.Blocked):
+            dev.validate_mounts(old, new, "aegis", True)
+
     def test_reconciled_reasoning_default_requires_exact_reviewed_change_and_runtime_low(self):
         before = "services:\n  aegis-api:\n    environment:\n      AEGIS_CHAT_REASONING_EFFORT: ${AEGIS_CHAT_REASONING_EFFORT:-medium}\n"
         after = before.replace("EFFORT:-medium", "EFFORT:-low")
@@ -135,6 +158,26 @@ class PublicationTests(unittest.TestCase):
         for paths, old, new, environment in cases:
             with self.subTest(paths=paths, environment=environment, changed=new):
                 self.assertFalse(dev.reconciled_reasoning_default(paths, old, new, environment))
+
+    def test_reviewed_web_search_defaults_preserve_live_configuration(self):
+        root = Path(__file__).resolve().parents[1]
+        after = (root / "docker-compose.yml").read_text()
+        before = "\n".join(line for line in after.split("\n")
+                           if not line.startswith(("      AEGIS_WEB_SEARCH_ENABLED:",
+                                                   "      AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS:")))
+        for live, previous in (("AEGIS_CHAT_MODEL:-gpt-6.1-terra", "AEGIS_CHAT_MODEL:-gpt-6-luna"),
+                               ("AEGIS_TITLE_MODEL:-gpt-6-luna", "AEGIS_TITLE_MODEL:-gpt-5-nano"),
+                               ("AEGIS_TITLE_REASONING_EFFORT:-none", "AEGIS_TITLE_REASONING_EFFORT:-minimal")):
+            before = before.replace(live, previous)
+        settings = json.loads((root / "backend/src/Aegis.Api/appsettings.json").read_text())
+        env = {"AEGIS_CHAT_MODEL": "gpt-6.1-terra", "AEGIS_CHAT_REASONING_EFFORT": "low",
+               "AEGIS_TITLE_MODEL": "gpt-6-luna", "AEGIS_TITLE_REASONING_EFFORT": "none"}
+        paths = ["docker-compose.yml"]
+        self.assertTrue(dev.reconciled_web_search_defaults(paths, before, after, env, settings))
+        self.assertFalse(dev.reconciled_web_search_defaults(paths, before, after + "\n", env, settings))
+        self.assertFalse(dev.reconciled_web_search_defaults(paths, before, after, {**env, "AEGIS_WEB_SEARCH_MAX_CALLS": "10"}, settings))
+        self.assertFalse(dev.reconciled_web_search_defaults(paths, before, after, {**env, "AEGIS_TITLE_MODEL": "gpt-5-nano"}, settings))
+        self.assertFalse(dev.reconciled_web_search_defaults(paths, before, after, env, {}))
 
     def test_preflight_records_only_proved_reasoning_reconciliation(self):
         before = "services:\n  aegis-api:\n    environment:\n      AEGIS_CHAT_REASONING_EFFORT: ${AEGIS_CHAT_REASONING_EFFORT:-medium}\n"
@@ -466,16 +509,70 @@ class PublicationTests(unittest.TestCase):
         host.network, host.disposable = None, []
         host.op = Path("fixture-only")
         host.pg = {"Image": "postgres-fixture"}
+        host.sql = lambda query: "1000000"
         commands = []
-        host.run = lambda args, **kw: commands.append(args) or ""
+        host.run = lambda args, **kw: commands.append(args) or ("db-id\n" if args[:2] == ["docker", "create"] else "")
         host.test_db()
         readiness = commands[-1]
         self.assertIn("pg_isready", readiness)
         self.assertEqual(readiness[readiness.index("-h") + 1], "127.0.0.1")
-        start = next(c for c in commands if c[:3] == ["docker", "run", "-d"])
-        self.assertIn("--tmpfs", start)
-        self.assertNotIn("-p", start)
-        self.assertNotIn("--publish", start)
+        create = next(c for c in commands if c[:2] == ["docker", "create"])
+        self.assertIn("--tmpfs", create)
+        self.assertNotIn("-p", create)
+        self.assertNotIn("--publish", create)
+        self.assertIn(["docker", "start", "db-id"], commands)
+        host.network = None
+        host.sql = lambda query: str(2 * 1024**3)
+        commands.clear()
+        host.test_db()
+        large_create = next(c for c in commands if c[:2] == ["docker", "create"])
+        self.assertEqual(large_create[large_create.index("--volume") + 1], "/var/lib/postgresql/data")
+        self.assertNotIn("--tmpfs", large_create)
+        self.assertNotIn("-p", large_create)
+
+    def test_failed_database_start_removes_its_container_and_anonymous_volume(self):
+        host = object.__new__(dev.PrivateHost)
+        host.network, host.disposable = None, []
+        host.op = Path("fixture-start-failure")
+        host.pg = {"Image": "postgres-fixture"}
+        host.sql = lambda query: str(2 * 1024**3)
+        commands = []
+
+        def run(args):
+            commands.append(args)
+            if args[:2] == ["docker", "create"]:
+                self.assertIn("--volume", args)
+                return "created-db-id\n"
+            if args[:2] == ["docker", "start"]:
+                raise dev.Blocked("container failed to start")
+            return ""
+
+        host.run = run
+        with self.assertRaisesRegex(dev.Blocked, "failed to start"):
+            try:
+                host.test_db()
+            finally:
+                host.cleanup()
+        self.assertEqual(commands[-3:], [["docker", "start", "created-db-id"],
+                                         ["docker", "rm", "-fv", "created-db-id"],
+                                         ["docker", "network", "rm", host.network]])
+
+    def test_cleanup_attempts_database_volume_and_network_even_if_api_removal_fails(self):
+        host = object.__new__(dev.PrivateHost)
+        host.network, host.disposable = "fixture-network", ["db-id", "api-id"]
+        commands = []
+
+        def run(args):
+            commands.append(args)
+            if args[-1] == "api-id":
+                raise dev.Blocked("failed to remove api")
+
+        host.run = run
+        with self.assertRaisesRegex(dev.Blocked, "failed to remove api"):
+            host.cleanup()
+        self.assertEqual(commands, [["docker", "rm", "-fv", "api-id"],
+                                    ["docker", "rm", "-fv", "db-id"],
+                                    ["docker", "network", "rm", "fixture-network"]])
 
     def test_worker_health_observes_real_polling_without_creating_reminders(self):
         with tempfile.TemporaryDirectory() as directory:

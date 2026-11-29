@@ -76,6 +76,8 @@ services:
       GOOGLE_OAUTH_FAILURE_REDIRECT_PATH: ${GOOGLE_OAUTH_FAILURE_REDIRECT_PATH:-/?email=connect_failed}
       AEGIS_CALENDAR_TIMED_REMINDERS: ${AEGIS_CALENDAR_TIMED_REMINDERS:-}
       AEGIS_CALENDAR_ALL_DAY_REMINDERS: ${AEGIS_CALENDAR_ALL_DAY_REMINDERS:-}
+      AEGIS_WEB_SEARCH_ENABLED: ${AEGIS_WEB_SEARCH_ENABLED:-true}
+      AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS: ${AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS:-${AEGIS_WEB_SEARCH_MAX_CALLS:-20}}
       AEGIS_CHAT_MODEL: ${AEGIS_CHAT_MODEL:-gpt-6.1-terra}
       AEGIS_CHAT_REASONING_EFFORT: ${AEGIS_CHAT_REASONING_EFFORT:-low}
       AEGIS_TITLE_MODEL: ${AEGIS_TITLE_MODEL:-gpt-6-luna}
@@ -117,6 +119,10 @@ services:
     volumes:
       - data_protection_keys:/root/.aspnet/DataProtection-Keys
       - ${AEGIS_FCM_CREDENTIALS_DIR:-./.runtime-secrets/fcm}:/run/aegis-fcm:ro
+      - script_workspaces:/var/lib/aegis/script-workspaces
+      - wake_dataset:/var/lib/aegis/wake-dataset
+    tmpfs:
+      - /run/aegis-script:rw,nosuid,nodev,noexec,size=1073741824,nr_inodes=16384,mode=0700
 
   postgres:
     image: postgres:16-alpine
@@ -155,3 +161,5 @@ volumes:
   qdrant_data:
   neo4j_data:
   data_protection_keys:
+  script_workspaces:
+  wake_dataset:

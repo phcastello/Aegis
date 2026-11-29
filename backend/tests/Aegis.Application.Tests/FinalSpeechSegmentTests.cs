@@ -15,6 +15,7 @@ using Aegis.Application.Runtime;
 using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
+using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -44,6 +45,55 @@ public sealed class FinalSpeechSegmentTests
     [InlineData("{\"segments\":[\" \"")]
     public void ParserRejectsInvalidCommittedValues(string json) =>
         Assert.ThrowsAny<Exception>(() => new FinalSpeechSegmentParser().Append(json));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnnouncesDelegatedResearchBeforeTheWorkerCanClaimIt(bool handsFree)
+    {
+        using var fixture = new Fixture();
+        var queue = new ResearchJobStore(fixture.Db, TimeProvider.System);
+        var chat = fixture.CreateChat(webSearch: new WebSearchOptions(), researchQueue: queue);
+        const string intent = "Vou comparar as fontes oficiais e trazer um resumo.";
+        const string brief = "Compare os relatórios públicos sobre mobilidade de São Paulo e Recife.";
+        fixture.Model.ResearchDelegation = new("research", "delegate_web_research",
+            JsonSerializer.SerializeToElement(new { intent, brief }));
+        var request = new SendMessageRequest
+        {
+            Content = "Compare os relatórios das duas cidades.",
+            TurnId = Guid.NewGuid(),
+            Origin = handsFree ? "hands_free" : null,
+            VoiceSessionId = handsFree ? Guid.NewGuid() : null,
+            VoiceSegments = handsFree,
+            AllowSilentIgnore = handsFree
+        };
+        await using var events = chat.StreamMessageAsync(request).GetAsyncEnumerator();
+        Assert.True(await events.MoveNextAsync());
+        Assert.Equal("conversation", events.Current.Type);
+        Assert.True(await events.MoveNextAsync());
+        var announcement = events.Current;
+        Assert.Equal(handsFree ? "final_segment" : "token", announcement.Type);
+        Assert.Equal(intent, announcement.Content);
+        Assert.Empty(await fixture.Db.ResearchJobs.ToListAsync());
+        if (handsFree)
+        {
+            await using var pcm = await fixture.Voice.StartSegmentSpeechAsync(new(announcement.TurnId!.Value,
+                Guid.NewGuid(), announcement.AssistantMessageId!.Value, announcement.SegmentId!.Value, 0));
+            Assert.Equal(intent, Assert.Single(fixture.Speech.Requests).Text);
+            fixture.Voice.CompleteSpeech(pcm.SpeechRequestId);
+        }
+
+        Assert.True(await events.MoveNextAsync());
+        Assert.Equal("done", events.Current.Type);
+        var messages = await fixture.Db.ChatMessages.ToListAsync();
+        var user = Assert.Single(messages, message => message.Role == "user");
+        Assert.Equal(handsFree ? user.Id : (Guid?)null, events.Current.ResearchJobId);
+        Assert.Equal(intent, Assert.Single(messages, message => message.Role == "assistant").Content);
+        Assert.Equal(user.Id, (await fixture.Db.ResearchJobs.SingleAsync()).UserMessageId);
+        Assert.Equal(brief, (await queue.ClaimAsync(default))?.Content);
+        Assert.Null(Assert.Single(fixture.Model.Requests).NativeSearchActionBudget);
+        Assert.False(await events.MoveNextAsync());
+    }
 
     [Fact]
     public async Task FirstPersistedSegmentCanBeSynthesizedWhileModelIsStillGenerating()
@@ -76,12 +126,138 @@ public sealed class FinalSpeechSegmentTests
         Assert.Equal("Ora, tudo certo. Quer conferir mais alguma coisa?", persisted.Content);
         Assert.Contains("complete", persisted.MetadataJson);
         Assert.Single(await fixture.Db.ChatMessages.Where(x => x.Role == "assistant").ToListAsync());
-        Assert.Single(fixture.Model.Requests);
+        var modelRequest = Assert.Single(fixture.Model.Requests);
+        Assert.Contains(modelRequest.Request.InputItems!, item =>
+            item.GetProperty("role").GetString() == "developer" &&
+            item.GetProperty("content").ValueKind == JsonValueKind.String &&
+            item.GetProperty("content").GetString()!.Contains(HandsFreeReply.DeliveryGuidance, StringComparison.Ordinal));
         Assert.False(fixture.Voice.TryCompleteTurnWithoutSpeech(first.TurnId.Value));
         await using var lastPcm = await fixture.Voice.StartSegmentSpeechAsync(new(second.TurnId!.Value, Guid.NewGuid(), persisted.Id, second.SegmentId!.Value, 1));
         fixture.Voice.CompleteSpeech(lastPcm.SpeechRequestId);
         Assert.True(fixture.Voice.TryCompleteTurnWithoutSpeech(first.TurnId.Value));
         Assert.True(fixture.Voice.TryCompleteTurnWithoutSpeech(first.TurnId.Value));
+    }
+
+    [Fact]
+    public async Task ParenthesesAreSilentAcrossSegmentsWithoutChangingHistoryOrSequence()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Segments = [
+            "Disponível (fonte",
+            "(detalhe de referência)",
+            "primária) com entrega amanhã (https://example.org).",
+            "Fim （referência sem fechamento"
+        ];
+        fixture.Model.Release.TrySetResult();
+        var events = new List<ChatStreamEvent>();
+
+        await foreach (var item in fixture.Chat.StreamMessageAsync(fixture.Request()))
+        {
+            events.Add(item);
+            if (item.Type != "final_segment") continue;
+            await using var pcm = await fixture.Voice.StartSegmentSpeechAsync(new(item.TurnId!.Value, Guid.NewGuid(),
+                item.AssistantMessageId!.Value, item.SegmentId!.Value, item.Sequence!.Value));
+            fixture.Voice.CompleteSpeech(pcm.SpeechRequestId);
+        }
+
+        var segments = events.Where(item => item.Type == "final_segment").ToArray();
+        Assert.Equal(fixture.Model.Segments, segments.Select(item => item.Content));
+        Assert.Equal(new[] { "Disponível", "", "com entrega amanhã.", "Fim" },
+            fixture.Speech.Requests.Select(request => request.Text));
+        Assert.True(fixture.Voice.TryCompleteTurnWithoutSpeech(segments[0].TurnId!.Value));
+        var persisted = await fixture.Db.ChatMessages.SingleAsync(x => x.Role == "assistant");
+        Assert.Equal(string.Join(' ', fixture.Model.Segments), persisted.Content);
+        using var metadata = JsonDocument.Parse(persisted.MetadataJson!);
+        var saved = metadata.RootElement.GetProperty("voiceSegments").GetProperty("segments");
+        Assert.Equal(fixture.Model.Segments[1], saved[1].GetProperty("Content").GetString());
+        Assert.Equal("", saved[1].GetProperty("SpokenContent").GetString());
+    }
+
+    [Fact]
+    public async Task ReplayingAWholeAnswerOmitsParentheticalTextOnlyFromSpeech()
+    {
+        using var fixture = new Fixture();
+        const string answer = "Use no sábado (apenas se houver sol (fonte local)). A opção （extra） funciona.";
+        fixture.Model.Answer = answer;
+        var reply = Assert.IsType<SendMessageResponse>(await fixture.Chat.SendMessageAsync(
+            new SendMessageRequest { Content = "Qual opção funciona?" }));
+        await using var pcm = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), reply.Message.Id));
+
+        Assert.Equal("Use no sábado. A opção funciona.", Assert.Single(fixture.Speech.Requests).Text);
+        Assert.Equal(answer, reply.Message.Content);
+        Assert.Equal(answer, (await fixture.Db.ChatMessages.SingleAsync(x => x.Role == "assistant")).Content);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ResearchEvidenceSurvivesTheResponseAndConversationHistory(bool segmented, bool includeProgress)
+    {
+        using var fixture = new Fixture();
+        using var output = JsonDocument.Parse("""
+            [
+              {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                {"type":"url","url":"https://example.org/source"}
+              ]}},
+              {"type":"message","phase":"final_answer","content":[
+                {"type":"output_text","text":"Resposta natural.","annotations":[
+                  {"type":"url_citation","url":"https://example.org/source","title":"Fonte","start_index":0,"end_index":8}
+                ]}
+              ]}
+            ]
+            """);
+        fixture.Model.ResearchOutputs = output.RootElement.EnumerateArray().Select(item => item.Clone()).ToArray();
+        var chat = fixture.CreateChat(webSearch: new WebSearchOptions());
+
+        Guid conversationId;
+        WebResearchEvidence? evidence;
+        string answer;
+        if (segmented)
+        {
+            fixture.Model.Release.TrySetResult();
+            var events = new List<ChatStreamEvent>();
+            var request = fixture.Request(includeProgress);
+            await foreach (var item in chat.StreamMessageAsync(request)) events.Add(item);
+            var done = Assert.Single(events.Where(item => item.Type == "done"));
+            conversationId = done.ConversationId!.Value;
+            evidence = done.WebResearch;
+            answer = string.Join(" ", events.Where(item => item.Type == "final_segment").Select(item => item.Content));
+            var progress = events.Where(item => item.Type == "web_research_sources").ToArray();
+            if (includeProgress)
+            {
+                var item = Assert.Single(progress);
+                Assert.Equal(conversationId, item.ConversationId);
+                Assert.Equal(request.TurnId, item.TurnId);
+                Assert.Equal(new WebResearchSourceCount("https://example.org/source", 1), Assert.Single(item.Sources!));
+                Assert.Equal("conversation", events[0].Type);
+            }
+            else Assert.Empty(progress);
+        }
+        else
+        {
+            var reply = Assert.IsType<SendMessageResponse>(await chat.SendMessageAsync(
+                new SendMessageRequest { Content = "Pesquise a fonte." }));
+            conversationId = reply.ConversationId;
+            evidence = reply.Message.WebResearch;
+            answer = reply.Message.Content;
+        }
+
+        Assert.NotNull(evidence);
+        Assert.Equal("https://example.org/source", Assert.Single(evidence!.Sources).Url);
+        Assert.Equal("Resposta natural.", answer);
+        Assert.Equal(8, Assert.Single(evidence.Citations).EndIndex);
+        Assert.Equal(segmented ? 2 : 1, fixture.Model.Requests.Count);
+        if (segmented) Assert.Null(fixture.Model.Requests[0].NativeSearchActionBudget);
+        Assert.True(fixture.Model.Requests[^1].NativeSearchActionBudget > 0);
+
+        var conversation = Assert.IsType<ConversationResponse>(await chat.GetConversationAsync(conversationId));
+        var message = Assert.Single(conversation.Messages.Where(item => item.Role == "assistant"));
+        Assert.Equal(answer, message.Content);
+        Assert.NotNull(message.WebResearch);
+        Assert.Equal(evidence.Sources.ToArray(), message.WebResearch!.Sources.ToArray());
+        Assert.Equal(evidence.Citations.ToArray(), message.WebResearch.Citations.ToArray());
+        Assert.Null(Assert.Single(conversation.Messages.Where(item => item.Role == "user")).WebResearch);
     }
 
     [Fact]
@@ -271,10 +447,11 @@ public sealed class FinalSpeechSegmentTests
             ((HandsFreeVoiceTests.Proxy)(object)titles).Call = (_, _) => ValueTask.CompletedTask;
             Chat = CreateChat();
         }
-        public ChatService CreateChat(MemoryHybridRetriever? hybrid = null, MemoryAutomaticOptions? automatic = null) => new(Db, new PromptBuilder(new Runtime()),
-            new AegisToolLoop(Model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, Metrics), titles, Registry, Voice,
-            hybrid: hybrid, automaticMemory: automatic);
-        public SendMessageRequest Request() => new() { TurnId = Guid.NewGuid(), Content = "Como vai?", Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), VoiceSegments = true };
+        public ChatService CreateChat(MemoryHybridRetriever? hybrid = null, MemoryAutomaticOptions? automatic = null,
+            WebSearchOptions? webSearch = null, IResearchDelegationQueue? researchQueue = null) => new(Db, new PromptBuilder(new Runtime()),
+            new AegisToolLoop(Model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, Metrics, webSearch), titles, Registry, Voice,
+            hybrid: hybrid, automaticMemory: automatic, researchQueue: researchQueue);
+        public SendMessageRequest Request(bool includeProgress = false) => new() { TurnId = Guid.NewGuid(), Content = "Como vai?", Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, IncludeWebResearchSources = includeProgress };
         public void Dispose() { Db.Dispose(); Registry.Dispose(); Metrics.Dispose(); }
     }
     private sealed class Runtime : IRuntimeContextProvider
@@ -301,19 +478,52 @@ public sealed class FinalSpeechSegmentTests
     {
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Finished, FailAfterFirst;
+        public string[] Segments { get; set; } = ["Ora, tudo certo.", "Quer conferir mais alguma coisa?"];
+        public string Answer { get; set; } = "Resposta natural.";
         public List<ModelToolRequest> Requests { get; } = [];
+        public IReadOnlyList<JsonElement> ResearchOutputs { get; set; } = [];
+        public ModelToolCall? ResearchDelegation { get; set; }
         private static readonly LlmRequestAuditData Audit = new("test", "test", true, 1, "{}", 200, "{}", null, null);
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
-        { Requests.Add(request); return Task.FromResult(new ModelToolResponse("Resposta natural.", "test", "test", ModelPurpose.Chat, [], [], null, null, Audit)); }
+        { Requests.Add(request); return Task.FromResult(new ModelToolResponse(Answer, "test", "test", ModelPurpose.Chat, [], ResearchOutputs, null, null, Audit)); }
         public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
-            yield return new(null, false, [], [], FinalSpeechSegment: "Ora, tudo certo.");
+            if (ResearchDelegation is { } delegated)
+            {
+                Assert.Contains(request.Tools, tool => tool.Name == delegated.Name);
+                yield return new(null, true, [delegated], [], Provider: "test", Model: "test",
+                    Purpose: ModelPurpose.Chat, AuditData: Audit);
+                yield break;
+            }
+            if (ResearchOutputs.Count > 0)
+            {
+                if (request.NativeSearchActionBudget is null)
+                {
+                    yield return new(null, false, [], [], WebResearchSources: [new("https://example.org/speculative", 1)]);
+                    Assert.Contains(request.Tools, tool => tool.Name == "request_web_search");
+                    var gateOutput = JsonSerializer.SerializeToElement(new {
+                        type = "function_call", call_id = "search-gate", name = "request_web_search", arguments = "{}"
+                    });
+                    yield return new(null, true, [new("search-gate", "request_web_search", JsonSerializer.SerializeToElement(new { }))],
+                        [gateOutput], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                else
+                {
+                    yield return new(null, false, [], [], WebResearchSources: [new("https://example.org/source", 1)]);
+                    yield return new("Resposta natural.", false, [], []);
+                    yield return new(null, true, [], ResearchOutputs, Provider: "test", Model: "test",
+                        Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                yield break;
+            }
+            yield return new(null, false, [], [], FinalSpeechSegment: Segments[0]);
             await Release.Task.WaitAsync(cancellationToken);
             if (FailAfterFirst) throw new InvalidOperationException("Controlled provider failure.");
-            yield return new(null, false, [], [], FinalSpeechSegment: "Quer conferir mais alguma coisa?");
+            foreach (var segment in Segments.Skip(1))
+                yield return new(null, false, [], [], FinalSpeechSegment: segment);
             Finished = true;
-            yield return new(null, true, [new("terminal", FinalSpeechSegments.ToolName, JsonSerializer.SerializeToElement(new { segments = new[] { "Ora, tudo certo.", "Quer conferir mais alguma coisa?" }, continuation = "continue" }))], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+            yield return new(null, true, [new("terminal", FinalSpeechSegments.ToolName, JsonSerializer.SerializeToElement(new { segments = Segments, continuation = "continue" }))], ResearchOutputs, Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
         }
     }
 }

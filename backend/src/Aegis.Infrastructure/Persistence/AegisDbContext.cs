@@ -25,7 +25,15 @@ public sealed class AegisDbContext(
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         var changed = CaptureConversationChanges();
-        var count = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        int count;
+        try
+        {
+            count = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException error) when (error.Entries.Any(e => e.Entity is UploadedChatFile))
+        {
+            throw new ArgumentException("Este envio já foi utilizado ou expirou. Confira a conversa antes de enviar novamente.", error);
+        }
         if (count > 0) RecordConversationChanges(changed);
         return count;
     }
@@ -39,6 +47,7 @@ public sealed class AegisDbContext(
             {
                 Conversation conversation => conversation.Id,
                 ChatMessage message => message.ConversationId,
+                ResearchJob research => research.ConversationId,
                 _ => Guid.Empty
             })
             .Where(id => id != Guid.Empty).Distinct().ToArray();
@@ -81,6 +90,7 @@ public sealed class AegisDbContext(
 
     public DbSet<Reminder> Reminders => Set<Reminder>();
     public DbSet<MemoryRecord> MemoryRecords => Set<MemoryRecord>();
+    public DbSet<OwnerPreferences> OwnerPreferences => Set<OwnerPreferences>();
     public DbSet<MemoryEvidence> MemoryEvidences => Set<MemoryEvidence>();
     public DbSet<MemoryEntity> MemoryEntities => Set<MemoryEntity>();
     public DbSet<MemoryEntityAlias> MemoryEntityAliases => Set<MemoryEntityAlias>();
@@ -95,10 +105,70 @@ public sealed class AegisDbContext(
     public DbSet<Conversation> Conversations => Set<Conversation>();
 
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+    public DbSet<ChatAttachment> ChatAttachments => Set<ChatAttachment>();
+    public DbSet<UploadedChatFile> ChatUploads => Set<UploadedChatFile>();
+    public DbSet<ChatUploadChunk> ChatUploadChunks => Set<ChatUploadChunk>();
+
+    public void AddChatAttachments(IReadOnlyList<ChatAttachment> attachments) => ChatAttachments.AddRange(attachments);
+
+    private IQueryable<ChatAttachment> VisibleAttachments =>
+        ChatAttachments.AsNoTracking().Where(a => a.Message.Conversation!.DeletedAt == null);
+
+    public async Task<ILookup<Guid, ChatAttachmentResponse>> GetAttachmentIndexAsync(Guid conversationId, CancellationToken ct)
+    {
+        var rows = await VisibleAttachments.Where(a => a.Message.ConversationId == conversationId)
+            .OrderBy(a => a.Position)
+            .Select(a => new { a.MessageId, a.Id, a.FileName, a.ContentType, a.SizeBytes,
+                LinkData = a.ContentType == ChatLinkAttachment.ContentType ? a.Data : null })
+            .ToListAsync(ct);
+        return rows.ToLookup(a => a.MessageId, a => new ChatAttachmentResponse(a.Id, a.FileName, a.ContentType, a.SizeBytes,
+            ChatLinkAttachment.ReadUrl(a.LinkData)));
+    }
+
+    public Task<List<ChatAttachment>> GetMessageAttachmentsAsync(Guid messageId, CancellationToken ct) =>
+        VisibleAttachments.Include(a => a.Upload).Where(a => a.MessageId == messageId).OrderBy(a => a.Position).ToListAsync(ct);
+
+    public Task<ChatAttachment?> GetAttachmentAsync(Guid messageId, Guid attachmentId, CancellationToken ct) =>
+        VisibleAttachments.Include(a => a.Upload).SingleOrDefaultAsync(a => a.Id == attachmentId && a.MessageId == messageId, ct);
+
+    public async Task<List<ChatAttachment>> ResolveChatUploadsAsync(Guid messageId, IReadOnlyList<Guid> uploadIds, CancellationToken ct)
+    {
+        if (uploadIds.Count > ChatUploadLimits.MaxFiles || uploadIds.Distinct().Count() != uploadIds.Count)
+            throw new ArgumentException($"Selecione até {ChatUploadLimits.MaxFiles} arquivos diferentes por mensagem.");
+        var ids = uploadIds.ToArray();
+        var now = DateTimeOffset.UtcNow;
+        // Track the original null AttachmentId. The normal message SaveChanges then
+        // claims every upload atomically, and competing claims roll back in full.
+        var uploads = await ChatUploads.Where(u => ids.Contains(u.Id) && u.AttachmentId == null && u.ExpiresAt > now)
+            .ToDictionaryAsync(u => u.Id, ct);
+        if (uploads.Values.Sum(upload => (long)upload.SizeBytes) > ChatUploadLimits.MaxMessageBytes)
+            throw new ArgumentException("Os anexos excedem 10 GiB por mensagem.");
+        var received = await ChatUploadChunks.Where(c => ids.Contains(c.UploadId)).GroupBy(c => c.UploadId)
+            .Select(g => new { Id = g.Key, Count = g.Count() }).ToDictionaryAsync(g => g.Id, g => g.Count, ct);
+        var files = new List<ChatAttachment>(ids.Length);
+        foreach (var id in ids)
+        {
+            if (!uploads.TryGetValue(id, out var upload))
+                throw new ArgumentException("Um envio já foi utilizado ou expirou. Confira a conversa antes de enviar novamente.");
+            if (received.GetValueOrDefault(id) != ChatUploadLimits.ChunkCount(upload.SizeBytes))
+                throw new ArgumentException("O envio do arquivo ainda está incompleto.");
+            files.Add(new ChatAttachment(messageId, files.Count, upload));
+        }
+        return files;
+    }
+
+    public Task<Stream> OpenAttachmentContentAsync(ChatAttachment attachment, CancellationToken ct) =>
+        Task.FromResult<Stream>(attachment.Upload is { } upload
+            ? new ChatUploadStream(this, upload.Id, upload.SizeBytes, ct)
+            : new MemoryStream(attachment.Data, writable: false));
+
+    public DbSet<ResearchJob> ResearchJobs => Set<ResearchJob>();
 
     public DbSet<MessageFeedback> MessageFeedback => Set<MessageFeedback>();
 
     public DbSet<LlmRequestAudit> LlmRequestAudits => Set<LlmRequestAudit>();
+
+    public DbSet<WebSearchUsageEntry> WebSearchUsage => Set<WebSearchUsageEntry>();
 
     public DbSet<EmailAccountConnection> EmailAccountConnections => Set<EmailAccountConnection>();
 
@@ -486,6 +556,15 @@ public sealed class AegisDbContext(
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<OwnerPreferences>(entity =>
+        {
+            entity.ToTable("owner_preferences");
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.Id).ValueGeneratedNever();
+            entity.Property(p => p.CustomInstructions).HasMaxLength(Aegis.Domain.Entities.OwnerPreferences.MaximumInstructionsLength);
+            entity.Property(p => p.Revision).IsConcurrencyToken();
+            entity.HasData(new OwnerPreferences());
+        });
         modelBuilder.ConfigureMemory();
         modelBuilder.ConfigureNodes();
         Aegis.Infrastructure.Reminders.ReminderCompletionModelConfiguration.ConfigureReminderCompletion(modelBuilder);
@@ -619,6 +698,35 @@ public sealed class AegisDbContext(
                 .IsRequired();
         });
 
+        modelBuilder.Entity<ChatAttachment>(entity =>
+        {
+            entity.ToTable("chat_attachments");
+            entity.HasKey(a => a.Id);
+            entity.Property(a => a.FileName).HasMaxLength(255);
+            entity.Property(a => a.ContentType).HasMaxLength(128);
+            entity.HasIndex(a => new { a.MessageId, a.Position }).IsUnique();
+            entity.HasOne(a => a.Message).WithMany().HasForeignKey(a => a.MessageId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<UploadedChatFile>(entity =>
+        {
+            entity.ToTable("chat_uploads");
+            entity.HasKey(u => u.Id);
+            entity.Property(u => u.FileName).HasMaxLength(255);
+            entity.Property(u => u.ContentType).HasMaxLength(128);
+            entity.Property(u => u.AttachmentId).IsConcurrencyToken();
+            entity.HasIndex(u => u.ExpiresAt).HasFilter("\"AttachmentId\" IS NULL");
+            entity.HasOne<ChatAttachment>().WithOne(a => a.Upload)
+                .HasForeignKey<UploadedChatFile>(u => u.AttachmentId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ChatUploadChunk>(entity =>
+        {
+            entity.ToTable("chat_upload_chunks");
+            entity.HasKey(c => new { c.UploadId, c.Position });
+            entity.HasOne<UploadedChatFile>().WithMany().HasForeignKey(c => c.UploadId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<MessageFeedback>(entity =>
         {
             entity.ToTable("message_feedback");
@@ -658,6 +766,37 @@ public sealed class AegisDbContext(
             entity.HasIndex(feedback => feedback.ConversationId);
             entity.HasIndex(feedback => feedback.Rating);
             entity.HasIndex(feedback => feedback.CreatedAt);
+        });
+
+        modelBuilder.Entity<ResearchJob>(entity =>
+        {
+            entity.ToTable("research_jobs");
+            entity.HasKey(job => job.Id);
+            entity.Property(job => job.Id).ValueGeneratedNever();
+            entity.Property(job => job.State).HasMaxLength(20).IsRequired();
+            entity.Property(job => job.Phase).HasMaxLength(20);
+            entity.Property(job => job.ErrorCode).HasMaxLength(40);
+            entity.Property(job => job.SourcesJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(job => job.Revision).IsConcurrencyToken();
+            entity.HasIndex(job => new { job.State, job.CreatedAt });
+            entity.HasIndex(job => new { job.State, job.DeadlineAt });
+            entity.HasIndex(job => new { job.ConversationId, job.CreatedAt });
+            entity.HasOne<Conversation>().WithMany().HasForeignKey(job => job.ConversationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.UserMessageId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.ResultMessageId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<WebSearchUsageEntry>(entity =>
+        {
+            entity.ToTable("web_search_usage");
+            entity.HasKey(item => item.CallId);
+            entity.Property(item => item.CallId).HasMaxLength(200);
+            entity.Property(item => item.ResponseId).HasMaxLength(200);
+            entity.Property(item => item.ActionType).HasMaxLength(30).IsRequired();
+            entity.Property(item => item.Status).HasMaxLength(30).IsRequired();
+            entity.Property(item => item.FirstObservedAt).IsRequired();
+            entity.Property(item => item.LastObservedAt).IsRequired();
+            entity.HasIndex(item => item.FirstObservedAt);
         });
 
         modelBuilder.Entity<LlmRequestAudit>(entity =>

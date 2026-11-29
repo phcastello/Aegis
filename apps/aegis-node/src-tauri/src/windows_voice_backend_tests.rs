@@ -24,6 +24,9 @@ fn fixture() -> (Backend, TcpListener) {
 }
 
 fn request(server: &TcpListener, path: &str) -> (TcpStream, Vec<u8>) {
+    request_with_method(server, "POST", path)
+}
+fn request_with_method(server: &TcpListener, method: &str, path: &str) -> (TcpStream, Vec<u8>) {
     loop {
         let (mut socket, _) = server.accept().unwrap();
         socket
@@ -61,7 +64,7 @@ fn request(server: &TcpListener, path: &str) -> (TcpStream, Vec<u8>) {
                 .unwrap();
             continue;
         }
-        assert_eq!(request_line, format!("POST {path} HTTP/1.1"));
+        assert_eq!(request_line, format!("{method} {path} HTTP/1.1"));
         return (socket, payload);
     }
 }
@@ -179,10 +182,291 @@ fn chunk(socket: &mut TcpStream, bytes: &[u8]) {
 }
 
 #[test]
+fn provisional_interruption_sends_only_candidate_then_reuses_receipt_and_transcription() {
+    let (mut backend, server) = fixture();
+    let session = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let old_turn = Uuid::new_v4();
+    let new_assistant = Uuid::new_v4();
+    let segment = Uuid::new_v4();
+    let receipt = Uuid::new_v4();
+    let worker = thread::spawn(move || {
+        // Expect a classifier first. An empty transcript never makes a call.
+        let (s, body) = request(&server, "/api/voice/interruptions/classify");
+        let probe: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            probe,
+            json!({
+                "voiceSessionId":session,"conversationId":conversation,"content":"e no Rio?",
+                "interruptedGeneration":{"turnId":old_turn,"previousContent":"compare os números"}
+            })
+        );
+        answer(s, json!({"disposition":"replace","receipt":receipt}));
+        let (s, body) = request(&server, "/api/chat/messages/stream");
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        for field in [
+            "voiceSessionId",
+            "conversationId",
+            "content",
+            "interruptedGeneration",
+        ] {
+            assert_eq!(&payload[field], &probe[field]);
+        }
+        assert_eq!(payload["interruptionReceipt"], json!(receipt));
+        let turn = &payload["turnId"];
+        stream(
+            s,
+            &[
+                json!({"type":"conversation","turnId":turn,"conversationId":conversation}),
+                segment_event(turn, conversation, new_assistant, segment, 0),
+                done_event(turn, conversation, new_assistant, false),
+            ],
+        );
+        pcm(&server, turn, conversation, new_assistant, segment, &[3, 4]);
+        let (mut s, _) = request(
+            &server,
+            &format!("/api/chat/turns/{}/complete", turn.as_str().unwrap()),
+        );
+        s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let context = InterruptionContext {
+        conversation: Some(conversation),
+        predecessor: Some(Interruption::Generation {
+            turn_id: old_turn,
+            previous_content: "compare os números".into(),
+        }),
+        research_job: None,
+    };
+    assert!(matches!(
+        backend.classify_interruption(session, "".into(), context.clone()),
+        Ok(InterruptionDecision::Resume)
+    ));
+    let InterruptionDecision::Replace(replacement) = backend
+        .classify_interruption(session, "e no Rio?".into(), context)
+        .unwrap()
+    else {
+        panic!("the server accepted a genuine follow-up");
+    };
+    let output = AudioFixture::default();
+    let heard = output.played.clone();
+    let report = backend.run_controlled_turn(
+        VoiceTurnRequest {
+            session,
+            destination: Some(conversation),
+            samples: &[],
+            legacy_interruption: None,
+            replacement: Some(&replacement),
+            inspection: &TurnInspection::new(Some(conversation)),
+            playback: &PlaybackControl::default(),
+        },
+        |_| {},
+        |_| {},
+        || Ok(output),
+    );
+    assert!(report.result.is_ok());
+    assert_eq!(*heard.lock().unwrap(), [3, 4]);
+    worker.join().unwrap();
+}
+
+#[test]
+fn stop_only_drains_persisted_text_without_starting_synthesis_of_later_segments() {
+    let (mut backend, server) = fixture();
+    let session = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let message = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let (wrote, heard) = std::sync::mpsc::channel();
+    let (stopped, allow_tail) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        transcript(&server, "compare as fontes");
+        let (mut chat, payload) = request(&server, "/api/chat/messages/stream");
+        let payload: Value = serde_json::from_slice(&payload).unwrap();
+        let turn = &payload["turnId"];
+        chat.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+        chunk(
+            &mut chat,
+            format!(
+                "{}\n",
+                json!({"type":"conversation","turnId":turn,"conversationId":conversation})
+            )
+            .as_bytes(),
+        );
+        chunk(
+            &mut chat,
+            format!("{}\n", segment_event(turn, conversation, message, first, 0)).as_bytes(),
+        );
+        pcm(&server, turn, conversation, message, first, &[5, 6]);
+        allow_tail.recv_timeout(Duration::from_secs(3)).unwrap();
+        chunk(
+            &mut chat,
+            format!(
+                "{}\n",
+                segment_event(turn, conversation, message, second, 1)
+            )
+            .as_bytes(),
+        );
+        chunk(
+            &mut chat,
+            format!("{}\n", done_event(turn, conversation, message, true)).as_bytes(),
+        );
+        chat.write_all(b"0\r\n\r\n").unwrap();
+        // No request for the second segment may precede completion.
+        let (mut s, _) = request(
+            &server,
+            &format!("/api/chat/turns/{}/complete", turn.as_str().unwrap()),
+        );
+        s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let output = AudioFixture {
+        first_write: Some(wrote),
+        ..Default::default()
+    };
+    let control = PlaybackControl::default();
+    let events = Mutex::new(Vec::new());
+    let report = thread::scope(|scope| {
+        let control = &control;
+        scope.spawn(move || {
+            heard.recv_timeout(Duration::from_secs(3)).unwrap();
+            control.stop();
+            stopped.send(()).unwrap();
+        });
+        backend.run_controlled_turn(
+            VoiceTurnRequest {
+                session,
+                destination: Some(conversation),
+                samples: &[0; 64],
+                legacy_interruption: None,
+                replacement: None,
+                inspection: &TurnInspection::new(Some(conversation)),
+                playback: control,
+            },
+            |_| {},
+            |event| events.lock().unwrap().push(event.kind),
+            || Ok(output),
+        )
+    });
+    let reply = report.result.unwrap();
+    assert!(!reply.ignored && !reply.continuation);
+    assert!(!backend.cancel.is_cancelled());
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["conversation", "final_segment", "final_segment", "done"]
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn delegated_speech_polls_the_exact_job_and_reads_every_frame_without_a_new_chat_turn() {
+    let (backend, server) = fixture();
+    let job = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let session = Uuid::new_v4();
+    let worker = thread::spawn(move || {
+        let path = format!("/api/chat/research-jobs/{job}");
+        let (s, _) = request_with_method(&server, "GET", &path);
+        answer(
+            s,
+            json!({"id":job,"conversationId":conversation,"state":"running"}),
+        );
+        let (s, _) = request_with_method(&server, "GET", &path);
+        answer(
+            s,
+            json!({"id":job,"conversationId":conversation,"state":"completed"}),
+        );
+        let (mut s, bytes) = request(&server, &format!("{path}/speech"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"voiceSessionId":session})
+        );
+        let speech = Uuid::new_v4();
+        write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nX-Aegis-Speech-Request-Id: {speech}\r\nX-Aegis-Audio-Format: pcm_s16le\r\nX-Aegis-Sample-Rate: 24000\r\nX-Aegis-Channels: 1\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+        let second = [1; 48_000];
+        for _ in 0..181 {
+            chunk(&mut s, &second);
+        }
+        chunk(&mut s, &[2, 0]);
+        s.write_all(b"0\r\n\r\n").unwrap();
+    });
+    assert!(matches!(
+        backend.research_speech_status(job, conversation),
+        Ok(ResearchSpeechStatus::Pending)
+    ));
+    assert!(matches!(
+        backend.research_speech_status(job, conversation),
+        Ok(ResearchSpeechStatus::Ready)
+    ));
+    let output = AudioFixture::default();
+    let heard = output.played.clone();
+    backend
+        .speak_research_result(job, session, || Ok(output))
+        .unwrap();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.len(), 181 * 24_000 + 1);
+    assert_eq!(heard.last(), Some(&2));
+    worker.join().unwrap();
+}
+
+#[test]
+fn deferred_audio_cancellation_disposes_the_stream_and_drops_the_unsaid_tail() {
+    let (backend, server) = fixture();
+    let job = Uuid::new_v4();
+    let session = Uuid::new_v4();
+    let worker = thread::spawn(move || {
+        let (mut s, _) = request(&server, &format!("/api/chat/research-jobs/{job}/speech"));
+        let speech = Uuid::new_v4();
+        write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nX-Aegis-Speech-Request-Id: {speech}\r\nX-Aegis-Audio-Format: pcm_s16le\r\nX-Aegis-Sample-Rate: 24000\r\nX-Aegis-Channels: 1\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+        chunk(&mut s, &[7, 0]);
+        let mut byte = [0];
+        assert_eq!(
+            s.read(&mut byte).unwrap(),
+            0,
+            "cancel must close the PCM connection"
+        );
+    });
+    let output = AudioFixture {
+        interrupt: true,
+        ..Default::default()
+    };
+    let heard = output.played.clone();
+    assert_eq!(
+        backend.speak_research_result(job, session, || Ok(output)),
+        Err("cancelled")
+    );
+    assert_eq!(*heard.lock().unwrap(), [7]);
+    worker.join().unwrap();
+}
+
+#[test]
+fn acknowledgement_after_research_stops_silently_and_substantive_follow_up_is_kept() {
+    assert!(closes_research_reply("  Ah, não, beleza! "));
+    assert!(closes_research_reply("Ok, obrigado."));
+    assert!(closes_research_reply("Pode parar."));
+    assert!(!closes_research_reply("Beleza, e no Rio?"));
+    let (mut backend, server) = fixture();
+    let worker = thread::spawn(move || transcript(&server, "Ah não, beleza."));
+    let report = backend.run_turn(
+        Uuid::new_v4(),
+        Some(Uuid::new_v4()),
+        &[0; 64],
+        Some(&Interruption::ResearchPlayback),
+        |_| panic!("acknowledgement must not start a chat"),
+        |_| {},
+        || -> Result<AudioFixture> { panic!("acknowledgement must not start audio") },
+    );
+    assert!(report.result.unwrap().ignored);
+    assert!(!report.chat_started);
+    worker.join().unwrap();
+}
+
+#[test]
 fn publishes_committed_text_and_plays_first_pcm_before_either_http_stream_finishes() {
     let (mut backend, server) = fixture();
     let conversation = Uuid::new_v4();
     let message = Uuid::new_v4();
+    let research = Uuid::new_v4();
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();
     let (sent, heard) = std::sync::mpsc::channel();
@@ -193,9 +477,28 @@ fn publishes_committed_text_and_plays_first_pcm_before_either_http_stream_finish
         let (mut chat, payload) = request(&server, "/api/chat/messages/stream");
         let request_body: Value = serde_json::from_slice(&payload).unwrap();
         let turn = &request_body["turnId"];
+        assert_eq!(request_body["includeWebResearchSources"], true);
+        let sources_event = |id| {
+            json!({"type":"web_research_sources","turnId":turn,"conversationId":id,"sources":[
+                {"url":"https://example.org/source","count":2},
+                {"url":"https://user:secret@example.org/source","count":1},
+                {"url":"https://example.org/unobserved","count":0}
+            ]})
+        };
         chat.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
         for event in [
+            json!({"type":"tool_status","turnId":turn,"category":"web_search","state":"started","message":"Unaccepted progress"}),
+            sources_event(conversation),
             json!({"type":"conversation","turnId":turn,"conversationId":conversation}),
+            json!({"type":"tool_status","turnId":turn,"category":"web_search","state":"started","message":"Pesquisando na web…"}),
+            json!({"type":"tool_status","turnId":turn,"conversationId":Uuid::new_v4(),"category":"web_search","state":"started","message":"Wrong destination"}),
+            json!({"type":"tool_status","turnId":turn,"category":"web_search","state":"arbitrary","message":"Invalid state"}),
+            json!({"type":"tool_status","turnId":turn,"category":"memory","state":"started","message":"Unrelated operation"}),
+            sources_event(Uuid::new_v4()),
+            sources_event(conversation),
+            json!({"type":"tool_status","turnId":turn,"category":"web_search","state":"completed","message":"Busca concluída"}),
+            json!({"type":"tool_status","turnId":turn,"category":"python","state":"started","message":"Executando Python…"}),
+            json!({"type":"tool_status","turnId":turn,"category":"video","state":"started","message":"Analisando vídeo…"}),
             json!({"type":"token","turnId":turn,"content":"Never display uncommitted text."}),
             segment_event(turn, conversation, message, first, 0),
         ] {
@@ -214,10 +517,28 @@ fn publishes_committed_text_and_plays_first_pcm_before_either_http_stream_finish
             .expect("audio waited for HTTP EOF");
         {
             let events = server_observed.lock().unwrap();
-            assert_eq!(events.len(), 2);
+            assert_eq!(events.len(), 7);
             assert_eq!(events[0].kind, "conversation");
             assert_eq!(
                 json!(events[1]),
+                json!({
+                    "type":"tool_status","turnId":turn,"conversationId":conversation,
+                    "assistantMessageId":null,
+                    "toolStatus":{"category":"web_search","state":"started","message":"Pesquisando na web…"}
+                })
+            );
+            assert_eq!(
+                json!(events[2]),
+                json!({
+                    "type":"web_research_sources","turnId":turn,"conversationId":conversation,
+                    "assistantMessageId":null,"sources":[{"url":"https://example.org/source","count":2}]
+                })
+            );
+            assert_eq!(events[3].tool_status.as_ref().unwrap().state, "completed");
+            assert_eq!(events[4].tool_status.as_ref().unwrap().category, "python");
+            assert_eq!(events[5].tool_status.as_ref().unwrap().category, "video");
+            assert_eq!(
+                json!(events[6]),
                 json!({
                     "type":"final_segment","turnId":turn,"conversationId":conversation,
                     "assistantMessageId":message,"segmentId":first,"sequence":0,"content":"Resposta."
@@ -226,9 +547,11 @@ fn publishes_committed_text_and_plays_first_pcm_before_either_http_stream_finish
         }
         chunk(&mut speech, &[18, 0]);
         speech.write_all(b"0\r\n\r\n").unwrap();
+        let mut completion = done_event(turn, conversation, message, false);
+        completion["researchJobId"] = json!(research);
         for event in [
             segment_event(turn, conversation, message, second, 1),
-            done_event(turn, conversation, message, false),
+            completion,
         ] {
             chunk(&mut chat, format!("{event}\n").as_bytes());
         }
@@ -256,15 +579,26 @@ fn publishes_committed_text_and_plays_first_pcm_before_either_http_stream_finish
         || Ok(output),
     );
     assert!(report.result.is_ok());
+    assert_eq!(report.research_job, Some(research));
     assert_eq!(*audio.lock().unwrap(), [17, 17, 18, 99]);
     let events = observed.lock().unwrap();
     assert_eq!(
         events.iter().map(|e| e.kind).collect::<Vec<_>>(),
-        ["conversation", "final_segment", "final_segment", "done"]
+        [
+            "conversation",
+            "tool_status",
+            "web_research_sources",
+            "tool_status",
+            "tool_status",
+            "tool_status",
+            "final_segment",
+            "final_segment",
+            "done"
+        ]
     );
-    assert_eq!(events[2].segment_id, Some(second));
-    assert_eq!(events[2].sequence, Some(1));
-    assert_eq!(events[3].assistant_message_id, Some(message));
+    assert_eq!(events[7].segment_id, Some(second));
+    assert_eq!(events[7].sequence, Some(1));
+    assert_eq!(events[8].assistant_message_id, Some(message));
     assert!(events
         .iter()
         .all(|e| e.conversation_id == Some(conversation) && e.turn_id == report.turn_id));
@@ -315,9 +649,13 @@ fn winner_transcribes_one_command_streams_committed_segments_and_uses_native_pla
         s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             .unwrap();
     });
-    assert!(backend
-        .claim(session, Instant::now(), 0.9, Some(12.))
-        .unwrap());
+    assert_eq!(
+        backend.claim(session, Instant::now(), 0.9, Some(12.)),
+        Ok(WakeClaim {
+            granted: true,
+            episode_id: None,
+        })
+    );
     let audio = AudioFixture {
         wait_for_prefetch: Some(prefetch_ready),
         ..Default::default()
@@ -359,7 +697,13 @@ fn suppressed_wrong_id_stale_and_revoked_candidates_never_proceed() {
             json!({"activationId":Uuid::new_v4(),"decision":"granted"}),
         );
     });
-    assert!(!backend.claim(id, Instant::now(), 0.8, None).unwrap());
+    assert_eq!(
+        backend.claim(id, Instant::now(), 0.8, None),
+        Ok(WakeClaim {
+            granted: false,
+            episode_id: None,
+        })
+    );
     assert_eq!(
         backend.claim(id, Instant::now(), 0.8, None),
         Err("backend_response")
@@ -375,6 +719,41 @@ fn suppressed_wrong_id_stale_and_revoked_candidates_never_proceed() {
         revoked.claim(id, Instant::now(), 0.8, None),
         Err("pairing_required")
     );
+}
+
+#[test]
+fn wake_claim_reads_an_optional_episode_independently_of_the_activation_id() {
+    let (backend, server) = fixture();
+    let episode = Uuid::new_v4();
+    let cases = [
+        ("granted", json!(episode), Some(episode)),
+        ("suppressed", json!(episode), Some(episode)),
+        ("suppressed", Value::Null, None),
+        ("granted", json!(Uuid::nil()), None),
+        ("granted", json!("invalid UUID"), None),
+    ];
+    let replies = cases.clone();
+    let worker = thread::spawn(move || {
+        for (decision, episode_id, _) in replies {
+            let (socket, payload) = request(&server, "/api/nodes/me/voice-activations/claim");
+            let payload: Value = serde_json::from_slice(&payload).unwrap();
+            assert!(payload.get("episodeId").is_none());
+            answer(
+                socket,
+                json!({"activationId":payload["activationId"],"decision":decision,"episodeId":episode_id}),
+            );
+        }
+    });
+    for (decision, _, episode_id) in cases {
+        assert_eq!(
+            backend.claim(Uuid::new_v4(), Instant::now(), 0.8, None),
+            Ok(WakeClaim {
+                granted: decision == "granted",
+                episode_id,
+            })
+        );
+    }
+    worker.join().unwrap();
 }
 
 #[test]

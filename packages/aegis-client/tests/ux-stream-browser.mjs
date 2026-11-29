@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer as createNetServer } from 'node:net';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { chromium } from 'playwright-core';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -18,7 +19,29 @@ const a = '10000000-0000-4000-8000-000000000001';
 const b = '20000000-0000-4000-8000-000000000002';
 const created = '30000000-0000-4000-8000-000000000003';
 const date = '2026-10-01T12:00:00Z';
+// A ZIP archive containing aula/sala.txt with the text "Sala 517".
+const zipBase64 = 'UEsDBBQAAAAAAAAAIQA511y0CAAAAAgAAAANAAAAYXVsYS9zYWxhLnR4dFNhbGEgNTE3UEsBAhQAFAAAAAAAAAAhADnXXLQIAAAACAAAAA0AAAAAAAAAAAAAAIABAAAAAGF1bGEvc2FsYS50eHRQSwUGAAAAAAEAAQA7AAAAMwAAAAAA';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const videoUser = '77777777-0000-4000-8000-000000000001';
+const videoFile = '77777777-0000-4000-8000-000000000002';
+const missingUser = '77777777-0000-4000-8000-000000000003';
+const videoPath = `/api/chat/messages/${videoUser}/attachments/${videoFile}`;
+// VP8, 32×24, six keyframes at 2 FPS, generated from a blue FFmpeg color source.
+const videoBytes = Buffer.from([
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAOaEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZU',
+  'rmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggMp7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1M',
+  'YXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYg2N3SRpQT/MpyBACK1nIN1',
+  'bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgkLCBILqBGJqBAlWwhFW5gQESVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjIu',
+  'MTIuMTAxc3PWY8CLY8WINjd0kaUE/zJnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjI4LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSH',
+  'kzAwOjAwOjAzLjAwMDAwMDAwMAAfQ7Z1QX3ngQCjvYEAAIDQAgCdASogABgAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX',
+  '8WFfxYV/8WFf/PzO7cX85gCjvYEB9IDQAgCdASogABgAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO',
+  '7cX85gCjvYED6IDQAgCdASogABgAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjvYEF3IDQ',
+  'AgCdASogABgAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjvYEH0IDQAgCdASogABgAAEcI',
+  'hYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjvYEJxIDQAgCdASogABgAAEcIhYWIhYSIAgICdaoD',
+  '+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gAcU7tr7LuPs4EAt4r3gQHxggGm8IEDu5CzggH0t4r3gQHxggGm8IFCu5Cz',
+  'ggPot4r3gQHxggGm8IGBu5CzggXct4r3gQHxggGm8IHAu5CzggfQt4r3gQHxggGm8IH/u5GzggnEt4v3gQHxggGm8IIBPg==',
+].join(''), 'base64');
 async function until(condition, label) {
   for (let attempt = 0; attempt < 150; attempt++) { if (condition()) return; await delay(20); }
   throw Error(`Timed out: ${label}`);
@@ -27,9 +50,11 @@ function createFixture(viteOrigin) {
   const initial = id => ({ id: `${id}-history`, conversationId: id, role: 'assistant', createdAt: date,
     content: `Histórico ${id === a ? 'Alfa' : 'Beta'}.\n\n` + Array.from({ length: 12 }, (_, i) => `Parágrafo ${i + 1}. Texto anterior para ler durante a geração.\n\n- Primeiro item\n- Segundo item\n\n\`\`\`js\nconst item${i} = ${i};\n\`\`\``).join('\n\n') });
   const data = new Map([a, b].map(id => [id, { id, title: id === a ? 'Alfa' : 'Beta', createdAt: date, updatedAt: date, messages: [initial(id)], read: 0 }]));
-  const streams = new Map();
+  const streams = new Map(), uploads = new Map();
   let newConversations = 0;
   const requests = [], cancellations = [], completions = [], deletions = [], speech = [];
+  const videoRanges = [];
+  let holdChunkIndex = null, heldChunk = null;
   let current, failNext = false, heldConversation = null, holdConversationId = null;
   const summary = row => ({ id: row.id, title: row.title, createdAt: row.createdAt, updatedAt: row.updatedAt, messageCount: row.messages.length,
     titleSource: row.titleSource ?? 'default', hasUnreadProactive: row.messages.some(m => (m.proactiveSequence ?? 0) > row.read) });
@@ -37,16 +62,51 @@ function createFixture(viteOrigin) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Accept');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     if (req.method === 'OPTIONS') return json(res, null, 204);
     const url = new URL(req.url, 'http://localhost'), path = url.pathname;
+    if (path === videoPath && url.searchParams.get('inline') === 'true') {
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      if (!range) return json(res, null, 416);
+      const start = Number(range[1]), end = Math.min(range[2] ? Number(range[2]) : Infinity, videoBytes.length - 1);
+      videoRanges.push(range[0]);
+      res.writeHead(206, { 'Content-Type': 'video/webm', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1,
+        'Content-Range': `bytes ${start}-${end}/${videoBytes.length}` });
+      return res.end(videoBytes.subarray(start, end + 1));
+    }
     if (!path.startsWith('/api/')) {
       const response = await fetch(viteOrigin + req.url), headers = Object.fromEntries(response.headers);
       for (const name of ['content-encoding', 'content-length', 'transfer-encoding']) delete headers[name];
       res.writeHead(response.status, headers); res.end(Buffer.from(await response.arrayBuffer())); return;
     }
+    if (path.startsWith('/api/chat/uploads/') && req.method === 'PUT') {
+      const [, , , , id, , index] = path.split('/');
+      const upload = uploads.get(id);
+      const parts = [];
+      for await (const part of req) parts.push(part);
+      const bytes = Buffer.concat(parts);
+      if (Number(index) === holdChunkIndex) {
+        holdChunkIndex = null;
+        await new Promise(resolve => { heldChunk = resolve; });
+        heldChunk = null;
+        return json(res, null, 503);
+      }
+      if (!upload || Number(index) !== upload.count ||
+          bytes.length !== Math.min(upload.chunkSize, upload.sizeBytes - upload.received))
+        return json(res, { error: 'Unexpected chunk.' }, 400);
+      upload.received += bytes.length;
+      upload.count++;
+      if (upload.sizeBytes < 1024) upload.parts.push(bytes);
+      return json(res, null, 204);
+    }
     let raw = ''; for await (const part of req) raw += part;
     const body = raw ? JSON.parse(raw) : {};
+    if (path === '/api/chat/uploads') {
+      const id = crypto.randomUUID(), chunkSize = body.sizeBytes < 1024 ? 64 : 4 * 1024 * 1024;
+      uploads.set(id, { ...body, chunkSize, count: 0, received: 0, parts: [] });
+      return json(res, { id, chunkSize, sizeBytes: body.sizeBytes }, 201);
+    }
+    if (path.startsWith('/api/chat/uploads/') && req.method === 'DELETE') return json(res, null, 204);
     if (path === '/api/health') return json(res, { status: 'ok' });
     if (path === '/api/voice/status') return json(res, { enabled: false, available: false });
     if (path === '/api/voice/speech') { speech.push(body); return json(res, { error: 'Unexpected automatic speech.' }, 503); }
@@ -88,17 +148,27 @@ function createFixture(viteOrigin) {
         event(event) { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ turnId: body.turnId, ...event }) + '\n'); },
         accept() {
           if (!data.has(id)) data.set(id, { id, title: 'Nova conversa', createdAt: date, updatedAt: date, messages: [], read: 0 });
-          data.get(id).messages.push({ id: `${body.turnId}-user`, conversationId: id, role: 'user', content: body.content, createdAt: date });
+          const attachments = (body.attachmentUploadIds ?? []).map((uploadId, index) => {
+            const { fileName, contentType, sizeBytes, received } = uploads.get(uploadId);
+            assert.equal(received, sizeBytes);
+            return { id: fileName === 'gravacao.webm' ? videoFile : `attachment-${index}`, fileName, contentType, sizeBytes };
+          });
+          attachments.push(...(body.attachmentLinks ?? []).map((linkUrl, index) => ({
+            id: `link-${index}`, fileName: new URL(linkUrl).hostname, contentType: 'text/uri-list',
+            sizeBytes: linkUrl.length, linkUrl,
+          })));
+          const userId = attachments?.some(file => file.id === videoFile) ? videoUser : `${body.turnId}-user`;
+          data.get(id).messages.push({ id: userId, conversationId: id, role: 'user', content: body.content, attachments, createdAt: date });
           this.accepted = true; this.event({ type: 'conversation', conversationId: id });
         },
         token(content) { this.content += content; this.event({ type: 'token', content }); },
-        done(title = data.get(id)?.title) {
+        done(title = data.get(id)?.title, attachments) {
           const row = data.get(id);
           if (row) {
             row.title = title; row.updatedAt = new Date().toISOString();
-            row.messages.push({ id: `${body.turnId}-assistant`, conversationId: id, role: 'assistant', content: this.content, createdAt: row.updatedAt });
+            row.messages.push({ id: `${body.turnId}-assistant`, conversationId: id, role: 'assistant', content: this.content, attachments, createdAt: row.updatedAt });
           }
-          this.event({ type: 'done', conversationId: id, messageId: `${body.turnId}-assistant`, conversationTitle: title, titleSource: row?.titleSource }); res.end();
+          this.event({ type: 'done', conversationId: id, messageId: `${body.turnId}-assistant`, attachments, conversationTitle: title, titleSource: row?.titleSource }); res.end();
         },
         fail() { this.event({ type: 'error', message: 'Falha de rede na conversa de origem.' }); res.end(); }
       };
@@ -107,7 +177,9 @@ function createFixture(viteOrigin) {
     }
     return json(res, { error: `Unknown fixture path: ${path}` }, 404);
   });
-  return { server, data, requests, cancellations, completions, deletions, speech,
+  return { server, data, uploads, requests, cancellations, completions, deletions, speech, videoRanges,
+    holdChunk(index) { holdChunkIndex = index; },
+    get heldChunk() { return heldChunk; },
     holdConversation(id) { holdConversationId = id; },
     get heldConversation() { return heldConversation; },
     releaseConversation(failure = false) {
@@ -119,6 +191,92 @@ function createFixture(viteOrigin) {
 let assertions = 0;
 const equal = (actual, expected, message) => { assert.equal(actual, expected, message); assertions++; };
 const ok = (value, message) => { assert.ok(value, message); assertions++; };
+async function checkAttachmentPreviews(page, platform, width) {
+  const add = page.getByRole('button', { name: 'Anexar arquivos', exact: true });
+  const list = page.getByRole('list', { name: 'Anexos da mensagem' });
+  const textarea = page.getByRole('textbox', { name: 'Mensagem', exact: true });
+  const [addBox, textBox] = await Promise.all([add.boundingBox(), textarea.boundingBox()]);
+  ok(addBox.x + addBox.width <= textBox.x + 1, 'add button appears to the left of the text field');
+  ok(await add.evaluate(button => {
+    if (button.textContent.trim() === '+') return true;
+    const svg = button.querySelector('svg');
+    if (!svg) return false;
+    const { x, y, width, height } = svg.viewBox.baseVal;
+    const strokes = [...svg.querySelectorAll('path, line, polyline')];
+    return [[.5, .3], [.5, .7], [.3, .5], [.7, .5]].every(([u, v]) =>
+      strokes.some(line => line.isPointInStroke(new DOMPoint(x + u * width, y + v * height))));
+  }), 'the attachment button draws the four arms of a plus');
+
+  const { png, jpeg } = await page.evaluate(() => {
+    const image = document.createElement('canvas'); image.width = 80; image.height = 48;
+    const brush = image.getContext('2d');
+    brush.fillStyle = '#6188b5'; brush.fillRect(0, 0, 80, 34);
+    brush.fillStyle = '#d7c487'; brush.fillRect(0, 34, 80, 14);
+    brush.fillStyle = '#fff8d0'; brush.fillRect(52, 10, 12, 12);
+    return { png: image.toDataURL('image/png').split(',')[1], jpeg: image.toDataURL('image/jpeg') };
+  });
+  const files = [
+    { name: 'paisagem.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') },
+    { name: 'roteiro-de-viagem.txt', mimeType: 'text/plain', buffer: Buffer.from('Roteiro da viagem') },
+    { name: 'aulas.zip', mimeType: 'application/zip', buffer: Buffer.from(zipBase64, 'base64') },
+  ];
+  const chooser = page.waitForEvent('filechooser');
+  await add.click();
+  await (await chooser).setFiles(files);
+  await list.waitFor();
+  equal(await list.getByRole('listitem').count(), 3, 'each file gets its own preview card');
+  const card = name => list.getByRole('listitem').filter({ has: page.getByRole('button', { name: `Remover ${name}`, exact: true }) });
+  const picture = card(files[0].name).locator('img'); await picture.waitFor();
+  ok(await picture.evaluate(async image => { await image.decode(); return image.naturalWidth > 1 && image.naturalHeight > 1; }), 'selected PNG has a decoded thumbnail');
+  for (const { name } of files.slice(1)) {
+    ok(await card(name).getByText(name, { exact: true }).isVisible(), `document card displays ${name}`);
+    equal(await card(name).locator('img').count(), 0, `document card for ${name} does not render an invalid image`);
+  }
+  const positions = await list.getByRole('listitem').evaluateAll(cards => cards.map(el => el.getBoundingClientRect().top));
+  ok(positions.every(top => Math.abs(top - positions[0]) <= 1), 'preview cards share a single horizontal row');
+  const listBox = await list.boundingBox(), fieldBox = await textarea.boundingBox();
+  ok(listBox.y + listBox.height <= fieldBox.y + 1, 'preview row is above the composer input');
+  ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'attachments do not widen the page on mobile or desktop');
+  if (process.env.UX_SCREENSHOT_DIR) {
+    mkdirSync(process.env.UX_SCREENSHOT_DIR, { recursive: true });
+    await page.locator('.composer').screenshot({ path: join(process.env.UX_SCREENSHOT_DIR, `${platform}-${width}-attachments.png`) });
+  }
+  await card(files[1].name).getByRole('button').click();
+  equal(await list.getByRole('listitem').count(), 2, 'removing a document keeps the image and ZIP');
+  ok(await picture.isVisible(), 'removing another attachment preserves the image thumbnail');
+  for (const name of [files[0].name, files[2].name]) await card(name).getByRole('button').click();
+  equal(await list.count(), 0, 'removing the last file collapses the preview row');
+
+  // Native shares contain only private file handles and a small thumbnail; a pasted file is a browser File.
+  const name = platform === 'android' ? 'foto-compartilhada.jpg' : 'foto-colada.png';
+  await page.evaluate(({ platform, png, jpeg, name }) => {
+    if (platform === 'android') {
+      window.shareInbox = [{ handle: crypto.randomUUID(), fileName: name, contentType: 'image/jpeg', sizeBytes: 6_000_000, previewUrl: jpeg }];
+      window.dispatchEvent(new Event('aegis-shared-attachments'));
+    } else {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], name, { type: 'image/png' }));
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+    }
+  }, { platform, png, jpeg, name });
+  const next = card(name).locator('img'); await next.waitFor();
+  ok(await next.evaluate(async image => { await image.decode(); return image.naturalWidth > 1; }), 'shared or pasted image also has a decoded thumbnail');
+  await card(name).getByRole('button').click();
+
+  await page.evaluate(platform => {
+    if (platform === 'android') {
+      window.shareTextInbox = ['Horário da prova\nhttps://example.com/guia?id=7#mapa'];
+      window.dispatchEvent(new Event('aegis-shared-attachments'));
+    } else {
+      const data = new DataTransfer(); data.setData('text/plain', 'https://example.com/guia?id=7#mapa');
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }
+  }, platform);
+  await card('example.com').getByRole('button').waitFor();
+  equal(await textarea.inputValue(), platform === 'android' ? 'Horário da prova' : '', 'URL becomes an attachment, shared text remains editable');
+  await card('example.com').getByRole('button').click();
+  await textarea.fill('');
+}
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
 const errors = [];
 try {
@@ -139,7 +297,7 @@ try {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => {
         if (window.fixtureCopyFailure) throw Error('Clipboard denied'); window.fixtureClipboard.push(text);
       } } });
-      window.__TAURI_INTERNALS__ = { invoke: async command => {
+      window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
         if (command === 'runtime_info') return { platform, backendUrl: origin, version, processSessionId: 'ux-fixture' };
         if (command === 'node_read_visibility') return true;
         if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
@@ -147,6 +305,19 @@ try {
         if (command === 'node_action_state') return { pendingActions: 0 };
         if (command === 'node_notification_settings') return { granted: false, pushConfigured: false };
         if (command === 'node_consume_reminder_open') return { reminderId: null, conversationId: null };
+        if (command === 'node_take_shared_attachments') {
+          const files = window.shareInbox ?? [], texts = window.shareTextInbox ?? [];
+          window.shareInbox = []; window.shareTextInbox = [];
+          return { files, texts };
+        }
+        if (command === 'node_shared_attachment') {
+          if (args.operation !== 'upload') return {};
+          const offset = args.index * args.chunkSize;
+          const response = await fetch(`${origin}/api/chat/uploads/${args.uploadId}/chunks/${args.index}`, {
+            method: 'PUT', body: window.shareBytes.slice(offset, offset + args.chunkSize)
+          });
+          return { status: response.status };
+        }
         if (command === 'check_android_update' || command === 'plugin:updater|check') return null;
         if (command === 'check_backend') return { status: 'connected' };
         return;
@@ -182,6 +353,7 @@ try {
       await page.goto(origin); await composer().waitFor(); await page.locator('.history-item__main').first().waitFor();
       equal(await menu().count(), 0, 'initial new conversation hides the action menu');
       equal(await composer().evaluate(el => el === document.activeElement), false, 'native initialization never requests composer focus');
+      await checkAttachmentPreviews(page, platform, width);
       await fresh();
       await page.waitForFunction(() => document.querySelector('.composer textarea') === document.activeElement);
       equal(await menu().count(), 0, 'explicit new conversation still has no persisted menu');
@@ -226,9 +398,15 @@ try {
       equal(await composer().inputValue(), '', 'sent new draft was not left under the persisted ID');
       equal(await page.locator('.messages').getByText('Rascunho novo original', { exact: true }).count(), 1, 'history restoration does not duplicate the accepted prompt');
       equal(await page.locator('.messages').getByText('Token exclusivo da primeira conversa. Resposta criada em segundo plano.', { exact: true }).count(), 1, 'history restoration does not duplicate the response');
-      const second = await send('Segunda mensagem'); second.accept(); second.token('Segunda resposta. '); second.done(); await settled();
+      const second = await send('Segunda mensagem'); second.accept(); second.token('Segunda resposta. ');
+      second.done(undefined, [{ id: 'output-1', fileName: 'relatório.csv', contentType: 'text/csv', sizeBytes: 8 }]);
+      await settled();
+      const output = page.getByRole('list', { name: 'Arquivos gerados' }).getByRole('link', { name: 'relatório.csv' });
+      ok((await output.getAttribute('href')).endsWith(`/api/chat/messages/${second.request.turnId}-assistant/attachments/output-1`),
+        'the final stream event makes the generated file downloadable on its assistant message');
       equal(await composer().inputValue(), '', 'second send does not resurrect the obsolete new draft');
       await select('Beta'); await select('Criada pelo teste');
+      equal(await output.getAttribute('download'), 'relatório.csv', 'restored assistant file retains its download name');
       equal(await composer().inputValue(), '', 'round trip after two sends does not resurrect drafts');
 
       // The ID is complete in the DOM and clipboard, visually ellipsized only.
@@ -322,18 +500,124 @@ try {
       await select('Alfa');
       await page.locator('.composer').getByText('Falha de rede na conversa de origem.', { exact: true }).waitFor();
       equal(await composer().inputValue(), '', 'an accepted prompt is never restored for automatic duplication');
+      if (platform === 'android') {
+        await page.evaluate(dataBase64 => {
+          window.shareBytes = Uint8Array.from(atob(dataBase64), c => c.charCodeAt(0));
+          window.shareInbox = [{ handle: crypto.randomUUID(), fileName: 'aula.zip', contentType: 'application/zip', sizeBytes: window.shareBytes.length }];
+          window.dispatchEvent(new Event('aegis-shared-attachments'));
+        }, zipBase64);
+      } else {
+        await page.locator('input[type=file]').setInputFiles({ name: 'aula.zip', mimeType: 'application/zip', buffer: Buffer.from(zipBase64, 'base64') });
+      }
+      await page.getByRole('button', { name: 'Remover aula.zip' }).waitFor();
+      equal(await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).isEnabled(), true, 'a file-only turn can be sent');
       fixture.failNext = true; await send('Texto recuperável antes da aceitação');
       const failedRequest = fixture.requests.at(-1);
+      equal(failedRequest.attachments, undefined, 'no inline attachment bytes in the chat POST');
+      const uploadedZip = fixture.uploads.get(failedRequest.attachmentUploadIds[0]);
+      equal(Buffer.concat(uploadedZip.parts).toString('base64'), zipBase64, 'all ZIP chunks match the selected/shared original');
+      const uploadCount = fixture.uploads.size, chunkCount = uploadedZip.count;
       await page.locator('.composer').getByText('Falha de envio antes da aceitação.', { exact: true }).waitFor();
       equal(await composer().inputValue(), 'Texto recuperável antes da aceitação', 'pre-acceptance failure preserves the recoverable prompt');
       await select('Beta'); await select('Alfa');
       equal(await composer().inputValue(), 'Texto recuperável antes da aceitação', 'recoverable prompt remains associated with its conversation');
       const retried = await send('Texto recuperável antes da aceitação');
       equal(retried.request.turnId, failedRequest.turnId, 'manual retry preserves the existing idempotency key');
+      assert.deepEqual(retried.request.attachmentUploadIds, failedRequest.attachmentUploadIds);
+      equal(fixture.uploads.size, uploadCount, 'a chat retry reuses the uploaded ZIP');
+      equal(uploadedZip.count, chunkCount, 'a chat retry does not resend acknowledged chunks');
       retried.accept(); retried.token('Resposta da tentativa manual. '); retried.done(); await settled();
       equal(await composer().inputValue(), '', 'accepted retry consumes the recovered prompt');
       equal(await page.locator('.messages').getByText('Texto recuperável antes da aceitação', { exact: true }).count(), 1, 'manual retry adds one accepted prompt');
+      const original = page.locator('.messages').getByRole('link', { name: 'aula.zip' });
+      await original.waitFor();
+      ok((await original.getAttribute('href')).endsWith(`/api/chat/messages/${retried.request.turnId}-user/attachments/attachment-0`), 'reconciled history opens the original ZIP on its user message');
+
+      const documentUrl = 'https://example.com/guia?id=7#mapa';
+      await page.evaluate(url => {
+        const data = new DataTransfer(); data.setData('text/plain', url);
+        document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      }, documentUrl);
+      await page.getByRole('button', { name: 'Remover example.com' }).waitFor();
+      const uploadCountBeforeLink = fixture.uploads.size;
+      const linkTurn = await send('Confira este documento online.');
+      equal(linkTurn.request.attachmentLinks?.[0], documentUrl, 'link keeps its full original address on submission');
+      equal(fixture.uploads.size, uploadCountBeforeLink, 'links do not start an upload session');
+      linkTurn.accept(); linkTurn.token('Documento recebido.'); linkTurn.done(); await settled();
+      await select('Beta'); await select('Alfa');
+      const savedLink = page.locator('.messages').getByRole('link', { name: 'example.com', exact: true });
+      await savedLink.waitFor();
+      equal(await savedLink.getAttribute('href'), documentUrl, 'history reopens the full link including query and fragment');
       await composer().fill('');
+
+      if (platform === 'android') {
+        // ACTION_SEND_MULTIPLE passes file handles and 64-bit sizes, not the file bytes.
+        await page.evaluate(() => {
+          window.shareInbox = Array.from({ length: 20 }, (_, n) => ({
+            handle: crypto.randomUUID(), fileName: `volume-${n}.bin`, contentType: 'application/octet-stream',
+            sizeBytes: 512 * 1024 * 1024,
+          }));
+          window.dispatchEvent(new Event('aegis-shared-attachments'));
+        });
+        const shares = page.getByRole('list', { name: 'Anexos da mensagem' });
+        await shares.getByRole('button', { name: 'Remover volume-19.bin' }).waitFor();
+        equal(await shares.getByRole('listitem').count(), 20, 'Android stages 10 GiB of shared files without size overflow');
+        while (await shares.count()) await shares.getByRole('button').last().click();
+      }
+
+      if (width === 1440) {
+        const names = Array.from({ length: 18 }, (_, n) => `nota-${n}.txt`);
+        await page.locator('.composer input[type=file]').setInputFiles(names.map(name => ({
+          name, mimeType: 'text/plain', buffer: Buffer.from(name),
+        })));
+        await page.evaluate(() => {
+          const paste = new DataTransfer(), drop = new DataTransfer();
+          paste.items.add(new File(['colado'], 'colado.txt', { type: 'text/plain' }));
+          drop.items.add(new File(['arrastado'], 'arrastado.csv', { type: 'text/csv' }));
+          document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: paste, bubbles: true }));
+          document.querySelector('.chat-panel').dispatchEvent(new DragEvent('drop', { dataTransfer: drop, bubbles: true }));
+        });
+        const previews = page.getByRole('list', { name: 'Anexos da mensagem' });
+        equal(await previews.getByRole('listitem').count(), 20, 'file picker, clipboard and drag-and-drop share the same allowance');
+        await page.locator('.composer input[type=file]').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('extra') });
+        await page.getByText('Adicione até 20 anexos por mensagem.').waitFor();
+        equal(await previews.getByRole('listitem').count(), 20, 'a rejected 21st file preserves the rest of the draft');
+        const batch = await send('Leia os vinte anexos.');
+        const uploaded = batch.request.attachmentUploadIds.map(id => fixture.uploads.get(id));
+        assert.deepEqual(uploaded.map(file => file.fileName), [...names, 'colado.txt', 'arrastado.csv'], 'all twenty original files were uploaded in order');
+        batch.accept(); batch.token('Vinte arquivos recebidos. '); batch.done(); await settled();
+
+        const directory = mkdtempSync(join(tmpdir(), 'aegis-upload-boundary-'));
+        const fileName = 'limite.bin', path = join(directory, fileName), limit = 512 * 1024 * 1024;
+        const resize = size => { const fd = openSync(path, 'w'); try { ftruncateSync(fd, size); } finally { closeSync(fd); } };
+        try {
+          resize(limit + 1);
+          await page.locator('input[type=file]').setInputFiles(path);
+          await page.getByText('limite.bin excede 512 MiB por arquivo.').waitFor();
+          fixture.holdChunk(1);
+          resize(limit);
+          await page.locator('input[type=file]').setInputFiles(path);
+          await page.getByRole('button', { name: 'Remover limite.bin' }).waitFor();
+          await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+          await page.waitForFunction(() => document.querySelector('.messages')?.textContent.includes('Enviando limite.bin'));
+          await until(() => fixture.heldChunk, 'the second chunk is in flight');
+          const [sessionId, partialUpload] = [...fixture.uploads.entries()].at(-1);
+          equal(partialUpload.count, 1, 'first chunk acknowledged before cancellation');
+          await page.getByRole('button', { name: 'Interromper geração', exact: true }).click();
+          await page.getByRole('button', { name: 'Remover limite.bin' }).waitFor();
+          fixture.heldChunk();
+          equal(await page.locator('.messages .attachment-name').filter({ hasText: 'limite.bin' }).count(), 0, 'stopping an upload removes its pending message');
+          await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+          const limitAt = Date.now() + 120000;
+          while (fixture.current?.request.attachmentUploadIds?.[0] !== sessionId && Date.now() < limitAt)
+            await delay(100);
+          const limitTurn = fixture.current, received = fixture.uploads.get(limitTurn.request.attachmentUploadIds[0]);
+          equal(limitTurn.request.attachmentUploadIds[0], sessionId, 'stopped uploads resume in their original session');
+          equal(received.received, limit, 'browser uploads every byte of an exact 512 MiB file');
+          equal(received.count, 128, 'browser bounds transfers to 4 MiB per request');
+          limitTurn.accept(); limitTurn.token('Arquivo recebido. '); limitTurn.done(); await settled();
+        } finally { rmSync(directory, { recursive: true, force: true }); }
+      }
 
       const explicit = await send('Interrupção explícita'); explicit.accept(); explicit.token('Resposta a interromper. ');
       await select('Beta'); equal(fixture.cancellations.length, 0, 'navigation is not a stop request');
@@ -419,6 +703,36 @@ try {
         await restored.locator('.composer textarea').fill('Mensagem após restauração inválida');
         equal(await restored.getByRole('button', { name: 'Enviar mensagem', exact: true }).isEnabled(), true, 'composer remains usable after missing-history restoration');
       } finally { await restored.close(); }
+      if (width <= 900 && await page.locator('#conversation-sidebar').evaluate(el => !el.inert)) await page.getByRole('button', { name: 'Fechar histórico', exact: true }).click();
+      await page.locator('input[type=file]').setInputFiles({ name: 'gravacao.webm', mimeType: 'application/octet-stream', buffer: videoBytes });
+      const videoTurn = await send('Em que momento aparece a tela azul?');
+      videoTurn.accept();
+      videoTurn.token(`A gravação mostra azul em [00:02](aegis-video:${videoUser}/${videoFile}#t=2). ` +
+        `Referência de outro chat [00:01](aegis-video:${missingUser}/${videoFile}#t=1).`);
+      videoTurn.done('Beta');
+      await settled();
+      const timestamp = page.getByRole('button', { name: 'Abrir gravacao.webm em 00:02' });
+      await timestamp.waitFor();
+      equal(await page.locator('button.video-citation').count(), 1, 'only a video in this conversation becomes clickable');
+      ok(await page.getByText('Referência de outro chat 00:01.').isVisible(), 'unresolved video keeps its text');
+      const videoAnswer = timestamp.locator('xpath=ancestor::article');
+      await videoAnswer.getByRole('button', { name: 'Copiar mensagem', exact: true }).click();
+      ok(!(await page.evaluate(() => window.fixtureClipboard.at(-1))).includes('aegis-video:'), 'copy preserves labels without internal references');
+      await timestamp.focus();
+      await timestamp.press('Enter');
+      const player = page.getByRole('dialog', { name: 'gravacao.webm' });
+      await player.waitFor();
+      await page.waitForFunction(() => Math.abs(document.querySelector('dialog video')?.currentTime - 2) < .02);
+      ok(fixture.videoRanges.length > 0, 'seeks the attached original over HTTP range');
+      equal(await player.locator('video').getAttribute('src'), `${origin}${videoPath}?inline=true`, 'requests the inline media route');
+      if (platform === 'android') await page.evaluate(() => window.dispatchEvent(new Event('aegis-back', { cancelable: true })));
+      else await page.keyboard.press('Escape');
+      await player.waitFor({ state: 'detached' });
+      equal(await timestamp.evaluate(element => document.activeElement === element), true, 'returns focus to the timestamp');
+      await page.evaluate(id => localStorage.setItem('aegis.currentConversationId', id), b);
+      await page.reload();
+      await timestamp.waitFor();
+      equal(await page.locator('button.video-citation').count(), 1, 'restored history retains the validated timestamp');
       if (width <= 900 && await page.locator('#conversation-sidebar').evaluate(el => !el.inert)) await page.getByRole('button', { name: 'Fechar histórico', exact: true }).click();
       if (process.env.UX_SCREENSHOT_DIR) {
         await page.locator('#conversation-sidebar').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => undefined))));

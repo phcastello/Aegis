@@ -4,15 +4,24 @@ import { observeGoogleConnection } from '../services/googleConnection';
 import AegisMark from '../components/AegisMark.vue';
 import RuriMascot from '../components/RuriMascot.vue';
 import ChatMessage from '../components/ChatMessage.vue';
+import VideoAttachmentDialog from '../components/VideoAttachmentDialog.vue';
+import AttachmentPreview from '../components/AttachmentPreview.vue';
+import ChatAttachmentPicker from '../components/ChatAttachmentPicker.vue';
+import BackgroundResearchStatus from '../components/BackgroundResearchStatus.vue';
+import WebResearchActivity from '../components/WebResearchActivity.vue';
+import { mergeResearchSites, topResearchSites } from '../services/researchSites';
+import { cancelResearchJob, isResearchPending, listResearchJobs, type ResearchJob } from '../services/backgroundResearch';
 import ConversationSidebar from '../components/ConversationSidebar.vue';
 import ConversationInfo from '../components/ConversationInfo.vue';
 import ConversationMenu from '../components/ConversationMenu.vue';
 import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
+import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
-import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS } from '../services/streamTextPresentation';
+import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS, type NativeVoiceToolStatus } from '../services/streamTextPresentation';
 import { dismissKeyboard, hasNavigationLayer, navigationLayer } from '../services/navigation';
 import { isMessageEndVisible } from '../services/proactiveVisibility';
 import FeedbackDialog from '../components/FeedbackDialog.vue';
@@ -56,6 +65,7 @@ type ConversationContext = {
   id: string | null;
   messages: LocalChatMessage[];
   draft: string;
+  files: DraftAttachment[];
   title: string | null;
   createdAt: string | null;
   error: string | null;
@@ -67,11 +77,14 @@ type ConversationContext = {
   scrollTop: number | null;
   toolMessage: string | null;
   toolState: 'started' | 'completed' | 'failed' | null;
-  retry: { turnId: string; content: string; conversationId: string | null } | null;
+  researchActive: boolean;
+  researchSites: Map<string, number>;
+  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null } | null;
 };
 function createConversationContext(id: string | null = null): ConversationContext {
-  return reactive({ id, messages: [], draft: '', title: null, createdAt: null, error: null,
-    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, toolMessage: null, toolState: null });
+  return reactive({ id, messages: [], draft: '', files: [], title: null, createdAt: null, error: null,
+    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, toolMessage: null, toolState: null,
+    researchActive: false, researchSites: new Map<string, number>() });
 }
 const contexts = new Map<string, ConversationContext>();
 const deletedConversations = new Set<string>();
@@ -79,9 +92,17 @@ let newConversation = createConversationContext();
 const initialId = initialConversationId(localStorage, clientEnvironment().processSessionId);
 const selected = ref(initialId ? createConversationContext(initialId) : newConversation);
 const unsentConversations = ref<ConversationContext[]>([]);
-const unsentConversation = computed(() => unsentConversations.value.find(owner => owner !== selected.value && owner.draft.trim()) ?? null);
+const hasDraft = (owner: ConversationContext): boolean => Boolean(owner.draft.trim() || owner.files.length);
+const unsentConversation = computed(() => unsentConversations.value.find(owner => owner !== selected.value && hasDraft(owner)) ?? null);
 if (initialId) contexts.set(initialId, selected.value);
 const messages = computed(() => selected.value.messages);
+const videoTarget = ref<{ citation: VideoCitation; fileName: string } | null>(null);
+const resolveVideo = (citation: VideoCitation) => resolveVideoCitation(messages.value, citation);
+function openVideo(citation: VideoCitation): void {
+  const file = resolveVideo(citation);
+  if (file) videoTarget.value = { citation, fileName: file.fileName };
+}
+watch(selected, () => { videoTarget.value = null; });
 const conversationId = computed(() => selected.value.id);
 const draft = computed({ get: () => selected.value.draft, set: value => { selected.value.draft = value; } });
 const isLoading = computed(() => selectedHasActiveTurn.value);
@@ -90,6 +111,16 @@ const errorMessage = computed({ get: () => selected.value.error, set: value => {
 const toolStatusMessage = computed(() => selected.value.toolMessage);
 const toolStatusState = computed(() => selected.value.toolState);
 const toolStatusTimers = new Map<ConversationContext, number>();
+const selectedResearchSites = computed(() => selected.value.researchActive ? topResearchSites(selected.value.researchSites) : null);
+const cancellingResearch = shallowReactive(new Set<string>());
+const researchByConversation = shallowReactive(new Map<string, ResearchJob[]>());
+const pendingResearchReads = new Map<string, { controller: AbortController; refreshRequested: boolean }>();
+const selectedJobByMessage = computed(() => {
+  const jobs = conversationId.value ? researchByConversation.get(conversationId.value) ?? [] : [];
+  return new Map(jobs.filter(job => !job.resultMessageId || !messages.value.some(message =>
+    (message.serverId ?? message.id) === job.resultMessageId)).map(job => [job.userMessageId, job]));
+});
+let researchTimer: ReturnType<typeof setTimeout> | undefined;
 const emailConnectionState = ref<'idle' | 'pending' | 'connected' | 'failed'>('idle');
 const emailConnectionMessage = ref<string | null>(null);
 let emailConnectionAbortController: AbortController | null = null;
@@ -135,7 +166,7 @@ let lastHealthCheck = 0;
 const MAX_CONCURRENT_TURNS = 3;
 type ActiveTurn = {
   id: string; owner: ConversationContext; user: LocalChatMessage; assistant: LocalChatMessage;
-  controller: AbortController; accepted: boolean; status: 'thinking' | 'responding';
+  controller: AbortController; accepted: boolean; uploading: boolean; status: 'thinking' | 'responding';
 };
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
@@ -267,7 +298,7 @@ function proactiveForeground(): void { void syncProactiveMessages(); void markVi
 watch(() => [conversationId.value, messages.value.length, isSidebarOpen.value, isRestoring.value], async () => { await nextTick(); observeProactiveMessages(); proactiveVisibilityChanged(); });
 
 const deletingSelectedConversation = computed(() => isDeletingConversation.value && deleteTarget.value?.id === conversationId.value);
-const canSend = computed(() => draft.value.trim().length > 0 && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && emailConnectionState.value !== 'pending');
+const canSend = computed(() => hasDraft(selected.value) && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && emailConnectionState.value !== 'pending');
 const showErrorMessage = computed(() => !!errorMessage.value && ![
   emailConnectionState.value === 'failed' ? emailConnectionMessage.value : null,
   transcription.errorMessage.value,
@@ -299,14 +330,104 @@ function clearToolStatus(owner = selected.value): void {
   toolStatusTimers.delete(owner);
   owner.toolState = null;
   owner.toolMessage = null;
+  owner.researchActive = false;
+  owner.researchSites = new Map();
 }
 
-function showToolStatus(message: string, state: 'started' | 'completed' | 'failed', owner = selected.value): void {
+function showToolStatus(
+  message: string, state: 'started' | 'completed' | 'failed', owner = selected.value, isResearch = false
+): void {
+  const sites = owner.researchSites;
   clearToolStatus(owner);
   owner.toolState = state;
   owner.toolMessage = message;
+  owner.researchActive = isResearch;
+  owner.researchSites = sites;
   if (state !== 'started') {
-    toolStatusTimers.set(owner, window.setTimeout(() => clearToolStatus(owner), state === 'completed' ? 1400 : 2400));
+    toolStatusTimers.set(owner, window.setTimeout(() => {
+      const observed = owner.researchSites;
+      clearToolStatus(owner);
+      owner.researchSites = observed;
+    }, state === 'completed' ? 1500 : 2400));
+  }
+}
+
+function rememberResearchJobs(id: string, snapshots: readonly ResearchJob[]): void {
+  if (disposed || deletedConversations.has(id)) return;
+  const previous = researchByConversation.get(id) ?? [];
+  if (!previous.length && !snapshots.length) return;
+  const jobs = new Map(previous.map(job => [job.id, job]));
+  const owner = contexts.get(id);
+  const hasMessage = (messageId: string): boolean => owner?.messages.some(message =>
+    (message.serverId ?? message.id) === messageId) ?? false;
+  let reconcile = false;
+  for (const snapshot of snapshots) {
+    if (!snapshot || snapshot.conversationId !== id) continue;
+    const prior = jobs.get(snapshot.id);
+    if (prior && (Date.parse(prior.updatedAt) > Date.parse(snapshot.updatedAt) ||
+      !isResearchPending(prior) && isResearchPending(snapshot))) continue;
+    jobs.set(snapshot.id, snapshot);
+    // A locally accepted typed message gets its canonical user ID from the saved conversation.
+    if (owner && ((!prior && !hasMessage(snapshot.userMessageId)) ||
+      (snapshot.state === 'completed' && prior?.state !== 'completed' &&
+        snapshot.resultMessageId && !hasMessage(snapshot.resultMessageId)))) reconcile = true;
+  }
+  const ordered = [...jobs.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  researchByConversation.set(id, ordered.slice(0, 20));
+  if (reconcile) conversationChanged(id, false);
+  scheduleResearchRefresh();
+}
+
+async function refreshResearchJobs(id: string, ensureFresh = false): Promise<void> {
+  if (disposed || deletedConversations.has(id) || document.visibilityState !== 'visible' || !navigator.onLine) return;
+  const pending = pendingResearchReads.get(id);
+  if (pending) {
+    // A GET issued before the completed turn may not include its newly delegated job.
+    if (ensureFresh) pending.refreshRequested = true;
+    return;
+  }
+  const controller = new AbortController();
+  const read = { controller, refreshRequested: false };
+  pendingResearchReads.set(id, read);
+  try {
+    const jobs = await listResearchJobs(id, controller.signal);
+    if (!controller.signal.aborted && Array.isArray(jobs)) rememberResearchJobs(id, jobs);
+  } catch { /* Keep the most recent status on disconnect and retry while jobs are active. */ }
+  finally {
+    pendingResearchReads.delete(id);
+    if (read.refreshRequested && !controller.signal.aborted) void refreshResearchJobs(id);
+    scheduleResearchRefresh();
+  }
+}
+
+function scheduleResearchRefresh(): void {
+  clearTimeout(researchTimer);
+  if (disposed || document.visibilityState !== 'visible' || !navigator.onLine) return;
+  const running = [...researchByConversation].filter(([, jobs]) => jobs.some(isResearchPending));
+  if (!running.length) return;
+  researchTimer = setTimeout(async () => {
+    await Promise.allSettled(running.map(([id]) => refreshResearchJobs(id)));
+    scheduleResearchRefresh();
+  }, 2300);
+}
+
+function researchForeground(): void {
+  if (conversationId.value) void refreshResearchJobs(conversationId.value);
+  scheduleResearchRefresh();
+}
+
+watch(conversationId, researchForeground);
+
+async function stopBackgroundResearch(job: ResearchJob): Promise<void> {
+  if (cancellingResearch.has(job.id)) return;
+  cancellingResearch.add(job.id);
+  try {
+    rememberResearchJobs(job.conversationId, [await cancelResearchJob(job.id)]);
+  } catch {
+    const owner = contexts.get(job.conversationId);
+    if (owner) owner.error = 'Não foi possível cancelar a pesquisa. Tente novamente.';
+  } finally {
+    cancellingResearch.delete(job.id);
   }
 }
 
@@ -538,12 +659,85 @@ function createLocalMessageId(): string {
   return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function createLocalUserMessage(content: string): LocalChatMessage {
+function stageFiles(owner: ConversationContext, files: DraftAttachment[]): void {
+  if (!files.length) return;
+  try {
+    checkAttachmentLimits([...owner.files, ...files]);
+    owner.files.push(...files);
+    owner.error = null;
+  } catch (error) {
+    files.forEach(file => releaseAttachment(file, true));
+    owner.error = error instanceof Error ? error.message : 'Não foi possível anexar os arquivos.';
+  }
+}
+
+function pasteFiles(event: ClipboardEvent): void {
+  const clipboard = event.clipboardData;
+  const files = Array.from(clipboard?.files ?? [], pickedFile);
+  const link = files.length === 0 ? draftLink(clipboard?.getData('text/plain') ?? '') : null;
+  if (!files.length && !link) return;
+  event.preventDefault();
+  stageFiles(selected.value, link ? [link] : files);
+}
+
+function dragFiles(event: DragEvent): void {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  if (event.type === 'drop') stageFiles(selected.value, Array.from(event.dataTransfer.files, pickedFile));
+}
+
+let receivingShare = false;
+let shareRequested = false;
+async function receiveSharedFiles(): Promise<void> {
+  const take = clientEnvironment().takeSharedAttachments;
+  if (!take || disposed) return;
+  shareRequested = true;
+  if (receivingShare || isRestoring.value) return;
+  receivingShare = true;
+  try {
+    while (shareRequested && !disposed) {
+      shareRequested = false;
+      const owner = selected.value;
+      try {
+        const result = await take();
+        if (!result) return;
+        if (disposed) { result.files.forEach(file => releaseAttachment(sharedAttachmentFile(file))); return; }
+        const attachments: DraftAttachment[] = result.files.map(sharedAttachmentFile);
+        const sharedText: string[] = [];
+        for (const text of result.texts ?? []) {
+          const draftLines: string[] = [];
+          for (const line of text.split(/\r?\n/)) {
+            const link = draftLink(line);
+            if (link) attachments.push(link);
+            else draftLines.push(line);
+          }
+          const remaining = draftLines.join('\n').trim();
+          if (remaining) sharedText.push(remaining);
+        }
+        stageFiles(owner, attachments);
+        if (sharedText.length) owner.draft = [owner.draft, ...sharedText].filter(Boolean).join('\n');
+        if (result.error) owner.error = result.error;
+        if (selected.value === owner && (attachments.length || sharedText.length || result.error)) {
+          closeSidebarDrawer();
+          resizeComposer();
+          window.dispatchEvent(new Event('aegis-show-shared-draft'));
+        }
+      } catch { if (!disposed) owner.error = 'Não foi possível ler o compartilhamento. Tente compartilhar novamente.'; }
+    }
+  } finally { receivingShare = false; }
+}
+
+function createLocalUserMessage(content: string, files: DraftAttachment[]): LocalChatMessage {
+  // Transport stores chunked files first and links after them. Match that history order
+  // when reconciling the provisional message, even if the draft interleaved both kinds.
+  const attachments = [...files.filter(file => file.kind === 'file'), ...files.filter(file => file.kind === 'link')];
   return reactive({
     id: createLocalMessageId(),
     conversationId: conversationId.value ?? 'pending',
     role: 'user',
     content,
+    attachments: attachments.map(file => ({ id: createLocalMessageId(), fileName: file.name, contentType: file.type,
+      sizeBytes: file.size, linkUrl: file.kind === 'link' ? file.url : undefined })),
     createdAt: new Date().toISOString(),
     model: null,
     pending: true
@@ -615,6 +809,7 @@ function completePresentation(p: TextPresentation): void {
 }
 function flushPresentationOnHidden(): void {
   if (document.visibilityState === 'visible') return;
+  nativeResearch.value = null;
   for (const p of textPresentations.values()) { clearTimeout(p.timer); pumpPresentation(p); }
 }
 
@@ -623,8 +818,12 @@ function flushPresentationOnHidden(): void {
 // prevents a full snapshot from jumping ahead of this message's presentation.
 type NativeVoiceTurn = {
   protocol: NativeVoiceSegments; owner: ConversationContext; presentation?: TextPresentation; generationDone: boolean;
+  researchSites: Map<string, number>;
 };
 const nativeVoiceTurns = new Map<string, NativeVoiceTurn>();
+const nativeResearch = ref<{ turnId: string; conversationId: string; status: NativeVoiceToolStatus; sites: ReturnType<typeof topResearchSites> } | null>(null);
+const selectedNativeResearch = computed(() => nativeResearch.value?.conversationId === selected.value.id ? nativeResearch.value : null);
+let nativeResearchTimer: ReturnType<typeof setTimeout> | undefined;
 const closedNativeVoiceTurns = new Set<string>();
 function rememberClosedNativeTurn(id: string): void {
   closedNativeVoiceTurns.add(id);
@@ -632,6 +831,16 @@ function rememberClosedNativeTurn(id: string): void {
 }
 function finishNativeVoiceTurn(turnId: string, interrupted = false, reconcile = true): void {
   const turn = nativeVoiceTurns.get(turnId);
+  if (nativeResearch.value?.turnId === turnId) {
+    clearTimeout(nativeResearchTimer);
+    if (!interrupted && turn?.generationDone && nativeResearch.value.status.category === 'web_search' && nativeResearch.value.sites.length &&
+      nativeResearch.value.status.state !== 'failed') {
+      nativeResearch.value = { ...nativeResearch.value, status: { category: 'web_search', state: 'completed', message: 'Pesquisa concluída.' } };
+      nativeResearchTimer = setTimeout(() => {
+        if (nativeResearch.value?.turnId === turnId) nativeResearch.value = null;
+      }, 1500);
+    } else nativeResearch.value = null;
+  }
   if (!turn) { rememberClosedNativeTurn(turnId); return; }
   nativeVoiceTurns.delete(turnId); rememberClosedNativeTurn(turnId);
   if (turn.presentation) {
@@ -641,7 +850,7 @@ function finishNativeVoiceTurn(turnId: string, interrupted = false, reconcile = 
       if (!turn.generationDone && interrupted) turn.presentation.message.interrupted = true;
     } else completePresentation(turn.presentation);
   }
-  if (reconcile) conversationChanged(turn.protocol.conversationId, false);
+  if (reconcile) conversationChanged(turn.protocol.conversationId, false, turn.generationDone);
 }
 function acceptNativeVoiceStream(payload: unknown): void {
   const event = parseNativeVoiceStreamEvent(payload);
@@ -659,17 +868,31 @@ function acceptNativeVoiceStream(payload: unknown): void {
     for (const id of [...nativeVoiceTurns.keys()]) finishNativeVoiceTurn(id, true);
     const owner = contexts.get(conversation) ?? createConversationContext(conversation);
     if (!contexts.has(conversation)) contexts.set(conversation, owner);
-    turn = { owner, protocol: new NativeVoiceSegments(event.turnId, conversation), generationDone: false };
+    turn = { owner, protocol: new NativeVoiceSegments(event.turnId, conversation), generationDone: false, researchSites: new Map() };
     nativeVoiceTurns.set(event.turnId, turn);
     conversationChanged(conversation, false);
   }
   if (!turn) {
+    if (event.type === 'tool_status' || event.type === 'web_research_sources') return; // Progress cannot establish a turn.
     if (conversation) conversationChanged(conversation, false);
     if (event.type !== 'conversation' && event.type !== 'final_segment') rememberClosedNativeTurn(event.turnId);
     return;
   }
   if (!turn.protocol.matches(event)) return;
   if (event.type === 'conversation') return;
+  if (event.type === 'web_research_sources') {
+    turn.researchSites = mergeResearchSites(turn.researchSites, event.sources ?? []);
+    if (nativeResearch.value?.turnId === event.turnId)
+      nativeResearch.value = { ...nativeResearch.value, sites: topResearchSites(turn.researchSites) };
+    return;
+  }
+  if (event.type === 'tool_status') {
+    if (event.toolStatus && conversation) {
+      nativeResearch.value = { turnId: event.turnId, conversationId: conversation, status: event.toolStatus, sites: topResearchSites(turn.researchSites) };
+      if (selected.value === turn.owner) scrollToLatestDuringStream();
+    }
+    return;
+  }
   if (event.type === 'final_segment') {
     const text = turn.protocol.append(event);
     if (text === null || !event.assistantMessageId) { finishNativeVoiceTurn(event.turnId, true); return; }
@@ -750,6 +973,8 @@ function mergeConversationSummary(summary: ConversationSummary): void {
 }
 
 function applyRemoteConversationDeletion(id: string): void {
+  researchByConversation.delete(id);
+  pendingResearchReads.get(id)?.controller.abort();
   for (const [turnId, turn] of nativeVoiceTurns) if (turn.protocol.conversationId === id) finishNativeVoiceTurn(turnId, true, false);
   deletedConversations.add(id);
   summaryRevisions.set(id, ++summaryRevision);
@@ -757,9 +982,10 @@ function applyRemoteConversationDeletion(id: string): void {
   contexts.delete(id);
   conversations.value = conversations.value.filter(row => row.id !== id);
   let recovery: ConversationContext | undefined;
-  if (owner?.draft.trim()) {
+  if (owner && hasDraft(owner)) {
     recovery = createConversationContext();
     recovery.draft = owner.draft;
+    recovery.files = owner.files;
     unsentConversations.value = [...unsentConversations.value.filter(context => context !== owner), recovery];
   }
   if (conversationId.value === id) {
@@ -813,8 +1039,9 @@ function resetConversationChanges(): void {
   for (const timer of conversationRetryTimers.values()) clearTimeout(timer);
   conversationRetryTimers.clear();
 }
-function conversationChanged(id: string, awaitTitle = true): void {
+function conversationChanged(id: string, awaitTitle = true, refreshAfterTurn = false): void {
   if (deletedConversations.has(id)) return;
+  if (refreshAfterTurn || conversationId.value === id || researchByConversation.has(id)) void refreshResearchJobs(id, refreshAfterTurn);
   conversationSync.invalidate(id);
   clearTimeout(conversationSyncTimer);
   conversationSyncTimer = setTimeout(flushConversationChanges, 120);
@@ -1111,6 +1338,7 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
   turn.user.pending = false;
   turn.assistant.conversationId = id;
   turn.accepted = true;
+  owner.retry?.files.forEach(file => releaseAttachment(file));
   owner.retry = null;
   if (owner === selected.value) localStorage.setItem(STORAGE_KEY, id);
   const previous = conversations.value.find(c => c.id === id);
@@ -1122,6 +1350,8 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
 async function handleSubmit(): Promise<void> {
   if (!canSend.value) return;
   const owner = selected.value;
+  try { checkAttachmentLimits(owner.files); }
+  catch (error) { owner.error = (error as Error).message; return; }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
     owner.error = 'Já há três conversas respondendo. Aguarde uma terminar para enviar.';
     return;
@@ -1129,21 +1359,25 @@ async function handleSubmit(): Promise<void> {
   stopPlayback();
   owner.revision++;
   const content = owner.draft.trim();
+  const files = owner.files.slice();
   unsentConversations.value = unsentConversations.value.filter(context => context !== owner);
   cancelMemoryActivityPolling();
   cancelRecording();
-  const retry = owner.retry?.content === content ? owner.retry : null;
+  const retry = owner.retry?.content === content && owner.retry.files.length === files.length &&
+    files.every((file, index) => file === owner.retry!.files[index]) ? owner.retry : null;
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
-  const localMessage = createLocalUserMessage(content);
+  const localMessage = createLocalUserMessage(content, files);
   const assistantMessage = createLocalAssistantMessage();
   const controller = new AbortController();
-  const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller, accepted: false, status: 'thinking' });
+  const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
+    accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking' });
   activeTurns.set(turnId, turn);
   // Consume the submitted draft, including the unsaved-conversation slot.
   if (newConversation === owner) newConversation = createConversationContext();
   owner.draft = '';
-  owner.retry = { turnId, content, conversationId: requestConversationId };
+  owner.files = [];
+  owner.retry = { turnId, content, files, conversationId: requestConversationId };
   resizeComposer();
   owner.error = null;
   clearToolStatus();
@@ -1155,7 +1389,23 @@ async function handleSubmit(): Promise<void> {
   const owns = (): boolean => activeTurns.get(turnId) === turn && !controller.signal.aborted;
 
   try {
-    await sendMessageStream({ turnId, conversationId: requestConversationId, content }, {
+    const attachmentUploadIds: string[] = [];
+    const attachmentLinks: string[] = [];
+    for (const file of files) {
+      if (file.kind === 'link') {
+        attachmentLinks.push(file.url);
+        continue;
+      }
+      attachmentUploadIds.push(await uploadAttachment(file, controller.signal, bytes => {
+        if (owns()) owner.toolMessage = `Enviando ${file.name} · ${attachmentSize(bytes)} de ${attachmentSize(file.size)}`;
+      }));
+    }
+    if (!owns()) return;
+    turn.uploading = false;
+    clearToolStatus(owner);
+    await sendMessageStream({ turnId, conversationId: requestConversationId, content,
+      attachmentUploadIds: attachmentUploadIds.length ? attachmentUploadIds : undefined,
+      attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined }, {
       onConversation: (eventTurnId, id) => {
         if (!owns() || eventTurnId !== turnId) return;
         associateTurnConversation(turn, id);
@@ -1168,19 +1418,30 @@ async function handleSubmit(): Promise<void> {
       onToolStatus: (eventTurnId, status) => {
         if (!owns() || eventTurnId !== turnId) return;
         turn.status = 'thinking';
-        showToolStatus(status.message, status.state, owner);
+        showToolStatus(status.message, status.state, owner, status.category === 'web_search');
       },
-      onDone: ({ turnId: completedTurnId, conversationId: id, messageId, conversationTitle, titleSource, memoryActivity }) => {
+      onWebResearchSources: (eventTurnId, sources) => {
+        if (!owns() || eventTurnId !== turnId) return;
+        owner.researchSites = mergeResearchSites(owner.researchSites, sources);
+        if (!owner.toolMessage) showToolStatus('Pesquisando na web…', 'started', owner, true);
+      },
+      onDone: ({ turnId: completedTurnId, conversationId: id, messageId, conversationTitle, titleSource, memoryActivity, webResearch, attachments }) => {
         if (!owns() || completedTurnId !== turnId) return;
         owner.title = conversationTitle ?? owner.title ?? 'Nova conversa';
         associateTurnConversation(turn, id, titleSource);
         assistantMessage.serverId = messageId;
         assistantMessage.memoryActivity = memoryActivity;
+        assistantMessage.webResearch = webResearch;
+        assistantMessage.attachments = attachments;
         assistantMessage.pending = false;
         completePresentation(presentation);
         activeTurns.delete(turnId);
+        if (files.length) conversationChanged(id, false);
+        void refreshResearchJobs(id, true);
         if (owner.toolState === 'completed' || owner.toolState === 'failed') {
-          showToolStatus(owner.toolMessage ?? '', owner.toolState, owner);
+          showToolStatus(owner.toolMessage ?? '', owner.toolState, owner, owner.researchActive);
+        } else if (owner.researchActive && owner.researchSites.size) {
+          showToolStatus('Pesquisa concluída.', 'completed', owner, true);
         } else clearToolStatus(owner);
         refreshHistoryAfterResponse(id);
         if (selected.value === owner) {
@@ -1206,6 +1467,7 @@ async function handleSubmit(): Promise<void> {
       // No acceptance acknowledgement: retain the prompt for a manual retry,
       // with the same turn ID. Never automatically resend a possibly accepted turn.
       owner.draft = owner.draft ? `${content}\n${owner.draft}` : content;
+      owner.files = [...files, ...owner.files];
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
       if (selected.value === owner) resizeComposer();
@@ -1232,6 +1494,22 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   if (activeSpeechOwner === turn.owner) stopPlayback();
   const presentation = textPresentations.get(turn.assistant);
   if (presentation) settlePresentation(presentation, true);
+  if (turn.uploading && turn.owner.retry) {
+    const { files, content } = turn.owner.retry;
+    const owner = turn.owner;
+    owner.messages = owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
+    if (reason === 'user_stop') {
+      owner.files = [...files, ...owner.files];
+      owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+      owner.error = null;
+      if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
+    } else {
+      files.forEach(file => releaseAttachment(file, true));
+      owner.retry = null;
+    }
+    return;
+  }
+  turn.owner.retry?.files.forEach(file => releaseAttachment(file));
   turn.assistant.pending = false;
   turn.assistant.streaming = false;
   turn.assistant.interrupted = true;
@@ -1387,6 +1665,9 @@ async function confirmDeleteConversation(): Promise<void> {
     if (turn) await stopActiveTurn('conversation_deleted', turn);
     await deleteConversation(targetId);
     deletedConversations.add(targetId);
+    researchByConversation.delete(targetId);
+    pendingResearchReads.get(targetId)?.controller.abort();
+    contexts.get(targetId)?.files.forEach(file => releaseAttachment(file, true));
     contexts.delete(targetId);
     conversations.value = conversations.value.filter((conversation) => conversation.id !== targetId);
   if (conversationId.value === targetId) {
@@ -1462,6 +1743,7 @@ function navigateNativeVoiceConversation(id: string | null): void {
 watch(nativeComposerActive, active => { if (!active) resizeComposer(); });
 watch(() => props.nativeVoiceActive, active => { if (!active) clearNativeVoiceStreams(true); });
 watch(isRestoring, restoring => {
+  if (!restoring && shareRequested) void receiveSharedFiles();
   if (!restoring && explicitDestination) { const id = explicitDestination; explicitDestination = null; void openConversation(id); }
 });
 defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges });
@@ -1486,6 +1768,10 @@ onMounted(() => {
   window.addEventListener('aegis-chat-visible', proactiveVisibilityChanged); window.addEventListener('aegis-navigation-layer', proactiveVisibilityChanged);
   window.addEventListener('aegis-app-visibility', proactiveForeground);
   document.addEventListener('visibilitychange', proactiveForeground); window.addEventListener('focus', proactiveForeground); window.addEventListener('online', proactiveForeground);
+  document.addEventListener('visibilitychange', researchForeground);
+  window.addEventListener('aegis-app-visibility', researchForeground);
+  window.addEventListener('online', researchForeground);
+  researchForeground();
   void syncProactiveMessages(); scheduleProactiveSync();
   stopObservingGoogle = observeGoogleConnection({
     started: () => {
@@ -1516,13 +1802,15 @@ onMounted(() => {
   };
 
   void loadConversationHistory(true);
-  void restoreConversation();
+  window.addEventListener('aegis-shared-attachments', receiveSharedFiles);
+  void restoreConversation().finally(receiveSharedFiles);
   void voice.refreshStatus();
   void transcription.refreshStatus();
   void checkServerHealth();
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);
   document.removeEventListener('visibilitychange', flushPresentationOnHidden);
   for (const p of textPresentations.values()) clearTimeout(p.timer);
   textPresentations.clear(); nativeVoiceTurns.clear(); closedNativeVoiceTurns.clear();
@@ -1546,6 +1834,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('aegis-chat-visible', proactiveVisibilityChanged); window.removeEventListener('aegis-navigation-layer', proactiveVisibilityChanged);
   window.removeEventListener('aegis-app-visibility', proactiveForeground);
   document.removeEventListener('visibilitychange', proactiveForeground); window.removeEventListener('focus', proactiveForeground); window.removeEventListener('online', proactiveForeground);
+  document.removeEventListener('visibilitychange', researchForeground);
+  window.removeEventListener('aegis-app-visibility', researchForeground);
+  window.removeEventListener('online', researchForeground);
+  clearTimeout(researchTimer);
+  clearTimeout(nativeResearchTimer);
+  for (const { controller } of pendingResearchReads.values()) controller.abort();
   cancelMemoryActivityPolling();
   clearToolStatus();
   emailConnectionAbortController?.abort();
@@ -1556,6 +1850,8 @@ onBeforeUnmount(() => {
   layoutObserver?.disconnect();
   if (streamScrollFrame !== null) cancelAnimationFrame(streamScrollFrame);
   for (const turn of [...activeTurns.values()]) void stopActiveTurn('view_unmounted', turn);
+  for (const context of new Set([selected.value, newConversation, ...unsentConversations.value, ...contexts.values()]))
+    context.files.forEach(file => releaseAttachment(file, true));
   stopPlayback();
   for (const timer of historyRefreshTimers.values()) window.clearTimeout(timer);
   historyRefreshTimers.clear();
@@ -1602,7 +1898,7 @@ onBeforeUnmount(() => {
         @retry-history="loadConversationHistory(true)"
       ><template #global-navigation><slot name="global-navigation" /></template></ConversationSidebar>
 
-      <section class="chat-panel" aria-label="Conversa com a Aegis">
+      <section class="chat-panel" aria-label="Conversa com a Aegis" @dragover="dragFiles" @drop="dragFiles">
       <header class="chat-header">
         <div class="conversation-heading">
           <span>{{ conversationId ? 'Conversa ativa' : 'Nova conversa' }}</span>
@@ -1652,13 +1948,26 @@ onBeforeUnmount(() => {
               ? (toolStatusMessage ?? (message.pending && selectedHasActiveTurn && isLoading && (turnStatus === 'thinking' || !message.content.trim()) ? 'Pensando…' : null))
               : null"
             :activity-state="toolStatusState === 'completed' ? 'completed' : toolStatusState === 'failed' ? 'failed' : 'working'"
+            :research-sites="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id ? selectedResearchSites : null"
+            :resolve-video="resolveVideo"
+            @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
             @stop-playback="stopPlayback"
           />
+          <BackgroundResearchStatus :job="selectedJobByMessage.get(message.serverId ?? message.id)"
+            :cancelling="cancellingResearch" @cancel="stopBackgroundResearch" />
           </template>
         </template>
 
+        <div v-if="selectedNativeResearch" class="message-row message-row--assistant">
+          <div class="message-stack">
+            <WebResearchActivity v-if="selectedNativeResearch.status.category === 'web_search'" :sites="selectedNativeResearch.sites"
+              :state="selectedNativeResearch.status.state === 'started' ? 'working' : selectedNativeResearch.status.state"
+              :label="selectedNativeResearch.status.message" />
+            <span v-else class="background-turn-notice" role="status">{{ selectedNativeResearch.status.message }}</span>
+          </div>
+        </div>
         <div class="messages-end"></div>
         </div>
       </div>
@@ -1670,47 +1979,58 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
-        <div v-show="nativeComposerActive"><slot name="native-voice-composer" /></div>
-        <template v-if="!nativeComposerActive">
-        <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
-          @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
-        <div v-else class="composer-field">
-          <textarea
-            v-model="draft"
-            rows="1"
-            placeholder="Escreva para a Aegis..."
-            aria-label="Mensagem"
-            :class="{ 'composer-input--scrollable': isComposerScrollable }"
-            ref="composerInput"
-            @input="resizeComposer"
-            @keydown="handleKeydown"
-          ></textarea>
+        <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
+          <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
+            <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
+              @remove="releaseAttachment(selected.files.splice(index, 1)[0]!, true)" />
+          </ul>
+          <div v-show="nativeComposerActive"><slot name="native-voice-composer" /></div>
+          <template v-if="!nativeComposerActive">
+            <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
+              @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
+            <div v-else class="composer-field">
+              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" />
+              <textarea
+                v-model="draft"
+                rows="1"
+                placeholder="Escreva para a Aegis..."
+                aria-label="Mensagem"
+                :class="{ 'composer-input--scrollable': isComposerScrollable }"
+                ref="composerInput"
+                @input="resizeComposer"
+                @paste="pasteFiles"
+                @keydown="handleKeydown"
+              ></textarea>
 
-          <button
-            class="record-button"
-            type="button"
-            :disabled="!canStartRecording"
-            aria-label="Gravar mensagem de voz"
-            title="Gravar mensagem de voz"
-            @click="toggleRecording"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
-          </button>
+              <button
+                class="record-button"
+                type="button"
+                :disabled="!canStartRecording"
+                aria-label="Gravar mensagem de voz"
+                title="Gravar mensagem de voz"
+                @click="toggleRecording"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
+              </button>
 
-          <button class="send-button" :class="{ 'send-button--stop': selectedHasActiveTurn }" type="submit" :disabled="(!selectedHasActiveTurn && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="selectedHasActiveTurn ? 'Interromper geração' : 'Enviar mensagem'">
-            <svg v-if="selectedHasActiveTurn" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
-            <svg v-else viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 16V4m0 0L5.8 8.2M10 4l4.2 4.2" /></svg>
-          </button>
+              <button class="send-button" :class="{ 'send-button--stop': selectedHasActiveTurn }" type="submit" :disabled="(!selectedHasActiveTurn && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="selectedHasActiveTurn ? 'Interromper geração' : 'Enviar mensagem'">
+                <svg v-if="selectedHasActiveTurn" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
+                <svg v-else viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 16V4m0 0L5.8 8.2M10 4l4.2 4.2" /></svg>
+              </button>
+            </div>
+          </template>
         </div>
-        <p v-if="transcription.errorMessage.value" class="composer-error" role="status">{{ transcription.errorMessage.value }}</p>
-        <p v-if="voice.voiceMessage.value && !voice.voiceAvailable.value" class="composer-error" role="status">{{ voice.voiceMessage.value }}</p>
-        <span class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
+        <template v-if="!nativeComposerActive">
+          <p v-if="transcription.errorMessage.value" class="composer-error" role="status">{{ transcription.errorMessage.value }}</p>
+          <p v-if="voice.voiceMessage.value && !voice.voiceAvailable.value" class="composer-error" role="status">{{ voice.voiceMessage.value }}</p>
+          <span class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
         </template>
       </form>
       </section>
     </div>
 
     <ConversationInfo v-if="infoTarget" :conversation-id="infoTarget.id" :created-at="infoTarget.createdAt" @close="infoTarget = null" />
+    <VideoAttachmentDialog v-if="videoTarget" :citation="videoTarget.citation" :file-name="videoTarget.fileName" @close="videoTarget = null" />
     <RenameConversationDialog v-if="renameTarget" :title="renameTarget.title || 'Nova conversa'" :saving="isRenaming" :error="renameError" @cancel="renameTarget = null" @save="handleRenameConversation" />
 
     <FeedbackDialog

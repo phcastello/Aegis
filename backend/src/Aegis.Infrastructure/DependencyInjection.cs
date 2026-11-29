@@ -8,11 +8,13 @@ using Aegis.Infrastructure.Calendar;
 using Aegis.Application.Email;
 using Aegis.Application.Prompts;
 using Aegis.Application.Models;
+using Aegis.Application.Tools;
 using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Email;
 using Aegis.Infrastructure.Models;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Titles;
+using Aegis.Infrastructure.Tools;
 using Aegis.Infrastructure.Voice;
 using Aegis.Infrastructure.Voice.Transcription;
 using Aegis.Application.Memory;
@@ -42,8 +44,34 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Application.Nodes.INodeTransportHistory, Aegis.Infrastructure.Nodes.NodeTransportHistory>();
         services.AddScoped<Aegis.Application.Nodes.INodeRegistry, Aegis.Infrastructure.Nodes.NodeRegistry>();
         services.AddScoped<IAegisDbContext>(provider => provider.GetRequiredService<AegisDbContext>());
+        services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
+        services.AddScoped<ChatUploadStore>();
+        services.AddSingleton<IScriptArtifactStore, ScriptArtifactStore>();
+        services.AddHostedService<ChatUploadCleanup>();
         services.AddDataProtection()
             .SetApplicationName("Aegis");
+
+        var webSearch = new WebSearchOptions();
+        configuration.GetSection(WebSearchOptions.SectionName).Bind(webSearch);
+        webSearch.Enabled = ReadBool(configuration, "AEGIS_WEB_SEARCH_ENABLED", webSearch.Enabled);
+        webSearch.MaxSearchActionsPerTurn = ReadIntAny(configuration, webSearch.MaxSearchActionsPerTurn,
+            "AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS", "AEGIS_WEB_SEARCH_MAX_CALLS");
+        if (webSearch.MaxSearchActionsPerTurn is < 1 or > 20)
+            throw new InvalidOperationException("Invalid web search action budget.");
+        services.AddSingleton(webSearch);
+        services.AddSingleton<ScriptWorkspace>();
+        services.AddSingleton<IScriptWorkspaceCleanup>(p => p.GetRequiredService<ScriptWorkspace>());
+        services.AddHostedService<ScriptWorkspaceCleanup>();
+        services.AddSingleton<IPythonScriptRunner, WasmPythonScriptRunner>();
+        services.AddScoped<PythonScriptTool>();
+        services.AddScoped<IAegisTool>(provider => provider.GetRequiredService<PythonScriptTool>());
+        services.AddSingleton<ResearchFaviconDiscovery>();
+        services.AddScoped<ResearchJobStore>();
+        services.AddScoped<IResearchDelegationQueue>(provider => provider.GetRequiredService<ResearchJobStore>());
+        services.AddScoped<IBackgroundWorkStatusReader>(provider => provider.GetRequiredService<ResearchJobStore>());
+        services.AddScoped<IAegisTool, BackgroundWorkStatusTool>();
+        services.AddHostedService<ResearchWorker>();
+        services.AddSingleton<IWebSearchUsageRecorder, WebSearchUsageRecorder>();
 
         services.Configure<OpenAIOptions>(options =>
         {

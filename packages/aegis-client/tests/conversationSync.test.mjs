@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTypeScript } from './loadTypeScript.mjs';
 const { ConversationSyncQueue, mergeConversationMessages } = await loadTypeScript('../src/services/conversationSync.ts');
+test('file-only turns from two devices retain their own attachment IDs', () => {
+  const file = { id: 'local-file', fileName: 'aula.zip', sizeBytes: 81 };
+  const local = { id: 'local-user', role: 'user', content: '', attachments: [file] };
+  const remote = [{ ...local, id: 'other-user', attachments: [{ ...file, fileName: 'viagem.zip', id: 'other-file' }] },
+    { ...local, id: 'server-user', attachments: [{ ...file, id: 'server-file' }] }];
+  const merged = mergeConversationMessages([local], remote);
+  assert.equal(merged[1], local);
+  assert.equal(local.serverId, 'server-user');
+  assert.equal(local.attachments[0].id, 'server-file');
+});
+test('link-only turns use the exact URL and reconcile the attachment-only question', () => {
+  const link = { id: 'local-link', fileName: 'example.com', sizeBytes: 22, linkUrl: 'https://example.com/ab' };
+  const local = { id: 'local-user', role: 'user', content: '', attachments: [link] };
+  const remote = [
+    { ...local, id: 'other-user', content: 'Analise os anexos.', attachments: [{ ...link, linkUrl: 'https://example.com/xy', id: 'other-link' }] },
+    { ...local, id: 'server-user', content: 'Analise os anexos.', attachments: [{ ...link, id: 'server-link' }] },
+  ];
+  const merged = mergeConversationMessages([local], remote);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1], local);
+  assert.equal(local.serverId, 'server-user');
+  assert.equal(local.attachments[0].id, 'server-link');
+});
 const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; };
 test('coalesces duplicates and discards an out-of-order snapshot before retrying the newest invalidation', async () => {
   const old=deferred(), fresh=deferred(), applied=[]; let reads=0;
@@ -72,4 +95,16 @@ test('a large replay never runs more than three HTTP reads, even with concurrent
   const running=queue.flush();await queue.flush();assert.equal(active,3);
   while(applied.length<12){const ready=gates.splice(0);for(const release of ready)release();await new Promise(resolve=>setImmediate(resolve));}
   await running;assert.equal(maximum,3);assert.equal(new Set(applied).size,12);
+});
+
+test('persisted web research follows its assistant message across conversation refresh', () => {
+  const assistant = { id: 'local', serverId: 'answer', conversationId: 'a', role: 'assistant', content: 'Parcial.', createdAt: '1' };
+  const webResearch = { sources: [{ url: 'https://example.test/', kind: 'opened' }],
+    citations: [{ url: 'https://example.test/', startIndex: 0, endIndex: 9 }] };
+  const history = [{ id: 'answer', conversationId: 'a', role: 'assistant', content: 'Completa.', createdAt: '1', webResearch }];
+  const rows = mergeConversationMessages([assistant], history);
+  assert.equal(rows[0], assistant);
+  assert.deepEqual(rows[0].webResearch, webResearch);
+  assert.equal(rows[0].content, 'Completa.');
+  assert.deepEqual(mergeConversationMessages([], history)[0].webResearch, webResearch);
 });

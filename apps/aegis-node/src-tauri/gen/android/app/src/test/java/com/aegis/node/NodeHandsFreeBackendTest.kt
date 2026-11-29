@@ -1,5 +1,6 @@
 package com.aegis.node
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -43,18 +44,276 @@ class NodeHandsFreeBackendTest {
     return execute(wav,sessionId,conversationId,sink)
   }
 
-  private fun segmentedReply(request:Request,markers:Int=1,changeFirst:(JSONObject)->Unit={}):Reply {
+  private fun segmentedReply(request:Request,markers:Int=1,researchJobId:String?=null,changeFirst:(JSONObject)->Unit={}):Reply {
     val turn=JSONObject(request.text()).getString("turnId")
     val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
     val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
       .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.")
     changeFirst(first)
     val done=JSONObject().put("type","done").put("turnId",turn).put("conversationId",conversation)
-      .put("assistantMessageId",message).put("voiceContinuation","continue").toString()+"\n"
+      .put("assistantMessageId",message).put("voiceContinuation","continue").apply {
+        if (researchJobId != null) put("researchJobId",researchJobId).put("voiceContinuation","close")
+      }.toString()+"\n"
     return Reply(bytes=(accepted.repeat(markers)+first.toString()+"\n"+done).toByteArray())
   }
   private fun segmentPcmReply()=Reply(bytes=byteArrayOf(1,2,3,4),headers=mapOf(
     "X-Aegis-Audio-Format" to "pcm_s16le","X-Aegis-Sample-Rate" to "24000","X-Aegis-Channels" to "1"))
+
+  @Test fun provisionalBackgroundAndEmptySpeechNeverCreateAnotherChat() {
+    val previous = HandsFreeGenerationInterruption(UUID.randomUUID().toString(),"Consulta anterior")
+    val context = VoiceInterruptionContext(session,conversation,previous,null,null)
+    for (candidate in listOf("Aegis.","O professor ainda está explicando.")) {
+      Fixture(transcript=candidate,respond={request,normal->
+        if(request.path!="/api/voice/interruptions/classify")normal
+        else {
+          val body=JSONObject(request.text())
+          assertEquals(session,body.getString("voiceSessionId"))
+          assertEquals(conversation,body.getString("conversationId"))
+          assertEquals(previous.turnId,body.getJSONObject("interruptedGeneration").getString("turnId"))
+          assertEquals(candidate,body.getString("content"))
+          Reply.json(JSONObject().put("disposition","resume"))
+        }
+      }).use { fixture ->
+        val decision=fixture.backend().classifyInterruption(wav()){context}
+        assertEquals(VoiceInterruptionDisposition.RESUME,decision.disposition)
+        assertNull(decision.replacement)
+        assertEquals(if(candidate=="Aegis.")1 else 2,fixture.requests.size)
+        assertFalse(fixture.requests.any{it.path.startsWith("/api/chat/messages")})
+      }
+    }
+  }
+
+  @Test fun replacementReceiptReusesCandidateTranscriptAndResearchSessionWithoutAnotherStt() {
+    val receipt=UUID.randomUUID().toString()
+    val researchJob=UUID.randomUUID().toString()
+    val researchVoiceSession=UUID.randomUUID().toString()
+    val context=VoiceInterruptionContext(researchVoiceSession,conversation,null,null,researchJob)
+    val requests=AtomicInteger()
+    Fixture(transcript="Aegis, Aegis é o nome que quero usar",respond={request,normal->
+      when(request.path) {
+        "/api/voice/interruptions/classify" -> {
+          val body=JSONObject(request.text())
+          assertEquals("Aegis é o nome que quero usar",body.getString("content"))
+          assertEquals(researchVoiceSession,body.getString("voiceSessionId"))
+          Reply.json(JSONObject().put("disposition","replace").put("receipt",receipt))
+        }
+        "/api/chat/messages/stream" -> {
+          requests.incrementAndGet()
+          val body=JSONObject(request.text())
+          assertEquals("Aegis é o nome que quero usar",body.getString("content"))
+          assertEquals(researchVoiceSession,body.getString("voiceSessionId"))
+          assertEquals(researchJob,body.getString("researchJobId"))
+          assertEquals(receipt,body.getString("interruptionReceipt"))
+          segmentedReply(request)
+        }
+        "/api/voice/speech/segments" -> segmentPcmReply()
+        else -> normal
+      }
+    }).use { fixture ->
+      val decision=fixture.backend().classifyInterruption(wav()){context}
+      assertEquals(VoiceInterruptionDisposition.REPLACE,decision.disposition)
+      val playback=RecordingSink()
+      val next=fixture.backend().execute(wav(),session,conversation,playback,null,incremental=true,
+        preparedInterruption=checkNotNull(decision.replacement))
+      assertTrue(next.playedAudio)
+      assertEquals(1,requests.get())
+      assertEquals(1,fixture.requests.count{it.path=="/api/voice/transcriptions"})
+    }
+  }
+
+  @Test fun stoppingSpeechWhileAnAnswerGeneratesDrainsConversationWithoutRequestingTts() {
+    val researchJob=UUID.randomUUID().toString()
+    val preserved=mutableListOf<String>()
+    Fixture(respond={request,normal->
+      if(request.path=="/api/chat/messages/stream")segmentedReply(request,researchJobId=researchJob)
+      else normal
+    }).use { fixture ->
+      val backend=fixture.backend(onResearchDelegated={_,job,_,_->preserved.add(job)})
+      val pcm=RecordingSink()
+      val turn=backend.execute(wav(),session,conversation,pcm,null,incremental=true,onConversation={backend.stopReading()})
+      assertTrue(turn.readingStopped)
+      assertFalse(turn.playedAudio)
+      assertFalse(turn.continueListening)
+      assertEquals(listOf(researchJob),preserved)
+      assertFalse(fixture.requests.any{it.path=="/api/voice/speech/segments" || it.method=="DELETE"})
+      assertEquals(0,pcm.bytes.size())
+    }
+  }
+
+  @Test fun stoppingSpeechDrainsAnAlreadyOpenSegmentWithoutCancellingTheAnswer() {
+    val stopped = CountDownLatch(1)
+    val segmentSent = CountDownLatch(1)
+    val writes = AtomicInteger()
+    val segment = ByteArray(4 * 1024 * 1024) { 42 }
+    Fixture(respond={request,normal->
+      when (request.path) {
+        "/api/chat/messages/stream" -> {
+          val chat = segmentedReply(request)
+          val terminalAt = chat.bytes.copyOf(chat.bytes.size-1).lastIndexOf('\n'.code.toByte())+1
+          check(terminalAt > 0)
+          chat.copy(stream={ output ->
+            output.write(chat.bytes,0,terminalAt)
+            output.flush()
+            check(segmentSent.await(5,TimeUnit.SECONDS))
+            output.write(chat.bytes,terminalAt,chat.bytes.size-terminalAt)
+          })
+        }
+        "/api/voice/speech/segments" -> segmentPcmReply().copy(bytes=segment,stream={ output ->
+          output.write(segment,0,8192)
+          output.flush()
+          check(stopped.await(5,TimeUnit.SECONDS))
+          output.write(segment,8192,segment.size-8192)
+          output.flush()
+          segmentSent.countDown()
+        })
+        else -> normal
+      }
+    }).use { fixture ->
+      val backend = fixture.backend()
+      val pcm = object : HandsFreePcmSink {
+        override fun write(bytes:ByteArray,offset:Int,count:Int) {
+          assertEquals(1,writes.incrementAndGet())
+          backend.stopReading()
+          stopped.countDown()
+        }
+        override fun finish() = error("Stopped PCM reached the playback finish")
+        override fun abort() = Unit
+        override fun close() = Unit
+      }
+      val turn = backend.execute(wav(),session,conversation,pcm,null,incremental=true)
+      assertTrue(turn.readingStopped)
+      assertFalse(turn.playedAudio)
+      assertEquals(conversation,turn.conversationId)
+      assertEquals(1,writes.get())
+      assertFalse(fixture.requests.any { it.method=="DELETE" })
+    }
+  }
+
+  @Test fun delegatedResearchAnnouncesThenUsesSeparateAudioForTheOriginatingSession() {
+    data class Delivery(val origin:NodeNativeSession.Session,val job:String,val voice:String,val conversation:String)
+    val jobId=UUID.randomUUID().toString()
+    val jobPath="/api/chat/research-jobs/$jobId"
+    val completions=CopyOnWriteArrayList<Delivery>()
+    val researchState=AtomicReference("running")
+    val answerPcm=ByteArray(24_000*2*61){ if (it%2==0) 5 else 6 }
+    Fixture(respond={request,normal->
+      when(request.path) {
+        "/api/chat/messages/stream" -> segmentedReply(request,researchJobId=jobId)
+        "/api/voice/speech/segments" -> segmentPcmReply()
+        jobPath -> {
+          assertEquals("GET",request.method)
+          assertEquals("AegisNode synthetic-credential",request.authorization)
+          Reply.json(JSONObject().put("id",jobId).put("state",researchState.get()))
+        }
+        "$jobPath/speech" -> {
+          assertEquals("POST",request.method)
+          assertEquals("AegisNode synthetic-credential",request.authorization)
+          val payload=JSONObject(request.text())
+          assertEquals(setOf("voiceSessionId"),payload.keys().asSequence().toSet())
+          assertEquals(session,payload.getString("voiceSessionId"))
+          segmentPcmReply().copy(bytes=answerPcm)
+        }
+        else -> normal
+      }
+    }).use { fixture ->
+      val announcement=RecordingSink()
+      val turn=fixture.backend(onResearchDelegated={origin,job,voice,destination->completions.add(Delivery(origin,job,voice,destination))})
+        .execute(wav(),session,conversation,announcement,null,incremental=true)
+      assertTrue(turn.playedAudio)
+      assertFalse(turn.continueListening)
+      assertTrue(announcement.finished)
+      assertArrayEquals(byteArrayOf(1,2,3,4),announcement.bytes.toByteArray())
+      assertEquals(listOf(Delivery(fixture.identity,jobId,session,conversation)),completions.toList())
+      assertTrue(fixture.requests.none{it.path.startsWith(jobPath)})
+
+      val worker=fixture.backend()
+      assertEquals("running",worker.researchJobState(jobId))
+      assertTrue(fixture.requests.none{it.path=="$jobPath/speech"})
+      researchState.set("completed")
+      assertEquals("completed",worker.researchJobState(jobId))
+      val answer=RecordingSink()
+      worker.speakResearch(jobId,session,answer)
+      assertTrue(answer.finished)
+      assertTrue(answer.closed)
+      assertArrayEquals(answerPcm,answer.bytes.toByteArray())
+      assertEquals(1,fixture.requests.count{it.path=="/api/voice/transcriptions"})
+      assertEquals(1,fixture.requests.count{it.path=="/api/chat/messages/stream"})
+      assertEquals(1,fixture.requests.count{it.path=="$jobPath/speech"})
+    }
+  }
+
+  @Test fun unavailableOrPendingResearchDoesNotWriteAnyAudio() {
+    val jobId=UUID.randomUUID().toString()
+    for (status in listOf(404,409)) Fixture(respond={request,normal->
+      if (request.path=="/api/chat/research-jobs/$jobId/speech") Reply(status) else normal
+    }).use { fixture ->
+      val answer=RecordingSink()
+      val failure=assertThrows(NodeNativeSession.HttpFailure::class.java) {
+        fixture.backend().speakResearch(jobId,session,answer)
+      }
+      assertEquals(status,failure.status)
+      assertFalse(answer.finished)
+      assertTrue(answer.aborted)
+      assertTrue(answer.closed)
+      assertEquals(0,answer.bytes.size())
+    }
+  }
+
+  @Test fun interruptingDeferredSpeechStopsTheCurrentPcmAndDoesNotRestartIt() {
+    val jobId=UUID.randomUUID().toString()
+    val speechPath="/api/chat/research-jobs/$jobId/speech"
+    val device=NodeHandsFreePcmStreamTest.Device(autoPlay=false)
+    val release=CountDownLatch(1)
+    Fixture(respond={request,normal->
+      if (request.path==speechPath) segmentPcmReply().copy(bytes=ByteArray(100),stream={output->
+        output.write(byteArrayOf(5,6,7,8));output.flush()
+        check(release.await(5,TimeUnit.SECONDS))
+        output.write(ByteArray(96));output.flush()
+      }) else normal
+    }).use { fixture ->
+      val backend=fixture.backend()
+      val executor=Executors.newSingleThreadExecutor()
+      try {
+        val answer=executor.submit<Unit>{backend.speakResearch(jobId,session,HandsFreeStreamingPcmSink({device}))}
+        assertTrue(device.firstWrite.await(5,TimeUnit.SECONDS))
+        backend.requestCancellation()
+        assertThrows(ExecutionException::class.java){answer.get(5,TimeUnit.SECONDS)}
+        assertEquals(0,device.queuedFrames)
+        assertTrue(device.closed)
+        assertArrayEquals(byteArrayOf(5,6,7,8),device.recorded.toByteArray())
+        assertEquals(listOf(speechPath),fixture.requests.map{it.path})
+      } finally {release.countDown();backend.cancel();executor.shutdownNow()}
+    }
+  }
+
+  @Test fun standaloneAcknowledgementsCloseDeferredSpeechButLongerCommandsProceed() {
+    data class FollowUp(val text:String,val afterResearch:Boolean,val closes:Boolean)
+    val cases=listOf(
+      FollowUp("OK!",true,true),
+      FollowUp("beleza.",true,true),
+      FollowUp("Tá bom!",true,true),
+      FollowUp("Ah não, beleza.",true,true),
+      FollowUp("OK, obrigado.",true,true),
+      FollowUp("Pode parar.",true,true),
+      FollowUp("beleza, continue",true,false),
+      FollowUp("beleza, e no Rio?",true,false),
+      FollowUp("obrigada, confira a fonte",true,false),
+      FollowUp("OK!",false,false)
+    )
+    for (followUp in cases) Fixture(transcript=followUp.text).use { fixture ->
+      val sink=RecordingSink()
+      val turn=fixture.backend().execute(wav(),session,conversation,sink,null,
+        closeResearchOnAcknowledgement=followUp.afterResearch)
+      assertEquals(followUp.text,!followUp.closes,turn.playedAudio)
+      assertEquals(followUp.text,!followUp.closes,sink.finished)
+      val paths=fixture.requests.map{it.path}
+      if (followUp.closes) assertEquals(listOf("/api/voice/transcriptions"),paths)
+      else {
+        assertEquals(listOf("/api/voice/transcriptions","/api/chat/messages","/api/voice/speech"),paths)
+        assertEquals(followUp.text,JSONObject(fixture.requests[1].text()).getString("content"))
+      }
+    }
+  }
 
   @Test fun silentIgnoreEndsTheTurnWithoutAudioOrChatChangesInEitherMode() {
     for (incremental in listOf(false, true)) for (destination in listOf(null, conversation)) {
@@ -108,6 +367,82 @@ class NodeHandsFreeBackendTest {
         assertTrue(result.playedAudio)
         assertTrue(sink.finished)
       }
+    }
+  }
+
+  @Test fun toolStatusPublishesOnlyAfterAcceptanceAndClearsAtTerminal() {
+    val projected=CopyOnWriteArrayList<JSONObject>()
+    Fixture(respond={request,normal->
+      when(request.path) {
+        "/api/chat/messages/stream" -> {
+          val payload = JSONObject(request.text())
+          assertTrue(payload.getBoolean("includeWebResearchSources"))
+          val turn = payload.getString("turnId")
+          fun status(state:String,category:String="web_search",destination:String?=null)=JSONObject()
+            .put("type","tool_status").put("turnId",turn).put("category",category)
+            .put("state",state).put("message",when(category) {
+              "python" -> "Executando Python…"
+              "video" -> "Analisando vídeo…"
+              else -> "Pesquisando na web…"
+            })
+            .apply{destination?.let{put("conversationId",it)}}
+          fun sources(destination: String) = JSONObject().put("type", "web_research_sources")
+            .put("turnId", turn).put("conversationId", destination)
+            .put("sources", JSONArray()
+              .put(JSONObject().put("url", "https://example.org/source").put("count", 2))
+              .put(JSONObject().put("url", "https://user:secret@example.org/source").put("count", 1))
+              .put(JSONObject().put("url", "https://example.org/unobserved").put("count", 0)))
+          val rows=String(segmentedReply(request).bytes,Charsets.UTF_8).trimEnd().split("\n")
+          Reply(bytes=((listOf(status("started").toString(), sources(conversation).toString(), rows.first(),
+            status("started").toString(),status("arbitrary").toString(),status("started","memory").toString(),
+            status("started",destination=UUID.randomUUID().toString()).toString(),
+            sources(UUID.randomUUID().toString()).toString(), sources(conversation).toString(), status("completed").toString(),
+            status("started","python").toString(),status("started","video").toString())+
+            rows.drop(1)).joinToString("\n")+"\n").toByteArray())
+        }
+        "/api/voice/speech/segments" -> segmentPcmReply()
+        else -> normal
+      }
+    }).use{fixture->
+      val result=fixture.backend(onVoiceSearchProgress={_,event->projected.add(event)})
+        .execute(wav(),session,conversation,RecordingSink(),null,incremental=true)
+      assertTrue(result.playedAudio)
+      assertEquals(listOf("conversation","tool_status","web_research_sources","tool_status","tool_status","tool_status","done"),projected.map{it.getString("type")})
+      assertEquals("started",projected[1].getJSONObject("toolStatus").getString("state"))
+      val sources = projected[2].getJSONArray("sources")
+      assertEquals(1, sources.length())
+      assertEquals("https://example.org/source", sources.getJSONObject(0).getString("url"))
+      assertEquals(2, sources.getJSONObject(0).getInt("count"))
+      assertEquals("completed",projected[3].getJSONObject("toolStatus").getString("state"))
+      assertEquals("python",projected[4].getJSONObject("toolStatus").getString("category"))
+      assertEquals("video",projected[5].getJSONObject("toolStatus").getString("category"))
+      assertEquals(message,projected.last().getString("assistantMessageId"))
+      assertTrue(projected.all{it.getString("conversationId")==conversation})
+      assertEquals(1,projected.map{it.getString("turnId")}.distinct().size)
+    }
+  }
+
+  @Test fun searchProgressClosesAnAcceptedCancelledTurnWithoutFurtherStatus() {
+    val projected=CopyOnWriteArrayList<JSONObject>()
+    Fixture(respond={request,normal->
+      if(request.path!="/api/chat/messages/stream")normal else {
+        val turn=JSONObject(request.text()).getString("turnId")
+        val rows=String(segmentedReply(request).bytes,Charsets.UTF_8).trimEnd().split("\n")
+        val started=JSONObject().put("type","tool_status").put("turnId",turn).put("category","web_search")
+          .put("state","started").put("message","Pesquisando na web…")
+        val completed=JSONObject(started.toString()).put("state","completed")
+        Reply(bytes=((listOf(rows.first(),started.toString(),completed.toString())+rows.drop(1)).joinToString("\n")+"\n").toByteArray())
+      }
+    }).use{fixture->
+      lateinit var backend:NodeHandsFreeBackend
+      backend=fixture.backend(onVoiceSearchProgress={_,event->
+        projected.add(event)
+        if(event.getString("type")=="tool_status")backend.requestCancellation()
+      })
+      assertThrows(Exception::class.java){backend.execute(wav(),session,conversation,RecordingSink(),null,incremental=true)}
+      assertEquals(listOf("conversation","tool_status","interrupted"),projected.map{it.getString("type")})
+      assertTrue(projected.all{it.getString("conversationId")==conversation})
+      assertFalse(fixture.requests.any{it.path=="/api/voice/speech/segments"})
     }
   }
 
@@ -481,7 +816,7 @@ class NodeHandsFreeBackendTest {
   @Test fun multipartChatAndPcmKeepOneExplicitVoiceDestination() {
     Fixture().use { fixture ->
       val stages = mutableListOf<String>()
-      val backend = fixture.backend { stage, _ -> stages.add(stage) }
+      val backend = fixture.backend(onStage = { stage, _ -> stages.add(stage) })
       val result = backend.runTurn(wav(), session, conversation)
       assertEquals(conversation, result.conversationId)
       assertTrue(result.playedAudio)
@@ -513,7 +848,7 @@ class NodeHandsFreeBackendTest {
     for (text in listOf("", "  ", "Aegis.", "AÉGIS,", "aéjis!", "égis")) {
       Fixture(transcript = text).use { fixture ->
         val stages = mutableListOf<String>()
-        val result = fixture.backend { stage, _ -> stages.add(stage) }.runTurn(wav(), session, null)
+        val result = fixture.backend(onStage = { stage, _ -> stages.add(stage) }).runTurn(wav(), session, null)
         assertNull(result.conversationId)
         assertFalse(result.playedAudio)
         assertEquals(0,lastSink.bytes.size())
@@ -713,7 +1048,7 @@ class NodeHandsFreeBackendTest {
         output.write(expected,offset,expected.size-offset);output.flush()
       })
     }).use {fixture->
-      val backend=fixture.backend{stage,duration->stages.add(stage);durations[stage]=duration;if(stage=="tts_first_audio")firstDelivered.countDown()}
+      val backend=fixture.backend(onStage={stage,duration->stages.add(stage);durations[stage]=duration;if(stage=="tts_first_audio")firstDelivered.countDown()})
       val sink=HandsFreeStreamingPcmSink({device})
       val executor=Executors.newSingleThreadExecutor()
       try {
@@ -838,7 +1173,7 @@ class NodeHandsFreeBackendTest {
         override fun finish(){error("simulated_playback_failure")}
       }
       val stages=mutableListOf<String>()
-      val result=runCatching{fixture.backend{stage,_->stages.add(stage)}.execute(wav(),session,null,failedOutput)}
+      val result=runCatching{fixture.backend(onStage={stage,_->stages.add(stage)}).execute(wav(),session,null,failedOutput)}
       assertTrue(result.isFailure)
       assertArrayEquals(byteArrayOf(1,2,3,4),recorded.bytes.toByteArray())
       assertTrue(recorded.aborted);assertTrue(recorded.closed);assertFalse(recorded.finished)
@@ -932,6 +1267,44 @@ class NodeHandsFreeBackendTest {
       assertEquals(listOf(0,1),requests.map{it.getInt("sequence")})
       assertEquals(2,requests.map{it.getString("speechRequestId")}.distinct().size)
       assertTrue(requests.all{!it.has("text") && !it.has("content")})
+    }
+  }
+
+  @Test fun segmentPcmWakesWaitingPlayerBeforeHttpEof() {
+    val playbackThread = Thread.currentThread()
+    val firstPlayed = CountDownLatch(1)
+    val device = NodeHandsFreePcmStreamTest.Device(autoPlay = true)
+    val pcm = byteArrayOf(1, 2, 3, 4)
+    Fixture(respond = { request, normal ->
+      when (request.path) {
+        "/api/chat/messages/stream" -> segmentedReply(request)
+        "/api/voice/speech/segments" -> segmentPcmReply().copy(bytes = pcm, stream = { output ->
+          // Send PCM only after the playback thread has blocked on the empty pipe.
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+          while (playbackThread.state != Thread.State.TIMED_WAITING ||
+            playbackThread.stackTrace.none { it.className == "java.io.PipedInputStream" }) {
+            check(System.nanoTime() < deadline) { "Player did not wait for segment PCM" }
+            Thread.sleep(1)
+          }
+          output.write(pcm, 0, 2)
+          output.flush()
+          // Leave the response open. Without notification, the pipe waits one second
+          // before noticing available bytes and this times out first.
+          check(firstPlayed.await(500, TimeUnit.MILLISECONDS)) { "Segment PCM did not wake the player before HTTP EOF" }
+          output.write(pcm, 2, 2)
+        })
+        else -> normal
+      }
+    }).use { fixture ->
+      val native = HandsFreeStreamingPcmSink({ device })
+      val sink = object : HandsFreePcmSink by native {
+        override fun write(bytes: ByteArray, offset: Int, count: Int) {
+          native.write(bytes, offset, count)
+          if (device.playedFrames() > 0) firstPlayed.countDown()
+        }
+      }
+      assertTrue(fixture.backend().execute(wav(), session, null, sink, trace = null, incremental = true).playedAudio)
+      assertArrayEquals(pcm, device.recorded.toByteArray())
     }
   }
 
@@ -1076,8 +1449,10 @@ class NodeHandsFreeBackendTest {
         }
       }
     }
-    fun backend(ttsDeadlineMilliseconds:Long=300000,onChanged:(NodeNativeSession.Session,String)->Unit=NodeConversationChanges::changed,onStage: (String, Long) -> Unit = { _, _ -> }) =
-      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged)
+    fun backend(ttsDeadlineMilliseconds:Long=300000,onChanged:(NodeNativeSession.Session,String)->Unit=NodeConversationChanges::changed,onStage: (String, Long) -> Unit = { _, _ -> },
+                onVoiceSearchProgress:(NodeNativeSession.Session,JSONObject)->Unit={ _,_-> },
+                onResearchDelegated:(NodeNativeSession.Session,String,String,String)->Unit={ _,_,_,_-> }) =
+      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged,onVoiceSearchProgress,onResearchDelegated)
     private fun normal(request: Request): Reply {
       if (request.method == "DELETE") return Reply.json(JSONObject())
       return when (request.path) {

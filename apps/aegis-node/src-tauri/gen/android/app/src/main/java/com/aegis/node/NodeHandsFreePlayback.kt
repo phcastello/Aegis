@@ -51,7 +51,8 @@ internal class HandsFreePlayback(
         onCommunicationFailed: () -> Unit = {},
         onPlaybackReady: (HandsFreePlaybackClock) -> Unit = {},
         sessionFocus: (() -> Boolean)? = null,
-        spectrumSession: String? = null
+        spectrumSession: String? = null,
+        maximumFrames: Long = 24000L * 180
     ): HandsFreePcmSink {
         val token = generation.incrementAndGet()
         lateinit var stream: HandsFreeStreamingPcmSink
@@ -89,7 +90,8 @@ internal class HandsFreePlayback(
             echo = echo,
             onPlaybackReady = onPlaybackReady,
             boostSpeechVolume = echo != null,
-            spectrumSession = spectrumSession
+            spectrumSession = spectrumSession,
+            maximumFrames = maximumFrames
         )
         active.getAndSet(stream)?.abort()
         if (generation.get() != token) { stream.abort(); active.compareAndSet(stream, null) }
@@ -97,6 +99,8 @@ internal class HandsFreePlayback(
     }
 
     companion object {
+    private const val START_BUFFER_FRAMES = 24_000 * 160 / 1_000
+
     private fun openDevice(context: Context, nativeCapture: Boolean, borrowedFocus: Boolean,
                            onFocusLoss: () -> Unit): HandsFreePcmDevice {
         val manager = context.getSystemService(AudioManager::class.java)
@@ -131,9 +135,8 @@ internal class HandsFreePlayback(
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(maxOf(minimum, 24000)).setTransferMode(AudioTrack.MODE_STREAM).build()
             output = track; check(track.state == AudioTrack.STATE_INITIALIZED)
-            // Default streaming threshold is the entire capacity. Modern Android can start even
-            // a short reply immediately; older releases use the smallest accepted native buffer.
-            if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(1)
+            // Keep a reserve before onset and after an underrun while more PCM may arrive.
+            if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(START_BUFFER_FRAMES)
             else track.setBufferSizeInFrames(1)
             val routeChanges = AtomicLong()
             val routing = AudioRouting.OnRoutingChangedListener { routeChanges.incrementAndGet() }
@@ -147,6 +150,9 @@ internal class HandsFreePlayback(
                     HandsFreeAudioTimestamp(audioTimestamp.framePosition, audioTimestamp.nanoTime) else null
                 override fun discontinuity() =
                     (routeChanges.get() shl 32) or (track.underrunCount.toLong() and 0xffffffffL)
+                override fun allowShortDrain() {
+                    if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(1)
+                }
                 override fun endMarker(frame: Int, reached: () -> Unit) {
                     track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                         override fun onMarkerReached(track: AudioTrack) { reached() }
@@ -155,6 +161,7 @@ internal class HandsFreePlayback(
                     check(track.setNotificationMarkerPosition(frame) == AudioTrack.SUCCESS) { "audio_marker_failed" }
                 }
                 override fun play() { track.play() }
+                override fun pause() { track.pause() }
                 override fun stop() { try { track.pause(); track.flush(); track.stop() } catch (_: Exception) { } }
                 override fun close() {
                     if (!closed.compareAndSet(false, true)) return

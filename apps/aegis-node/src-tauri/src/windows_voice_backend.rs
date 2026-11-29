@@ -1,5 +1,9 @@
-use crate::{node_commands::NodeRuntime, windows_voice_audio::Output, windows_voice_signal::wav};
-use reqwest::{Client, RequestBuilder, Response};
+use crate::{
+    node_commands::NodeRuntime,
+    windows_voice_audio::{Output, PlaybackControl},
+    windows_voice_signal::wav,
+};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -30,6 +34,12 @@ pub(crate) struct TurnReply {
 }
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WakeClaim {
+    pub granted: bool,
+    pub episode_id: Option<Uuid>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaybackInterruption {
@@ -50,6 +60,36 @@ pub(crate) enum Interruption {
         turn_id: Uuid,
         previous_content: String,
     },
+    ResearchPlayback,
+}
+
+#[derive(Clone)]
+pub(crate) struct InterruptionContext {
+    pub conversation: Option<Uuid>,
+    pub predecessor: Option<Interruption>,
+    pub research_job: Option<Uuid>,
+}
+
+pub(crate) struct AcceptedInterruption {
+    pub context: InterruptionContext,
+    pub content: String,
+    pub receipt: Uuid,
+}
+
+pub(crate) enum InterruptionDecision {
+    Resume,
+    Stop,
+    Replace(AcceptedInterruption),
+}
+
+pub(crate) struct VoiceTurnRequest<'a> {
+    pub session: Uuid,
+    pub destination: Option<Uuid>,
+    pub samples: &'a [i16],
+    pub legacy_interruption: Option<&'a Interruption>,
+    pub replacement: Option<&'a AcceptedInterruption>,
+    pub inspection: &'a TurnInspection,
+    pub playback: &'a PlaybackControl,
 }
 
 pub(crate) struct TurnReport {
@@ -60,9 +100,29 @@ pub(crate) struct TurnReport {
     pub transcript: Option<String>,
     pub chat_started: bool,
     pub playback: Option<PlaybackInterruption>,
+    pub research_job: Option<Uuid>,
 }
 
-/// Local projection of validated, already committed chat events. Speech
+pub(crate) enum ResearchSpeechStatus {
+    Pending,
+    Ready,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct VoiceToolStatus {
+    pub category: &'static str,
+    pub state: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct VoiceResearchSourceCount {
+    pub url: String,
+    pub count: u64,
+}
+
+/// Local projection of validated, already committed chat events and observable web search. Speech
 /// playback and server reconciliation remain independent of this observer.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +138,10 @@ pub(crate) struct VoiceChatStreamEvent {
     pub sequence: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<VoiceToolStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<VoiceResearchSourceCount>>,
 }
 
 impl VoiceChatStreamEvent {
@@ -95,7 +159,80 @@ impl VoiceChatStreamEvent {
             segment_id: None,
             sequence: None,
             content: None,
+            tool_status: None,
+            sources: None,
         }
+    }
+    fn web_research_sources(turn_id: Uuid, conversation_id: Uuid, event: &Value) -> Option<Self> {
+        if parse_uuid(&event["conversationId"]).ok() != Some(conversation_id) {
+            return None;
+        }
+        let sources = event["sources"].as_array()?;
+        if sources.is_empty() || sources.len() > 8 {
+            return None;
+        }
+        let sources: Vec<_> = sources
+            .iter()
+            .filter_map(|source| {
+                let url = source["url"].as_str()?;
+                let count = source["count"].as_u64()?;
+                if !(1..=i32::MAX as u64).contains(&count)
+                    || url.encode_utf16().count() > 1024
+                    || url.contains('\\')
+                    || url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                {
+                    return None;
+                }
+                let parsed = reqwest::Url::parse(url).ok()?;
+                if !matches!(parsed.scheme(), "http" | "https")
+                    || (!url.starts_with("https://") && !url.starts_with("http://"))
+                    || parsed.host().is_none()
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                {
+                    return None;
+                }
+                Some(VoiceResearchSourceCount {
+                    url: url.to_owned(),
+                    count,
+                })
+            })
+            .collect();
+        (!sources.is_empty()).then(|| Self {
+            sources: Some(sources),
+            ..Self::new("web_research_sources", turn_id, Some(conversation_id), None)
+        })
+    }
+    fn tool_status(turn_id: Uuid, conversation_id: Uuid, event: &Value) -> Option<Self> {
+        let category = match event["category"].as_str() {
+            Some("web_search") => "web_search",
+            Some("python") => "python",
+            Some("video") => "video",
+            _ => return None,
+        };
+        if !matches!(
+            event["state"].as_str(),
+            Some("started" | "completed" | "failed")
+        ) || (!event["conversationId"].is_null()
+            && parse_uuid(&event["conversationId"]).ok() != Some(conversation_id))
+        {
+            return None;
+        }
+        let message = event["message"].as_str()?;
+        if message.trim().is_empty()
+            || message.chars().count() > 256
+            || message.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self {
+            tool_status: Some(VoiceToolStatus {
+                category,
+                state: event["state"].as_str()?.to_owned(),
+                message: message.to_owned(),
+            }),
+            ..Self::new("tool_status", turn_id, Some(conversation_id), None)
+        })
     }
     fn segment(turn_id: Uuid, segment: &Segment, content: String) -> Self {
         Self {
@@ -181,6 +318,71 @@ struct ChatProgress {
     conversation: Option<Uuid>,
     accepted: bool,
     assistant: Option<Uuid>,
+    research_job: Option<Uuid>,
+}
+
+pub(crate) struct TurnInspection {
+    id: Uuid,
+    progress: Mutex<ChatProgress>,
+    transcript: Mutex<Option<String>>,
+    playback: Mutex<PlaybackProgress>,
+}
+
+impl TurnInspection {
+    pub fn new(conversation: Option<Uuid>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            progress: Mutex::new(ChatProgress {
+                conversation,
+                ..Default::default()
+            }),
+            transcript: Mutex::new(None),
+            playback: Mutex::new(PlaybackProgress::default()),
+        }
+    }
+
+    pub fn interruption(&self, played_frames: Option<u64>) -> InterruptionContext {
+        let conversation = self.progress.lock().unwrap().conversation;
+        let position = played_frames
+            .and_then(|frames| self.playback.lock().unwrap().at(self.id, frames))
+            .filter(|position| Some(position.conversation) == conversation);
+        let predecessor = position.map(Interruption::Playback).or_else(|| {
+            self.transcript
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|previous_content| Interruption::Generation {
+                    turn_id: self.id,
+                    previous_content,
+                })
+        });
+        InterruptionContext {
+            conversation,
+            predecessor,
+            research_job: None,
+        }
+    }
+}
+
+fn write_interruption(payload: &mut Value, context: &InterruptionContext) {
+    match context.predecessor.as_ref() {
+        Some(Interruption::Playback(position))
+            if context.conversation == Some(position.conversation) =>
+        {
+            payload["interruptedPlayback"] = json!(position);
+        }
+        Some(Interruption::Generation {
+            turn_id,
+            previous_content,
+        }) => {
+            payload["interruptedGeneration"] =
+                json!({"turnId":turn_id,"previousContent":previous_content});
+        }
+        _ => {}
+    }
+    if let Some(job) = context.research_job {
+        payload["researchJobId"] = json!(job);
+    }
 }
 
 enum ChatEvent {
@@ -262,15 +464,42 @@ impl Backend {
             .header("Cache-Control", "no-store")
             .timeout(Duration::from_secs(seconds))
     }
+    pub fn upload_wake_sample(&self, id: Uuid, body: String) -> Result<()> {
+        self.current()?;
+        let request = self
+            .client
+            .put(format!("{}/api/nodes/me/wake-samples/{id}", self.origin))
+            .header("Authorization", format!("AegisNode {}", self.credential))
+            .header("Content-Type", "application/json")
+            .timeout(Duration::from_secs(20))
+            .body(body);
+        match self.send_response(request)?.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::INSUFFICIENT_STORAGE => Err("server_full"),
+            StatusCode::BAD_REQUEST
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::CONFLICT
+            | StatusCode::PAYLOAD_TOO_LARGE => Err("sample_rejected"),
+            _ => Err("backend_unavailable"),
+        }
+    }
     fn send(&self, request: RequestBuilder) -> Result<Response> {
         self.current()?;
         self.send_checked(request)
     }
     fn send_checked(&self, request: RequestBuilder) -> Result<Response> {
+        let response = self.send_response(request)?;
+        response
+            .status()
+            .is_success()
+            .then_some(response)
+            .ok_or("backend_unavailable")
+    }
+    fn send_response(&self, request: RequestBuilder) -> Result<Response> {
         tauri::async_runtime::block_on(async {
             tokio::select! {biased;
                 _=self.cancel.cancelled()=>Err("cancelled"),
-                response=request.send()=>match response { Ok(r) if r.status().is_success()=>Ok(r), _=>Err("backend_unavailable") }
+                response=request.send()=>response.map_err(|_|"backend_unavailable")
             }
         })
     }
@@ -295,13 +524,75 @@ impl Backend {
         }
         serde_json::from_slice(&buf).map_err(|_| "backend_response")
     }
+
+    pub fn research_speech_status(
+        &self,
+        job: Uuid,
+        conversation: Uuid,
+    ) -> Result<ResearchSpeechStatus> {
+        self.current()?;
+        let response = self.send_response(
+            self.client
+                .get(format!("{}/api/chat/research-jobs/{job}", self.origin))
+                .header("Authorization", format!("AegisNode {}", self.credential))
+                .header("Cache-Control", "no-store")
+                .timeout(Duration::from_secs(6)),
+        )?;
+        match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::GONE => {
+                return Ok(ResearchSpeechStatus::Unavailable)
+            }
+            StatusCode::OK => {}
+            _ => return Err("backend_unavailable"),
+        }
+        let snapshot = self.json_response(response)?;
+        if parse_uuid(&snapshot["id"])? != job
+            || parse_uuid(&snapshot["conversationId"])? != conversation
+        {
+            return Err("backend_response");
+        }
+        match snapshot["state"].as_str() {
+            Some("queued" | "running") => Ok(ResearchSpeechStatus::Pending),
+            Some("completed" | "failed") => Ok(ResearchSpeechStatus::Ready),
+            Some("cancelled") => Ok(ResearchSpeechStatus::Unavailable),
+            _ => Err("backend_response"),
+        }
+    }
+
+    pub fn speak_research_result<A: TurnAudio>(
+        &self,
+        job: Uuid,
+        session: Uuid,
+        open: impl FnOnce() -> Result<A>,
+    ) -> Result<()> {
+        let response = self.send(
+            self.client
+                .post(format!(
+                    "{}/api/chat/research-jobs/{job}/speech",
+                    self.origin
+                ))
+                .header("Authorization", format!("AegisNode {}", self.credential))
+                .header("Cache-Control", "no-store")
+                .json(&json!({ "voiceSessionId": session })),
+        )?;
+        let mut open = Some(open);
+        let mut output: Option<A> = None;
+        self.read_pcm(response, None, None, |frames| {
+            let device = match output.as_mut() {
+                Some(device) => device,
+                None => output.insert(open.take().ok_or("backend_response")?()?),
+            };
+            device.write(frames, &self.cancel)
+        })?;
+        output.ok_or("backend_response")?.finish(&self.cancel)
+    }
     pub fn claim(
         &self,
         id: Uuid,
         detected: Instant,
         confidence: f32,
         snr: Option<f64>,
-    ) -> Result<bool> {
+    ) -> Result<WakeClaim> {
         let mut payload = json!({"activationId":id,"confidence":confidence});
         if let Some(value) = snr {
             payload["snrDb"] = json!(value);
@@ -328,11 +619,16 @@ impl Backend {
         if parse_uuid(&response["activationId"])? != id {
             return Err("backend_response");
         }
-        match response["decision"].as_str() {
-            Some("granted") => Ok(true),
-            Some("suppressed") => Ok(false),
-            _ => Err("backend_response"),
-        }
+        let granted = match response["decision"].as_str() {
+            Some("granted") => true,
+            Some("suppressed") => false,
+            _ => return Err("backend_response"),
+        };
+        Ok(WakeClaim {
+            granted,
+            // Older servers and unconfirmed episodes may omit the ID.
+            episode_id: parse_uuid(&response["episodeId"]).ok(),
+        })
     }
     fn cleanup(&self, path: String) {
         let request = self
@@ -345,13 +641,19 @@ impl Backend {
         });
     }
     pub fn transcribe(&self, samples: &[i16]) -> Result<String> {
+        self.transcribe_with_timeout(samples, 90)
+    }
+    pub fn transcribe_candidate(&self, samples: &[i16]) -> Result<String> {
+        self.transcribe_with_timeout(samples, 12)
+    }
+    fn transcribe_with_timeout(&self, samples: &[i16], seconds: u64) -> Result<String> {
         let id = Uuid::new_v4();
         let boundary = format!("aegis-{}", Uuid::new_v4());
         let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"transcriptionRequestId\"\r\n\r\n{id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"clientDurationMilliseconds\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n",samples.len()/16).into_bytes();
         body.extend(wav(samples));
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let result = self.json(
-            self.post("/api/voice/transcriptions", 90)
+            self.post("/api/voice/transcriptions", seconds)
                 .header(
                     "Content-Type",
                     format!("multipart/form-data; boundary={boundary}"),
@@ -372,6 +674,40 @@ impl Backend {
         }
         .to_owned())
     }
+
+    pub fn classify_interruption(
+        &self,
+        session: Uuid,
+        content: String,
+        context: InterruptionContext,
+    ) -> Result<InterruptionDecision> {
+        if content.trim().is_empty() {
+            return Ok(InterruptionDecision::Resume);
+        }
+        let mut payload = json!({
+            "voiceSessionId": session,
+            "conversationId": context.conversation,
+            "content": content,
+        });
+        write_interruption(&mut payload, &context);
+        let reply = self.json(
+            self.post("/api/voice/interruptions/classify", 15)
+                .json(&payload),
+        )?;
+        self.current()?;
+        match reply["disposition"].as_str() {
+            Some("resume") => Ok(InterruptionDecision::Resume),
+            Some("stop") => Ok(InterruptionDecision::Stop),
+            Some("replace") => Ok(InterruptionDecision::Replace(AcceptedInterruption {
+                context,
+                content,
+                receipt: parse_uuid(&reply["receipt"])?,
+            })),
+            _ => Err("backend_response"),
+        }
+    }
+
+    #[cfg(test)]
     /// One cancellable backend worker per automatic turn. The microphone owner
     /// keeps reading while this worker performs STT, generation and playback.
     pub fn run_turn<A: TurnAudio>(
@@ -384,7 +720,39 @@ impl Backend {
         on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
         open: impl FnOnce() -> Result<A>,
     ) -> TurnReport {
-        let turn_id = Uuid::new_v4();
+        self.run_controlled_turn(
+            VoiceTurnRequest {
+                session,
+                destination,
+                samples,
+                legacy_interruption: interruption,
+                replacement: None,
+                inspection: &TurnInspection::new(destination),
+                playback: &PlaybackControl::default(),
+            },
+            on_conversation,
+            on_stream,
+            open,
+        )
+    }
+
+    pub fn run_controlled_turn<A: TurnAudio>(
+        &mut self,
+        request: VoiceTurnRequest<'_>,
+        on_conversation: impl Fn(Uuid) + Send,
+        on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
+        open: impl FnOnce() -> Result<A>,
+    ) -> TurnReport {
+        let VoiceTurnRequest {
+            session,
+            destination,
+            samples,
+            legacy_interruption,
+            replacement,
+            inspection,
+            playback: audio,
+        } = request;
+        let turn_id = inspection.id;
         let mut report = TurnReport {
             result: Err("backend_response"),
             turn_id,
@@ -393,8 +761,12 @@ impl Backend {
             transcript: None,
             chat_started: false,
             playback: None,
+            research_job: None,
         };
-        let text = match self.transcribe(samples) {
+        let text = match replacement
+            .map(|candidate| Ok(candidate.content.clone()))
+            .unwrap_or_else(|| self.transcribe(samples))
+        {
             Ok(text) => text,
             Err(error) => {
                 report.result = Err(error);
@@ -411,7 +783,10 @@ impl Backend {
                 return report;
             }
         };
-        if text.is_empty() {
+        if text.is_empty()
+            || matches!(legacy_interruption, Some(Interruption::ResearchPlayback))
+                && closes_research_reply(&text)
+        {
             report.transcript = Some(text);
             report.result = Ok(TurnReply {
                 ignored: true,
@@ -421,6 +796,7 @@ impl Backend {
             return report;
         }
         report.transcript = Some(text.clone());
+        *inspection.transcript.lock().unwrap() = Some(text.clone());
         // Keep the turn handle even if cancellation wins before HTTP writes; the
         // server settles a missing/unfinished prior generation idempotently.
         self.turn = Some(turn_id);
@@ -428,32 +804,26 @@ impl Backend {
         let mut payload = json!({
             "turnId": turn_id, "conversationId": destination, "voiceSessionId": session,
             "origin": "hands_free", "content": text, "voiceSegments": true, "allowSilentIgnore": true,
+            "includeWebResearchSources": true,
         });
-        match interruption {
-            Some(Interruption::Playback(position))
-                if destination == Some(position.conversation) =>
-            {
-                payload["interruptedPlayback"] = json!(position);
-            }
-            Some(Interruption::Generation {
-                turn_id,
-                previous_content,
-            }) => {
-                payload["interruptedGeneration"] =
-                    json!({"turnId":turn_id,"previousContent":previous_content});
-            }
-            _ => {}
+        if let Some(candidate) = replacement {
+            write_interruption(&mut payload, &candidate.context);
+            payload["interruptionReceipt"] = json!(candidate.receipt);
+        } else {
+            write_interruption(
+                &mut payload,
+                &InterruptionContext {
+                    conversation: destination,
+                    predecessor: legacy_interruption.cloned(),
+                    research_job: None,
+                },
+            );
         }
-        let progress = Arc::new(Mutex::new(ChatProgress {
-            conversation: destination,
-            accepted: false,
-            assistant: None,
-        }));
+        let progress = &inspection.progress;
         let mut output: Option<A> = None;
-        let mut playback = PlaybackProgress::default();
+        let playback = &inspection.playback;
         let mut position = None;
         let reader = self.fork(&self.cancel);
-        let reader_progress = progress.clone();
         let (send, receive) = tokio::sync::mpsc::channel(2);
         let (unit_send, mut units) = tokio::sync::mpsc::channel(2);
         let scheduler = self.fork(&self.cancel);
@@ -484,7 +854,7 @@ impl Backend {
                     turn_id,
                     destination,
                     payload,
-                    &reader_progress,
+                    progress,
                     send,
                     on_conversation,
                     on_stream,
@@ -495,8 +865,8 @@ impl Backend {
                 result
             });
             let schedule =
-                scope.spawn(move || scheduler.schedule_speech(turn_id, receive, unit_send));
-            let result = self.consume_segments(&mut units, &mut playback, &mut output, open);
+                scope.spawn(move || scheduler.schedule_speech(turn_id, receive, unit_send, audio));
+            let result = self.consume_segments(&mut units, playback, &mut output, open, audio);
             if result.is_err() {
                 self.cancel.cancel();
             }
@@ -506,7 +876,7 @@ impl Backend {
             position = output
                 .as_ref()
                 .and_then(|device| device.played_frames())
-                .and_then(|cursor| playback.at(turn_id, cursor));
+                .and_then(|cursor| playback.lock().unwrap().at(turn_id, cursor));
             drop(output.take());
             drop(units);
             let schedule = schedule.join().unwrap_or(Err("backend_response"));
@@ -530,6 +900,7 @@ impl Backend {
         report.conversation = confirmed.conversation;
         report.accepted = confirmed.accepted;
         report.playback = position;
+        report.research_job = confirmed.research_job;
         let terminal = match &report.result {
             Ok(reply) if reply.ignored => Some("ignored"),
             Ok(_) => None, // validated done was emitted at the stream's EOF
@@ -585,6 +956,7 @@ impl Backend {
         let mut any = false;
         let mut accepted = false;
         let mut terminal = None;
+        let mut research_job = None;
         while let Some(chunk) = self.next(&mut response)? {
             total = total.checked_add(chunk.len()).ok_or("backend_response")?;
             if total > MAX_CHAT_BYTES {
@@ -626,6 +998,7 @@ impl Backend {
                             conversation,
                             accepted: true,
                             assistant,
+                            research_job: None,
                         };
                         if reported != conversation {
                             on_conversation(next);
@@ -653,6 +1026,7 @@ impl Backend {
                             if sequence == 0 {
                                 return Err("backend_response");
                             }
+                            research_job = parse_uuid(&event["researchJobId"]).ok();
                             ChatEvent::Done(event["voiceContinuation"] == "continue")
                         } else {
                             let id = parse_uuid(&event["segmentId"])?;
@@ -680,6 +1054,7 @@ impl Backend {
                             conversation,
                             accepted: true,
                             assistant,
+                            research_job: None,
                         };
                         if reported != conversation {
                             on_conversation(next);
@@ -711,7 +1086,27 @@ impl Backend {
                             sequence += 1;
                         }
                     }
-                    "tool_status" | "memory_activity" | "token" => {}
+                    "tool_status" => {
+                        // A requested destination alone does not establish acceptance. Tool
+                        // status is a transient observer, never a persistence or audio boundary.
+                        if accepted {
+                            if let Some(status) = conversation
+                                .and_then(|id| VoiceChatStreamEvent::tool_status(turn, id, &event))
+                            {
+                                on_stream(status);
+                            }
+                        }
+                    }
+                    "web_research_sources" => {
+                        if accepted {
+                            if let Some(sources) = conversation.and_then(|id| {
+                                VoiceChatStreamEvent::web_research_sources(turn, id, &event)
+                            }) {
+                                on_stream(sources);
+                            }
+                        }
+                    }
+                    "memory_activity" | "token" => {}
                     _ => return Err("backend_response"),
                 }
             }
@@ -725,6 +1120,7 @@ impl Backend {
         self.current()?;
         let terminal = terminal.ok_or("backend_response")?;
         if matches!(terminal, ChatEvent::Done(_)) {
+            progress.lock().unwrap().research_job = research_job;
             on_stream(VoiceChatStreamEvent::new(
                 "done",
                 turn,
@@ -743,6 +1139,7 @@ impl Backend {
         turn: Uuid,
         mut receive: tokio::sync::mpsc::Receiver<ChatEvent>,
         send: tokio::sync::mpsc::Sender<SpeechEvent>,
+        audio: &PlaybackControl,
     ) -> Result<()> {
         let slots = Arc::new(tokio::sync::Semaphore::new(2));
         let failure = Arc::new(Mutex::new(None));
@@ -763,20 +1160,31 @@ impl Backend {
                             );
                         }
                         ChatEvent::Segment(segment) => {
+                            if audio.stopped().is_cancelled() {
+                                continue;
+                            }
                             if let Some(ready) = previous_ready.take() {
-                                tauri::async_runtime::block_on(async {
+                                let started = tauri::async_runtime::block_on(async {
                                     tokio::select! { biased;
                                         _=self.cancel.cancelled()=>Err("cancelled"),
-                                        value=ready=>value.map_err(|_|"backend_response")
+                                        _=audio.stopped().cancelled()=>Ok(false),
+                                        value=ready=>value.map(|()|true).map_err(|_|"backend_response")
                                     }
                                 })?;
+                                if !started {
+                                    continue;
+                                }
                             }
                             let slot = tauri::async_runtime::block_on(async {
                                 tokio::select! { biased;
                                     _=self.cancel.cancelled()=>Err("cancelled"),
-                                    value=slots.clone().acquire_owned()=>value.map_err(|_|"backend_response")
+                                    _=audio.stopped().cancelled()=>Ok(None),
+                                    value=slots.clone().acquire_owned()=>value.map(Some).map_err(|_|"backend_response")
                                 }
                             })?;
+                            let Some(slot) = slot else {
+                                continue;
+                            };
                             let (pcm_send, pcm_receive) = tokio::sync::mpsc::channel(5);
                             let (started, ready) = tokio::sync::oneshot::channel();
                             previous_ready = Some(ready);
@@ -801,6 +1209,14 @@ impl Backend {
                                         send_event(&pcm_send, AudioChunk::Complete(frames), &cancel)
                                     });
                                 if let Err(error) = result {
+                                    if audio.stopped().is_cancelled() && !cancel.is_cancelled() {
+                                        // End the local mailbox without issuing the
+                                        // legacy speech DELETE (it also ends text).
+                                        downloader.speech = None;
+                                        let _ =
+                                            send_event(&pcm_send, AudioChunk::Complete(0), &cancel);
+                                        return;
+                                    }
                                     if error != "cancelled" {
                                         let mut failure = download_failure.lock().unwrap();
                                         if failure.is_none() {
@@ -836,9 +1252,10 @@ impl Backend {
     fn consume_segments<A: TurnAudio>(
         &self,
         receive: &mut tokio::sync::mpsc::Receiver<SpeechEvent>,
-        playback: &mut PlaybackProgress,
+        playback: &Mutex<PlaybackProgress>,
         output: &mut Option<A>,
         open: impl FnOnce() -> Result<A>,
+        audio: &PlaybackControl,
     ) -> Result<TurnReply> {
         let cancel = self.cancel.clone();
         let mut open = Some(open);
@@ -846,7 +1263,7 @@ impl Backend {
         let mut last_identity = Instant::now();
         loop {
             self.current()?;
-            match receive_event(receive, &cancel)? {
+            match receive_while_playing(receive, &cancel, audio, output)? {
                 SpeechEvent::Ignored => {
                     return Ok(TurnReply {
                         ignored: true,
@@ -854,19 +1271,27 @@ impl Backend {
                     })
                 }
                 SpeechEvent::Done(continuation) => {
-                    output.as_mut().ok_or("backend_response")?.finish(&cancel)?;
+                    if !audio.stopped().is_cancelled() {
+                        match output.as_mut().ok_or("backend_response")?.finish(&cancel) {
+                            Ok(()) | Err("playback_stopped") => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
                     self.current()?;
                     return Ok(TurnReply {
                         ignored: false,
-                        continuation,
+                        continuation: continuation && !audio.stopped().is_cancelled(),
                     });
                 }
                 SpeechEvent::Unit(mut unit) => {
-                    playback.begin(unit.segment, submitted);
+                    playback.lock().unwrap().begin(unit.segment, submitted);
                     let start = submitted;
                     loop {
-                        match receive_event(&mut unit.receive, &cancel)? {
+                        match receive_while_playing(&mut unit.receive, &cancel, audio, output)? {
                             AudioChunk::Pcm(pcm) => {
+                                if audio.stopped().is_cancelled() {
+                                    continue;
+                                }
                                 if last_identity.elapsed() >= Duration::from_secs(1) {
                                     self.current()?;
                                     last_identity = Instant::now();
@@ -881,16 +1306,25 @@ impl Backend {
                                     if cancel.is_cancelled() {
                                         return Err("cancelled");
                                     }
-                                    *output = Some(open.take().ok_or("backend_response")?()?);
+                                    match open.take().ok_or("backend_response")?() {
+                                        Ok(device) => *output = Some(device),
+                                        Err("playback_stopped") => continue,
+                                        Err(error) => return Err(error),
+                                    }
                                 }
-                                output.as_mut().unwrap().write(&pcm, &cancel)?;
-                                submitted = next;
+                                match output.as_mut().unwrap().write(&pcm, &cancel) {
+                                    Ok(()) => submitted = next,
+                                    Err("playback_stopped") => {
+                                        output.take();
+                                    }
+                                    Err(error) => return Err(error),
+                                }
                             }
                             AudioChunk::Complete(frames) => {
-                                if frames != submitted - start {
+                                if !audio.stopped().is_cancelled() && frames != submitted - start {
                                     return Err("backend_response");
                                 }
-                                playback.length(frames);
+                                playback.lock().unwrap().length(frames);
                                 break;
                             }
                         }
@@ -905,14 +1339,26 @@ impl Backend {
         &mut self,
         turn: Uuid,
         segment: &Segment,
-        mut deliver: impl FnMut(&[i16]) -> Result<()>,
+        deliver: impl FnMut(&[i16]) -> Result<()>,
     ) -> Result<u64> {
         let id = Uuid::new_v4();
         self.speech = Some(id);
-        let mut response = self.send(self.post("/api/voice/speech/segments", 300).json(&json!({
+        let response = self.send(self.post("/api/voice/speech/segments", 300).json(&json!({
             "turnId":turn,"speechRequestId":id,"assistantMessageId":segment.assistant,
             "conversationId":segment.conversation,"segmentId":segment.id,"sequence":segment.sequence,
         })))?;
+        let frames = self.read_pcm(response, Some(id), Some(MAX_PLAYBACK_FRAMES), deliver)?;
+        self.speech = None;
+        Ok(frames)
+    }
+
+    fn read_pcm(
+        &self,
+        mut response: Response,
+        expected_id: Option<Uuid>,
+        max_frames: Option<u64>,
+        mut deliver: impl FnMut(&[i16]) -> Result<()>,
+    ) -> Result<u64> {
         for (key, value) in [
             ("X-Aegis-Audio-Format", "pcm_s16le"),
             ("X-Aegis-Sample-Rate", "24000"),
@@ -922,13 +1368,14 @@ impl Backend {
                 return Err("backend_response");
             }
         }
-        if response
+        let response_id = response
             .headers()
             .get("X-Aegis-Speech-Request-Id")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| Uuid::parse_str(v).ok())
-            != Some(id)
-        {
+            .filter(|id| !id.is_nil())
+            .ok_or("backend_response")?;
+        if expected_id.is_some_and(|id| id != response_id) {
             return Err("backend_response");
         }
         self.current()?;
@@ -939,7 +1386,7 @@ impl Backend {
             total = total
                 .checked_add(chunk.len() as u64)
                 .ok_or("backend_response")?;
-            if total > MAX_PLAYBACK_FRAMES * 2 {
+            if max_frames.is_some_and(|frames| total > frames * 2) {
                 return Err("backend_response");
             }
             if let Some(byte) = odd.take() {
@@ -967,7 +1414,6 @@ impl Backend {
             return Err("backend_response");
         }
         self.current()?;
-        self.speech = None;
         Ok(total / 2)
     }
 }
@@ -995,11 +1441,69 @@ fn receive_event<T>(
         }
     })
 }
+
+fn receive_while_playing<T, A>(
+    receive: &mut tokio::sync::mpsc::Receiver<T>,
+    cancel: &CancellationToken,
+    audio: &PlaybackControl,
+    output: &mut Option<A>,
+) -> Result<T> {
+    if output.is_some() {
+        let event = tauri::async_runtime::block_on(async {
+            tokio::select! { biased;
+                _=cancel.cancelled()=>Err("cancelled"),
+                _=audio.stopped().cancelled()=>Ok(None),
+                value=receive.recv()=>value.map(Some).ok_or("backend_response"),
+            }
+        })?;
+        if let Some(event) = event {
+            return Ok(event);
+        }
+        output.take();
+    }
+    // Keep draining already opened synthesis units, since cancelling a
+    // segment request on a legacy backend also cancels its generating turn.
+    receive_event(receive, cancel)
+}
 fn parse_uuid(value: &Value) -> Result<Uuid> {
     Uuid::parse_str(value.as_str().unwrap_or(""))
         .ok()
         .filter(|v| !v.is_nil())
         .ok_or("backend_response")
+}
+
+fn closes_research_reply(text: &str) -> bool {
+    let spoken = text
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let acknowledgement = |text: &str| {
+        matches!(
+            text,
+            "ok" | "okay"
+                | "beleza"
+                | "valeu"
+                | "obrigado"
+                | "obrigada"
+                | "tá bom"
+                | "ta bom"
+                | "está bom"
+                | "esta bom"
+                | "ah não"
+                | "ah nao"
+                | "pode parar"
+                | "já deu"
+                | "ja deu"
+                | "é só isso"
+                | "e so isso"
+        )
+    };
+    acknowledgement(&spoken)
+        || ["ok ", "okay ", "beleza ", "ah não ", "ah nao "]
+            .iter()
+            .any(|prefix| spoken.strip_prefix(prefix).is_some_and(acknowledgement))
 }
 impl Drop for Backend {
     fn drop(&mut self) {

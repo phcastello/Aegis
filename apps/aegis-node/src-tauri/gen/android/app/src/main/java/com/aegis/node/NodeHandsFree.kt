@@ -24,6 +24,7 @@ import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /** Process singleton owns capture independently of Activity/WebView visibility. */
@@ -43,7 +44,8 @@ object NodeHandsFree {
     fun configureCollection(context:Context,payload:String):String {
         val args=JSONObject(payload);val runtime=runtime(context)
         runtime.interruptBatteryStudy("collection_changed")
-        runtime.collection.configure(args.getBoolean("enabled"),args.getInt("limitMiB"))
+        if (args.has("syncEnabled")) runtime.dataset.configure(args.getBoolean("syncEnabled"))
+        else runtime.collection.configure(args.getBoolean("enabled"),args.getInt("limitMiB"))
         return runtime.state().toString()
     }
     fun deleteCollection(context:Context):String {
@@ -62,9 +64,20 @@ object NodeHandsFree {
 }
 
 internal class HandsFreeRuntime(private val context:Context) {
+    private class ResearchReply(
+        val jobId: String,
+        val voiceSessionId: String,
+        val conversationId: String,
+        val identity: String,
+        val expiresAt: Long,
+        var ready: Boolean = false
+    )
+
     private val prefs=context.getSharedPreferences("aegis-hands-free-v1",Context.MODE_PRIVATE)
     internal val metrics=HandsFreeMetrics(context)
     internal val collection=HandsFreeActivationCollection(context)
+    internal val dataset = NodeWakeDataset.get(context)
+    private var heldDatasetCommand: Pair<String, String>? = null
     private val batteryDiagnostics=HandsFreeBatteryDiagnostics(context)
     private val powerMonitors=HandsFreePowerMonitors(context)
     private val batteryAutomation=HandsFreeBatteryAutomation(context)
@@ -82,6 +95,14 @@ internal class HandsFreeRuntime(private val context:Context) {
     private val batteryStudyGeneration=java.util.concurrent.atomic.AtomicInteger(0)
     private val main=Handler(Looper.getMainLooper())
     private val cleanup=Executors.newSingleThreadExecutor{r->Thread(r,"AegisHandsFreeCancel").apply{isDaemon=true}}
+    private val researchReplies = LinkedHashMap<String, ResearchReply>()
+    private val acceptedResearchJobs = LinkedHashSet<String>()
+    private val researchWatcher = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "AegisHandsFreeResearch").apply { isDaemon = true }
+    }.apply {
+        setKeepAliveTime(30, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
+    }
     private val lock=Any()
     @Volatile private var service:NodeVoiceInteractionService?=null
     @Volatile private var worker:Thread?=null
@@ -153,6 +174,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     @Volatile private var backend:NodeHandsFreeBackend?=null
     @Volatile private var responseCapture: HandsFreeBargeInCapture? = null
     private var capturedTurnLatency:HandsFreeTurnLatency?=null
+    private var capturedSpeechFloor: Double? = null
     private fun newBackend(generation:Int,session:String):NodeHandsFreeBackend {
         val identity=metrics.identityToken()
         val sessionIdentity=continuityActivation?.identity
@@ -172,8 +194,63 @@ internal class HandsFreeRuntime(private val context:Context) {
                     "tts_first_audio"->setState("speaking","Aegis respondendo…")
                 }
             }
-        })
+        }, onResearchDelegated = ::watchResearchReply)
         return owner
+    }
+    private fun watchResearchReply(scope:NodeNativeSession.Session, jobId:String, voiceSessionId:String, destination:String) {
+        val reply = ResearchReply(jobId, voiceSessionId, destination, NodeNativeSession.fingerprint(scope),
+            SystemClock.elapsedRealtime() + 600_000)
+        synchronized(lock) {
+            if (!enabled || diagnostic || researchReplies.size >= 8 || !acceptedResearchJobs.add(jobId)) return
+            while (acceptedResearchJobs.size > 64) acceptedResearchJobs.remove(acceptedResearchJobs.first())
+            researchReplies[jobId] = reply
+            researchWatcher.execute { refreshResearchReply(reply) }
+        }
+    }
+    private fun refreshResearchReply(reply:ResearchReply) {
+        fun current() = synchronized(lock) {
+            enabled && !diagnostic && researchReplies[reply.jobId] === reply &&
+                SystemClock.elapsedRealtime() < reply.expiresAt
+        }
+        if (!current() || currentIdentity() != reply.identity) {
+            synchronized(lock) { researchReplies.remove(reply.jobId, reply) }
+            return
+        }
+        val source = NodeHandsFreeBackend(readSession = {
+            NodeNativeSession.read(context)?.takeIf { NodeNativeSession.fingerprint(it) == reply.identity && current() }
+        })
+        val state = try { source.researchJobState(reply.jobId) }
+        catch (error:NodeNativeSession.HttpFailure) {
+            if (error.status in setOf(400, 401, 403, 404)) "unavailable" else "queued"
+        } catch (_:Exception) { "queued" }
+        synchronized(lock) {
+            if (!current()) researchReplies.remove(reply.jobId, reply)
+            else when (state) {
+                "completed", "failed" -> reply.ready = true
+                "queued", "running" -> researchWatcher.schedule({ refreshResearchReply(reply) }, 3, TimeUnit.SECONDS)
+                else -> researchReplies.remove(reply.jobId, reply)
+            }
+        }
+    }
+    private fun beginResearchReply(generation:Int):ResearchReply? = synchronized(lock) {
+        if (researchReplies.isEmpty() || !current(generation) || !enabled || diagnostic ||
+            pendingActivation || sessionId != null || batteryBlocksNormal())
+            return null
+        val now = SystemClock.elapsedRealtime()
+        // The polling deadline bounds unreachable jobs. A completed result can
+        // still be waiting for other speech to finish on this device.
+        researchReplies.entries.removeAll { !it.value.ready && it.value.expiresAt <= now }
+        val reply = researchReplies.values.firstOrNull { it.ready } ?: return null
+        researchReplies.remove(reply.jobId)
+        if (currentIdentity() != reply.identity) return null
+        val token = UUID.randomUUID().toString()
+        continuityActivation = conversationContinuity.activate(reply.identity, now)
+        conversationId = reply.conversationId
+        sessionId = token
+        sessionCancelled = false
+        endReason = null
+        holdSessionPower(token)
+        reply
     }
     private fun cancelBackend(){val active=synchronized(lock){val value=backend;backend=null;value};if(active!=null){active.requestCancellation();cleanup.execute{active.cancel()}}}
     private fun ownsSession(generation:Int,session:String) =
@@ -204,6 +281,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     private fun identityChanged()=synchronized(lock) {
         electionEpoch.incrementAndGet()
         val identity=currentIdentity()
+        researchReplies.entries.removeAll { it.value.identity != identity }
         val active=continuityActivation
         conversationContinuity.identityChanged(identity)
         if(active!=null && active.identity!=identity) {
@@ -242,6 +320,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         // Never hold the audio/control lock while a platform snapshot is in flight.
         val batteryView=batteryState()
         val mediaReference=NodeExternalPlaybackReference.state()
+        val wakeDataset=dataset.snapshot()
         return synchronized(lock) {
         val role=NodeHandsFree.selected(context);val permission=NodeHandsFree.permission(context)
         val info=context.packageManager.getPackageInfo(context.packageName,0)
@@ -253,6 +332,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             .put("modelName",model?.name?:JSONObject.NULL).put("modelVersion",model?.version?:JSONObject.NULL)
             .put("modelSha256",model?.sha256?:JSONObject.NULL)
             .put("collection",collection.state())
+            .put("wakeSync",wakeDataset)
             .put("batteryDiagnostics",batteryView)
             .put("mediaReference",mediaReference)
         }
@@ -355,6 +435,8 @@ internal class HandsFreeRuntime(private val context:Context) {
             batteryCaptureStartup=null
             epochCounter.incrementAndGet();captureConfirmed=false;pendingActivation=false;cancelledAt=HandsFreeTurnLatency.now();sessionCancelled=true;playback.cancel();activationCue.cancel()
             closeResponseCapture()
+            if (!enabled || diagnostic || value == "assistant_unavailable" || value == "permission_missing")
+                researchReplies.clear()
             endReason=value;if(!captureActive)finishEvent("interrupted",value)
             releaseSessionPower(sessionPowerToken)
             try{recorder?.stop()}catch(_:Exception){}
@@ -731,6 +813,17 @@ internal class HandsFreeRuntime(private val context:Context) {
             .put("sessionId",token).put("groupId",if(diagnostic)recordingGroupId?:token else token).put("humanLabel",JSONObject.NULL)
     }
     private fun finishEvent(finalState:String,reason:String?) {
+        heldDatasetCommand?.let { (epoch, event) ->
+            val disposition = when {
+                finalState == "ignored" -> "ignored"
+                finalState == "played" -> "accepted"
+                reason == "no_speech" -> "no_speech"
+                finalState == "cancelled" -> "cancelled"
+                else -> "unknown"
+            }
+            dataset.finishCommand(epoch, event, disposition)
+        }
+        heldDatasetCommand = null
         val id=activeEvent;activeEvent=null
         val transcription=when {
             transcriptionStatus=="in_progress" && finalState=="failed"->"failed"
@@ -777,7 +870,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         context.assets.open(HandsFreeDoubleTalkDetector.ASSET).use { HandsFreeDoubleTalkDetector.Model.load(it) }
     }
 
-    private class ResponseBargeIn {
+    private class ResponseBargeIn(val voiceSessionId:String,val researchJobId:String?,val sustainedSpeechFloor:Double?) {
         val echo = HandsFreeBargeInEcho()
         var model: HandsFreeDoubleTalkDetector.Model? = null
         @Volatile var native: HandsFreeConversationAudio? = null
@@ -788,19 +881,114 @@ internal class HandsFreeRuntime(private val context:Context) {
         @Volatile var processingReleaseFailed=false
         @Volatile var destination: String? = null
         @Volatile var listener: HandsFreeBargeInCapture? = null
-        @Volatile var accepted = false
-        @Volatile var interruption: HandsFreePlaybackInterruption? = null
-        @Volatile var generationInterruption:HandsFreeGenerationInterruption?=null
-        @Volatile var mergeUntranscribed=false
+        @Volatile var provisional: CountDownLatch? = null
+        @Volatile var replacement: BargeInCommand? = null
+    }
+
+    private fun resolveVoiceInterruption(
+        response: ResponseBargeIn, generation: Int, session: String, owner: NodeHandsFreeBackend,
+        sink: HandsFreePcmSink, listener: HandsFreeBargeInCapture,
+        observedHead: Long, clock: HandsFreePlaybackClock?
+    ): Boolean {
+        // The recorder's current candidate may be empty or unrelated. Keep the predecessor
+        // alive until the owner actually asks to replace it or stop its reading.
+        val ready = CountDownLatch(1)
+        val playback: HandsFreePlaybackInterruption?
+        synchronized(lock) {
+            if (!ownsTurn(generation,session,owner) || responseCapture!==listener ||
+                response.provisional!=null || !sink.pausePlayback()) return false
+            response.provisional=ready
+            playback=owner.playbackInterruption(clock?.invoke() ?: observedHead)
+            transcriptionStatus="not_started"
+            setState("capturing",HANDSFREE_BARGE_IN_LISTENING)
+        }
+        try {
+            Thread({
+                var captured: BargeInCommand? = null
+                var replacement: PreparedVoiceInterruption? = null
+                var decision = VoiceInterruptionDisposition.RESUME
+                var rearm = false
+                try {
+                    captured=listener.awaitCommand()
+                    if (captured!=null && ownsTurn(generation,session,owner)) {
+                        val result = owner.classifyInterruption(captured.wav) {
+                            // Keep the original request while its first STT resolves. The
+                            // classifier sees the new utterance and the prior text separately.
+                            val awaitOriginal=playback==null && response.researchJobId==null
+                            if (awaitOriginal && !owner.awaitOriginalTranscription() || !ownsTurn(generation,session,owner)) null
+                            else VoiceInterruptionContext(response.voiceSessionId,
+                                response.destination?:playback?.conversationId?:conversationId,
+                                if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
+                        }
+                        decision=result.disposition
+                        replacement=result.replacement
+                    }
+                } catch (_: Exception) {
+                    // A failed provisional decision has no authority to change the current turn.
+                } finally {
+                    listener.close()
+                    val released = listener.awaitClosed(1500)
+                    try {
+                        synchronized(lock) {
+                            if (response.provisional===ready && ownsTurn(generation,session,owner)) {
+                                if (released) {
+                                    if (responseCapture===listener) responseCapture=null
+                                    if (response.listener===listener) response.listener=null
+                                }
+                                when (decision) {
+                                    VoiceInterruptionDisposition.REPLACE -> {
+                                        val prepared=checkNotNull(replacement)
+                                        response.replacement=checkNotNull(captured).copy(preparedInterruption=prepared)
+                                        captured=null
+                                        conversationId=prepared.context.conversationId
+                                        backend=null
+                                        owner.requestCancellation()
+                                        finishEvent("interrupted","barge_in_replaced")
+                                    }
+                                    VoiceInterruptionDisposition.STOP -> {
+                                        owner.stopReading()
+                                        setState("processing","Concluindo resposta…")
+                                    }
+                                    VoiceInterruptionDisposition.RESUME -> {
+                                        sink.resumePlayback()
+                                        transcriptionStatus="final"
+                                        if (response.playing) setState("speaking","Aegis respondendo…")
+                                        else setState("processing","Processando pedido…")
+                                        rearm=released
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        captured?.wav?.fill(0)
+                        synchronized(lock) { if(response.provisional===ready)response.provisional=null }
+                        ready.countDown()
+                    }
+                    metrics.event("barge_in_disposition",JSONObject().put("outcome",decision.name.lowercase()))
+                    if (rearm) {
+                        if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
+                        else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
+                    }
+                }
+            },"AegisBargeInDecision").apply{isDaemon=true;start()}
+        } catch (_: Exception) {
+            synchronized(lock) {
+                if(response.provisional===ready) { response.provisional=null;sink.resumePlayback() }
+                ready.countDown()
+            }
+            return false
+        }
+        return true
     }
 
     /** Open the normal microphone on a separate worker while STT/model/TTS preparation
      * run. Its local speech gate is retired before playback can start. */
     private fun startProcessingCapture(response:ResponseBargeIn,generation:Int,session:String,
-                                       owner:NodeHandsFreeBackend,sink:HandsFreePcmSink) {
+                                       owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,rearming:Boolean=false) {
         val startup=CountDownLatch(1)
         synchronized(lock) {
-            if(!ownsTurn(generation,session,owner) || responseCapture!=null || diagnostic)return
+            if(!ownsTurn(generation,session,owner) || responseCapture!=null || diagnostic ||
+                rearming && !response.processing)return
             response.processing=true
             response.processingStartup=startup
         }
@@ -816,38 +1004,20 @@ internal class HandsFreeRuntime(private val context:Context) {
                     listener=try{HandsFreeBargeInCapture(audio,
                         stillCurrent={ownsSession(generation,session) && responseCapture===listener},
                         inputUsable={!microphoneBlocked()},
+                        sustainedSpeechFloor=response.sustainedSpeechFloor,
                         onSpeech={
-                            val accepted=synchronized(lock) {
+                            val eligible=synchronized(lock) {
                                 val activation=continuityActivation
-                                if(!response.processing || response.playing || responseCapture!==listener ||
-                                    !ownsTurn(generation,session,owner) || !owner.processingInProgress() || activation==null ||
-                                    activation.identity!=currentIdentity() || microphoneBlocked())false
-                                else {
-                                    // No assistant PCM can play in this phase. If the writer has
-                                    // registered a real segment, its played boundary is exactly zero.
-                                    response.interruption=owner.playbackInterruption(0)
-                                    response.generationInterruption=if(response.interruption==null)owner.generationInterruption() else null
-                                    response.mergeUntranscribed=response.interruption==null && response.generationInterruption==null
-                                    response.accepted=true
-                                    conversationId=response.destination?:response.interruption?.conversationId?:conversationId
-                                    backend=null
-                                    true
-                                }
+                                response.processing && !response.playing && responseCapture===listener &&
+                                    ownsTurn(generation,session,owner) && owner.processingInProgress() && activation!=null &&
+                                    activation.identity==currentIdentity() && !microphoneBlocked() &&
+                                    resolveVoiceInterruption(response,generation,session,owner,sink,listener,0,null)
                             }
-                            if(accepted) {
-                                sink.abort()
-                                owner.requestCancellation()
-                                synchronized(lock) {
-                                    if(ownsSession(generation,session)) {
-                                        finishEvent("interrupted","barge_in_processing")
-                                        transcriptionStatus="not_started"
-                                        setState("capturing",HANDSFREE_BARGE_IN_LISTENING)
-                                    }
-                                }
+                            if(eligible) {
                                 metrics.add("barge_in_interruptions")
                                 metrics.add("barge_in_processing_interruptions")
                             }
-                            accepted
+                            eligible
                         },
                         onCommandFrame={frame->
                             if(ownsSession(generation,session))
@@ -896,10 +1066,17 @@ internal class HandsFreeRuntime(private val context:Context) {
      * listener accepted first, its command keeps the microphone and playback
      * must never start. If playback won, the listener can no longer accept. */
     private fun retireProcessingCapture(response:ResponseBargeIn,generation:Int,session:String,owner:NodeHandsFreeBackend) {
-        val startup=synchronized(lock) {
-            if(!ownsTurn(generation,session,owner))throw CancellationException()
-            response.processing=false
-            response.processingStartup
+        var startup: CountDownLatch?
+        while (true) {
+            val candidate=synchronized(lock) {
+                if(!ownsTurn(generation,session,owner))throw CancellationException()
+                val pending=response.provisional
+                if(pending==null)response.processing=false
+                startup=response.processingStartup
+                pending
+            }
+            if(candidate==null)break
+            candidate.await()
         }
         check(startup?.await(1500,TimeUnit.MILLISECONDS)!=false){"processing_recorder_start_timeout"}
         check(!response.processingReleaseFailed){"processing_recorder_close_failed"}
@@ -923,9 +1100,11 @@ internal class HandsFreeRuntime(private val context:Context) {
         session: String,
         owner: NodeHandsFreeBackend,
         sink: HandsFreePcmSink,
-        playedFrames: HandsFreePlaybackClock
+        playedFrames: HandsFreePlaybackClock,
+        rearming: Boolean = false
     ) {
-        if (!ownsTurn(generation,session,owner) || response.destination==null || diagnostic) return
+        if (!ownsTurn(generation,session,owner) || response.destination==null || diagnostic ||
+            (rearming && !response.playing)) return
         val model = response.model ?: return
         val native = response.native
         fun nativeUsable(): Boolean {
@@ -962,27 +1141,10 @@ internal class HandsFreeRuntime(private val context:Context) {
                     !ownsTurn(generation,session,owner) || responseCapture !== listener ||
                     activation.identity != currentIdentity() || !nativeUsable() ||
                     microphoneBlocked(native?.isOwnedMode() == true)) null else playedFrames()
-                if (head == null) {
-                    false
-                } else {
-                    response.interruption = head.takeIf { it > 0L }?.let(owner::playbackInterruption)
-                    response.accepted = true
-                    conversationId = checkNotNull(destination)
-                    backend = null
-                    true
-                }
+                head != null && resolveVoiceInterruption(response,generation,session,owner,sink,listener,
+                    head,playedFrames)
             }
             if (accepted) {
-                // Once confirmed, stop this track before any UI or collection work.
-                sink.abort()
-                owner.requestCancellation()
-                synchronized(lock) {
-                    if (ownsSession(generation,session)) {
-                        finishEvent("interrupted","barge_in")
-                        transcriptionStatus = "not_started"
-                        setState("capturing",HANDSFREE_BARGE_IN_LISTENING)
-                    }
-                }
                 metrics.add("barge_in_interruptions")
             }
             return accepted
@@ -990,8 +1152,11 @@ internal class HandsFreeRuntime(private val context:Context) {
         listener = HandsFreeBargeInCapture(
             audio, processor, playedFrames,
             mediaVolume = ::outputVolume,
+            sustainedSpeechFloor = response.sustainedSpeechFloor,
             inputUsable = ::nativeUsable,
-            releaseAudio = { if (native != null) native.closeRecorder() else audio.release() },
+            // A paused response owns the native recorder/AEC until it resolves.
+            // A false candidate can rearm the same routing lease.
+            releaseAudio = { if (native == null) audio.release() },
             onInputFailure = { if (native != null) response.nativeFailed = true },
             onMediaFilterClosed = { referenceSamples, filteredReads ->
                 metrics.add("external_media_barge_reference_samples", referenceSamples)
@@ -1044,6 +1209,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         )
         synchronized(lock) {
             if (!ownsTurn(generation,session,owner) || responseCapture!=null || diagnostic ||
+                (rearming && !response.playing) ||
                 microphoneBlocked(native?.isOwnedMode() == true)) {
                 listener.close()
                 return
@@ -1056,8 +1222,6 @@ internal class HandsFreeRuntime(private val context:Context) {
 
     private fun run(generation:Int,startup:HandsFreeCaptureStartup?=null) {
         var nextCommand: BargeInCommand? = null
-        var pendingInterruption: Pair<String, HandsFreePlaybackInterruption>? = null
-        var pendingGenerationInterruption:Pair<String,HandsFreeGenerationInterruption>?=null
         var detector=0L
         var modelPackage:HandsFreeModelPackage?=null
         var wakeVerifier:HandsFreeWakeVerifier?=null
@@ -1117,27 +1281,32 @@ internal class HandsFreeRuntime(private val context:Context) {
             while(current(generation)) {
                 val interrupted = nextCommand
                 nextCommand = null
+                var researchReply: ResearchReply? = null
                 val command=if(batteryMode=="capture_only")captureOnly(generation,startup,::measureBlock){profileWorker()}
-                    else interrupted?.wav ?: capture(generation,detector,continuation,wakeVerifier,batteryMode=="detection",startup,::measureBlock){profileWorker()}
+                    else interrupted?.wav ?: capture(generation,detector,continuation,wakeVerifier,batteryMode=="detection",startup,::measureBlock,
+                        takeResearchReply = {
+                            researchReply = beginResearchReply(generation)
+                            researchReply != null
+                        }) {profileWorker()}
+                val research = researchReply
                 if(command==null)break
                 if(!current(generation)){command.fill(0);break}
-                if(command.isEmpty()){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
+                if(command.isEmpty() && research==null){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 if(sessionCancelled){command.fill(0);synchronized(lock){finishEvent("cancelled",endReason?:"operation_cancelled")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 val session=sessionId?:UUID.randomUUID().toString().also{sessionId=it}
-                if (pendingInterruption?.first != session) pendingInterruption = null
-                if(pendingGenerationInterruption?.first!=session)pendingGenerationInterruption=null
                 val turnIdentity=metrics.identityToken()
                 val trace=interrupted?.trace ?: capturedTurnLatency
-                val response = if (batteryMode==null && !diagnostic) ResponseBargeIn() else null
+                val prepared = interrupted?.preparedInterruption
+                val response = if (batteryMode==null && !diagnostic) ResponseBargeIn(
+                    research?.voiceSessionId ?: prepared?.context?.voiceSessionId ?: session,research?.jobId,
+                    if(research==null)capturedSpeechFloor else null) else null
                 var turnOutcome="failed"
-                var activeOwner:NodeHandsFreeBackend?=null
                 try {
                     val active=synchronized(lock){
                         check(current(generation) && !sessionCancelled)
                         setState("processing","Processando pedido…")
                         backend?:newBackend(generation,session).also{backend=it}
                     }
-                    activeOwner=active
                     var playbackCompletedAt:Long?=null
                     lateinit var sink: HandsFreePcmSink
                     sink=playback.openStream(
@@ -1150,7 +1319,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
-                                        if (!response.accepted) response.listener?.close()
+                                        if (response.provisional==null) response.listener?.close()
                                     }
                                 }
                             }
@@ -1206,17 +1375,24 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     }
                                 }
                             }
-                        }
+                        },
+                        maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong()
                     )
-                    val turn=active.execute(command,session,conversationId,sink,trace,incremental=true,
-                        interruptedPlayback = pendingInterruption?.second,
-                        interruptedGeneration=pendingGenerationInterruption?.second,
-                        onProcessing={if(response!=null)startProcessingCapture(response,generation,session,active,sink)}) { destination ->
+                    val startProcessing: () -> Unit = {
+                        if (response != null) startProcessingCapture(response,generation,session,active,sink)
+                    }
+                    val turn = if (research != null) {
+                        response?.destination = research.conversationId
+                        val played=active.speakResearch(research.jobId,research.voiceSessionId,sink,onProcessing = startProcessing)
+                        HandsFreeTurn(research.conversationId,played,false,readingStopped=!played)
+                    } else active.execute(command,session,conversationId,sink,trace,incremental=true,
+                        onProcessing=startProcessing,
+                        preparedInterruption=prepared) { destination ->
                         response?.destination = destination
                     }
+                    response?.provisional?.await()
                     synchronized(lock) {
                         if(!ownsTurn(generation,session,active))throw CancellationException()
-                        if(turn.playedAudio || turn.ignored){pendingInterruption=null;pendingGenerationInterruption=null}
                         conversationId=turn.conversationId
                         // Commit only a fully successful response, anchored at the actual drain,
                         // before AudioTrack.close or bookkeeping can move the deadline.
@@ -1227,68 +1403,42 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }
                         continuation=turn.continueListening && turn.playedAudio
                         continuationDeadline=(playbackCompletedAt?:SystemClock.elapsedRealtime())+2000
-                        turnOutcome=when { turn.ignored -> "ignored"; turn.playedAudio -> "played"; else -> "empty" }
+                        turnOutcome=when {
+                            turn.readingStopped -> "stopped"
+                            turn.ignored -> "ignored"
+                            turn.playedAudio -> "played"
+                            else -> "empty"
+                        }
+                        heldDatasetCommand?.let { (epoch, event) ->
+                            val disposition = when { turn.ignored -> "ignored"; turn.playedAudio -> "accepted"; else -> "unknown" }
+                            dataset.finishCommand(epoch, event, disposition)
+                            heldDatasetCommand = null
+                        }
                         if(!continuation){
-                            val reason=when { turn.ignored -> "not_addressed"; turn.playedAudio -> "session_completed"; else -> "empty_command" }
+                            val reason=when {
+                                turn.readingStopped -> "barge_in_stop"
+                                turn.ignored -> "not_addressed"
+                                turn.playedAudio -> "session_completed"
+                                else -> "empty_command"
+                            }
                             finishEvent(turnOutcome,reason)
                             endConversationSession(session,releaseMediaFocus=false)
                         }
                     }
                 }catch(error:Exception){
                     continuation=false
-                    val interruptedResponse = response?.takeIf {
-                        synchronized(lock) {
-                            it.playing = false
-                            it.accepted
-                        }
-                    }
-                    if (interruptedResponse!=null) {
-                        // A transcription can finish concurrently with the speech
-                        // gate. Prefer the immutable transcript/turn snapshot if
-                        // it became available before the cancelled execution exited.
-                        if(interruptedResponse.mergeUntranscribed) {
-                            activeOwner?.generationInterruption()?.let {
-                                interruptedResponse.generationInterruption=it
-                                interruptedResponse.mergeUntranscribed=false
-                            }
-                        }
-                        interruptedResponse.interruption?.let {
-                            pendingInterruption=session to it;pendingGenerationInterruption=null
-                        }
-                        interruptedResponse.generationInterruption?.let {
-                            pendingGenerationInterruption=session to it;pendingInterruption=null
-                        }
+                    val replacement = response?.replacement
+                    if (replacement!=null) {
                         turnOutcome = "interrupted"
-                        val captured = interruptedResponse.listener?.awaitCommand()
                         synchronized(lock) {
-                            val ownsFollowUp = ownsSession(generation,session)
-                            val handoff = when {
-                                ownsFollowUp && captured != null -> {
-                                    nextCommand=if(interruptedResponse.mergeUntranscribed) {
-                                        try { BargeInCommand(handsFreeJoinUntranscribedCommands(command,captured.wav),captured.trace) }
-                                        finally { captured.wav.fill(0) }
-                                    }else captured
-                                    "queued"
-                                }
-                                ownsFollowUp && NodeHandsFree.permission(context) &&
-                                    !microphoneBlocked(interruptedResponse.native?.isOwnedMode() == true) -> {
-                                    // The player is already stopped. Reopen normal speech capture once,
-                                    // in the same conversation, if the interrupted recording ended empty.
-                                    continuation = true
-                                    continuationDeadline = SystemClock.elapsedRealtime() + 4000
-                                    "reopened"
-                                }
-                                else -> {
-                                    captured?.wav?.fill(0)
-                                    endConversationSession(session,releaseMediaFocus=false)
-                                    "closed"
-                                }
+                            if(ownsSession(generation,session)) {
+                                nextCommand=replacement
+                            } else {
+                                replacement.wav.fill(0)
+                                endConversationSession(session,releaseMediaFocus=false)
                             }
-                            metrics.event("barge_in_handoff", JSONObject().put("outcome",handoff))
                         }
                     } else {
-                        pendingInterruption = null
-                        pendingGenerationInterruption=null
                         val cancelled=!current(generation) || sessionCancelled || error is CancellationException
                         turnOutcome=if(cancelled)"cancelled" else "failed"
                         synchronized(lock){finishEvent(turnOutcome,endReason?:if(cancelled)"operation_cancelled" else if(transcriptionStatus=="in_progress")"transcription_failed" else "session_processing_failed")}
@@ -1416,8 +1566,10 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
     }
 
-    private fun capture(generation:Int,detector:Long,continuation:Boolean,wakeVerifier:HandsFreeWakeVerifier?,batteryStudy:Boolean=false,startup:HandsFreeCaptureStartup?=null,measureBlock:(AudioRecord)->Boolean={true},onHeartbeat:()->Unit={}):ByteArray? {
+    private fun capture(generation:Int,detector:Long,continuation:Boolean,wakeVerifier:HandsFreeWakeVerifier?,batteryStudy:Boolean=false,startup:HandsFreeCaptureStartup?=null,
+                        measureBlock:(AudioRecord)->Boolean={true},takeResearchReply:()->Boolean={false},onHeartbeat:()->Unit={}):ByteArray? {
         capturedTurnLatency=null
+        if(!continuation)capturedSpeechFloor=null
         val audio=openRecorder();recorder=audio
         val buffer=ShortArray(3200) // One 200ms microphone read, shared by all local consumers.
         val mediaFilter = if (!batteryStudy && !diagnostic) HandsFreeMicrophoneMediaFilter(audio) { referenceSamples, filteredReads ->
@@ -1456,6 +1608,15 @@ internal class HandsFreeRuntime(private val context:Context) {
         // Its post window uses the existing 3s no-speech bound; overlapping events share reads.
         data class DiagnosticCapture(val id:String?,var remaining:Int,var margin:Int)
         val diagnosticCaptures=mutableListOf<DiagnosticCapture>()
+        val datasetClips = mutableListOf<WakeDatasetClip>()
+        val datasetWindow = WakeDatasetConsentWindow()
+        fun closePendingVerification() {
+            val pending = pendingVerification ?: return
+            pending.close()
+            pendingVerification = null
+            val episodeId = pending.election?.episodeId ?: return
+            datasetClips.find { it.decision == pending.candidate.decisionSample }?.groupWithEpisode(episodeId)
+        }
         var diagnosticCancelGeneration=diagnosticCancelEpoch.get()
         var captureExit="capture_interrupted"
         var receivedAt=SystemClock.elapsedRealtime();var checkedAt=receivedAt
@@ -1495,12 +1656,14 @@ internal class HandsFreeRuntime(private val context:Context) {
                 // either the audio or the winner rule. Idle never probes that reference here.
                 val waitingForElection=electWake && !pendingActivation && (wakeCandidate!=null || pendingVerification!=null)
                 val readSize=handsFreePendingWakeReadSamples(buffer.size,waitingForElection,waitingForElection && NodeExternalPlaybackReference.active())
+                val consentBeforeRead = dataset.epoch
                 val count=audio.read(buffer,0,readSize,AudioRecord.READ_BLOCKING)
                 val readReturnedAtMs=HandsFreeTurnLatency.now()
                 if(!current(generation)){retainCancellationPrefix(count,readReturnedAtMs);return null}
                 val now=SystemClock.elapsedRealtime()
                 if(count<=0 || silenced.get())throw MicrophoneUnavailable()
                 mediaFilter?.advance(count)
+                val blockConsent = datasetWindow.received(consentBeforeRead, dataset.epoch, count)
                 mediaFilter?.filter(buffer, count)
                 if(captured || continuation)HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                 if(startup!=null && !measureBlock(audio)){receivedAt=now;continue}
@@ -1518,12 +1681,22 @@ internal class HandsFreeRuntime(private val context:Context) {
                     retainCancellationPrefix(count,readReturnedAtMs)
                     return ByteArray(0)
                 }
+                val clips = datasetClips.iterator()
+                while (clips.hasNext()) {
+                    val clip = clips.next()
+                    if (clip.epoch != dataset.epoch) { clip.clear(); clips.remove(); continue }
+                    clip.append(buffer, 0, count)
+                    // The PCM can be complete before a coordinator reply is observed.
+                    val waitingForClaim = clip.decision == wakeCandidate?.decisionSample ||
+                        clip.decision == pendingVerification?.candidate?.decisionSample
+                    if (clip.complete && !waitingForClaim) { dataset.persist(clip); clips.remove() }
+                }
                 val pendingDiagnostics=diagnosticCaptures.iterator()
                 val cancellationGeneration=diagnosticCancelEpoch.get()
                 val diagnosticCancelled=diagnosticCancelGeneration!=cancellationGeneration
                 diagnosticCancelGeneration=cancellationGeneration
                 if(diagnosticCancelled) {
-                    pendingVerification?.close();pendingVerification=null;wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null
                 }
                 while(pendingDiagnostics.hasNext()) {
                     val item=pendingDiagnostics.next()
@@ -1568,7 +1741,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                         activeTrace.markAt("endpoint_completed",endpointAt)
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
-                        val wav=handsFreeWav(command,commandState.length)
+                        val wav=handsFreeWav(command,commandState.transcriptionLength,commandState.transcriptionStart)
+                        capturedSpeechFloor=commandState.sustainedSpeechFloor ?: capturedSpeechFloor
                         activeTrace.mark("wav_ready");capturedTurnLatency=activeTrace;capturedSuccessfully=true
                         return wav
                     }
@@ -1608,6 +1782,18 @@ internal class HandsFreeRuntime(private val context:Context) {
                 if(event == -2L)error("detector_inference")
                 // This read may contain a decision preceding an explicit diagnostic cancellation.
                 if(diagnostic && diagnosticCancelled)event=-1L
+                // Capture the detector observation before verification/election can discard it.
+                val consent = blockConsent?.takeIf { it == dataset.epoch }
+                if (consent != null && event >= 0 && !batteryStudy && !continuation && !pendingActivation && datasetClips.size < 8) {
+                    val boundary = HandsFreeActivationBoundary(detectorSamples - count, count, event)
+                    val meta = activationMetadata(if (diagnostic) "diagnostic" else "wake_word", event,
+                        boundary.offset, MicroWakeWordNative.activationScores(detector), recordingGroup)
+                    val observed = java.time.OffsetDateTime.now().minusNanos(boundary.postCount.toLong() * 1000000000 / 16000)
+                    meta.put("activatedAt", observed.toString()).put("groupId", recordingGroup)
+                    val clip = WakeDatasetClip(consent, event, datasetWindow.context(ring, boundary), meta)
+                    clip.append(buffer, boundary.offset, boundary.postCount)
+                    datasetClips.add(clip)
+                }
                 var verifiedCandidate:HandsFreeWakeCandidate?=null
                 var verifiedPending:HandsFreePendingWakeVerification?=null
                 var verifiedOutcome:HandsFreePendingWakeVerification.Outcome?=null
@@ -1652,6 +1838,16 @@ internal class HandsFreeRuntime(private val context:Context) {
                     if(pending!=null) {
                         val outcome=pending.poll(SystemClock.elapsedRealtime())
                         if(outcome.status!=HandsFreePendingWakeVerification.Status.WAITING) {
+                            datasetClips.find { it.decision == pending.candidate.decisionSample }?.let { clip ->
+                                clip.verifierScore(outcome.score.takeIf { wakeVerifier != null })
+                                clip.groupWithEpisode(pending.election?.episodeId)
+                                clip.disposition = when (outcome.status) {
+                                    HandsFreePendingWakeVerification.Status.SUPPRESSED -> "election_lost"
+                                    HandsFreePendingWakeVerification.Status.REJECTED -> "verifier_rejected"
+                                    HandsFreePendingWakeVerification.Status.ACCEPTED -> "candidate"
+                                    else -> "unavailable"
+                                }
+                            }
                             val terminalObservedAt=SystemClock.elapsedRealtime()
                             metrics.timing(if(electWake)"wake_verification_and_election_wait" else "wake_verifier_wait",terminalObservedAt-verificationStartedAt,metrics.identityToken())
                             when(outcome.status) {
@@ -1678,7 +1874,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }
                     }
                 } else if(pendingVerification!=null || wakeCandidate!=null) {
-                    pendingVerification?.close();pendingVerification=null;wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null
                 }
                 if(batteryStudy) {
                     // Suppress all activation side effects during the controlled comparison.
@@ -1687,17 +1883,27 @@ internal class HandsFreeRuntime(private val context:Context) {
                     command.fill(0,0,verifiedCommandLength)
                     continue
                 }
+                // Transfer ownership at an idle block boundary, after the wake detector has
+                // advanced. A pending wake candidate or continuation always keeps capture.
+                if (event < 0 && !captured && !continuation && !diagnostic && !pendingActivation &&
+                    wakeCandidate == null && pendingVerification == null && takeResearchReply()) {
+                    captureExit = "research_ready"
+                    return ByteArray(0)
+                }
                 if(event>=0 || pendingActivation) {
                     synchronized(lock) {
                         if(!current(generation))return null
                         if(continuation && sessionCancelled)return ByteArray(0)
                         val assistantActivation=pendingActivation;pendingActivation=false
                         if(electWake && !assistantActivation && verifiedPending?.election?.canActivate()!=true) {
+                            datasetClips.find { it.decision == event }?.disposition = "unavailable"
                             verifiedPending?.close();pendingVerification=null
                             command.fill(0,0,verifiedCommandLength)
                             continue
                         }
                         if(!continuation)metrics.add("activations")
+                        if (!diagnostic && !continuation && !assistantActivation)
+                            datasetClips.find { it.decision == event }?.disposition = "activated"
                         if(!continuation && !assistantActivation && !diagnostic) {
                             val activatedAt=SystemClock.elapsedRealtime()
                             continuityActivation=conversationContinuity.activate(verifiedPending?.election?.grantedIdentity() ?: currentIdentity(),activatedAt)
@@ -1762,7 +1968,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                         HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                         if(!continuation)collection.appendPost(captureEvent,command,0,length)
                         speechClassifier.reset()
-                        commandCapture=HandsFreeCommandCapture(command,length,speechClassifier,waitForActivationCue=!continuation)
+                        val speechFloor = if (continuation || assistantActivation) null else ring.sustainedSpeechFloor(length)
+                        commandCapture=HandsFreeCommandCapture(command,length,speechClassifier,waitForActivationCue=!continuation,
+                            sustainedSpeechFloor=speechFloor)
                         commandCapture?.lastActiveEndSample?.let{last->
                             lastVadSample=last;lastVadFrameAtMs=readReturnedAtMs-(length-last)*1000L/16000
                         }
@@ -1810,7 +2018,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                             }
                         }
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}
-                        realtime=try{activeBackend.beginCapture(activeTrace){partial->
+                        // Trim room speech around the command before batch STT.
+                        // Realtime STT cannot retract transmitted PCM.
+                        realtime=if(speechFloor!=null)null else try{activeBackend.beginCapture(activeTrace){partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
@@ -1826,15 +2036,24 @@ internal class HandsFreeRuntime(private val context:Context) {
             throw error
         }finally {
             collection.finishCapture(captureEvent)
+            closePendingVerification()
+            synchronized(lock) {
+                for (clip in datasetClips) {
+                    val awaitCommand = clip.disposition == "activated" && capturedSuccessfully && !sessionCancelled
+                    if (awaitCommand) heldDatasetCommand = clip.epoch to clip.id
+                    else if (clip.disposition == "activated") clip.commandDisposition =
+                        if (sessionCancelled) "cancelled" else if (captureExit == "no_speech") "no_speech" else "unknown"
+                    dataset.persist(clip, hold = awaitCommand)
+                }
+            }
             for(item in diagnosticCaptures) {
                 collection.finishCapture(item.id)
                 collection.finish(item.id,"interrupted",endReason?:captureExit,"not_started")
             }
-            if(!capturedSuccessfully){
+            if(!capturedSuccessfully && captureExit != "research_ready"){
                 realtime?.close();backend?.abortCapture()
                 synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout")"empty" else "failed",endReason?:captureExit)}
             }
-            pendingVerification?.close()
             verificationExecutor?.shutdownNow()
             trace=null
             captureConfirmed=false;recorder=null

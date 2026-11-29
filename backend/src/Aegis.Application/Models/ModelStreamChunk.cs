@@ -13,4 +13,8 @@ public sealed record ModelStreamChunk(
     ToolStatus? ToolStatus = null,
     string? VoiceContinuation = null,
     string? FinalSpeechSegment = null,
-    bool Ignored = false);
+    bool Ignored = false,
+    IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
+    string? DelegatedResearchBrief = null,
+    bool DelegatePython = false,
+    bool DelegateVideo = false);
