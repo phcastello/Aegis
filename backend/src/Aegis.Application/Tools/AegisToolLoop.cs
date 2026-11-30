@@ -605,6 +605,10 @@ public sealed class AegisToolLoop(
         "reminder_list" => ("reminder", "Consultando lembretes…", "Lembretes consultados"),
         "reminder_update" => ("reminder", "Alterando lembrete…", "Lembrete alterado"),
         "reminder_cancel" => ("reminder", "Cancelando lembrete…", "Lembrete cancelado"),
+        "sentinel_create" => ("sentinel", "Criando sentinel…", "Sentinel criado"),
+        "sentinel_list" or "sentinel_history" => ("sentinel", "Consultando sentinels…", "Consulta concluída"),
+        "sentinel_update" => ("sentinel", "Atualizando sentinel…", "Sentinel atualizado"),
+        "sentinel_acknowledge" => ("sentinel", "Registrando reconhecimento…", "Aviso reconhecido"),
         "email_get_status" => ("gmail", "Verificando conexão Gmail…", "Conexão verificada"),
         "email_create_connect_link" => ("gmail", "Preparando conexão Google…", "Link de conexão pronto"),
         "calendar_get_status" => ("calendar", "Verificando conexão Google…", "Conexão verificada"),
@@ -771,6 +775,7 @@ public sealed class AegisToolLoop(
     private static bool IsPrivateTool(string name) =>
         IsAttachmentTool(name) || IsPythonTool(name) || name == BackgroundWorkStatusTool.ToolName ||
         name.StartsWith("memory_", StringComparison.Ordinal) || name.StartsWith("reminder_", StringComparison.Ordinal) ||
+        name.StartsWith("sentinel_", StringComparison.Ordinal) ||
         name.StartsWith("geographic_reminder_", StringComparison.Ordinal) || name.StartsWith("place_", StringComparison.Ordinal) ||
         name.StartsWith("location_", StringComparison.Ordinal);
 

@@ -1,0 +1,54 @@
+using Aegis.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace Aegis.Infrastructure.Persistence;
+
+internal static class SentinelModelConfiguration
+{
+    public static void ConfigureSentinels(this ModelBuilder model)
+    {
+        model.Entity<Sentinel>(entity =>
+        {
+            entity.ToTable("sentinels", table =>
+                table.HasCheckConstraint("ck_sentinels_interval", "\"IntervalMinutes\" > 0"));
+            entity.HasKey(sentinel => sentinel.Id);
+            entity.Property(sentinel => sentinel.Status).HasMaxLength(32);
+            entity.Property(sentinel => sentinel.Revision).IsConcurrencyToken();
+            entity.HasIndex(sentinel => new { sentinel.Status, sentinel.NextRunAt });
+            entity.HasOne<Conversation>().WithMany()
+                .HasForeignKey(sentinel => sentinel.ConversationId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        model.Entity<SentinelSourceState>(entity =>
+        {
+            entity.ToTable("sentinel_source_states");
+            entity.HasKey(source => new { source.SentinelId, source.Kind });
+            entity.Property(source => source.Kind).HasMaxLength(64);
+            entity.HasOne<Sentinel>().WithMany()
+                .HasForeignKey(source => source.SentinelId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<SentinelDecision>(entity =>
+        {
+            entity.ToTable("sentinel_decisions");
+            entity.HasKey(decision => decision.Id);
+            entity.Property(decision => decision.SourceKind).HasMaxLength(64);
+            entity.Property(decision => decision.ObservationId).HasMaxLength(512);
+            entity.Property(decision => decision.ThreadKey).HasMaxLength(512);
+            entity.Property(decision => decision.Outcome).HasMaxLength(32);
+            entity.Property(decision => decision.Completion).HasMaxLength(16);
+            entity.HasIndex(decision => new { decision.SentinelId, decision.DecidedAt });
+            entity.HasIndex(decision => new { decision.SentinelId, decision.RecheckAt });
+            entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ThreadKey, decision.DecidedAt });
+            entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ObservationId }).IsUnique();
+            entity.HasOne<Sentinel>().WithMany()
+                .HasForeignKey(decision => decision.SentinelId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ChatMessage>().WithMany()
+                .HasForeignKey(decision => decision.MessageId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+    }
+}

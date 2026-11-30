@@ -1,0 +1,297 @@
+using System.Text.Json;
+using Aegis.Application.Llm;
+using Aegis.Application.Models;
+using Aegis.Application.Sentinels;
+using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
+using Aegis.Infrastructure.Sentinels;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace Aegis.Application.Tests;
+
+public sealed class SentinelEngineTests
+{
+    private const string Objective = "Avise sobre mudanças no prazo de entrega de Cálculo.";
+    private const string Thread = "calculo";
+    private const string GmailUrl = "https://mail.google.com/mail/u/0/#all/calculo";
+    private const string FirstDeadline = "A entrega será na segunda às 18h.";
+    private const string SecondDeadline = "A entrega passou para quarta às 20h.";
+
+    [NodePostgresTests.PostgresFact]
+    public Task GmailDeadlineNotifiesOnceKeepsRoutineRepliesSilentAndNotifiesMaterialChange() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+            Assert.Empty(await HistoryAsync(create, source, clock, sentinel.Id));
+            Assert.Empty(model.Requests);
+
+            var original = Observation("notice-1", clock.GetUtcNow(), FirstDeadline);
+            source.Enqueue("baseline", "after-first", original, original);
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            var first = Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+            Assert.Equal("notified", first.Outcome);
+            Assert.Equal("pending", first.Completion);
+            Assert.Equal(false, first.IsRead);
+            Assert.Null(first.AcknowledgedAt);
+            Assert.Equal(GmailUrl, first.ReferenceUrl);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-first", first);
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await using (var fresh = create())
+            {
+                var ack = await Service(fresh, source, clock).AcknowledgeAsync(sentinel.Id, first.Id, default);
+                Assert.Equal(clock.GetUtcNow(), ack.AcknowledgedAt);
+                Assert.Equal(false, ack.IsRead);
+                Assert.Equal("pending", ack.Completion);
+            }
+            var acknowledgedAt = clock.GetUtcNow();
+
+            clock.Advance(TimeSpan.FromMinutes(9));
+            var replies = new[] { "Recebido.", "Ciente!", "Obrigada." };
+            var readState = original with
+            {
+                Id = "notice-1-read", ObservedAt = clock.GetUtcNow(), IsRead = true, IsStateOnly = true,
+            };
+            var repeatedDeadline = Observation("notice-repeat", clock.GetUtcNow().AddSeconds(4), FirstDeadline);
+            source.Enqueue("after-first", "after-replies", new[] { original, readState, repeatedDeadline }
+                .Concat(replies.Select((reply, index) =>
+                    Observation($"reply-{index}", clock.GetUtcNow().AddSeconds(index), reply, read: true))).ToArray());
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(2, model.Requests.Count);
+            var afterReplies = await HistoryAsync(create, source, clock, sentinel.Id);
+            Assert.Equal(6, afterReplies.Count);
+            Assert.Equal(3, afterReplies.Count(item => item.Outcome == "silent" && item.Reason == "routine_reply"));
+            Assert.Single(afterReplies, item => item.Outcome == "silent" && item.Reason == "read_state");
+            Assert.Single(afterReplies, item => item.Outcome == "silent" && item.Reason == "duplicate_material");
+            Assert.All(afterReplies.Where(item => item.Outcome == "silent"), item => Assert.Null(item.MessageId));
+            var originalAfterReplies = Assert.Single(afterReplies, item => item.Id == first.Id);
+            Assert.Equal(acknowledgedAt, originalAfterReplies.AcknowledgedAt);
+            Assert.Equal("pending", originalAfterReplies.Completion);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-replies", first);
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.Enqueue("after-replies", "after-change", Observation("notice-2", clock.GetUtcNow(), SecondDeadline, read: true));
+            model.Enqueue(Notify("prazo-quarta-20h", SecondDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(3, model.Requests.Count);
+            using var input = JsonDocument.Parse(model.Requests[2].Request.InputItems![1].GetProperty("content").GetString()!);
+            Assert.Contains(input.RootElement.GetProperty("history").EnumerateArray(), prior =>
+                prior.GetProperty("factKey").GetString() == "entrega-calculo" &&
+                prior.GetProperty("materialKey").GetString() == "prazo-segunda-18h");
+
+            var history = await HistoryAsync(create, source, clock, sentinel.Id);
+            var second = Assert.Single(history, item => item.Outcome == "notified" && item.Id != first.Id);
+            Assert.Equal(7, history.Count);
+            Assert.Equal(true, second.IsRead);
+            Assert.Equal("pending", second.Completion);
+            Assert.Null(second.AcknowledgedAt);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-change", first, second);
+            Assert.Equal(new string?[] { null, "baseline", "after-first", "after-replies" }, source.ReadCursors);
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task RejectedOutboxWriteRollsBackTheCursorDecisionAndMessageAndExpiredLeaseAllowsRetry() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline");
+            var sentinel = await CreateAsync(create, source, clock);
+            var observation = Observation("notice-1", clock.GetUtcNow(), FirstDeadline);
+            var baselineTime = clock.GetUtcNow();
+            source.Enqueue("baseline", "after-first", observation);
+            source.Enqueue("baseline", "after-first", observation);
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            await using (var db = create())
+                await db.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE proactive_notifications ADD CONSTRAINT sentinel_fixture_reject CHECK (false)");
+
+            await Assert.ThrowsAsync<DbUpdateException>(() => RunAsync(create, source, evaluator, clock));
+            await using (var db = create())
+            {
+                Assert.Empty(await db.SentinelDecisions.ToArrayAsync());
+                Assert.Empty(await db.ChatMessages.ToArrayAsync());
+                Assert.Empty(await db.Set<ProactiveNotification>().ToArrayAsync());
+                var checkpoint = await db.SentinelSourceStates.SingleAsync();
+                Assert.Equal("baseline", checkpoint.Cursor);
+                Assert.Equal(baselineTime, checkpoint.LastSyncedAt);
+                Assert.NotNull((await db.Sentinels.SingleAsync()).LeaseToken);
+                await db.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE proactive_notifications DROP CONSTRAINT sentinel_fixture_reject");
+            }
+
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+            clock.Advance(TimeSpan.FromMinutes(4));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var first = Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+            Assert.Equal("notified", first.Outcome);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-first", first);
+            await using var final = create();
+            var resumed = await final.Sentinels.SingleAsync();
+            Assert.Null(resumed.LeaseToken);
+            Assert.Null(resumed.LeaseUntil);
+            Assert.Equal(clock.GetUtcNow(), (await final.SentinelSourceStates.SingleAsync()).LastSyncedAt);
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task VolatileObservationNotifiesOnlyAfterFreshEvidenceAndKeepsThePollingCursor() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline");
+            var sentinel = await CreateAsync(create, source, clock);
+            var earlier = Observation("expected", clock.GetUtcNow(), "O prazo pode mudar.");
+            source.Enqueue("baseline", "after-preview", earlier);
+            model.Enqueue(Assessment("defer", "fresh_evidence_needed", "em-revisao", recheckAt: clock.GetUtcNow().AddMinutes(3),
+                expiresAt: clock.GetUtcNow().AddMinutes(8)));
+
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var deferred = Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+            Assert.Equal("deferred", deferred.Outcome);
+            Assert.Null(deferred.MessageId);
+            Assert.Equal(clock.GetUtcNow().AddMinutes(3), deferred.RecheckAt);
+            clock.Advance(TimeSpan.FromMinutes(2));
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+            Assert.Empty(source.Rechecks);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            source.Fresh = Observation("confirmed", clock.GetUtcNow(), SecondDeadline);
+            model.Enqueue(Notify("prazo-quarta-20h", SecondDeadline));
+
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(earlier with { Text = "" }, Assert.Single(source.Rechecks));
+            var history = await HistoryAsync(create, source, clock, sentinel.Id);
+            var notice = Assert.Single(history, item => item.Outcome == "notified");
+            var rechecked = Assert.Single(history, item => item.Id == deferred.Id);
+            Assert.Equal("rechecked", rechecked.Outcome);
+            Assert.Null(rechecked.RecheckAt);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-preview", notice);
+            Assert.Equal(new string?[] { null, "baseline" }, source.ReadCursors);
+        });
+
+    private static SentinelService Service(AegisDbContext db, TestSource source, TestClock clock) =>
+        new(db, new ReminderInterventionStore(db, clock), [source], clock);
+
+    private static async Task<SentinelView> CreateAsync(Func<AegisDbContext> create, TestSource source, TestClock clock)
+    {
+        await using var db = create();
+        var conversation = new Conversation("Avisos da faculdade");
+        db.Conversations.Add(conversation);
+        await db.SaveChangesAsync();
+        return await Service(db, source, clock).CreateAsync(conversation.Id, Objective, ["gmail"], 10, default);
+    }
+
+    private static async Task<bool> RunAsync(Func<AegisDbContext> create, TestSource source, ISentinelEvaluator evaluator, TestClock clock)
+    {
+        await using var db = create();
+        return await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [source], evaluator, clock)
+            .ProcessNextAsync(default);
+    }
+
+    private static async Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(
+        Func<AegisDbContext> create, TestSource source, TestClock clock, Guid id)
+    {
+        await using var db = create();
+        return await Service(db, source, clock).HistoryAsync(id, 30, default);
+    }
+
+    private static async Task AssertDeliveryAsync(Func<AegisDbContext> create, Guid sentinelId, string cursor,
+        params SentinelHistoryItem[] deliveries)
+    {
+        await using var db = create();
+        var sentinel = await db.Sentinels.SingleAsync(s => s.Id == sentinelId);
+        Assert.Equal(cursor, (await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == sentinelId)).Cursor);
+        var messages = await db.ChatMessages.OrderBy(message => message.ProactiveSequence).ToArrayAsync();
+        var outbox = await db.Set<ProactiveNotification>().ToArrayAsync();
+        Assert.Equal(deliveries.Select(item => item.MessageId), messages.Select(message => (Guid?)message.Id));
+        Assert.Equal(messages.Select(message => message.Id).Order(), outbox.Select(item => item.MessageId).Order());
+        Assert.All(messages, message =>
+        {
+            Assert.True(message.IsProactive);
+            Assert.Equal(sentinel.ConversationId, message.ConversationId);
+            Assert.Contains($"[Abrir no Gmail]({GmailUrl})", message.Content);
+        });
+        Assert.All(outbox, item =>
+        {
+            Assert.Equal(sentinel.ConversationId, item.ConversationId);
+            Assert.Equal("pending", item.State);
+        });
+    }
+
+    private static SentinelObservation Observation(string id, DateTimeOffset now, string text, bool read = false) =>
+        new(id, Thread, now, "Entrega de Cálculo", "faculty@example.test", text, read, GmailUrl);
+
+    private static string Notify(string materialKey, string evidence) =>
+        Assessment("notify", "material_change", materialKey, evidence, evidence);
+
+    private static string Assessment(string outcome, string reason, string materialKey, string? summary = null,
+        string? quote = null, DateTimeOffset? recheckAt = null, DateTimeOffset? expiresAt = null) =>
+        JsonSerializer.Serialize(new { outcome, reason, factKey = "entrega-calculo", materialKey,
+            completion = "pending", summary, quote, recheckAt, expiresAt });
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset now = new(2026, 11, 29, 16, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan duration) => now += duration;
+    }
+
+    private sealed class TestSource : ISentinelSource
+    {
+        private readonly Queue<(string? Cursor, SentinelSourceBatch Batch)> batches = new();
+        public string Kind => "gmail";
+        public List<string?> ReadCursors { get; } = [];
+        public List<SentinelObservation> Rechecks { get; } = [];
+        public SentinelObservation? Fresh { get; set; }
+
+        public void Enqueue(string? from, string to, params SentinelObservation[] observations) =>
+            batches.Enqueue((from, new(to, observations)));
+
+        public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct)
+        {
+            ReadCursors.Add(cursor);
+            var expected = batches.Dequeue();
+            Assert.Equal(expected.Cursor, cursor);
+            return Task.FromResult(expected.Batch);
+        }
+
+        public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct)
+        {
+            Rechecks.Add(prior);
+            return Task.FromResult(Fresh);
+        }
+    }
+
+    private sealed class TestModel : IAegisModelClient
+    {
+        private readonly Queue<string> responses = new();
+        public List<ModelToolRequest> Requests { get; } = [];
+        public void Enqueue(string value) => responses.Enqueue(value);
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new ModelToolResponse(responses.Dequeue(), "fixture", "fixture", ModelPurpose.Chat,
+                [], [], null, null, new("fixture", "fixture", true, 1, "{}", 200, null, null, null)));
+        }
+
+        public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(
+            ModelToolRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

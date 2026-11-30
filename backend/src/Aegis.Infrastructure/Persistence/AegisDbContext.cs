@@ -89,6 +89,9 @@ public sealed class AegisDbContext(
     public DbSet<NodePairingAttempt> NodePairingAttempts => Set<NodePairingAttempt>();
 
     public DbSet<Reminder> Reminders => Set<Reminder>();
+    public DbSet<Sentinel> Sentinels => Set<Sentinel>();
+    public DbSet<SentinelSourceState> SentinelSourceStates => Set<SentinelSourceState>();
+    public DbSet<SentinelDecision> SentinelDecisions => Set<SentinelDecision>();
     public DbSet<MemoryRecord> MemoryRecords => Set<MemoryRecord>();
     public DbSet<OwnerPreferences> OwnerPreferences => Set<OwnerPreferences>();
     public DbSet<MemoryEvidence> MemoryEvidences => Set<MemoryEvidence>();
@@ -567,6 +570,7 @@ public sealed class AegisDbContext(
         });
         modelBuilder.ConfigureMemory();
         modelBuilder.ConfigureNodes();
+        modelBuilder.ConfigureSentinels();
         Aegis.Infrastructure.Reminders.ReminderCompletionModelConfiguration.ConfigureReminderCompletion(modelBuilder);
         Aegis.Infrastructure.Places.PlaceModelConfiguration.ConfigurePlaces(modelBuilder);
         modelBuilder.Entity<Reminder>(e =>

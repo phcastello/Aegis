@@ -1,0 +1,116 @@
+using System.Text.Json;
+using Aegis.Application.Sentinels;
+using Aegis.Application.Tools;
+using Xunit;
+
+namespace Aegis.Application.Tests;
+
+public sealed class SentinelToolTests
+{
+    [Fact]
+    public async Task CreateDelegatesCadenceAndAllowsARealReferenceFromThisConversation()
+    {
+        var service = new FakeService();
+        var references = new SentinelToolReferences(TimeProvider.System);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Me avise quando chegar o resultado no Gmail.", "hands_free");
+        var create = new SentinelCreateTool(service, references);
+        var update = new SentinelUpdateTool(service, references);
+        var result = await create.ExecuteAsync(Args(new { objective = context.UserContent }), context);
+
+        Assert.True(result.Success);
+        Assert.Equal(context.ConversationId, service.CreatedIn);
+        Assert.Equal(new[] { "gmail" }, service.RequestedSources);
+        Assert.Null(service.RequestedCadence);
+        Assert.Equal(context.UserContent, service.RequestedObjective);
+
+        var change = Args(new { sentinelId = service.Sentinel.Id, state = "paused" });
+        Assert.Equal("sentinel_reference_required", (await update.ExecuteAsync(change, context with { ConversationId = Guid.NewGuid() })).ErrorCode);
+        Assert.Equal(0, service.Updates);
+        Assert.True((await update.ExecuteAsync(change, context)).Success);
+        Assert.Equal("paused", service.Sentinel.State);
+    }
+
+    [Fact]
+    public async Task HistoryMustIdentifyTheActualDecisionBeforeItCanBeAcknowledged()
+    {
+        var service = new FakeService();
+        var references = new SentinelToolReferences(TimeProvider.System);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Pode marcar esse aviso como visto.");
+        var list = new SentinelListTool(service, references);
+        var history = new SentinelHistoryTool(service, references);
+        var acknowledge = new SentinelAcknowledgeTool(service, references);
+        var ids = Args(new { sentinelId = service.Sentinel.Id, decisionId = service.Decision.Id });
+
+        Assert.True((await list.ExecuteAsync(Args(new { }), context)).Success);
+        Assert.Equal("sentinel_reference_required", (await acknowledge.ExecuteAsync(ids, context)).ErrorCode);
+        Assert.True((await history.ExecuteAsync(Args(new { sentinelId = service.Sentinel.Id }), context)).Success);
+        Assert.Equal(20, service.HistoryLimit);
+        Assert.Equal("sentinel_reference_required", (await acknowledge.ExecuteAsync(ids, context with { ConversationId = Guid.NewGuid() })).ErrorCode);
+        Assert.Equal(0, service.Acknowledgements);
+        Assert.True((await acknowledge.ExecuteAsync(ids, context)).Success);
+        Assert.NotNull(service.Decision.AcknowledgedAt);
+        Assert.Equal("pending", service.Decision.Completion);
+    }
+
+    [Fact]
+    public async Task WritesRequireARealUserTurnAndRejectAmbiguousArguments()
+    {
+        var service = new FakeService();
+        var tool = new SentinelCreateTool(service, new SentinelToolReferences(TimeProvider.System));
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Monitore meu Gmail.");
+        var arguments = Args(new { objective = context.UserContent });
+
+        Assert.Equal("sentinel_user_intent_required", (await tool.ExecuteAsync(arguments, context with { UserMessageId = Guid.Empty })).ErrorCode);
+        var duplicate = JsonSerializer.Deserialize<JsonElement>("""{"objective":"Monitorar Gmail","objective":"Monitorar outro Gmail"}""");
+        Assert.Equal("invalid_tool_arguments", (await tool.ExecuteAsync(duplicate, context)).ErrorCode);
+        Assert.Equal("invalid_tool_arguments", (await tool.ExecuteAsync(Args(new { objective = context.UserContent, sources = (string[]?)null }), context)).ErrorCode);
+        Assert.Null(service.CreatedIn);
+    }
+
+    private static JsonElement Args(object value) => JsonSerializer.SerializeToElement(value);
+
+    private sealed class FakeService : ISentinelService
+    {
+        public SentinelView Sentinel { get; private set; } = new(Guid.NewGuid(), "Acompanhe o resultado", ["gmail"], 5, "active", DateTimeOffset.UnixEpoch, null);
+        public SentinelHistoryItem Decision { get; private set; } = new(Guid.NewGuid(), "gmail", DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch, "notify", "Chegou o resultado esperado.", false, "pending", null, null, null, null);
+        public Guid? CreatedIn { get; private set; }
+        public string? RequestedObjective { get; private set; }
+        public IReadOnlyList<string>? RequestedSources { get; private set; }
+        public int? RequestedCadence { get; private set; }
+        public int? HistoryLimit { get; private set; }
+        public int Updates { get; private set; }
+        public int Acknowledgements { get; private set; }
+
+        public Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources, int? intervalMinutes, CancellationToken ct)
+        {
+            CreatedIn = conversationId;
+            RequestedObjective = objective;
+            RequestedSources = sources;
+            RequestedCadence = intervalMinutes;
+            return Task.FromResult(Sentinel);
+        }
+
+        public Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SentinelView>>([Sentinel]);
+
+        public Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources, int? intervalMinutes, string? state, CancellationToken ct)
+        {
+            Updates++;
+            Sentinel = Sentinel with { State = state ?? Sentinel.State };
+            return Task.FromResult(Sentinel);
+        }
+
+        public Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct)
+        {
+            HistoryLimit = limit;
+            return Task.FromResult<IReadOnlyList<SentinelHistoryItem>>([Decision]);
+        }
+
+        public Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct)
+        {
+            Acknowledgements++;
+            Decision = Decision with { AcknowledgedAt = DateTimeOffset.UnixEpoch };
+            return Task.FromResult(Decision);
+        }
+    }
+}

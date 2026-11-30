@@ -1,0 +1,48 @@
+namespace Aegis.Application.Sentinels;
+
+public sealed class SentinelException(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
+public sealed class SentinelSourceException(string code) : Exception(code)
+{
+    public string Code { get; } = code;
+}
+
+public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOffset ObservedAt,
+    string Subject, string Sender, string Text, bool? IsRead, string? Url, bool IsStateOnly = false);
+
+public sealed record SentinelSourceBatch(string Cursor, IReadOnlyList<SentinelObservation> Observations,
+    bool HasMore = false, bool Rebaselined = false);
+
+public interface ISentinelSource
+{
+    string Kind { get; }
+    Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct);
+    Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct);
+}
+
+public sealed record SentinelView(Guid Id, string Objective, IReadOnlyList<string> Sources, int IntervalMinutes,
+    string State, DateTimeOffset? NextRunAt, string? LastError);
+
+public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset ObservedAt, DateTimeOffset DecidedAt,
+    string Outcome, string Reason, bool? IsRead, string Completion, DateTimeOffset? AcknowledgedAt,
+    string? ReferenceUrl, DateTimeOffset? RecheckAt, Guid? MessageId);
+
+public interface ISentinelService
+{
+    Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
+        int? intervalMinutes, CancellationToken ct);
+    Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct);
+    Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
+        int? intervalMinutes, string? state, CancellationToken ct);
+    Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct);
+    Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct);
+}
+
+// Sources can move a durable periodic run forward when their own event transport reports a change.
+public interface ISentinelScheduler
+{
+    Task RequestRunAsync(Guid sentinelId, string source, DateTimeOffset when, CancellationToken ct);
+}

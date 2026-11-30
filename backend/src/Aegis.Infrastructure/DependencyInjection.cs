@@ -214,6 +214,15 @@ public static class DependencyInjection
         services.AddHttpClient<IEmailConnectionService, GmailConnectionService>();
         services.AddHttpClient<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
         services.AddHttpClient<IEmailService, GmailService>();
+        services.AddHttpClient<Aegis.Application.Sentinels.ISentinelSource, GmailService>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelService>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelService>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelScheduler>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelEvaluator, Aegis.Infrastructure.Sentinels.SentinelEvaluator>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelProcessor>();
+        services.AddHostedService<Aegis.Infrastructure.Sentinels.SentinelWorker>();
         services.AddOptions<GoogleCalendarOptions>()
             .Configure(options =>
             {

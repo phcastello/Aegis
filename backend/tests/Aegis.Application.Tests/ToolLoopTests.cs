@@ -107,13 +107,15 @@ public sealed class ToolLoopTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MemoryToolContinuationSeparatesRealOutputFromAuditOutput(bool streaming)
+    [InlineData(false, "memory_search")]
+    [InlineData(true, "memory_search")]
+    [InlineData(false, "sentinel_history")]
+    [InlineData(true, "sentinel_history")]
+    public async Task PrivateToolContinuationSeparatesRealOutputFromAuditOutput(bool streaming, string toolName)
     {
         const string marker = "ULTRA_PRIVATE_MEMORY_MARKER_123";
-        var model = new FakeModelClient([Call("memory_search"), Reply("Pronto")]);
-        var loop = new AegisToolLoop(model, new AegisToolRegistry([new MemoryFakeTool(marker)]),
+        var model = new FakeModelClient([Call(toolName), Reply("Pronto")]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([new PrivateOutputTool(marker, toolName)]),
             NullLogger<AegisToolLoop>.Instance, new AegisMetrics());
         var request = new ModelRequest("identity", "O que você lembra?");
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input);
@@ -777,9 +779,9 @@ public sealed class ToolLoopTests
         }
     }
 
-    private sealed class MemoryFakeTool(string marker) : IAegisTool
+    private sealed class PrivateOutputTool(string marker, string name) : IAegisTool
     {
-        public string Name => "memory_search";
+        public string Name => name;
         public string Description => "fake";
         public JsonElement ParametersSchema => JsonSerializer.SerializeToElement(new { type = "object" });
         public Task<AegisToolResult> ExecuteAsync(JsonElement arguments, ToolExecutionContext context,

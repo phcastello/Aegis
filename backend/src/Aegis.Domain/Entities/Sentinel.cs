@@ -1,0 +1,17 @@
+namespace Aegis.Domain.Entities;
+
+public sealed class Sentinel
+{
+    public Guid Id { get; set; }
+    public Guid? ConversationId { get; set; }
+    public string Objective { get; set; } = string.Empty;
+    public int IntervalMinutes { get; set; }
+    public string Status { get; set; } = "active";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset NextRunAt { get; set; }
+    public Guid? LeaseToken { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
+    public int Revision { get; set; }
+    public string? LastError { get; set; }
+}

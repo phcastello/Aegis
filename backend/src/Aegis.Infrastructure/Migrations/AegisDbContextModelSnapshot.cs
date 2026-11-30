@@ -2250,6 +2250,168 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("research_jobs", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.Sentinel", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("IntervalMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("NextRunAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Objective")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId");
+
+                    b.HasIndex("Status", "NextRunAt");
+
+                    b.ToTable("sentinels", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_sentinels_interval", "\"IntervalMinutes\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.SentinelDecision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Completion")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FactKey")
+                        .HasColumnType("text");
+
+                    b.Property<bool?>("IsRead")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MaterialKey")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ObservationId")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("RecheckAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RecheckEvidence")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReferenceUrl")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("SentinelId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceKind")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ThreadKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("SentinelId", "DecidedAt");
+
+                    b.HasIndex("SentinelId", "RecheckAt");
+
+                    b.HasIndex("SentinelId", "SourceKind", "ObservationId")
+                        .IsUnique();
+
+                    b.HasIndex("SentinelId", "SourceKind", "ThreadKey", "DecidedAt");
+
+                    b.ToTable("sentinel_decisions", (string)null);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.SentinelSourceState", b =>
+                {
+                    b.Property<Guid>("SentinelId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Cursor")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastSyncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("SentinelId", "Kind");
+
+                    b.ToTable("sentinel_source_states", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.SharedReminderIncident", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2893,6 +3055,37 @@ namespace Aegis.Infrastructure.Migrations
                     b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
                         .WithMany()
                         .HasForeignKey("UserMessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.Sentinel", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.Conversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.SentinelDecision", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Aegis.Domain.Entities.Sentinel", null)
+                        .WithMany()
+                        .HasForeignKey("SentinelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.SentinelSourceState", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.Sentinel", null)
+                        .WithMany()
+                        .HasForeignKey("SentinelId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

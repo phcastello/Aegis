@@ -1,0 +1,291 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Aegis.Application.Sentinels;
+using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Aegis.Infrastructure.Sentinels;
+
+public sealed class SentinelWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<SentinelWorker> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    if (!await scope.ServiceProvider.GetRequiredService<SentinelProcessor>().ProcessNextAsync(ct)) break;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch { log.LogWarning("Sentinel run deferred. Pending observations remain recoverable."); }
+            try { await Task.Delay(TimeSpan.FromSeconds(10), clock, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        }
+    }
+}
+
+public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionStore transactions,
+    IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock)
+{
+    private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
+    private readonly Dictionary<string, ISentinelSource> sources = connectors.ToDictionary(s => s.Kind, StringComparer.Ordinal);
+
+    private sealed record Claim(Guid Id, Guid Token, string Objective, bool Poll,
+        IReadOnlyList<SentinelSourceState> Sources, SentinelDecision? Recheck);
+    private sealed record Result(SentinelObservation Observation, SentinelAssessment Assessment);
+    private sealed record SourceResult(string Kind, SentinelSourceBatch? Batch, IReadOnlyList<Result> Results, string? Error);
+    private sealed record RecheckResult(Result? Result, string? Reason, bool Retry);
+
+    public async Task<bool> ProcessNextAsync(CancellationToken ct)
+    {
+        var claim = await ClaimAsync(ct);
+        if (claim is null) return false;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        var polling = new List<SourceResult>();
+        RecheckResult? recheck = null;
+        if (claim.Poll)
+        {
+            foreach (var source in claim.Sources)
+                polling.Add(await PollAsync(claim, source, deadline.Token, ct));
+        }
+        else if (claim.Recheck is { } pending)
+        {
+            recheck = await RecheckAsync(claim, pending, deadline.Token, ct);
+        }
+        await CommitAsync(claim, polling, recheck, ct);
+        return true;
+    }
+
+    private Task<Claim?> ClaimAsync(CancellationToken ct) =>
+        transactions.Locked<Claim?>(async () =>
+        {
+            var now = clock.GetUtcNow();
+            var sentinel = await db.Sentinels.Where(s => s.Status == "active" &&
+                (s.LeaseUntil == null || s.LeaseUntil <= now) &&
+                (s.NextRunAt <= now || s.LeaseUntil != null ||
+                 db.SentinelDecisions.Any(d => d.SentinelId == s.Id && d.RecheckAt <= now)))
+                .OrderBy(s => s.NextRunAt).ThenBy(s => s.Id).FirstOrDefaultAsync(ct);
+            if (sentinel is null) return null;
+            var pending = await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == sentinel.Id && d.RecheckAt <= now)
+                .OrderBy(d => d.RecheckAt).ThenBy(d => d.Id).FirstOrDefaultAsync(ct);
+            var poll = pending is null;
+            if (poll) sentinel.NextRunAt = now.AddMinutes(sentinel.IntervalMinutes);
+            var token = Guid.NewGuid();
+            sentinel.LeaseToken = token;
+            sentinel.LeaseUntil = now + Lease;
+            var rows = await db.SentinelSourceStates.AsNoTracking().Where(s => s.SentinelId == sentinel.Id)
+                .OrderBy(s => s.Kind).ToArrayAsync(ct);
+            return new(sentinel.Id, token, sentinel.Objective, poll, rows, pending);
+        }, ct);
+
+    private async Task<SourceResult> PollAsync(Claim claim, SentinelSourceState state, CancellationToken run, CancellationToken ct)
+    {
+        if (!sources.TryGetValue(state.Kind, out var source))
+            return new(state.Kind, null, [], "sentinel_source_missing");
+        var assessed = new List<Result>();
+        try
+        {
+            var batch = await source.ReadAsync(state.Cursor, state.LastSyncedAt, run);
+            if (!batch.Rebaselined)
+            {
+                foreach (var observation in batch.Observations.DistinctBy(o => o.Id).OrderBy(o => o.ObservedAt))
+                {
+                    if (await db.SentinelDecisions.AsNoTracking().AnyAsync(d => d.SentinelId == claim.Id &&
+                        d.SourceKind == state.Kind && d.ObservationId == observation.Id, run)) continue;
+                    var previous = await PriorAsync(claim.Id, observation.ThreadKey, run);
+                    var inBatch = assessed.Where(a => a.Assessment.FactKey is not null)
+                        .Select(a => new SentinelPrior(a.Observation.ThreadKey, a.Assessment.FactKey, a.Assessment.MaterialKey,
+                            a.Assessment.Completion, a.Observation.ObservedAt));
+                    var history = inBatch.Reverse().Concat(previous).Take(24).ToArray();
+                    var now = clock.GetUtcNow();
+                    try { assessed.Add(new(observation, await evaluator.AssessAsync(claim.Objective, observation, history, now, run))); }
+                    catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_assessment")
+                    {
+                        assessed.Add(new(observation, new("deferred", "invalid_assessment",
+                            RecheckAt: now + Retry, ExpiresAt: now.AddHours(6))));
+                    }
+                }
+            }
+            return new(state.Kind, batch, assessed, null);
+        }
+        catch (SentinelSourceException error) { return new(state.Kind, null, assessed, SafeCode(error.Code)); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return new(state.Kind, null, assessed, "sentinel_evaluation_unavailable"); }
+    }
+
+    private async Task<RecheckResult> RecheckAsync(Claim claim, SentinelDecision previous, CancellationToken run, CancellationToken ct)
+    {
+        if (previous.ExpiresAt <= clock.GetUtcNow()) return new(null, "recheck_expired", false);
+        if (!claim.Sources.Any(s => s.Kind == previous.SourceKind) ||
+            !sources.TryGetValue(previous.SourceKind, out var source) || previous.RecheckEvidence is null)
+            return new(null, "source_removed", false);
+        try
+        {
+            var prior = JsonSerializer.Deserialize<SentinelObservation>(previous.RecheckEvidence);
+            if (prior is null) return new(null, "missing_evidence", false);
+            var fresh = await source.RecheckAsync(prior, run);
+            if (fresh is null) return new(null, "no_current_evidence", false);
+            var history = await PriorAsync(claim.Id, fresh.ThreadKey, run);
+            var assessment = await evaluator.AssessAsync(claim.Objective, fresh, history, clock.GetUtcNow(), run);
+            if (assessment.Outcome == "deferred")
+            {
+                var expires = previous.ExpiresAt < assessment.ExpiresAt ? previous.ExpiresAt : assessment.ExpiresAt;
+                if (expires <= assessment.RecheckAt) return new(null, "recheck_expired", false);
+                assessment = assessment with { ExpiresAt = expires };
+            }
+            return new(new(fresh with { Id = $"recheck:{previous.Id:N}" }, assessment), null, false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return new(null, "recheck_source_unavailable", true); }
+    }
+
+    private Task<SentinelPrior[]> PriorAsync(Guid id, string thread, CancellationToken ct) =>
+        db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == id && d.FactKey != null && d.MaterialKey != null)
+            .OrderByDescending(d => d.ThreadKey == thread).ThenByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id)
+            .Select(d => new SentinelPrior(d.ThreadKey, d.FactKey, d.MaterialKey, d.Completion, d.ObservedAt))
+            .Take(24).ToArrayAsync(ct);
+
+    private Task CommitAsync(Claim claim, IReadOnlyList<SourceResult> polling, RecheckResult? recheck, CancellationToken ct) =>
+        transactions.Locked(async () =>
+        {
+            var sentinel = await db.Sentinels.SingleOrDefaultAsync(s => s.Id == claim.Id, ct);
+            var now = clock.GetUtcNow();
+            if (sentinel is not { Status: "active" } || sentinel.LeaseToken != claim.Token || sentinel.LeaseUntil <= now)
+                return false;
+            var newDecisions = new List<SentinelDecision>();
+            foreach (var result in polling)
+            {
+                foreach (var observation in result.Results)
+                    newDecisions.Add(await SaveDecisionAsync(sentinel, result.Kind, observation, newDecisions, now, ct));
+                if (result.Batch is not { } batch) continue;
+                var source = await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == claim.Id && s.Kind == result.Kind, ct);
+                source.Cursor = batch.Cursor;
+                if (!batch.HasMore) source.LastSyncedAt = now;
+                if (batch.HasMore) sentinel.NextRunAt = Min(sentinel.NextRunAt, now);
+                if (batch.Rebaselined)
+                {
+                    var id = $"baseline:{Digest(batch.Cursor)}";
+                    if (!await db.SentinelDecisions.AnyAsync(d => d.SentinelId == claim.Id && d.SourceKind == result.Kind && d.ObservationId == id, ct))
+                        db.SentinelDecisions.Add(new() { Id = Guid.NewGuid(), SentinelId = claim.Id, SourceKind = result.Kind,
+                            ObservationId = id, ThreadKey = "sync", ObservedAt = now, DecidedAt = now,
+                            Outcome = "silent", Reason = "sync_baseline_restored" });
+                }
+            }
+            if (claim.Recheck is { } previous && recheck is not null)
+            {
+                var stored = await db.SentinelDecisions.SingleAsync(d => d.Id == previous.Id, ct);
+                var expired = stored.ExpiresAt <= now;
+                if (recheck.Retry && !expired && stored.ExpiresAt is { } expires)
+                {
+                    stored.RecheckAt = Min(now + Retry, expires);
+                }
+                else
+                {
+                    stored.RecheckAt = null;
+                    stored.RecheckEvidence = null;
+                    stored.Outcome = "rechecked";
+                    stored.Reason = expired ? "recheck_expired" : recheck.Reason ?? "fresh_evidence_checked";
+                    if (!expired && recheck.Result is { } fresh)
+                        await SaveDecisionAsync(sentinel, stored.SourceKind, fresh, newDecisions, now, ct);
+                }
+            }
+            if (claim.Poll)
+            {
+                var failure = polling.FirstOrDefault(x => x.Error is not null);
+                if (failure?.Error is { } code)
+                {
+                    sentinel.NextRunAt = Min(sentinel.NextRunAt, now + Retry);
+                    if (sentinel.LastError is null)
+                    {
+                        var message = await NotifyAsync(sentinel, SentinelService.SourceProblem(failure.Kind, code), now, ct);
+                        db.SentinelDecisions.Add(new() { Id = Guid.NewGuid(), SentinelId = claim.Id, SourceKind = failure.Kind,
+                            ObservationId = $"incident:{Guid.NewGuid():N}", ThreadKey = "sync", ObservedAt = now, DecidedAt = now,
+                            Outcome = "source_incident", Reason = code, MessageId = message });
+                    }
+                }
+                sentinel.LastError = failure?.Error;
+            }
+            sentinel.LeaseToken = null;
+            sentinel.LeaseUntil = null;
+            return true;
+        }, ct);
+
+    private async Task<SentinelDecision> SaveDecisionAsync(Sentinel sentinel, string source, Result result,
+        IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
+    {
+        var (observation, assessment) = result;
+        var decision = new SentinelDecision
+        {
+            Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = source, ObservationId = observation.Id,
+            ThreadKey = observation.ThreadKey, ObservedAt = observation.ObservedAt, DecidedAt = now,
+            Outcome = assessment.Outcome, Reason = assessment.Reason, IsRead = observation.IsRead, Completion = assessment.Completion,
+            FactKey = assessment.FactKey, MaterialKey = assessment.MaterialKey, ReferenceUrl = SafeLink(source, observation.Url),
+            RecheckAt = assessment.RecheckAt, ExpiresAt = assessment.ExpiresAt,
+            RecheckEvidence = assessment.RecheckAt is null ? null : JsonSerializer.Serialize(observation with { Text = "" }),
+        };
+        if (assessment is { Outcome: "notify", FactKey: { } fact, MaterialKey: { } material, Summary: { } summary })
+        {
+            var last = recent.LastOrDefault(d => d.FactKey == fact && d.Outcome == "notified")
+                ?? await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == sentinel.Id && d.FactKey == fact && d.Outcome == "notified")
+                    .OrderByDescending(d => d.ObservedAt).ThenByDescending(d => d.DecidedAt).FirstOrDefaultAsync(ct);
+            if (last is not null && (last.MaterialKey == material || last.ObservedAt > observation.ObservedAt))
+            {
+                decision.Outcome = "silent";
+                decision.Reason = last.MaterialKey == material ? "duplicate_material" : "stale_evidence";
+            }
+            else
+            {
+                var content = decision.ReferenceUrl is { } url ? $"{summary}\n\n[Abrir no Gmail]({url})" : summary;
+                decision.MessageId = await NotifyAsync(sentinel, content, now, ct);
+                decision.Outcome = "notified";
+            }
+        }
+        db.SentinelDecisions.Add(decision);
+        return decision;
+    }
+
+    private async Task<Guid> NotifyAsync(Sentinel sentinel, string content, DateTimeOffset now, CancellationToken ct)
+    {
+        Conversation? conversation = null;
+        if (sentinel.ConversationId is { } id)
+        {
+            conversation = db.Conversations.Local.FirstOrDefault(c => c.Id == id);
+            conversation ??= db.Database.IsNpgsql()
+                ? await db.Conversations.FromSqlInterpolated($"SELECT * FROM conversations WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)
+                : await db.Conversations.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (conversation?.DeletedAt is not null) conversation = null;
+        }
+        if (conversation is null)
+        {
+            conversation = new Conversation("Sentinels");
+            db.Conversations.Add(conversation);
+            sentinel.ConversationId = conversation.Id;
+        }
+        var message = conversation.AddProactiveMessage(content, now);
+        db.ChatMessages.Add(message);
+        db.Set<ProactiveNotification>().Add(new() { ConversationId = conversation.Id, MessageId = message.Id,
+            CreatedAt = now, NextAttemptAt = now });
+        return message.Id;
+    }
+
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
+    private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string SafeCode(string code) => code.Length <= 64 && code.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+        ? code : "sentinel_source_unavailable";
+    private static string? SafeLink(string source, string? value) => source == "gmail" &&
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        uri.Host == "mail.google.com" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+        !uri.AbsoluteUri.Any(c => c is '(' or ')') ? uri.AbsoluteUri : null;
+}
