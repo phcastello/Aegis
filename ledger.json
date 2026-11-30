@@ -2539,8 +2539,12 @@
     }
   ],
   "recommended": {
-    "version": "0.10.0-unstable.6",
-    "versionCode": 10000001,
-    "sha256": "1eb53e9f3eebe68c56357dd963dd09d6459261cd17da95b8d2e20eab2fb5aa22"
+    "version": "0.10.0-unstable.7",
+    "versionCode": 10000002,
+    "sha256": "1fe633e00fb7866894d95ad04ecbec20ef9bbd2b921f5e6139504c1222af1fd4"
+  },
+  "fedoraRecommended": {
+    "version": "0.10.0-unstable.7",
+    "sha256": "c56d79a2f28d2ad5837c6ddc84a2c5d74706750e0468c9bda942667c91b3981a"
   }
 }
