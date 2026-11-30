@@ -69,6 +69,10 @@ SAFE_MIGRATIONS = {
     # from the new modes. Existing cursors and decisions are preserved.
     "20261130172505_AddGeneralGmailSentinel":
         "b352a230950872c6cd417c193fa69116b63726e7b53e584d9e3c42aaf03b3818",
+    # Up adds a false-by-default marker and a filtered unique index to
+    # conversations. Existing rows and old client/API contracts are preserved.
+    "20261130200242_AddPrimaryConversation":
+        "eff7452d33144fa88a7fa185179ae11b1375f03794e5dc2f8277b937eb526790",
 }
 
 
