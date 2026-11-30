@@ -76,6 +76,42 @@ do plugin Tauri com a chave existente e verifica o SHA-256 dos mesmos bytes ante
 de liberá-los para instalação. Nenhum caminho apaga dados, identidade,
 NodeId, pareamento, cofre ou preferências.
 
+### Fedora x86_64
+
+O RPM consulta [fedora-rpm.json](https://raw.githubusercontent.com/phcastello/Aegis/aegis-distribution/fedora-rpm.json)
+ao abrir a Aegis, ao retornar ao aplicativo e periodicamente enquanto ela
+estiver em execução. A consulta também está em
+**Configurações → Atualizações**. Depois de baixar e verificar o pacote, o botão
+**Instalar e reiniciar** abre a autorização gráfica do Fedora. A Aegis reinicia
+quando o RPM instalado corresponde à versão esperada. O pacote conserva o mesmo
+binário, diretório de dados e pareamento. A prévia inicial `0.test.*` precisa de
+uma instalação por cima para ingressar no fluxo.
+
+O feed contém a versão, o SHA do commit, a data de publicação e a entrada
+`linux-x86_64-rpm` com URL, assinatura e SHA-256. O instalador fica em
+`node-fedora-v<version>/Aegis-Fedora-x86_64.rpm`. O plugin Tauri verifica a
+assinatura dos bytes e a versão no comentário autenticado. A Aegis confere o
+SHA-256 e o nome, a arquitetura e a versão do RPM antes da instalação. O processo
+entrega ao `rpm` somente os bytes validados, em um arquivo de memória selado.
+O fluxo requer uma sessão com agente gráfico PolicyKit e uma instalação RPM
+no Fedora x86_64. Consulte a [documentação do updater Tauri](https://v2.tauri.app/plugin/updater/)
+e o [manual do pkexec](https://freedesktop.org/software/polkit/docs/latest/pkexec.1.html).
+
+O RPM usa `X.Y.Z` em `%{VERSION}` e `0.unstable.N` em `%{RELEASE}` nas prévias.
+O binário contém a versão SemVer completa e a estável usa `%{RELEASE}=1`.
+Assim, o RPM ordena `0.test.* → 0.unstable.N → 1` na mesma família.
+
+O workflow protegido **Aegis Fedora Release** prepara o commit exato, compila
+sem chaves de assinatura e instala o mesmo RPM nos testes de abertura do Fedora
+42 e 44. Depois desses testes, o job confiável assina no environment
+`aegis-native-signing`, confere os arquivos baixados da release e avança somente
+`fedora-rpm.json`. O despacho parte da `main` revisada e informa a branch e o SHA
+completo do candidato. O despacho `channel=stable` exige `branch=main` e as
+releases estáveis `vX.Y.Z` e `node-vX.Y.Z` já publicadas para o mesmo commit.
+Se a árvore de workflows mudou desde esse commit, o workflow exige a tag
+`node-fedora-vX.Y.Z` já existente no SHA exato. A integração dos controles à
+`main` segue o ciclo de publicação de uma versão completa.
+
 ## Versionamento e recuperação
 
 A versão SemVer identifica a distribuição. O código interno é uma reserva

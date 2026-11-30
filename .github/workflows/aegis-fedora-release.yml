@@ -1,0 +1,233 @@
+name: Aegis Fedora Release
+run-name: Aegis Fedora ${{ inputs.channel }} release · ${{ github.run_number }} · ${{ inputs.branch }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Exact full commit SHA of the tested candidate
+        required: true
+        type: string
+      branch:
+        description: Repository branch containing the candidate commit
+        required: true
+        type: string
+      channel:
+        description: Publish an unstable candidate or an already released stable version from main
+        required: true
+        type: choice
+        default: unstable
+        options: [unstable, stable]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: aegis-fedora-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'phcastello/Aegis' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      artifact-id: ${{ steps.plan-file.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - id: resolve
+        name: Verify the source, dispatch authority and protected signing policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          SOURCE_BRANCH: ${{ inputs.branch }}
+          FEDORA_CHANNEL: ${{ inputs.channel }}
+        run: node .github/scripts/fedora-release.mjs plan fedora-plan
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: plan-file
+        with:
+          name: Fedora-plan-${{ github.run_id }}
+          path: fedora-plan/fedora-plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    if: github.run_attempt == 1
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    container:
+      image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    outputs:
+      artifact-id: ${{ steps.rpm-file.outputs.artifact-id }}
+    steps:
+      - name: Install Fedora build dependencies
+        run: >-
+          dnf -y install git gcc gcc-c++ make pkgconf-pkg-config openssl-devel
+          webkit2gtk4.1-devel libappindicator-gtk3-devel libxdo-devel librsvg2-devel
+          curl-minimal file which tar gzip xz rpm
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: '1.94.0'
+      - name: Build the exact candidate without signing keys
+        shell: bash
+        working-directory: candidate
+        env:
+          FEDORA_VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          bash "$GITHUB_WORKSPACE/trusted/.github/scripts/build-fedora-release.sh" "$FEDORA_VERSION" "$GITHUB_WORKSPACE/candidate-rpm"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: rpm-file
+        with:
+          name: Fedora-RPM-candidate-${{ github.run_id }}
+          path: candidate-rpm/
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    if: github.run_attempt == 1
+    needs: [plan, build]
+    name: Verify the packaged app on Fedora ${{ matrix.release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: '42'
+            image: registry.fedoraproject.org/fedora:42@sha256:e78cd1a688cd079c23864f289a89a49a3f4ad66d817864e325e1d058310ee95c
+          - release: '44'
+            image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    container:
+      image: ${{ matrix.image }}
+      options: --add-host aegis.phcastello.com:127.0.0.1
+    steps:
+      - name: Prepare source checkout
+        run: dnf -y install git
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: candidate-rpm
+      - name: Verify exact RPM version and install the candidate
+        shell: bash
+        working-directory: candidate-rpm
+        env:
+          FEDORA_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          sha256sum --check SHA256SUMS
+          base=$FEDORA_VERSION
+          release=1
+          if [[ $FEDORA_VERSION == *-unstable.* ]]; then
+            base=${FEDORA_VERSION%-unstable.*}
+            release=0.unstable.${FEDORA_VERSION##*.}
+          fi
+          rpm=Aegis-Fedora-x86_64.rpm
+          test "$(rpm -qp --queryformat '%{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}' "$rpm")" = "aegis 0 $base $release x86_64"
+          dnf -y install "$PWD/$rpm"
+          /lib64/ld-linux-x86-64.so.2 --list /usr/bin/aegis-node
+      - name: Install Fedora desktop test tools
+        run: >-
+          dnf -y install desktop-file-utils shadow-utils util-linux dbus-daemon xdotool
+          xorg-x11-server-Xvfb xorg-x11-xauth
+      - name: Verify the desktop entry and launch as an unprivileged user
+        shell: bash
+        run: |
+          installed_files=$(rpm -ql aegis)
+          desktop_file=$(awk '/^\/usr\/share\/applications\/.*\.desktop$/ { print }' <<< "$installed_files")
+          test -n "$desktop_file"
+          desktop-file-validate "$desktop_file"
+          useradd --create-home aegis-smoke
+          runtime_directory=$(mktemp -d)
+          chown aegis-smoke "$runtime_directory"
+          runuser -u aegis-smoke -- env HOME=/home/aegis-smoke GDK_BACKEND=x11 XDG_RUNTIME_DIR="$runtime_directory" \
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1280x800x24' \
+              dbus-run-session -- bash "$GITHUB_WORKSPACE/.github/scripts/fedora-release-smoke.sh"
+
+  sign-and-publish:
+    if: github.run_attempt == 1
+    needs: [plan, build, smoke]
+    environment: aegis-native-signing
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: '1.94.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact-id }}
+          path: fedora-plan
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: candidate-rpm
+      - name: Verify provenance and checksums without executing candidate code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/fedora-release.mjs verify fedora-plan/fedora-plan.json candidate-rpm
+      - name: Install the trusted signer from main
+        working-directory: apps/aegis-node
+        run: npm ci --ignore-scripts
+      - name: Sign the verified RPM and bind its exact release version
+        env:
+          FEDORA_VERSION: ${{ needs.plan.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          mkdir signed-rpm
+          cp candidate-rpm/Aegis-Fedora-x86_64.rpm signed-rpm/
+          apps/aegis-node/node_modules/.bin/tauri signer sign --app-version "$FEDORA_VERSION" signed-rpm/Aegis-Fedora-x86_64.rpm > /dev/null
+      - name: Verify the updater signature with the committed public key
+        env:
+          FEDORA_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const config = JSON.parse(readFileSync('apps/aegis-node/src-tauri/tauri.conf.json'));
+          writeFileSync('updater.pub', Buffer.from(config.plugins.updater.pubkey, 'base64'));
+          writeFileSync('updater.sig', Buffer.from(readFileSync('signed-rpm/Aegis-Fedora-x86_64.rpm.sig', 'utf8').trim(), 'base64'));
+          JS
+          cargo run --quiet --locked --manifest-path .github/scripts/preview-updater-verifier/Cargo.toml -- \
+            signed-rpm/Aegis-Fedora-x86_64.rpm updater.pub updater.sig "$FEDORA_VERSION"
+      - name: Publish the exact verified files and advance the Fedora feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/fedora-release.mjs publish fedora-plan/fedora-plan.json signed-rpm
