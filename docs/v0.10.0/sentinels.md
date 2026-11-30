@@ -68,13 +68,11 @@ Dizer “Aegis” para iniciar uma interação de voz abre uma conversa nova qua
 o pedido é aceito. A continuação e a interrupção de uma sessão de voz em
 andamento usam o contexto da própria sessão.
 
-Depois de ouvir uma mensagem proativa pelo app, use **Responder por voz** na
-mensagem. A gravação segue o fluxo normal de revisar ou enviar. A resposta
-vai para a conversa de origem com referência ao aviso que tocou. Isso vale
-para os avisos dos Sentinels e as mensagens proativas de lembretes que
-aparecem no chat. A reprodução precisa terminar para liberar a resposta.
-Os pushes e os lembretes agendados na bandeja têm entrega visual. A Apple
-também associa a resposta ao conteúdo que acabou de ser anunciado.
+Ao abrir um aviso pelo push ou terminar de ouvi-lo no app, responda pelo campo
+de mensagem ou pelo microfone do chat. O próximo envio usa o aviso aberto como
+contexto na própria conversa. Um rascunho já iniciado conserva o contexto em
+que foi escrito. Isso também vale para lembretes proativos que aparecem no
+chat. A Apple associa a resposta ao conteúdo que acabou de ser anunciado.
 [Responder a anúncios da Siri](https://support.apple.com/en-ie/102536)
 
 O push traz um título específico e uma frase curta sobre o que mudou e o que

@@ -12,6 +12,7 @@ const data = new Map([first, second].map((id, index) => [id, {
   id, title: index ? 'Outra conversa' : 'Conversa proativa', read: 0, messages: []
 }]));
 const posts = [];
+const replies = [];
 let primaryConversation;
 let nextActivitySnapshot, releaseActivity, holdActivity = false;
 const summary = row => ({ id: row.id, title: row.title, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-27T00:00:00Z', messageCount: row.messages.length,
@@ -41,6 +42,17 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/chat/conversations') return json(res, { items: [...data.values()].map(summary), hasMore: false });
   if (url.pathname === '/api/chat/conversations/primary' && primaryConversation)
     return json(res, { conversationId: primaryConversation });
+  if (url.pathname === '/api/chat/messages/stream') {
+    replies.push(body);
+    const { turnId, conversationId } = body;
+    const events = [
+      { type: 'conversation', turnId, conversationId },
+      { type: 'token', turnId, content: 'Resposta de teste.' },
+      { type: 'done', turnId, conversationId, messageId: crypto.randomUUID(), conversationTitle: 'Aegis' }
+    ];
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    return res.end(events.map(event => JSON.stringify(event)).join('\n') + '\n');
+  }
   const match = /^\/api\/chat\/conversations\/([^/]+)(?:\/(proactive-messages|proactive-read))?$/.exec(url.pathname);
   const row = data.get(match?.[1]);
   if (row && match[2] === 'proactive-read') {
@@ -213,7 +225,8 @@ try {
   assert.deepEqual(posts.map(post => post.sequence), [1, 2, 3, 4, 5, 6], 'Each visible sequence is acknowledged once; no stale or regressing writes');
 
   primaryConversation = first; data.get(first).title = 'Aegis';
-  add(7, false, target); add(8, true);
+  const newerTarget = crypto.randomUUID();
+  add(7, false, target); add(8, true, newerTarget);
   await desktop.goto('http://127.0.0.1:1420/?primary');
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
   assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).count(), 1, 'Aegis has one pinned entry');
@@ -223,19 +236,39 @@ try {
   await desktop.getByRole('button', { name: 'Aegis', exact: true }).click();
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
 
-  const checkFocused = async () => {
-    await desktop.waitForFunction(id => document.activeElement?.dataset.chatMessageId === id, target);
-    assert.ok(await desktop.locator(`[data-chat-message-id="${target}"]`).evaluate(element => {
+  const checkFocused = async (messageId = target) => {
+    await desktop.waitForFunction(id => document.activeElement?.dataset.chatMessageId === id, messageId);
+    assert.ok(await desktop.locator(`[data-chat-message-id="${messageId}"]`).evaluate(element => {
       const top = element.getBoundingClientRect().top;
       const viewport = element.closest('.messages').getBoundingClientRect();
       return top >= viewport.top && top < viewport.bottom;
     }));
   };
+  const sendText = async (content) => {
+    await desktop.getByRole('textbox', { name: 'Mensagem', exact: true }).fill(content);
+    const sent = desktop.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+    await desktop.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+    await sent;
+    return replies.at(-1);
+  };
+  const ordinary = await sendText('Oi, Aegis.');
+  assert.equal(ordinary.replyToMessageId, undefined, 'opening the app alone uses ordinary conversation context');
   await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
     { conversationId: first, messageId: target });
   await checkFocused();
   await desktop.goto('http://127.0.0.1:1420/?push');
   await checkFocused();
+  const reply = await sendText('Qual era o prazo anterior?');
+  assert.equal(reply.conversationId, first);
+  assert.equal(reply.replyToMessageId, target, 'the normal composer replies to the notification that opened the app');
+  const draft = desktop.getByRole('textbox', { name: 'Mensagem', exact: true });
+  await draft.fill('Já estava escrevendo sobre outra coisa.');
+  await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
+    { conversationId: first, messageId: newerTarget });
+  await checkFocused(newerTarget);
+  assert.equal(await draft.inputValue(), 'Já estava escrevendo sobre outra coisa.');
+  const originalDraft = await sendText(await draft.inputValue());
+  assert.equal(originalDraft.replyToMessageId, undefined, 'opening another notice never retargets an existing draft');
   await desktop.goto('http://127.0.0.1:1420/?legacy-push');
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Outra conversa', exact: true }).waitFor();
   assert.deepEqual(errors, []);

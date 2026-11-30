@@ -95,21 +95,36 @@ const initialId = initialConversationId(localStorage, clientEnvironment().proces
 const selected = ref(initialId ? createConversationContext(initialId) : newConversation);
 const unsentConversations = ref<ConversationContext[]>([]);
 const hasDraft = (owner: ConversationContext): boolean => Boolean(owner.draft.trim() || owner.files.length);
+function setNoticeReference(owner: ConversationContext, messageId: string | null): void {
+  if (hasDraft(owner) || transcription.isBusy.value) return;
+  const notice = owner.messages.find(message => message.serverId === messageId && message.conversationId === owner.id);
+  owner.replyToMessageId = notice?.isProactive && notice.role === 'assistant' ? messageId : null;
+}
 const unsentConversation = computed(() => unsentConversations.value.find(owner => owner !== selected.value && hasDraft(owner)) ?? null);
 if (initialId) contexts.set(initialId, selected.value);
 const messages = computed(() => selected.value.messages);
 const videoTarget = ref<{ citation: VideoCitation; fileName: string } | null>(null);
-const heardNoticeId = ref<string | null>(null);
 const resolveVideo = (citation: VideoCitation) => resolveVideoCitation(messages.value, citation);
 function openVideo(citation: VideoCitation): void {
   const file = resolveVideo(citation);
   if (file) videoTarget.value = { citation, fileName: file.fileName };
 }
-watch(selected, () => { videoTarget.value = null; heardNoticeId.value = null; });
+watch(selected, (_current, previous) => {
+  videoTarget.value = null;
+  if (!hasDraft(previous)) previous.replyToMessageId = null;
+});
 const conversationId = computed(() => selected.value.id);
 const primaryConversationId = ref<string | null>(null);
 const isPrimaryConversation = computed(() => primaryConversationId.value !== null && primaryConversationId.value === conversationId.value);
-const draft = computed({ get: () => selected.value.draft, set: value => { selected.value.draft = value; } });
+const draft = computed({
+  get: () => selected.value.draft,
+  set: value => {
+    const owner = selected.value;
+    const hadDraft = hasDraft(owner);
+    owner.draft = value;
+    if (hadDraft && !hasDraft(owner)) owner.replyToMessageId = null;
+  }
+});
 const isLoading = computed(() => selectedHasActiveTurn.value);
 const isRestoring = ref(false);
 const errorMessage = computed({ get: () => selected.value.error, set: value => { selected.value.error = value; } });
@@ -187,7 +202,7 @@ const voice = useAegisVoice();
 const transcription = useAegisTranscription(insertTranscriptIntoDraft);
 // Never hide the controls of a recording the user explicitly began.
 const nativeComposerActive = computed(() => Boolean(props.nativeVoiceActive && !transcription.isBusy.value));
-let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId?: string } | null = null;
+let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId: string | null } | null = null;
 let streamScrollFrame: number | null = null;
 let layoutObserver: ResizeObserver | null = null;
 let conversationLoad = 0;
@@ -545,7 +560,7 @@ function restoreReadingPosition(owner: ConversationContext): void {
   });
 }
 
-function focusMessage(messageId: string): boolean {
+function focusNotificationMessage(messageId: string): boolean {
   const container = messagesContainer.value;
   const target = container?.querySelector<HTMLElement>(`[data-chat-message-id="${CSS.escape(messageId)}"]`);
   if (!container || !target) return false;
@@ -560,6 +575,7 @@ function focusMessage(messageId: string): boolean {
   lastScrollHeight = container.scrollHeight;
   lastViewportHeight = container.clientHeight;
   target.focus({ preventScroll: true });
+  setNoticeReference(owner, messageId);
   return true;
 }
 
@@ -620,10 +636,7 @@ function insertTranscriptIntoDraft(transcript: string, intent: TranscriptionInte
   const rightSeparator = after && !/^\s/u.test(after) ? ' ' : '';
   const insertion = `${leftSeparator}${text}${rightSeparator}`;
   draft.value = `${before}${insertion}${after}`;
-  if (session.replyToMessageId) {
-    session.owner.replyToMessageId = session.replyToMessageId;
-    heardNoticeId.value = null;
-  }
+  session.owner.replyToMessageId = session.replyToMessageId;
 
   if (intent === 'send') {
     // The same submit path owns acceptance, idempotency and recoverable drafts.
@@ -1593,7 +1606,6 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
 }
 
 function stopPlayback(): void {
-  heardNoticeId.value = null;
   activeSpeechPlaybackId = null;
   activeSpeechOwner = null;
   activeSpeechMessageId.value = null;
@@ -1601,7 +1613,6 @@ function stopPlayback(): void {
 }
 
 async function playSpeech(turnId: string, assistantMessageId: string): Promise<boolean> {
-  heardNoticeId.value = null;
   const playbackId = crypto.randomUUID();
   activeSpeechPlaybackId = playbackId;
   activeSpeechOwner = selected.value;
@@ -1640,15 +1651,10 @@ async function replayMessage(message: LocalChatMessage): Promise<void> {
   const messageId = message.serverId;
   if (!messageId) return;
   const owner = selected.value;
+  if (owner.replyToMessageId !== messageId) setNoticeReference(owner, null);
   stopPlayback();
   const played = await playSpeech(crypto.randomUUID(), messageId);
-  if (played && !disposed && selected.value === owner && message.isProactive && message.conversationId === owner.id)
-    heardNoticeId.value = messageId;
-}
-
-function replyToSpokenNotice(message: LocalChatMessage): void {
-  if (message.isProactive && message.serverId && message.serverId === heardNoticeId.value && message.conversationId === conversationId.value)
-    void toggleRecording(message.serverId);
+  if (played && !disposed && selected.value === owner) setNoticeReference(owner, messageId);
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -1664,13 +1670,13 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-async function toggleRecording(replyToMessageId?: string): Promise<void> {
+async function toggleRecording(): Promise<void> {
   if (!canStartRecording.value) return;
   stopPlayback();
-  if (replyToMessageId) heardNoticeId.value = replyToMessageId;
+  const owner = selected.value;
   const input = composerInput.value;
-  capture = { owner: selected.value, text: draft.value,
-    start: input?.selectionStart ?? draft.value.length, end: input?.selectionEnd ?? draft.value.length, replyToMessageId };
+  capture = { owner, text: owner.draft, replyToMessageId: owner.replyToMessageId,
+    start: input?.selectionStart ?? owner.draft.length, end: input?.selectionEnd ?? owner.draft.length };
   void dismissKeyboard();
   await transcription.start();
 }
@@ -1823,13 +1829,15 @@ async function openDestination({ id, messageId }: ConversationDestination): Prom
   if (!messageId || disposed || revision !== destinationRevision || conversationLoad !== load || conversationId.value !== id) return;
   await nextTick();
   if (disposed || revision !== destinationRevision || conversationLoad !== load) return;
-  if (!focusMessage(messageId) && selectedHasActiveTurn.value) {
+  if (!focusNotificationMessage(messageId) && selectedHasActiveTurn.value) {
     pendingMessageFocus = { id, messageId, load };
     conversationChanged(id);
   }
 }
 function navigateToConversation(id: string, messageId?: string): void {
   const destination = { id, messageId };
+  if (messageId) stopPlayback();
+  if (conversationId.value === id) setNoticeReference(selected.value, null);
   destinationRevision++;
   pendingMessageFocus = null;
   if (isRestoring.value) { explicitDestination = destination; return; }
@@ -1840,7 +1848,6 @@ function navigateToConversation(id: string, messageId?: string): void {
 function navigateNativeVoiceConversation(target: string | null): void {
   // An activation may end without a request. Navigate once there is a destination.
   if (!target || transcription.isBusy.value) return;
-  heardNoticeId.value = null;
   if (conversationId.value !== target) void openConversation(target);
   conversationChanged(target, false);
 }
@@ -1858,7 +1865,7 @@ watch(isRestoring, restoring => {
 watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.value], () => {
   const target = pendingMessageFocus;
   if (!target) return;
-  if (target.load !== conversationLoad || target.id !== conversationId.value || focusMessage(target.messageId))
+  if (target.load !== conversationLoad || target.id !== conversationId.value || focusNotificationMessage(target.messageId))
     pendingMessageFocus = null;
 }, { flush: 'post' });
 defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges });
@@ -2064,7 +2071,6 @@ onBeforeUnmount(() => {
             :data-proactive-conversation="message.isProactive ? message.conversationId : undefined"
             :feedback-status="feedbackStatusByMessageId[message.serverId ?? message.id]"
             :is-playing="voice.isBusy.value && message.serverId === activeSpeechMessageId"
-            :can-reply-by-voice="heardNoticeId !== null && message.serverId === heardNoticeId && canStartRecording && !nativeComposerActive"
             :activity-status="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id
               ? (toolStatusMessage ?? (message.pending && selectedHasActiveTurn && isLoading && (turnStatus === 'thinking' || !message.content.trim()) ? 'Pensando…' : null))
               : null"
@@ -2075,7 +2081,6 @@ onBeforeUnmount(() => {
             @feedback="openFeedback"
             @replay="replayMessage"
             @stop-playback="stopPlayback"
-            @reply-by-voice="replyToSpokenNotice"
           />
           <BackgroundResearchStatus :job="selectedJobByMessage.get(message.serverId ?? message.id)"
             :cancelling="cancellingResearch" @cancel="stopBackgroundResearch" />
@@ -2101,10 +2106,6 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
-        <p v-if="selected.replyToMessageId && !nativeComposerActive" class="background-turn-notice">
-          Respondendo ao aviso.
-          <button type="button" @click="selected.replyToMessageId = null">Remover referência</button>
-        </p>
         <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
           <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
             <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
@@ -2134,7 +2135,7 @@ onBeforeUnmount(() => {
                 :disabled="!canStartRecording"
                 aria-label="Gravar mensagem de voz"
                 title="Gravar mensagem de voz"
-                @click="toggleRecording()"
+                @click="toggleRecording"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
               </button>

@@ -25,8 +25,8 @@ try {
       if (process.env.TRANSCRIPTION_BROWSER_PLATFORM && process.env.TRANSCRIPTION_BROWSER_PLATFORM !== platform) continue;
       const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
       let uploads = 0, transcriptionText = 'Texto sintético', transcriptionFailure = false, sendFailure = false, transcriptionGate = null, deletionGate = null, deleted = false;
-      const prompts = [], acceptedPrompts = [], documents = new Map();
-      const conversationId = 'synthetic-voice-conversation';
+      const prompts = [], acceptedPrompts = [], speechRequests = [], documents = new Map();
+      const conversationId = 'a788174a-fb06-4ce2-8356-ea170f33f6c3';
       const notices = ['Aviso anterior para ouvir.', 'Aviso mais recente.'].map((content, i) => ({
         id: crypto.randomUUID(), conversationId, role: 'assistant', content, isProactive: true, proactiveSequence: i + 1,
         createdAt: new Date(2026, 0, i + 1).toISOString()
@@ -41,6 +41,7 @@ try {
         if (path === '/api/health') body = { status: 'ok' };
         else if (path === '/api/voice/status') body = { enabled: false, available: false };
         else if (path === '/api/voice/speech' && route.request().method() === 'POST') {
+          speechRequests.push(route.request().postDataJSON());
           return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(24000, 16), headers: {
             'X-Aegis-Audio-Format': 'pcm_s16le', 'X-Aegis-Sample-Rate': '24000', 'X-Aegis-Channels': '1'
           } });
@@ -233,6 +234,7 @@ try {
         await page.getByRole('button', { name: 'Parar, transcrever e enviar', exact: true }).click();
         await page.getByText('Resposta sintética.', { exact: true }).waitFor();
         assert.deepEqual(prompts.map(prompt => prompt.content), ['Antes Texto sintético'], 'send uses the normal textual turn with prior draft');
+        assert.equal(prompts[0].replyToMessageId, undefined, 'ordinary voice recording works without a replay');
         const doc = documents.get(prompts[0].attachmentUploadIds[0]);
         assert.deepEqual(doc.meta, { fileName: 'aula.txt', contentType: 'text/plain', sizeBytes: fileBytes.length });
         assert.deepEqual(doc.bytes, fileBytes, 'the spoken question references its original binary upload');
@@ -279,32 +281,68 @@ try {
           }
         }
 
-        // An older announcement must carry its own anchor, even with a newer notice in the same chat.
-        await page.reload();
-        const notice = page.getByRole('article').filter({ hasText: notices[0].content });
-        const contextualReply = notice.getByRole('button', { name: 'Responder por voz', exact: true });
-        await notice.getByRole('button', { name: 'Ouvir resposta', exact: true }).waitFor();
-        assert.equal(await contextualReply.count(), 0, 'a visible notice alone never arms a voice reply');
-        await notice.getByRole('button', { name: 'Ouvir resposta', exact: true }).click();
-        await contextualReply.waitFor();
-        assert.equal(await page.getByRole('button', { name: 'Responder por voz', exact: true }).count(), 1);
-        await contextualReply.click();
-        await page.getByRole('button', { name: 'Descartar gravação', exact: true }).click();
-        await contextualReply.waitFor();
-        assert.equal(await page.getByText('Respondendo ao aviso.', { exact: false }).count(), 0);
+        // The native notification opens its exact message and the normal mic replies without replaying it.
         await page.locator('.composer textarea').fill('');
+        await page.reload();
+        await record.waitFor();
+        const openedNotice = notices[1];
+        await page.evaluate(({ conversationId, messageId }) => {
+          window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail: { conversationId, messageId } }));
+        }, { conversationId, messageId: openedNotice.id });
+        await page.waitForFunction(id => document.activeElement?.getAttribute('data-chat-message-id') === id, openedNotice.id);
+        assert.equal(await page.locator('.composer textarea').inputValue(), '', 'notification fixture starts with an empty draft');
+
+        const sendRecorded = async text => {
+          transcriptionText = text;
+          const sent = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+          await record.click(); await page.waitForTimeout(250);
+          await page.getByRole('button', { name: 'Parar, transcrever e enviar', exact: true }).click();
+          await sent;
+          const prompt = prompts.at(-1);
+          assert.equal(prompt.content, text);
+          assert.equal(prompt.conversationId, conversationId);
+          return prompt;
+        };
+        const beforeDiscard = prompts.length;
+        const beforeSpeech = speechRequests.length;
+        await record.click();
+        await page.getByRole('button', { name: 'Descartar gravação', exact: true }).click();
+        await page.waitForFunction(() => window.syntheticHandsFree.lease === null &&
+          window.syntheticAudio.captures.every(input => input.stream.getTracks().every(track => track.readyState === 'ended')));
+        assert.equal(prompts.length, beforeDiscard, 'discarding a recording creates no turn');
+        const fromPush = await sendRecorded('O que mudou no aviso da notificação?');
+        assert.equal(fromPush.replyToMessageId, openedNotice.id, 'discard keeps the exact notification reference available to the normal microphone');
+        assert.equal(speechRequests.length, beforeSpeech, 'the notification reply needs no replay over HTTP');
+        assert.equal(await page.evaluate(() => window.syntheticHandsFree.calls.some(call => call.operation === 'playSpeech')), false,
+          'the notification reply needs no native replay');
+
+        // Replaying an older notice supplies its own reference even when it was not the one opened.
+        const notice = page.getByRole('article').filter({ hasText: notices[0].content });
+        const listen = notice.getByRole('button', { name: 'Ouvir resposta', exact: true });
+        const playback = platform === 'android'
+          ? page.waitForFunction(id => window.syntheticHandsFree.calls.some(call =>
+            call.operation === 'playSpeech' && call.assistantMessageId === id), notices[0].id)
+          : page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/voice/speech' &&
+            request.postDataJSON()?.assistantMessageId === notices[0].id);
+        await listen.click();
+        await playback;
+        await listen.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Responder por voz', exact: true }).count(), 0, 'playback adds no extra microphone button');
+
         transcriptionText = 'Qual foi a data anterior?';
-        await contextualReply.click(); await page.waitForTimeout(250);
+        await record.click(); await page.waitForTimeout(250);
         await page.getByRole('button', { name: 'Parar e transcrever para revisão', exact: true }).click();
-        await page.getByText('Respondendo ao aviso.', { exact: false }).waitFor();
+        await page.waitForFunction(text => document.querySelector('.composer textarea')?.value === text, transcriptionText);
+        assert.equal(await page.getByText('Respondendo ao aviso.', { exact: false }).count(), 0, 'review adds no forced reply label');
         const replySent = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
         await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
         await replySent;
         assert.equal(prompts.at(-1).content, transcriptionText);
         assert.equal(prompts.at(-1).conversationId, conversationId);
-        assert.equal(prompts.at(-1).replyToMessageId, notices[0].id);
-        await page.getByRole('button', { name: 'Gravar mensagem de voz', exact: true }).waitFor();
-        await page.waitForFunction(() => !document.querySelector('.record-button')?.disabled);
+        assert.equal(prompts.at(-1).replyToMessageId, notices[0].id, 'replay binds the ordinary microphone to the exact notice heard');
+
+        const ordinaryVoice = await sendRecorded('Agora uma pergunta comum.');
+        assert.equal(ordinaryVoice.replyToMessageId, undefined, 'one contextual send cannot pin subsequent ordinary voice messages');
 
         let releaseTranscription, releaseDeletion;
         transcriptionGate = new Promise(resolve => { releaseTranscription = resolve; });
