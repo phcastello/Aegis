@@ -103,7 +103,7 @@ internal sealed class SentinelNotificationPreviewGenerator(HttpClient http, IOpt
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(options.Value.ApiKey)) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "v1/responses")
