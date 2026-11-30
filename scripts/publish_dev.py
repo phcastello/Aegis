@@ -64,6 +64,11 @@ SAFE_MIGRATIONS = {
     # are nullable with SetNull. Existing rows and table definitions stay intact.
     "20261130013109_AddSentinelInfrastructure":
         "bf96b1eee077d2e0b88283cbd58f86cd48908785483df5a0a77218eb1cf3dc08",
+    # Up adds optional expiry and recheck identity, a false default for existing
+    # scoped watchers, and two indexes. The new check keeps old workers away
+    # from the new modes. Existing cursors and decisions are preserved.
+    "20261130172505_AddGeneralGmailSentinel":
+        "b352a230950872c6cd417c193fa69116b63726e7b53e584d9e3c42aaf03b3818",
 }
 
 

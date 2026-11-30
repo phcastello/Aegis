@@ -6,6 +6,7 @@ public sealed class SentinelDecision
     public Guid SentinelId { get; set; }
     public string SourceKind { get; set; } = string.Empty;
     public string ObservationId { get; set; } = string.Empty;
+    public string? RecheckedObservationId { get; set; }
     public string ThreadKey { get; set; } = string.Empty;
     public DateTimeOffset ObservedAt { get; set; }
     public DateTimeOffset DecidedAt { get; set; }

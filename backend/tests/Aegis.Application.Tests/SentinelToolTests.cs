@@ -21,6 +21,7 @@ public sealed class SentinelToolTests
         Assert.Equal(context.ConversationId, service.CreatedIn);
         Assert.Equal(new[] { "gmail" }, service.RequestedSources);
         Assert.Null(service.RequestedCadence);
+        Assert.Null(service.RequestedEndsAt);
         Assert.Equal(context.UserContent, service.RequestedObjective);
 
         var change = Args(new { sentinelId = service.Sentinel.Id, state = "paused" });
@@ -28,6 +29,77 @@ public sealed class SentinelToolTests
         Assert.Equal(0, service.Updates);
         Assert.True((await update.ExecuteAsync(change, context)).Success);
         Assert.Equal("paused", service.Sentinel.State);
+    }
+
+    [Fact]
+    public async Task GeneralGmailActivationUsesTheSameControlsAndRequiresAUserTurn()
+    {
+        var service = new FakeService();
+        var references = new SentinelToolReferences(TimeProvider.System);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(),
+            "Ative o acompanhamento geral do Gmail.", "hands_free");
+        var enable = new SentinelEnableGeneralGmailTool(service, references);
+        var list = new SentinelListTool(service, references);
+        var update = new SentinelUpdateTool(service, references);
+        var noArguments = Args(new { });
+
+        Assert.Equal("sentinel_user_intent_required",
+            (await enable.ExecuteAsync(noArguments, context with { UserMessageId = Guid.Empty })).ErrorCode);
+        Assert.Equal("invalid_tool_arguments",
+            (await enable.ExecuteAsync(Args(new { objective = "Outro assunto" }), context)).ErrorCode);
+        Assert.Equal(0, service.GeneralEnables);
+
+        var enabled = await enable.ExecuteAsync(noArguments, context);
+        Assert.True(enabled.Success);
+        using var result = JsonDocument.Parse(enabled.Content);
+        Assert.True(result.RootElement.GetProperty("sentinel").GetProperty("isGeneral").GetBoolean());
+        Assert.Null(service.CreatedIn);
+
+        var pause = Args(new { sentinelId = service.Sentinel.Id, state = "paused" });
+        var anotherChat = context with { ConversationId = Guid.NewGuid() };
+        Assert.Equal("sentinel_reference_required", (await update.ExecuteAsync(pause, anotherChat)).ErrorCode);
+        Assert.True((await list.ExecuteAsync(noArguments, anotherChat)).Success);
+        Assert.True((await update.ExecuteAsync(pause, anotherChat)).Success);
+        Assert.Equal("paused", service.Sentinel.State);
+    }
+
+    [Fact]
+    public async Task SpecificSentinelsAcceptATimeZoneAwareEndWhenCreatedOrUpdated()
+    {
+        var service = new FakeService();
+        var references = new SentinelToolReferences(TimeProvider.System);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Fique de olho no resultado até sexta.");
+        var create = new SentinelCreateTool(service, references);
+        var update = new SentinelUpdateTool(service, references);
+
+        Assert.True((await create.ExecuteAsync(Args(new
+        {
+            objective = context.UserContent,
+            endsAt = "2026-12-04T23:59:59-03:00"
+        }), context)).Success);
+        Assert.Equal(new DateTimeOffset(2026, 12, 5, 2, 59, 59, TimeSpan.Zero), service.RequestedEndsAt);
+        Assert.True((await update.ExecuteAsync(Args(new
+        {
+            sentinelId = service.Sentinel.Id,
+            endsAt = "2026-12-06T20:00:00Z"
+        }), context)).Success);
+        Assert.Equal(new DateTimeOffset(2026, 12, 6, 20, 0, 0, TimeSpan.Zero), service.RequestedEndsAt);
+    }
+
+    [Theory]
+    [InlineData("2026-12-04")]
+    [InlineData("2026-12-04T23:59:59")]
+    [InlineData("2026-12-04T23:59:59-999:00")]
+    [InlineData("até sexta")]
+    public async Task AmbiguousEndDatesAreRejectedBeforeWriting(string endsAt)
+    {
+        var service = new FakeService();
+        var tool = new SentinelCreateTool(service, new SentinelToolReferences(TimeProvider.System));
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Fique de olho no resultado até sexta.");
+        var result = await tool.ExecuteAsync(Args(new { objective = context.UserContent, endsAt }), context);
+
+        Assert.Equal("sentinel_invalid_ends_at", result.ErrorCode);
+        Assert.Null(service.CreatedIn);
     }
 
     [Fact]
@@ -78,24 +150,37 @@ public sealed class SentinelToolTests
         public string? RequestedObjective { get; private set; }
         public IReadOnlyList<string>? RequestedSources { get; private set; }
         public int? RequestedCadence { get; private set; }
+        public DateTimeOffset? RequestedEndsAt { get; private set; }
         public int? HistoryLimit { get; private set; }
+        public int GeneralEnables { get; private set; }
         public int Updates { get; private set; }
         public int Acknowledgements { get; private set; }
 
-        public Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources, int? intervalMinutes, CancellationToken ct)
+        public Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
+            int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null)
         {
             CreatedIn = conversationId;
             RequestedObjective = objective;
             RequestedSources = sources;
             RequestedCadence = intervalMinutes;
+            RequestedEndsAt = endsAt;
+            return Task.FromResult(Sentinel);
+        }
+
+        public Task<SentinelView> EnableGeneralGmailAsync(CancellationToken ct)
+        {
+            GeneralEnables++;
+            Sentinel = Sentinel with { IsGeneral = true, State = "active" };
             return Task.FromResult(Sentinel);
         }
 
         public Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SentinelView>>([Sentinel]);
 
-        public Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources, int? intervalMinutes, string? state, CancellationToken ct)
+        public Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
+            int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null)
         {
             Updates++;
+            RequestedEndsAt = endsAt;
             Sentinel = Sentinel with { State = state ?? Sentinel.State };
             return Task.FromResult(Sentinel);
         }

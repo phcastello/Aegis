@@ -24,7 +24,7 @@ public interface ISentinelSource
 }
 
 public sealed record SentinelView(Guid Id, string Objective, IReadOnlyList<string> Sources, int IntervalMinutes,
-    string State, DateTimeOffset? NextRunAt, string? LastError);
+    string State, DateTimeOffset? NextRunAt, string? LastError, bool IsGeneral = false, DateTimeOffset? EndsAt = null);
 
 public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset ObservedAt, DateTimeOffset DecidedAt,
     string Outcome, string Reason, bool? IsRead, string Completion, DateTimeOffset? AcknowledgedAt,
@@ -33,10 +33,11 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
 public interface ISentinelService
 {
     Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
-        int? intervalMinutes, CancellationToken ct);
+        int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null);
+    Task<SentinelView> EnableGeneralGmailAsync(CancellationToken ct);
     Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct);
     Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
-        int? intervalMinutes, string? state, CancellationToken ct);
+        int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null);
     Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct);
     Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct);
 }

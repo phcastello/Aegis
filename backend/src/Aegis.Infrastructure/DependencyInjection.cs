@@ -220,6 +220,7 @@ public static class DependencyInjection
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
         services.AddScoped<Aegis.Application.Sentinels.ISentinelScheduler>(sp =>
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelPersonalContext, Aegis.Infrastructure.Sentinels.SentinelPersonalContext>();
         services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelEvaluator, Aegis.Infrastructure.Sentinels.SentinelEvaluator>();
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelProcessor>();
         services.AddHostedService<Aegis.Infrastructure.Sentinels.SentinelWorker>();

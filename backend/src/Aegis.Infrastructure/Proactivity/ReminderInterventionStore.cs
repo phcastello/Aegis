@@ -18,13 +18,13 @@ public sealed class ReminderInterventionStore(AegisDbContext db, TimeProvider cl
     private DbSet<ReminderIntervention> Jobs => db.Set<ReminderIntervention>();
     private DbSet<SharedReminderIncident> Incidents => db.Set<SharedReminderIncident>();
     // Same lock order as PlaceService. No transaction/lock spans model or transport I/O.
-    public async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken ct) {
+    public async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken ct, bool clearTrackedEntities = true) {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
         if (db.Database.IsNpgsql()) {
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7070003)", ct);
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7070011)", ct);
         }
-        db.ChangeTracker.Clear();
+        if (clearTrackedEntities) db.ChangeTracker.Clear();
         var result = await action(); await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return result;

@@ -2262,8 +2262,14 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("EndsAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("IntervalMinutes")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("IsGeneral")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("LastError")
                         .HasColumnType("text");
@@ -2297,11 +2303,17 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.HasIndex("ConversationId");
 
+                    b.HasIndex("IsGeneral")
+                        .IsUnique()
+                        .HasFilter("\"IsGeneral\" = TRUE");
+
                     b.HasIndex("Status", "NextRunAt");
 
                     b.ToTable("sentinels", null, t =>
                         {
                             t.HasCheckConstraint("ck_sentinels_interval", "\"IntervalMinutes\" > 0");
+
+                            t.HasCheckConstraint("ck_sentinels_legacy_active", "\"Status\" <> 'active' OR (NOT \"IsGeneral\" AND \"EndsAt\" IS NULL)");
                         });
                 });
 
@@ -2360,6 +2372,10 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<string>("RecheckEvidence")
                         .HasColumnType("text");
 
+                    b.Property<string>("RecheckedObservationId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<string>("ReferenceUrl")
                         .HasColumnType("text");
 
@@ -2383,6 +2399,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.HasIndex("SentinelId", "DecidedAt");
 
                     b.HasIndex("SentinelId", "RecheckAt");
+
+                    b.HasIndex("SourceKind", "ThreadKey")
+                        .HasFilter("\"Outcome\" = 'notified'");
 
                     b.HasIndex("SentinelId", "SourceKind", "ObservationId")
                         .IsUnique();

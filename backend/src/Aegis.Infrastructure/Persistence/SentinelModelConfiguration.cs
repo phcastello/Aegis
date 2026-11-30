@@ -10,11 +10,15 @@ internal static class SentinelModelConfiguration
         model.Entity<Sentinel>(entity =>
         {
             entity.ToTable("sentinels", table =>
-                table.HasCheckConstraint("ck_sentinels_interval", "\"IntervalMinutes\" > 0"));
+            {
+                table.HasCheckConstraint("ck_sentinels_interval", "\"IntervalMinutes\" > 0");
+                table.HasCheckConstraint("ck_sentinels_legacy_active", "\"Status\" <> 'active' OR (NOT \"IsGeneral\" AND \"EndsAt\" IS NULL)");
+            });
             entity.HasKey(sentinel => sentinel.Id);
             entity.Property(sentinel => sentinel.Status).HasMaxLength(32);
             entity.Property(sentinel => sentinel.Revision).IsConcurrencyToken();
             entity.HasIndex(sentinel => new { sentinel.Status, sentinel.NextRunAt });
+            entity.HasIndex(sentinel => sentinel.IsGeneral).IsUnique().HasFilter("\"IsGeneral\" = TRUE");
             entity.HasOne<Conversation>().WithMany()
                 .HasForeignKey(sentinel => sentinel.ConversationId)
                 .OnDelete(DeleteBehavior.SetNull);
@@ -36,6 +40,7 @@ internal static class SentinelModelConfiguration
             entity.HasKey(decision => decision.Id);
             entity.Property(decision => decision.SourceKind).HasMaxLength(64);
             entity.Property(decision => decision.ObservationId).HasMaxLength(512);
+            entity.Property(decision => decision.RecheckedObservationId).HasMaxLength(512);
             entity.Property(decision => decision.ThreadKey).HasMaxLength(512);
             entity.Property(decision => decision.Outcome).HasMaxLength(32);
             entity.Property(decision => decision.Completion).HasMaxLength(16);
@@ -43,6 +48,8 @@ internal static class SentinelModelConfiguration
             entity.HasIndex(decision => new { decision.SentinelId, decision.RecheckAt });
             entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ThreadKey, decision.DecidedAt });
             entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ObservationId }).IsUnique();
+            entity.HasIndex(decision => new { decision.SourceKind, decision.ThreadKey })
+                .HasFilter("\"Outcome\" = 'notified'");
             entity.HasOne<Sentinel>().WithMany()
                 .HasForeignKey(decision => decision.SentinelId)
                 .OnDelete(DeleteBehavior.Cascade);

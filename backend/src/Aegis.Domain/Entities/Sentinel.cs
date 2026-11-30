@@ -6,6 +6,8 @@ public sealed class Sentinel
     public Guid? ConversationId { get; set; }
     public string Objective { get; set; } = string.Empty;
     public int IntervalMinutes { get; set; }
+    public bool IsGeneral { get; set; }
+    public DateTimeOffset? EndsAt { get; set; }
     public string Status { get; set; } = "active";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

@@ -20,6 +20,43 @@ public sealed class SentinelEngineTests
     private const string SecondDeadline = "A entrega passou para quarta às 20h.";
 
     [NodePostgresTests.PostgresFact]
+    public Task GeneralGmailMigrationPreservesExistingScopedWatchAndHistory() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            await using var db = create();
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO sentinels ("Id","Objective","IntervalMinutes","Status","CreatedAt","UpdatedAt","NextRunAt","Revision")
+                VALUES ('00000000-0000-0000-0000-000000000001','fixture scoped',5,'paused',
+                    '2026-11-29 12:00+00','2026-11-29 12:00+00','2026-11-29 12:05+00',4);
+                INSERT INTO sentinel_source_states ("SentinelId","Kind","Cursor","LastSyncedAt")
+                VALUES ('00000000-0000-0000-0000-000000000001','gmail','fixture_cursor','2026-11-29 12:01+00');
+                INSERT INTO sentinel_decisions ("Id","SentinelId","SourceKind","ObservationId","ThreadKey","ObservedAt","DecidedAt","Outcome","Completion","Reason")
+                VALUES ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001',
+                    'gmail','fixture-observation','fixture-thread','2026-11-29 12:01+00','2026-11-29 12:02+00','silent','unknown','routine_reply');
+                """);
+
+            await db.Database.MigrateAsync();
+            await db.Database.MigrateAsync();
+            var watcher = await db.Sentinels.SingleAsync();
+            Assert.False(watcher.IsGeneral);
+            Assert.Null(watcher.EndsAt);
+            Assert.Equal("paused", watcher.Status);
+            Assert.Equal("fixture scoped", watcher.Objective);
+            Assert.Equal(4, watcher.Revision);
+            Assert.Equal("fixture_cursor", (await db.SentinelSourceStates.SingleAsync()).Cursor);
+            var decision = await db.SentinelDecisions.SingleAsync();
+            Assert.Equal("fixture-observation", decision.ObservationId);
+            Assert.Equal("silent", decision.Outcome);
+            Assert.Equal("routine_reply", decision.Reason);
+            Assert.Null(decision.RecheckedObservationId);
+
+            var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.ExecuteSqlRawAsync("""
+                UPDATE sentinels SET "Status" = 'active', "EndsAt" = '2026-11-30 12:00+00';
+                """));
+            Assert.Equal("ck_sentinels_legacy_active", error.ConstraintName);
+        }, "20261130013109_AddSentinelInfrastructure");
+
+    [NodePostgresTests.PostgresFact]
     public Task GmailDeadlineNotifiesOnceKeepsRoutineRepliesSilentAndNotifiesMaterialChange() =>
         NodePostgresTests.WithDatabase(async create =>
         {
@@ -183,6 +220,15 @@ public sealed class SentinelEngineTests
             Assert.Null(rechecked.RecheckAt);
             await AssertDeliveryAsync(create, sentinel.Id, "after-preview", notice);
             Assert.Equal(new string?[] { null, "baseline" }, source.ReadCursors);
+
+            clock.Advance(TimeSpan.FromMinutes(7));
+            source.Enqueue("after-preview", "after-confirmation", source.Fresh!);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var replay = Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id),
+                item => item.Reason == "already_communicated");
+            Assert.Null(replay.MessageId);
+            Assert.Equal(2, model.Requests.Count);
+            await AssertDeliveryAsync(create, sentinel.Id, "after-confirmation", notice);
         });
 
     private static SentinelService Service(AegisDbContext db, TestSource source, TestClock clock) =>

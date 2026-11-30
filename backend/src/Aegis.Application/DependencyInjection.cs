@@ -54,6 +54,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, ReminderActionTool>();
         services.AddSingleton<SentinelToolReferences>();
         services.AddScoped<IAegisTool, SentinelCreateTool>();
+        services.AddScoped<IAegisTool, SentinelEnableGeneralGmailTool>();
         services.AddScoped<IAegisTool, SentinelListTool>();
         services.AddScoped<IAegisTool, SentinelUpdateTool>();
         services.AddScoped<IAegisTool, SentinelHistoryTool>();
