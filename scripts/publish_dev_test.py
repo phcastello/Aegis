@@ -322,7 +322,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(sum(c[:2] == ["docker", "build"] for c in commands), 1)
                 self.assertFalse(any("test" in c or "createdb" in c or "pg_dump" in c for c in commands))
 
-    def native_fixture(self, directory, *, listing_failure=False, incompatible=False):
+    def native_fixture(self, directory, *, listing_failure=False, incompatible=False, fedora_tags=()):
         import base64
         host = dev.PrivateHost(Path(directory), Path(directory))
         package = host.source / "apps/aegis-node/package.json"
@@ -339,6 +339,8 @@ class PublicationTests(unittest.TestCase):
             if path.startswith("contents/ledger.json"):
                 return {"content": base64.b64encode(json.dumps({"reservations": [
                     {"version": "0.7.2-unstable.2"}, {"version": "0.7.2-unstable.3"}]}).encode()).decode()}
+            if path == "git/matching-refs/tags/node-fedora-v":
+                return [{"ref": "refs/tags/node-fedora-v" + version} for version in fedora_tags]
             if "/runs?" in path:
                 listings += 1
                 if listings == 2 and listing_failure:
@@ -388,6 +390,15 @@ class PublicationTests(unittest.TestCase):
                 dispatched = [call for call in calls if call[1] == "POST"]
                 self.assertEqual(len(dispatched), 1)
                 self.assertEqual(dispatched[0][2]["inputs"]["version"], expected)
+
+    def test_native_preview_follows_manual_fedora_tags_without_requiring_a_release_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, calls = self.native_fixture(directory, fedora_tags=("0.7.1-unstable.20", "0.7.2-unstable.6"))
+            publication = host.native(plan(("native",), branch="development", compatibility={"api": 1, "nodeData": 1}))
+            self.assertEqual(publication["version"], "0.7.2-unstable.7")
+            dispatched = [call for call in calls if call[1] == "POST"]
+            self.assertEqual(len(dispatched), 1)
+            self.assertEqual(dispatched[0][2]["inputs"]["version"], publication["version"])
 
     def test_invalid_minimum_preview_number_is_rejected_before_opening_publish_state(self):
         for minimum in ("0", "65536"):

@@ -70,14 +70,14 @@ implantados de `backend`/`pwa` (esta última identifica o gateway estático) e
 `compatibility: { api: 1, nodeData: 1 }`; o plano
 e a reserva conservam esses metadados, sem prazo de validade. O workflow
 confere a solicitação autorizada e os contratos, reserva versão/código, compila
-sem segredos, verifica os artefatos, assina Android e Windows com código confiável
-e publica os mesmos bytes no feed recomendado. O código candidato nunca executa
-no job que recebe as chaves oficiais.
+sem segredos, verifica os artefatos e assina Android, Windows e Fedora x86_64 no
+job confiável. Só recomenda a nova versão depois de verificar os três downloads
+públicos. O código candidato nunca executa no job que recebe as chaves oficiais.
 
-Use `--minimum-preview-number N` quando uma instalação de teste já usar um
-número que a próxima `unstable` oficial precisa superar. O publicador escolhe
-o maior entre `N` e o próximo número do ledger e solicita uma única revisão.
-O workflow conserva a alocação independente e monotônica do código Android.
+O publicador usa o ledger e as tags existentes de RPMs do Fedora para escolher a
+próxima prévia. Use `--minimum-preview-number N` se precisar superar uma
+instalação de teste que nunca teve tag. O workflow conserva a alocação
+independente e monotônica do código Android.
 
 O comando termina depois de solicitar a execução; o terminal pode ser fechado.
 Não envia heartbeat nem status com validade curta, não acompanha o workflow por
@@ -89,8 +89,8 @@ confira a execução no GitHub e o feed recomendado para afirmar publicação co
 Nos Nodes compatíveis, a atualização aparece em **Configurações → Atualizações**;
 a instalação continua exigindo a ação normal do usuário no aplicativo.
 
-Os controles entram na `main` pelo PR de infraestrutura com `Aegis Node CI result`
-aprovado; a proteção da branch permanece obrigatória. O environment
+Os controles entram na `main` no ciclo de uma versão completa, com
+`Aegis Node CI result` aprovado. O environment
 `aegis-native-signing` conserva as chaves oficiais e a allowlist de `main`/`node-v*`,
 sem reviewer obrigatório para a rotina autorizada. Mudanças administrativas devem
 usar a configuração do GitHub, sem bypass nem aprovação automática de reviewers.

@@ -94,7 +94,7 @@ test('temporary synchronization updates all consumers without changing branch fi
     // The static gateway retains version-only manifests at the old path for
     // compatibility with the trusted main preview version synchronizer.
     'packages/aegis-client/package.json', 'packages/aegis-client/package-lock.json', 'packages/aegis-client/src/services/releaseIdentity.ts',
-    'frontend/aegis-pwa/package.json', 'frontend/aegis-pwa/package-lock.json'];
+    'frontend/aegis-pwa/package.json', 'frontend/aegis-pwa/package-lock.json', 'apps/aegis-node/src-tauri/tauri.linux.conf.json'];
   const original = readFileSync(join(root, files[0]), 'utf8');
   try {
     for (const file of files) { mkdirSync(dirname(join(work, file)), { recursive: true }); cpSync(join(root, file), join(work, file)); }
@@ -110,7 +110,7 @@ test('temporary synchronization updates all consumers without changing branch fi
     candidateConfig.plugins.updater.endpoints = [recommendedFeed];
     writeFileSync(configPath, JSON.stringify(candidateConfig));
     const independentCode = plan.versionCode + 1;
-    prepareCandidate(work, root, plan.version, independentCode);
+    prepareCandidate(work, root, plan.version, independentCode, true);
     assert.equal(JSON.parse(readFileSync(join(work, files[0]))).version, plan.version);
     assert.equal(JSON.parse(readFileSync(join(work, files[2]))).bundle.android.versionCode, independentCode);
     assert.equal(JSON.parse(readFileSync(join(work, 'packages/aegis-client/package.json'))).version, plan.version);
@@ -137,6 +137,11 @@ test('temporary synchronization updates all consumers without changing branch fi
       assert.match(check.stderr, /Release family 20\.99 requires a codename/);
     }
     writeFileSync(join(work, files[0]), previousManifest);
+    const linuxPath = join(work, 'apps/aegis-node/src-tauri/tauri.linux.conf.json');
+    const linuxConfig = JSON.parse(readFileSync(linuxPath));
+    linuxConfig.plugins.updater.endpoints = [recommendedFeed];
+    writeFileSync(linuxPath, JSON.stringify(linuxConfig));
+    assert.throws(() => prepareCandidate(work, root, plan.version, plan.versionCode, true), /exact Fedora endpoint/);
     const config = JSON.parse(readFileSync(configPath));
     config.plugins.updater.endpoints = ['https://github.com/phcastello/Aegis/releases/download/node-preview/latest.json'];
     writeFileSync(configPath, JSON.stringify(config));
@@ -163,12 +168,34 @@ test('artifact provenance rejects modified bytes, unexpected files and other sou
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
+test('Fedora artifacts must match the reservation, RPM format and exact bytes', () => {
+  const work = mkdtempSync(join(tmpdir(), 'aegis-fedora-artifact-'));
+  const rpm = join(work, 'Aegis-Fedora-x86_64.rpm');
+  const fedoraPlan = { ...plan, fedora: true };
+  try {
+    const bytes = Buffer.alloc(100);
+    Buffer.from('edabeedb', 'hex').copy(bytes);
+    writeFileSync(rpm, bytes);
+    assert.throws(() => manifest(work, plan, 'Fedora-x86_64'), /does not include Fedora/);
+    manifest(work, fedoraPlan, 'Fedora-x86_64');
+    verifyInput(work, fedoraPlan, 'Fedora-x86_64');
+    bytes[99] = 1;
+    writeFileSync(rpm, bytes);
+    assert.throws(() => verifyInput(work, fedoraPlan, 'Fedora-x86_64'), /digest mismatch/);
+    bytes[0] = 0;
+    writeFileSync(rpm, bytes);
+    manifest(work, fedoraPlan, 'Fedora-x86_64');
+    assert.throws(() => verifyInput(work, fedoraPlan, 'Fedora-x86_64'), /Invalid RPM lead/);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
 test('resolver follows pagination, same-repository ancestry and fails closed on API error', async () => {
   const work = mkdtempSync(join(tmpdir(), 'aegis-preview-plan-'));
   const previousEnv = { ...process.env }, previousFetch = globalThis.fetch, cwd = process.cwd();
   const calls = [];
   const git = githubFixture();
   const v2Releases = [], v2Runs = [];
+  const fedoraTags = [];
   let fail = false, ancestry = 'ahead', hiddenPermissivePolicy = false, sourceVersion = '0.7.2', permission = 'admin';
   const prepared = { sourceCommit: sha, backend: 'c'.repeat(40), pwa: 'd'.repeat(40), compatibility: {api:1,nodeData:1} };
   let feedCompatibility = prepared.compatibility;
@@ -179,6 +206,7 @@ test('resolver follows pagination, same-repository ancestry and fails closed on 
     const parsed = new URL(url); calls.push(parsed.pathname + parsed.search);
     assert.match(parsed.pathname, /^\/repos\/phcastello\/Aegis\//);
     if (fail) return { status: 403 };
+    if (parsed.pathname.endsWith('/git/matching-refs/tags/node-fedora-v')) return { status: 200, json: async () => fedoraTags };
     if (parsed.pathname.includes('/git/') || parsed.pathname.endsWith('/contents/ledger.json')) return git.fetcher(url, options);
     let body;
     if (parsed.pathname.endsWith('deployment-branch-policies')) body = !hiddenPermissivePolicy ? policies : { branch_policies:
@@ -221,9 +249,14 @@ test('resolver follows pagination, same-repository ancestry and fails closed on 
     await assert.rejects(resolvePreview(), /write permission/);
     assert.equal(git.calls.some(call => call.method !== 'GET'), false, 'Unauthorized dispatch cannot reserve a distribution.');
     permission = 'admin';
+    fedoraTags.push({ ref: `refs/tags/node-fedora-v${plan.version}` });
+    await assert.rejects(resolvePreview(), /must follow Fedora tag/);
+    assert.equal(git.calls.some(call => call.method !== 'GET'), false, 'Reusing a Fedora version cannot reserve a distribution.');
+    fedoraTags.pop();
+    fedoraTags.push({ ref: 'refs/tags/node-fedora-v0.7.1' });
     await resolvePreview();
     const received = JSON.parse(readFileSync(join(work, 'preview-plan/preview.json')));
-    assert.equal(received.sha, sha); assert.equal(received.versionCode, plan.versionCode);
+    assert.equal(received.sha, sha); assert.equal(received.versionCode, plan.versionCode); assert.equal(received.fedora, true);
     assert.ok(calls.some(call => call.includes('/releases?per_page=100&page=2')));
     assert.ok(calls.some(call => call.includes('/runs/2/jobs?filter=all')));
     assert.equal(calls.some(call => call.includes('/runs/4/jobs?filter=all')), false);
@@ -268,9 +301,13 @@ test('resolver follows pagination, same-repository ancestry and fails closed on 
     const beforeArtifact=readFileSync(join(work,'preview-plan/preview.json'),'utf8');
     const stableWritesBefore=git.calls.filter(call=>call.method!=='GET').length;
     await assert.rejects(resolvePreview(), /exact source accepted by the full release gate/);
+    process.env.PREVIEW_PLATFORM='windows';
+    await assert.rejects(resolvePreview({reserve:false}), /requires all supported platforms/);
+    process.env.PREVIEW_PLATFORM='both';
     const eligible=await resolvePreview({reserve:false});
     assert.equal(eligible.sha,sha);
     assert.equal(eligible.versionCode,7002999);
+    assert.equal(eligible.fedora,true);
     assert.deepEqual(await git.state.read(),stableBefore);
     assert.equal(readFileSync(join(work,'preview-plan/preview.json'),'utf8'),beforeArtifact);
     assert.equal(git.calls.filter(call=>call.method!=='GET').length,stableWritesBefore,'Preflight must not write to GitHub.');
@@ -354,16 +391,23 @@ test('build workflow requires manual dispatch, durable reservation and isolated 
   assert.doesNotMatch(build, /secrets\./);
   assert.match(signer, /environment: aegis-native-signing/);
   assert.match(signer,/RESERVED_ATTEMPT: \$\{\{ needs\.plan\.outputs\.runAttempt \}\}[\s\S]+test "\$GITHUB_RUN_ATTEMPT" = "\$RESERVED_ATTEMPT"[\s\S]+verify-reservation-attempt preview-plan\/preview\.json[\s\S]+secrets\.ANDROID_KEYSTORE_BASE64/);
-  assert.match(signer,/if: \$\{\{ !cancelled\(\) && needs.plan.result == 'success' && needs.build.result == 'success' \}\}/);
+  assert.match(signer,/needs: \[plan, build, fedora\]/);
+  assert.match(signer,/!cancelled\(\) && needs\.plan\.result == 'success' && needs\.build\.result == 'success' && \(needs\.plan\.outputs\.fedora != 'true' \|\| needs\.fedora\.result == 'success'\)/);
   assert.doesNotMatch(signer, /windows-release-upgrade|npm run build|\.\/candidate\/|ref: \$\{\{ needs\.plan\.outputs\.sha/);
   assert.match(signer, /tauri signer sign --app-version/);
   assert.match(signer, /preview-updater-verifier\/Cargo.toml/);
+  assert.match(signer, /verify-input candidate-fedora preview-plan\/preview\.json Fedora-x86_64[\s\S]+tauri signer sign --app-version "\$PREVIEW_VERSION" signed-fedora/);
+  const fedora = readFileSync(join(root, '.github/workflows/aegis-native-fedora.yml'), 'utf8');
+  assert.match(fedora, /native-preview\.mjs" verify-attempt "\$plan"[\s\S]+build-fedora-release\.sh/);
+  assert.match(fedora, /dnf -y install "\$PWD\/\$rpm"/);
+  assert.doesNotMatch(fedora, /secrets\.|contents: write|environment:/);
   assert.match(workflow, /cancel-in-progress: false/);
   assert.match(workflow, /group: aegis-native-distribution/);
   const promotion=readFileSync(join(root,'.github/workflows/aegis-native-promote.yml'),'utf8').replace(/\r\n/g, '\n');
   assert.match(promotion,/if: inputs.publish/); assert.match(promotion,/default: false/);
   assert.match(promotion,/environment: aegis-native-signing/); assert.doesNotMatch(promotion,/secrets\.|npm run build/);
   assert.match(promotion,/native-preview-android.py verify/); assert.match(promotion,/preview-updater-verifier\/Cargo.toml/);
+  assert.match(promotion, /signed-fedora\/Aegis-Fedora-x86_64\.rpm updater\.pub fedora-updater\.sig/);
   assert.doesNotMatch(promotion,/\n  push:/);
 });
 

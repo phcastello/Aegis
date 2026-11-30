@@ -1,0 +1,145 @@
+name: Aegis Native Fedora RPM
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      version_code:
+        required: true
+        type: string
+      source_version:
+        required: true
+        type: string
+      run_attempt:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      # Link against the oldest supported Fedora to preserve its glibc baseline.
+      image: registry.fedoraproject.org/fedora:42@sha256:e78cd1a688cd079c23864f289a89a49a3f4ad66d817864e325e1d058310ee95c
+    steps:
+      - name: Build only in the attempt that allocated the immutable reservation
+        env:
+          RESERVED_ATTEMPT: ${{ inputs.run_attempt }}
+        run: test "$GITHUB_RUN_ATTEMPT" = "$RESERVED_ATTEMPT"
+      - name: Install Fedora build dependencies
+        run: >-
+          dnf -y install git gcc gcc-c++ make pkgconf-pkg-config openssl-devel
+          webkit2gtk4.1-devel libappindicator-gtk3-devel libxdo-devel librsvg2-devel
+          curl-minimal file which tar gzip xz rpm
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Preview-plan-${{ github.run_id }}
+          path: preview-plan
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: '1.94.0'
+      - name: Build the exact reserved candidate without signing keys
+        working-directory: candidate
+        shell: bash
+        env:
+          AEGIS_SOURCE_COMMIT: ${{ inputs.sha }}
+          AEGIS_SOURCE_VERSION: ${{ inputs.source_version }}
+          AEGIS_VERSION_CODE: ${{ inputs.version_code }}
+          FEDORA_VERSION: ${{ inputs.version }}
+        run: |
+          trusted="$GITHUB_WORKSPACE/trusted"
+          candidate="$GITHUB_WORKSPACE/candidate"
+          plan="$GITHUB_WORKSPACE/preview-plan/preview.json"
+          output="$GITHUB_WORKSPACE/candidate-rpm"
+          test "$(git rev-parse HEAD)" = "$AEGIS_SOURCE_COMMIT"
+          node "$trusted/.github/scripts/native-preview.mjs" verify-attempt "$plan"
+          node "$trusted/.github/scripts/native-preview.mjs" prepare "$candidate" "$trusted" "$FEDORA_VERSION" "$AEGIS_VERSION_CODE" --fedora
+          bash "$trusted/.github/scripts/build-fedora-release.sh" "$FEDORA_VERSION" "$output"
+          node "$trusted/.github/scripts/native-preview.mjs" manifest "$output" "$plan" Fedora-x86_64
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Untrusted-build-Fedora-x86_64-${{ github.run_id }}
+          path: candidate-rpm/
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: build
+    name: Verify the packaged app on Fedora ${{ matrix.release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: '42'
+            image: registry.fedoraproject.org/fedora:42@sha256:e78cd1a688cd079c23864f289a89a49a3f4ad66d817864e325e1d058310ee95c
+          - release: '44'
+            image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+    container:
+      image: ${{ matrix.image }}
+      options: --add-host aegis.phcastello.com:127.0.0.1
+    steps:
+      - name: Install Fedora desktop test tools
+        run: >-
+          dnf -y install git desktop-file-utils shadow-utils util-linux dbus-daemon
+          xdotool xorg-x11-server-Xvfb xorg-x11-xauth
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Untrusted-build-Fedora-x86_64-${{ github.run_id }}
+          path: candidate-rpm
+      - name: Verify exact RPM version and install the candidate
+        working-directory: candidate-rpm
+        shell: bash
+        env:
+          FEDORA_VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum --check SHA256SUMS
+          base=$FEDORA_VERSION
+          release=1
+          if [[ $FEDORA_VERSION == *-unstable.* ]]; then
+            base=${FEDORA_VERSION%-unstable.*}
+            release=0.unstable.${FEDORA_VERSION##*.}
+          fi
+          rpm=Aegis-Fedora-x86_64.rpm
+          test "$(rpm -qp --queryformat '%{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}' "$rpm")" = "aegis 0 $base $release x86_64"
+          dnf -y install "$PWD/$rpm"
+          /lib64/ld-linux-x86-64.so.2 --list /usr/bin/aegis-node
+      - name: Verify the desktop entry and launch as an unprivileged user
+        shell: bash
+        run: |
+          installed_files=$(rpm -ql aegis)
+          desktop_file=$(awk '/^\/usr\/share\/applications\/.*\.desktop$/ { print }' <<< "$installed_files")
+          test -n "$desktop_file"
+          desktop-file-validate "$desktop_file"
+          useradd --create-home aegis-smoke
+          runtime_directory=$(mktemp -d)
+          chown aegis-smoke "$runtime_directory"
+          runuser -u aegis-smoke -- env HOME=/home/aegis-smoke GDK_BACKEND=x11 XDG_RUNTIME_DIR="$runtime_directory" \
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1280x800x24' \
+              dbus-run-session -- bash "$GITHUB_WORKSPACE/.github/scripts/fedora-release-smoke.sh"

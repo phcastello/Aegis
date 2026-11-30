@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Aegis Native Preview v2 run (both platforms)
+        description: Successful Aegis Native Preview v2 run for the complete native distribution
         required: true
         type: string
       publish:
@@ -26,6 +26,7 @@ jobs:
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
+      fedora: ${{ steps.plan.outputs.fedora }}
     steps:
       - name: Require reviewed main control plane and explicit publication
         env:
@@ -106,8 +107,22 @@ jobs:
           path: signed-windows
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
+      - if: needs.plan.outputs.fedora == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Preview-${{ needs.plan.outputs.version }}-Fedora-x86_64-${{ needs.plan.outputs.sha }}
+          path: signed-fedora
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Verify signed hashes, exact source and complete manifest
-        run: node .github/scripts/recommended-publish.mjs assemble release-assets signed-android signed-windows promotion-plan/preview.json
+        env:
+          FEDORA: ${{ needs.plan.outputs.fedora }}
+        run: |
+          args=(release-assets signed-android signed-windows promotion-plan/preview.json)
+          if [ "$FEDORA" = true ]; then
+            args+=(signed-fedora)
+          fi
+          node .github/scripts/recommended-publish.mjs assemble "${args[@]}"
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -135,6 +150,17 @@ jobs:
           JS
           cargo run --quiet --locked --manifest-path .github/scripts/preview-updater-verifier/Cargo.toml -- \
             signed-windows/Aegis-Windows-x86_64-Setup.exe updater.pub updater.sig "$DISTRIBUTION_VERSION"
+      - if: needs.plan.outputs.fedora == 'true'
+        name: Reverify Fedora cryptographic updater signature and exact version
+        env:
+          DISTRIBUTION_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          writeFileSync('fedora-updater.sig', Buffer.from(readFileSync('signed-fedora/Aegis-Fedora-x86_64.rpm.sig', 'utf8').trim(), 'base64'));
+          JS
+          cargo run --quiet --locked --manifest-path .github/scripts/preview-updater-verifier/Cargo.toml -- \
+            signed-fedora/Aegis-Fedora-x86_64.rpm updater.pub fedora-updater.sig "$DISTRIBUTION_VERSION"
       - name: Publish immutable bytes, verify public assets, then atomically recommend
         env:
           GH_TOKEN: ${{ github.token }}

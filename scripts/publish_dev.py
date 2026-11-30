@@ -789,6 +789,11 @@ class PrivateHost:
         reservations = json.loads(base64.b64decode(ledger["content"]))["reservations"]
         line = json.loads((self.source / "apps/aegis-node/package.json").read_text())["version"].split("-")[0]
         events = [int(m[1]) for r in reservations if (m := re.fullmatch(re.escape(line) + r"-unstable\.(\d+)(?:\.rollback\.\d+)?", r["version"]))]
+        # Early Fedora RPMs were distributed before the shared ledger covered
+        # Fedora. Their tags outlive the pre-release pages and installed copies.
+        fedora_tags = self.gh("git/matching-refs/tags/node-fedora-v")
+        pattern = rf"refs/tags/node-fedora-v{re.escape(line)}-unstable\.([1-9]\d*)"
+        events.extend(int(match[1]) for tag in fedora_tags if (match := re.fullmatch(pattern, tag["ref"])))
         number = max(max(events, default=0) + 1, plan.get("minimumPreviewNumber", 1))
         require(1 <= number <= MAX_PREVIEW_NUMBER, "Preview number exceeds the native version range.")
         version = line + "-unstable." + str(number)
