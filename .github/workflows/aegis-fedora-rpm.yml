@@ -24,7 +24,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     container:
-      image: registry.fedoraproject.org/fedora:44@sha256:35036f314b7d769954e74e628cadd54c54d7ae90ecf9cb0974aea1a2a92be1b1
+      # Link against the oldest Fedora version this RPM supports.
+      image: registry.fedoraproject.org/fedora:42@sha256:e78cd1a688cd079c23864f289a89a49a3f4ad66d817864e325e1d058310ee95c
     outputs:
       candidate-id: ${{ steps.candidate.outputs.artifact-id }}
     steps:

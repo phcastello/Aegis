@@ -2,7 +2,7 @@
 
 A etapa 0 prepara o cliente nativo para **Fedora x86_64**, com a interface
 compartilhada dos Nodes. O workflow **Aegis Fedora Test RPM** compila um pacote
-de teste sem assinatura no Fedora 44. A instalação e a inicialização são
+de teste sem assinatura no Fedora 42. A instalação e a inicialização são
 testadas no Fedora 42 e 44. O canal oficial dos Nodes segue o
 [fluxo de distribuição protegido](../publish-dev.md).
 
