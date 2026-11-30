@@ -30,6 +30,7 @@ const server=http.createServer(async(req,res)=>{
   if(path==='/api/voice/transcription/status')return json(res,{enabled:false,configured:false});
   if(path==='/api/email/status')return json(res,{isConnected:false});
   if(path==='/api/chat/proactive-activity')return json(res,[]);
+  if(path==='/api/chat/conversations/primary')return json(res,{conversationId:a});
   if(path==='/api/chat/conversations'){heads++;if(failHeads>0){failHeads--;return json(res,{error:'temporary'},503);}return json(res,{items:[...data.values()].map(summary),hasMore:false});}
   if(path==='/api/chat/messages/stream'){
     res.writeHead(200,{'Content-Type':'application/x-ndjson'});res.flushHeaders();
@@ -103,6 +104,10 @@ try{
   await page.evaluate(()=>{window.fixtureJournalFailures=1;});append(b,'Recuperada após falha da ponte nativa.');await publish(b);await visible('Recuperada após falha da ponte nativa.').waitFor();equal(await visible('Recuperada após falha da ponte nativa.').count(),1,'bounded retry recovers a native snapshot failure while app stays open');
   // A native process/identity epoch can restart its revision counter independently.
   await page.evaluate(()=>{window.fixtureJournal={generation:'80000000-0000-4000-8000-000000000008',changes:[]};});append(b,'Nova geração nativa.');await publish(b,{sequence:1});await visible('Nova geração nativa.').waitFor();equal(await visible('Nova geração nativa.').count(),1,'journal epoch reset accepts lower revision after restart');
+  await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('aegis-android-voice-chat-stream',{detail})),
+    {type:'conversation',turnId:crypto.randomUUID(),conversationId:c});
+  await page.waitForFunction(()=>document.querySelector('.chat-header h1')?.textContent==='Conversa hands-free');
+  equal(await composer().inputValue(),'Rascunho hands-free','actual local voice turn selects the accepted conversation and preserves its draft');
   equal(errors.length,0,'no Vue/browser errors');
   // A different device has no access to the Android event journal. Simulate the
   // authenticated native transport's push events and its negotiated status.
@@ -142,6 +147,13 @@ try{
     await desktopPage.waitForFunction(()=>window.fixtureNativeSubscribed?.('aegis-conversation-sync'));
     await sidebarRow('Beta renomeada').click();await desktopMessage('Nova geração nativa.').waitFor();
     await desktopComposer.fill('Rascunho no computador');
+    await desktopPage.waitForFunction(()=>window.fixtureNativeSubscribed?.('aegis-windows-voice-conversation'));
+    await desktopPage.evaluate(()=>window.fixtureNativeEmit('aegis-windows-voice-conversation',{conversationId:null}));
+    equal((await desktopTitle.textContent()).trim(),'Beta renomeada','a wakeword with no accepted chat never opens the primary conversation');
+    await desktopPage.evaluate(id=>window.fixtureNativeEmit('aegis-windows-voice-conversation',{conversationId:id}),c);
+    await desktopPage.waitForFunction(()=>document.querySelector('.chat-header h1')?.textContent==='Conversa hands-free');
+    await sidebarRow('Beta renomeada').click();await desktopMessage('Nova geração nativa.').waitFor();
+    equal(await desktopComposer.inputValue(),'Rascunho no computador','accepted voice navigation preserves the unrelated draft');
     const fromPhone='40000000-0000-4000-8000-000000000004';
     data.set(fromPhone,{id:fromPhone,title:'Criada em outro aparelho',titleSource:'default',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[]});
     append(fromPhone,'Resposta em outro aparelho.');

@@ -36,16 +36,16 @@ export function useAegisVoice() {
     }
   }
 
-  async function speak(turnId: string, assistantMessageId: string, manual = false): Promise<void> {
+  async function speak(turnId: string, assistantMessageId: string, manual = false): Promise<boolean> {
     const stopping = stop();
     const request = playbackRequest;
     await stopping;
-    if (request !== playbackRequest || !(await prepare()) || request !== playbackRequest) return;
-    if (!manual && !autoSpeak.value) return;
+    if (request !== playbackRequest || !(await prepare()) || request !== playbackRequest) return false;
+    if (!manual && !autoSpeak.value) return false;
     let lease: () => Promise<void>;
     try { lease = await acquireAudio('playback'); }
-    catch { if (request === playbackRequest) voiceMessage.value = 'O áudio está em uso pela sessão hands-free. Aguarde ou cancele a sessão.'; return; }
-    if (request !== playbackRequest) { await lease().catch(() => undefined); return; }
+    catch { if (request === playbackRequest) voiceMessage.value = 'O áudio está em uso pela sessão hands-free. Aguarde ou cancele a sessão.'; return false; }
+    if (request !== playbackRequest) { await lease().catch(() => undefined); return false; }
     releaseAudio = lease;
     const speechRequestId = crypto.randomUUID();
     const generation = player.begin();
@@ -56,19 +56,23 @@ export function useAegisVoice() {
     const ownsSpeech = (): boolean => request === playbackRequest && activeTurnId === turnId &&
       activeSpeechRequestId === speechRequestId && !speechController.signal.aborted;
     voiceMessage.value = 'Preparando voz';
+    let played = false;
     try {
       const native = clientEnvironment().nativeSpeech;
       if (native) {
         playbackState.value = 'buffering';
         await native.speak(turnId, assistantMessageId, speechRequestId);
+        played = true;
         if (ownsSpeech()) playbackState.value = 'idle';
       } else {
+        const playedBefore = player.getMetrics().playedAudioSeconds;
         await streamSpeech({ turnId, speechRequestId, assistantMessageId }, async (chunk) => {
           if (!ownsSpeech()) return;
           await player.enqueuePcm(chunk, generation);
           if (ownsSpeech()) voiceMessage.value = 'Falando';
         }, speechController.signal);
         await player.finish(generation);
+        played = player.getMetrics().playedAudioSeconds > playedBefore;
       }
       if (ownsSpeech()) {
         voiceAvailable.value = true;
@@ -85,6 +89,7 @@ export function useAegisVoice() {
       if (releaseAudio === lease) releaseAudio = null;
       await lease().catch(() => undefined);
     }
+    return played && ownsSpeech();
   }
 
   async function stop(): Promise<void> {

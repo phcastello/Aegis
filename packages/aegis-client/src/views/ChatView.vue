@@ -66,6 +66,7 @@ type ConversationContext = {
   id: string | null;
   messages: LocalChatMessage[];
   draft: string;
+  replyToMessageId: string | null;
   files: DraftAttachment[];
   title: string | null;
   createdAt: string | null;
@@ -80,10 +81,10 @@ type ConversationContext = {
   toolState: 'started' | 'completed' | 'failed' | null;
   researchActive: boolean;
   researchSites: Map<string, number>;
-  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null } | null;
+  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null } | null;
 };
 function createConversationContext(id: string | null = null): ConversationContext {
-  return reactive({ id, messages: [], draft: '', files: [], title: null, createdAt: null, error: null,
+  return reactive({ id, messages: [], draft: '', replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
     loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, toolMessage: null, toolState: null,
     researchActive: false, researchSites: new Map<string, number>() });
 }
@@ -98,12 +99,13 @@ const unsentConversation = computed(() => unsentConversations.value.find(owner =
 if (initialId) contexts.set(initialId, selected.value);
 const messages = computed(() => selected.value.messages);
 const videoTarget = ref<{ citation: VideoCitation; fileName: string } | null>(null);
+const heardNoticeId = ref<string | null>(null);
 const resolveVideo = (citation: VideoCitation) => resolveVideoCitation(messages.value, citation);
 function openVideo(citation: VideoCitation): void {
   const file = resolveVideo(citation);
   if (file) videoTarget.value = { citation, fileName: file.fileName };
 }
-watch(selected, () => { videoTarget.value = null; });
+watch(selected, () => { videoTarget.value = null; heardNoticeId.value = null; });
 const conversationId = computed(() => selected.value.id);
 const primaryConversationId = ref<string | null>(null);
 const isPrimaryConversation = computed(() => primaryConversationId.value !== null && primaryConversationId.value === conversationId.value);
@@ -185,7 +187,7 @@ const voice = useAegisVoice();
 const transcription = useAegisTranscription(insertTranscriptIntoDraft);
 // Never hide the controls of a recording the user explicitly began.
 const nativeComposerActive = computed(() => Boolean(props.nativeVoiceActive && !transcription.isBusy.value));
-let capture: { owner: ConversationContext; text: string; start: number; end: number } | null = null;
+let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId?: string } | null = null;
 let streamScrollFrame: number | null = null;
 let layoutObserver: ResizeObserver | null = null;
 let conversationLoad = 0;
@@ -618,6 +620,10 @@ function insertTranscriptIntoDraft(transcript: string, intent: TranscriptionInte
   const rightSeparator = after && !/^\s/u.test(after) ? ' ' : '';
   const insertion = `${leftSeparator}${text}${rightSeparator}`;
   draft.value = `${before}${insertion}${after}`;
+  if (session.replyToMessageId) {
+    session.owner.replyToMessageId = session.replyToMessageId;
+    heardNoticeId.value = null;
+  }
 
   if (intent === 'send') {
     // The same submit path owns acceptance, idempotency and recoverable drafts.
@@ -892,7 +898,7 @@ function acceptNativeVoiceStream(payload: unknown): void {
     if (!contexts.has(conversation)) contexts.set(conversation, owner);
     turn = { owner, protocol: new NativeVoiceSegments(event.turnId, conversation), generationDone: false, researchSites: new Map() };
     nativeVoiceTurns.set(event.turnId, turn);
-    if (event.type === 'conversation' && conversation === primaryConversationId.value && conversation !== conversationId.value)
+    if (event.type === 'conversation' && conversation !== conversationId.value)
       navigateNativeVoiceConversation(conversation);
     conversationChanged(conversation, false);
   }
@@ -1420,11 +1426,13 @@ async function handleSubmit(): Promise<void> {
   stopPlayback();
   owner.revision++;
   const content = owner.draft.trim();
+  const replyToMessageId = owner.replyToMessageId;
   const files = owner.files.slice();
   unsentConversations.value = unsentConversations.value.filter(context => context !== owner);
   cancelMemoryActivityPolling();
   cancelRecording();
-  const retry = owner.retry?.content === content && owner.retry.files.length === files.length &&
+  const retry = owner.retry?.content === content && owner.retry.replyToMessageId === replyToMessageId &&
+    owner.retry.files.length === files.length &&
     files.every((file, index) => file === owner.retry!.files[index]) ? owner.retry : null;
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
@@ -1437,8 +1445,9 @@ async function handleSubmit(): Promise<void> {
   // Consume the submitted draft, including the unsaved-conversation slot.
   if (newConversation === owner) newConversation = createConversationContext();
   owner.draft = '';
+  owner.replyToMessageId = null;
   owner.files = [];
-  owner.retry = { turnId, content, files, conversationId: requestConversationId };
+  owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId };
   resizeComposer();
   owner.error = null;
   clearToolStatus();
@@ -1465,6 +1474,7 @@ async function handleSubmit(): Promise<void> {
     turn.uploading = false;
     clearToolStatus(owner);
     await sendMessageStream({ turnId, conversationId: requestConversationId, content,
+      replyToMessageId: replyToMessageId ?? undefined,
       attachmentUploadIds: attachmentUploadIds.length ? attachmentUploadIds : undefined,
       attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined }, {
       onConversation: (eventTurnId, id) => {
@@ -1528,6 +1538,7 @@ async function handleSubmit(): Promise<void> {
       // No acceptance acknowledgement: retain the prompt for a manual retry,
       // with the same turn ID. Never automatically resend a possibly accepted turn.
       owner.draft = owner.draft ? `${content}\n${owner.draft}` : content;
+      owner.replyToMessageId ??= replyToMessageId;
       owner.files = [...files, ...owner.files];
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
@@ -1556,12 +1567,13 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   const presentation = textPresentations.get(turn.assistant);
   if (presentation) settlePresentation(presentation, true);
   if (turn.uploading && turn.owner.retry) {
-    const { files, content } = turn.owner.retry;
+    const { files, content, replyToMessageId } = turn.owner.retry;
     const owner = turn.owner;
     owner.messages = owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
     if (reason === 'user_stop') {
       owner.files = [...files, ...owner.files];
       owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+      owner.replyToMessageId ??= replyToMessageId;
       owner.error = null;
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
     } else {
@@ -1581,23 +1593,25 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
 }
 
 function stopPlayback(): void {
+  heardNoticeId.value = null;
   activeSpeechPlaybackId = null;
   activeSpeechOwner = null;
   activeSpeechMessageId.value = null;
   void voice.stop();
 }
 
-async function playSpeech(turnId: string, assistantMessageId: string): Promise<void> {
+async function playSpeech(turnId: string, assistantMessageId: string): Promise<boolean> {
+  heardNoticeId.value = null;
   const playbackId = crypto.randomUUID();
   activeSpeechPlaybackId = playbackId;
   activeSpeechOwner = selected.value;
   activeSpeechMessageId.value = assistantMessageId;
-  await voice.speak(turnId, assistantMessageId, true);
-  if (activeSpeechPlaybackId === playbackId) {
-    activeSpeechPlaybackId = null;
-    activeSpeechOwner = null;
-    activeSpeechMessageId.value = null;
-  }
+  const played = await voice.speak(turnId, assistantMessageId, true);
+  if (activeSpeechPlaybackId !== playbackId) return false;
+  activeSpeechPlaybackId = null;
+  activeSpeechOwner = null;
+  activeSpeechMessageId.value = null;
+  return played;
 }
 
 async function checkServerHealth(force = false): Promise<void> {
@@ -1622,13 +1636,19 @@ function serverNetworkChanged(): void {
   if (navigator.onLine) void resolvePrimaryConversation();
 }
 
-function replayMessage(message: LocalChatMessage): void {
-  if (!message.serverId) return;
-  void (async () => {
-    stopPlayback();
-    const turnId = crypto.randomUUID();
-    await playSpeech(turnId, message.serverId!);
-  })();
+async function replayMessage(message: LocalChatMessage): Promise<void> {
+  const messageId = message.serverId;
+  if (!messageId) return;
+  const owner = selected.value;
+  stopPlayback();
+  const played = await playSpeech(crypto.randomUUID(), messageId);
+  if (played && !disposed && selected.value === owner && message.isProactive && message.conversationId === owner.id)
+    heardNoticeId.value = messageId;
+}
+
+function replyToSpokenNotice(message: LocalChatMessage): void {
+  if (message.isProactive && message.serverId && message.serverId === heardNoticeId.value && message.conversationId === conversationId.value)
+    void toggleRecording(message.serverId);
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -1644,12 +1664,13 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-async function toggleRecording(): Promise<void> {
+async function toggleRecording(replyToMessageId?: string): Promise<void> {
   if (!canStartRecording.value) return;
   stopPlayback();
+  if (replyToMessageId) heardNoticeId.value = replyToMessageId;
   const input = composerInput.value;
   capture = { owner: selected.value, text: draft.value,
-    start: input?.selectionStart ?? draft.value.length, end: input?.selectionEnd ?? draft.value.length };
+    start: input?.selectionStart ?? draft.value.length, end: input?.selectionEnd ?? draft.value.length, replyToMessageId };
   void dismissKeyboard();
   await transcription.start();
 }
@@ -1817,14 +1838,11 @@ function navigateToConversation(id: string, messageId?: string): void {
 // The native hands-free session selects its own chat without foregrounding the
 // window or focusing the keyboard. Drafts belong to their original contexts.
 function navigateNativeVoiceConversation(target: string | null): void {
-  if (transcription.isBusy.value) return;
-  const id = target ?? primaryConversationId.value;
-  if (id) {
-    if (conversationId.value !== id) void openConversation(id);
-    conversationChanged(id, false);
-  } else if (!props.usePrimaryConversation && conversationId.value && !selectedHasActiveTurn.value) {
-    startNewConversation(false);
-  }
+  // An activation may end without a request. Navigate once there is a destination.
+  if (!target || transcription.isBusy.value) return;
+  heardNoticeId.value = null;
+  if (conversationId.value !== target) void openConversation(target);
+  conversationChanged(target, false);
 }
 watch(nativeComposerActive, active => { if (!active) resizeComposer(); });
 watch(() => props.nativeVoiceActive, active => { if (!active) clearNativeVoiceStreams(true); });
@@ -2046,6 +2064,7 @@ onBeforeUnmount(() => {
             :data-proactive-conversation="message.isProactive ? message.conversationId : undefined"
             :feedback-status="feedbackStatusByMessageId[message.serverId ?? message.id]"
             :is-playing="voice.isBusy.value && message.serverId === activeSpeechMessageId"
+            :can-reply-by-voice="heardNoticeId !== null && message.serverId === heardNoticeId && canStartRecording && !nativeComposerActive"
             :activity-status="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id
               ? (toolStatusMessage ?? (message.pending && selectedHasActiveTurn && isLoading && (turnStatus === 'thinking' || !message.content.trim()) ? 'Pensando…' : null))
               : null"
@@ -2056,6 +2075,7 @@ onBeforeUnmount(() => {
             @feedback="openFeedback"
             @replay="replayMessage"
             @stop-playback="stopPlayback"
+            @reply-by-voice="replyToSpokenNotice"
           />
           <BackgroundResearchStatus :job="selectedJobByMessage.get(message.serverId ?? message.id)"
             :cancelling="cancellingResearch" @cancel="stopBackgroundResearch" />
@@ -2081,6 +2101,10 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
+        <p v-if="selected.replyToMessageId && !nativeComposerActive" class="background-turn-notice">
+          Respondendo ao aviso.
+          <button type="button" @click="selected.replyToMessageId = null">Remover referência</button>
+        </p>
         <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
           <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
             <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
@@ -2110,7 +2134,7 @@ onBeforeUnmount(() => {
                 :disabled="!canStartRecording"
                 aria-label="Gravar mensagem de voz"
                 title="Gravar mensagem de voz"
-                @click="toggleRecording"
+                @click="toggleRecording()"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
               </button>

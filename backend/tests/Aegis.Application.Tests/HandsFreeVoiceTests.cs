@@ -12,9 +12,7 @@ using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
 using Aegis.Domain.Entities;
-using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
-using Aegis.Infrastructure.Proactivity;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -117,45 +115,61 @@ public sealed class HandsFreeVoiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task WakewordResumesThePrimaryConversationAndHonorsAnExplicitConversation(bool streaming)
+    public async Task WakewordStartsFreshAndAnExplicitReplyKeepsTheNoticeConversation(bool streaming)
     {
         await using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
-        var other = new Conversation("Contexto explícito");
-        db.Conversations.Add(other);
+        const string noticeText = "O prazo do Projeto Atlas mudou para 16 de dezembro às 17h.";
+        var primary = new Conversation();
+        primary.MarkPrimary();
+        db.Conversations.Add(primary);
+        var notice = primary.AddProactiveMessage(noticeText, DateTimeOffset.UtcNow);
+        db.ChatMessages.Add(notice);
+        db.ChatMessages.Add(primary.AddProactiveMessage("A próxima reunião começa às 15h.", DateTimeOffset.UtcNow));
         await db.SaveChangesAsync();
-        var primary = new PrimaryConversationService(db, new ReminderInterventionStore(db, TimeProvider.System));
-        var primaryId = await primary.GetOrCreateAsync(default);
         using var metrics = new AegisMetrics();
         using var registry = new ActiveTurnRegistry(metrics);
         var voice = DispatchProxy.Create<IVoiceService, Proxy>();
         ((Proxy)(object)voice).Call = (_, args) => Task.FromResult(registry.Register((Guid)args![0]!, (Guid)args[1]!));
         var titles = DispatchProxy.Create<IConversationTitleJobQueue, Proxy>();
         ((Proxy)(object)titles).Call = (_, _) => ValueTask.CompletedTask;
-        var loop = new AegisToolLoop(new Model([Reply("close"), Reply("close"), Reply("close")]),
-            new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
-        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, titles, registry, voice,
-            primaryConversation: primary);
+        var model = new Model([Reply("close"), Reply("close"), Reply("close")]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, titles, registry, voice);
 
-        var destinations = new[] { (Given: (Guid?)null, Expected: primaryId), (Given: (Guid?)other.Id, Expected: other.Id),
-            (Given: (Guid?)null, Expected: primaryId) };
-        foreach (var attempt in destinations)
+        async Task<Guid> SpeakAsync(Guid? destination, string content, Guid? replyToMessageId = null)
         {
-            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = attempt.Given,
-                Origin = HandsFreeReply.Origin, VoiceSessionId = Guid.NewGuid(), Content = "Aegis, veja minha agenda." };
+            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = destination,
+                ReplyToMessageId = replyToMessageId, Origin = HandsFreeReply.Origin, VoiceSessionId = Guid.NewGuid(), Content = content };
+            Guid? conversationId;
             if (streaming)
             {
                 var events = new List<ChatStreamEvent>();
                 await foreach (var evt in chat.StreamMessageAsync(request)) events.Add(evt);
-                Assert.Equal(attempt.Expected, Assert.Single(events, evt => evt.Type == "done").ConversationId);
+                conversationId = Assert.Single(events, evt => evt.Type == "done").ConversationId;
             }
             else
-                Assert.Equal(attempt.Expected, (await chat.SendMessageAsync(request))?.ConversationId);
+                conversationId = (await chat.SendMessageAsync(request))?.ConversationId;
             Assert.True(registry.TryBeginSpeech(request.TurnId!.Value, Guid.NewGuid(), "test-native"));
+            return Assert.IsType<Guid>(conversationId);
         }
-        Assert.Equal(2, await db.Conversations.CountAsync());
-        Assert.Equal(4, await db.ChatMessages.CountAsync(message => message.ConversationId == primaryId));
-        Assert.Equal(2, await db.ChatMessages.CountAsync(message => message.ConversationId == other.Id));
+
+        var first = await SpeakAsync(null, "Aegis, veja minha agenda.");
+        var reply = await SpeakAsync(primary.Id, "Que dia ficou a entrega?", notice.Id);
+        var next = await SpeakAsync(null, "Aegis, que horas são?");
+        Assert.Equal(primary.Id, reply);
+        Assert.Equal(3, new[] { first, reply, next }.Distinct().Count());
+        Assert.Equal(3, await db.Conversations.CountAsync());
+        Assert.Equal(4, await db.ChatMessages.CountAsync(message => message.ConversationId == primary.Id));
+        Assert.DoesNotContain("Projeto Atlas", JsonSerializer.Serialize(model.Requests[0].Request.InputItems));
+        Assert.DoesNotContain("Projeto Atlas", JsonSerializer.Serialize(model.Requests[2].Request.InputItems));
+        var input = model.Requests[1].Request.InputItems!;
+        var context = Assert.Single(input, item => item.GetProperty("role").GetString() == "user" &&
+            item.GetProperty("content").GetString()!.StartsWith("{\"avisoRespondido\":", StringComparison.Ordinal));
+        using var reference = JsonDocument.Parse(context.GetProperty("content").GetString()!);
+        Assert.Equal(noticeText, reference.RootElement.GetProperty("avisoRespondido").GetString());
+        Assert.DoesNotContain(input, item => item.GetProperty("role").GetString() == "developer" &&
+            item.GetProperty("content").ToString().Contains("Projeto Atlas", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -775,6 +789,47 @@ public sealed class HandsFreeVoiceTests
         var conversation = await chat.GetConversationAsync(user.ConversationId);
         Assert.Equal("Mensagem antiga.\nCorreção antiga.",
             Assert.Single(conversation!.Messages, message => message.Id == historical.Id).Content);
+    }
+
+    [Fact]
+    public async Task ReplyToNoticeCannotTakeOverGenerationOrConsumeItsReceipt()
+    {
+        await using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var conversation = new Conversation("Aegis");
+        var notice = conversation.AddProactiveMessage("O novo prazo é amanhã.", DateTimeOffset.UtcNow);
+        db.Conversations.Add(conversation);
+        await db.SaveChangesAsync();
+        using var metrics = new AegisMetrics();
+        using var registry = new ActiveTurnRegistry(metrics);
+        var receipts = new VoiceInterruptionReceipts(TimeProvider.System);
+        var model = new Model([InterruptionDecision("replace"), SegmentReply()]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, Titles(), registry, HandoffVoice(registry),
+            interruptionReceipts: receipts);
+        var session = Guid.NewGuid();
+        var previous = new VoiceGenerationInterruption(Guid.NewGuid(), "Pedido anterior.");
+        const string content = "Quando exatamente?";
+        var decision = await new VoiceInterruptionDecisionService(model, registry, db, receipts)
+            .ClassifyAsync(new VoiceInterruptionRequest(session, conversation.Id, content, previous), null, default);
+        Assert.NotNull(decision.Receipt);
+
+        async Task ContinueAsync(Guid? replyToMessageId)
+        {
+            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = conversation.Id,
+                ReplyToMessageId = replyToMessageId, Origin = HandsFreeReply.Origin, VoiceSessionId = session,
+                AllowSilentIgnore = true, VoiceSegments = true, InterruptedGeneration = previous,
+                InterruptionReceipt = decision.Receipt, Content = content };
+            await foreach (var _ in chat.StreamMessageAsync(request)) { }
+        }
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => ContinueAsync(notice.Id));
+        Assert.Equal(nameof(SendMessageRequest.ReplyToMessageId), error.ParamName);
+        Assert.Single(model.Requests);
+        Assert.Single(await db.ChatMessages.ToArrayAsync());
+        await ContinueAsync(null);
+        Assert.Equal(2, model.Requests.Count);
+        Assert.Equal(conversation.Id, (await db.ChatMessages.SingleAsync(message => message.Role == "user")).ConversationId);
     }
 
     private static ModelToolResponse InterruptionDecision(string disposition) => Response(

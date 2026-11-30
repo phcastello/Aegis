@@ -58,12 +58,24 @@ cursor, observações e rechecagem.
 ## Conversa contínua e notificações
 
 A conversa **Aegis** abre ao iniciar o app e tem um atalho fixo na barra
-lateral. Ela reúne texto, sessões do wakeword iniciadas sem outro destino e
-avisos dos Sentinels. Se o acompanhamento geral do Gmail já tem uma conversa,
-o servidor usa o mesmo ID e mantém as mensagens existentes. No ChatGPT, a
-conversa com o Dot reúne pedidos, respostas e atualizações de trabalho em
-segundo plano.
+lateral. Ela reúne texto e avisos dos Sentinels. Se o acompanhamento geral do
+Gmail já tem uma conversa, o servidor usa o mesmo ID e mantém as mensagens
+existentes. No ChatGPT, a conversa com o Dot reúne pedidos, respostas e
+atualizações de trabalho em segundo plano.
 [Conversa com o Dot](https://learn.chatgpt.com/docs/dots/channels)
+
+Dizer “Aegis” para iniciar uma interação de voz abre uma conversa nova quando
+o pedido é aceito. A continuação e a interrupção de uma sessão de voz em
+andamento usam o contexto da própria sessão.
+
+Depois de ouvir uma mensagem proativa pelo app, use **Responder por voz** na
+mensagem. A gravação segue o fluxo normal de revisar ou enviar. A resposta
+vai para a conversa de origem com referência ao aviso que tocou. Isso vale
+para os avisos dos Sentinels e as mensagens proativas de lembretes que
+aparecem no chat. A reprodução precisa terminar para liberar a resposta.
+Os pushes e os lembretes agendados na bandeja têm entrega visual. A Apple
+também associa a resposta ao conteúdo que acabou de ser anunciado.
+[Responder a anúncios da Siri](https://support.apple.com/en-ie/102536)
 
 O push traz um título específico e uma frase curta sobre o que mudou e o que
 importa agora. A Aegis usa `gpt-6-luna` com `reasoning.effort=none` para redigir

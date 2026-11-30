@@ -15,6 +15,7 @@ using Aegis.Application.Runtime;
 using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
+using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -186,6 +187,68 @@ public sealed class FinalSpeechSegmentTests
         Assert.Equal("Use no sábado. A opção funciona.", Assert.Single(fixture.Speech.Requests).Text);
         Assert.Equal(answer, reply.Message.Content);
         Assert.Equal(answer, (await fixture.Db.ChatMessages.SingleAsync(x => x.Role == "assistant")).Content);
+    }
+
+    [Fact]
+    public async Task ReplayingAProactiveMessageUsesItsConversationAndAllowsADictatedReply()
+    {
+        using var fixture = new Fixture();
+        var conversation = new Conversation("Aegis");
+        var notice = conversation.AddProactiveMessage("O prazo agora é amanhã às 17h.", DateTimeOffset.UtcNow);
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        var turnId = Guid.NewGuid();
+        var speechRequestId = Guid.NewGuid();
+
+        Assert.Null(fixture.Registry.Find(turnId));
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(turnId, speechRequestId, notice.Id));
+
+        var speech = Assert.Single(fixture.Speech.Requests);
+        Assert.Equal(turnId, speech.TurnId);
+        Assert.Equal(conversation.Id, speech.ConversationId);
+        Assert.Equal(notice.Content, speech.Text);
+        Assert.Equal(notice.Id, fixture.Registry.Find(turnId)?.AssistantMessageId);
+        Assert.True((await fixture.Db.ChatMessages.SingleAsync()).IsProactive);
+
+        fixture.Voice.CompleteSpeech(speechRequestId);
+        var reply = await fixture.Chat.SendMessageAsync(new SendMessageRequest { ConversationId = conversation.Id,
+            ReplyToMessageId = notice.Id, Content = "Qual é o horário?" });
+        Assert.Equal(conversation.Id, reply?.ConversationId);
+        Assert.Contains(Assert.Single(fixture.Model.Requests).Request.InputItems!, item =>
+            item.GetProperty("role").GetString() == "user" && item.GetProperty("content").ToString().Contains("avisoRespondido"));
+    }
+
+    [Fact]
+    public async Task ReplyToNoticeRejectsMissingDestinationOrdinaryMessagesAndInvalidConversationsBeforeSending()
+    {
+        using var fixture = new Fixture();
+        var source = new Conversation("Aegis");
+        var other = new Conversation("Outra conversa");
+        var deleted = new Conversation("Conversa excluída");
+        var notice = source.AddProactiveMessage("O prazo mudou.", DateTimeOffset.UtcNow);
+        var reply = source.AddMessage("assistant", "Uma resposta comum.");
+        var hiddenNotice = deleted.AddProactiveMessage("Aviso anterior.", DateTimeOffset.UtcNow);
+        deleted.Delete();
+        fixture.Db.Conversations.AddRange(source, other, deleted);
+        await fixture.Db.SaveChangesAsync();
+
+        foreach (var invalid in new[] { (ConversationId: (Guid?)null, MessageId: notice.Id),
+            (ConversationId: (Guid?)other.Id, MessageId: notice.Id), (ConversationId: (Guid?)source.Id, MessageId: reply.Id),
+            (ConversationId: (Guid?)deleted.Id, MessageId: hiddenNotice.Id) })
+        {
+            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = invalid.ConversationId,
+                ReplyToMessageId = invalid.MessageId, Content = "Quando?" };
+            var controller = new ChatController(fixture.Chat, fixture.Voice, NullLogger<ChatController>.Instance)
+            { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+            await using var body = new MemoryStream();
+            controller.Response.Body = body;
+            await controller.StreamMessage(request, default);
+            Assert.Equal(StatusCodes.Status400BadRequest, controller.Response.StatusCode);
+            Assert.Contains("invalid_message_reply", System.Text.Encoding.UTF8.GetString(body.ToArray()));
+            Assert.IsType<BadRequestObjectResult>((await controller.SendMessage(request, default)).Result);
+        }
+        Assert.Empty(fixture.Model.Requests);
+        Assert.Equal(3, await fixture.Db.ChatMessages.CountAsync());
     }
 
     [Theory]

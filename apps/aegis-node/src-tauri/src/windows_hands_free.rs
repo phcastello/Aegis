@@ -44,30 +44,12 @@ struct Settings {
     enabled: bool,
     diagnostic: bool,
 }
-/// Eligibility is pinned by detection time, not by network or capture latency.
-#[derive(Clone, Copy)]
-struct RecentConversation {
-    scope: [u8; 32],
-    conversation: Uuid,
-    completed: Instant,
-}
-impl RecentConversation {
-    fn at(self, scope: [u8; 32], detected: Instant) -> Option<Uuid> {
-        (self.scope == scope
-            && detected
-                .checked_duration_since(self.completed)
-                .is_some_and(|age| age < Duration::from_secs(10)))
-        .then_some(self.conversation)
-    }
-}
-
 struct State {
     settings: Settings,
     status: &'static str,
     generation: u64,
     lease: Option<Uuid>,
     importing: bool,
-    recent: Option<RecentConversation>,
     research: Vec<PendingResearch>,
     worker: Option<CancellationToken>,
     exiting: bool,
@@ -329,7 +311,6 @@ impl WindowsHandsFree {
                 generation: 0,
                 lease: None,
                 importing: false,
-                recent: None,
                 research: Vec::new(),
                 worker: None,
                 exiting: false,
@@ -395,7 +376,6 @@ impl WindowsHandsFree {
                     return Err("invalid_request");
                 }
                 persist(&core.dir, settings)?;
-                state.recent = None;
                 state.clear_research();
                 state.settings = settings;
                 if let Some(worker) = &state.worker {
@@ -588,7 +568,6 @@ fn cycle(
                         &backend,
                         cancel,
                         result.session,
-                        Some(result.conversation),
                         levels,
                         Some(replacement),
                         None,
@@ -674,19 +653,12 @@ fn cycle(
     if cancel.is_cancelled() {
         return Err("cancelled");
     }
-    let scope = backend.scope_key();
-    let destination = shared
-        .state
-        .lock()
-        .unwrap()
-        .recent
-        .and_then(|recent| recent.at(scope, detected));
     // A granted session can navigate the existing webview, never activate or
-    // surface its window. Emit the intended destination before the voice state.
+    // surface its window. A new wakeword starts a new conversation when accepted.
     let _ = shared.app.emit_to(
         "main",
         "aegis-windows-voice-conversation",
-        json!({"conversationId": destination}),
+        json!({"conversationId": null}),
     );
     shared.publish("capturing");
     let cue_started = Instant::now();
@@ -706,7 +678,6 @@ fn cycle(
         &backend,
         cancel,
         session,
-        destination,
         CaptureLevels::from(&history),
         None,
         sample,
@@ -733,13 +704,15 @@ fn converse(
     backend: &Backend,
     cancel: &CancellationToken,
     session: Uuid,
-    mut destination: Option<Uuid>,
     levels: CaptureLevels,
     first_replacement: Option<AcceptedInterruption>,
     mut wake_sample: Option<Clip>,
 ) -> Result<()> {
+    // The first destination can only come from a confirmed interruption of spoken research.
+    let mut destination = first_replacement
+        .as_ref()
+        .and_then(|reply| reply.context.conversation);
     let announced = Mutex::new(destination);
-    let scope = backend.scope_key();
     let mut generation = shared.publish("capturing");
     let mut first = true;
     let mut replacement = first_replacement;
@@ -826,17 +799,11 @@ fn converse(
         if reply.ignored {
             return Ok(());
         }
-        let conversation = destination.ok_or("backend_response")?;
-        {
-            let mut state = shared.state.lock().unwrap();
-            if cancel.is_cancelled() {
-                return Err("cancelled");
-            }
-            state.recent = Some(RecentConversation {
-                scope,
-                conversation,
-                completed: Instant::now(),
-            });
+        if destination.is_none() {
+            return Err("backend_response");
+        }
+        if cancel.is_cancelled() {
+            return Err("cancelled");
         }
         replacement = None;
         if !reply.continuation {
@@ -860,7 +827,7 @@ fn play_research(
     let mut signal =
         BargeInSignal::new(levels.noise).prefer_near_speech(levels.sustained_speech_floor);
     let audio = PlaybackControl::default();
-    let (spoken, replacement) = thread::scope(|scope| {
+    thread::scope(|scope| {
         let worker = backend.fork(&playback);
         let worker_audio = &audio;
         let worker_reference = &reference;
@@ -902,19 +869,11 @@ fn play_research(
         let outcome = work.join().map_err(|_| "backend_response")?;
         let replacement = replacement?;
         if replacement.is_some() || audio.stopped().is_cancelled() {
-            Ok((false, replacement))
+            Ok(replacement)
         } else {
-            outcome.map(|()| (true, None))
+            outcome.map(|()| None)
         }
-    })?;
-    if spoken {
-        shared.state.lock().unwrap().recent = Some(RecentConversation {
-            scope: result.scope,
-            conversation: result.conversation,
-            completed: Instant::now(),
-        });
-    }
-    Ok(replacement)
+    })
 }
 
 struct MonitoredTurn {
@@ -1252,28 +1211,5 @@ mod continuity_tests {
         assert_eq!(ready.unwrap(), 42);
         let stalled = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>()).await;
         assert!(stalled.is_err());
-    }
-    #[test]
-    fn recent_destination_uses_detection_time_and_identity() {
-        let completed = Instant::now();
-        let conversation = Uuid::new_v4();
-        let recent = RecentConversation {
-            scope: [1; 32],
-            conversation,
-            completed,
-        };
-        assert_eq!(
-            recent.at([1; 32], completed + Duration::from_millis(9999)),
-            Some(conversation)
-        );
-        assert_eq!(
-            recent.at([1; 32], completed + Duration::from_secs(10)),
-            None
-        );
-        assert_eq!(recent.at([2; 32], completed), None);
-        assert_eq!(
-            recent.at([1; 32], completed - Duration::from_millis(1)),
-            None
-        );
     }
 }

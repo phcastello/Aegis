@@ -15,6 +15,7 @@ const props = defineProps<{
   message: LocalChatMessage;
   feedbackStatus?: string | null;
   isPlaying?: boolean;
+  canReplyByVoice?: boolean;
   activityStatus?: string | null;
   researchSites?: readonly ResearchSite[] | null;
   activityState?: 'working' | 'completed' | 'failed';
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   feedback: [message: LocalChatMessage, rating: FeedbackRating];
   replay: [message: LocalChatMessage];
   stopPlayback: [];
+  replyByVoice: [message: LocalChatMessage];
   openVideo: [citation: VideoCitation];
 }>();
 const copied = ref(false);
@@ -116,6 +118,8 @@ async function copy(): Promise<void> {
             <span v-if="isPlaying" class="audio-bars"><i/><i/><i/><i/></span>
             <svg v-else viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4H4Zm12-1a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12" /></svg>
           </button>
+          <button v-if="canReplyByVoice" type="button" class="message-action message-action--voice-reply"
+            @click="emit('replyByVoice', message)">Responder por voz</button>
         </template>
         <button v-if="showMessageActions" class="message-action" :aria-label="copied ? 'Mensagem copiada' : 'Copiar mensagem'" @click="copy"><svg v-if="copied" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg><svg v-else viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button>
         <button v-if="sources.length" type="button" class="message-action message-action--sources"
@@ -141,6 +145,11 @@ async function copy(): Promise<void> {
 </template>
 
 <style scoped>
+.message-action--voice-reply {
+  inline-size: auto;
+  padding-inline: 8px;
+}
+
 .message-action--sources {
   inline-size: auto;
   min-inline-size: 30px;

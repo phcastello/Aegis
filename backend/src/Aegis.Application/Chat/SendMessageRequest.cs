@@ -6,6 +6,8 @@ public sealed class SendMessageRequest
 
     public Guid? ConversationId { get; init; }
 
+    public Guid? ReplyToMessageId { get; init; }
+
     public string? Origin { get; init; }
 
     public Guid? VoiceSessionId { get; init; }

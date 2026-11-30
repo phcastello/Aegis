@@ -19,6 +19,7 @@ function fixture(options = {}) {
     begin() { return randomUUID(); }
     stop() { this.listener?.('stopped'); }
     async enqueuePcm(chunk, generation) { played.push({ chunk, generation }); }
+    getMetrics() { return { playedAudioSeconds: played.length }; }
     async finish() {}
     fail() { failures.push('failed'); }
   }
@@ -42,8 +43,19 @@ function fixture(options = {}) {
 test('navigation stop during audio preparation cannot start late speech', async () => {
   const f = fixture(); const pending = f.api.speak('turn-A', 'message-A', true); await flush();
   assert.equal(f.preparations.length, 1);
-  await f.api.stop(); f.preparations[0].resolve(); await pending;
+  await f.api.stop(); f.preparations[0].resolve(); assert.equal(await pending, false);
   assert.equal(f.streams.length, 0);
+});
+
+test('spoken reply eligibility only follows audio that was actually played', async () => {
+  const f = fixture();
+  const empty = f.api.speak('empty', 'message', true); await flush();
+  f.preparations[0].resolve(); await flush(); f.streams[0].gate.resolve();
+  assert.equal(await empty, false);
+
+  const full = f.api.speak('full', 'message', true); await flush();
+  f.preparations[1].resolve(); await flush(); await f.streams[1].token('played-audio'); f.streams[1].gate.resolve();
+  assert.equal(await full, true);
 });
 
 test('Android playback lease spans real player completion and stale acquisition cannot start speech', async () => {

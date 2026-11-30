@@ -27,15 +27,24 @@ try {
       let uploads = 0, transcriptionText = 'Texto sintético', transcriptionFailure = false, sendFailure = false, transcriptionGate = null, deletionGate = null, deleted = false;
       const prompts = [], acceptedPrompts = [], documents = new Map();
       const conversationId = 'synthetic-voice-conversation';
-      const conversation = () => ({ id: conversationId, title: 'Voz sintética', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), messageCount: acceptedPrompts.length * 2,
-        messages: acceptedPrompts.flatMap((request, index) => [{ id: `user-${index}`, conversationId, role: 'user', content: request.content,
+      const notices = ['Aviso anterior para ouvir.', 'Aviso mais recente.'].map((content, i) => ({
+        id: crypto.randomUUID(), conversationId, role: 'assistant', content, isProactive: true, proactiveSequence: i + 1,
+        createdAt: new Date(2026, 0, i + 1).toISOString()
+      }));
+      const conversation = () => ({ id: conversationId, title: 'Voz sintética', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), messageCount: acceptedPrompts.length * 2 + notices.length,
+        messages: [...notices, ...acceptedPrompts.flatMap((request, index) => [{ id: `user-${index}`, conversationId, role: 'user', content: request.content,
           attachments: request.attachmentUploadIds?.map((id, i) => ({ id: `file-${index}-${i}`, ...documents.get(id).meta })),
-          createdAt: new Date().toISOString() }, { id: `assistant-${index}`, conversationId, role: 'assistant', content: 'Resposta sintética.', createdAt: new Date().toISOString() }]) });
+          createdAt: new Date().toISOString() }, { id: `assistant-${index}`, conversationId, role: 'assistant', content: 'Resposta sintética.', createdAt: new Date().toISOString() }])] });
       await context.route('**/api/**', async route => {
         const path = new URL(route.request().url()).pathname;
         let body;
         if (path === '/api/health') body = { status: 'ok' };
         else if (path === '/api/voice/status') body = { enabled: false, available: false };
+        else if (path === '/api/voice/speech' && route.request().method() === 'POST') {
+          return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(24000, 16), headers: {
+            'X-Aegis-Audio-Format': 'pcm_s16le', 'X-Aegis-Sample-Rate': '24000', 'X-Aegis-Channels': '1'
+          } });
+        }
         else if (path === '/api/voice/transcription/status') body = { enabled: true, configured: true, maxRecordingSeconds: 90 };
         else if (path === '/api/voice/transcriptions') {
           uploads++;
@@ -112,6 +121,7 @@ try {
         window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
           if (command === 'node_hands_free') {
             const hf = window.syntheticHandsFree; hf.calls.push({ ...args });
+            if (args.operation === 'playSpeech') return { played: true };
             if (args.operation === 'manualAcquire') { if (hf.lease) return { acquired: false }; hf.lease = args.leaseId; return { acquired: true }; }
             if (args.operation === 'manualRelease') {
               if (hf.lease === args.leaseId) {
@@ -269,6 +279,33 @@ try {
           }
         }
 
+        // An older announcement must carry its own anchor, even with a newer notice in the same chat.
+        await page.reload();
+        const notice = page.getByRole('article').filter({ hasText: notices[0].content });
+        const contextualReply = notice.getByRole('button', { name: 'Responder por voz', exact: true });
+        await notice.getByRole('button', { name: 'Ouvir resposta', exact: true }).waitFor();
+        assert.equal(await contextualReply.count(), 0, 'a visible notice alone never arms a voice reply');
+        await notice.getByRole('button', { name: 'Ouvir resposta', exact: true }).click();
+        await contextualReply.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Responder por voz', exact: true }).count(), 1);
+        await contextualReply.click();
+        await page.getByRole('button', { name: 'Descartar gravação', exact: true }).click();
+        await contextualReply.waitFor();
+        assert.equal(await page.getByText('Respondendo ao aviso.', { exact: false }).count(), 0);
+        await page.locator('.composer textarea').fill('');
+        transcriptionText = 'Qual foi a data anterior?';
+        await contextualReply.click(); await page.waitForTimeout(250);
+        await page.getByRole('button', { name: 'Parar e transcrever para revisão', exact: true }).click();
+        await page.getByText('Respondendo ao aviso.', { exact: false }).waitFor();
+        const replySent = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+        await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+        await replySent;
+        assert.equal(prompts.at(-1).content, transcriptionText);
+        assert.equal(prompts.at(-1).conversationId, conversationId);
+        assert.equal(prompts.at(-1).replyToMessageId, notices[0].id);
+        await page.getByRole('button', { name: 'Gravar mensagem de voz', exact: true }).waitFor();
+        await page.waitForFunction(() => !document.querySelector('.record-button')?.disabled);
+
         let releaseTranscription, releaseDeletion;
         transcriptionGate = new Promise(resolve => { releaseTranscription = resolve; });
         deletionGate = new Promise(resolve => { releaseDeletion = resolve; });
@@ -296,7 +333,7 @@ try {
           const calls = await page.evaluate(() => window.syntheticHandsFree.calls);
           assert.equal(calls.filter(call => call.operation === 'manualAcquire').length, calls.filter(call => call.operation === 'manualRelease').length);
         }
-        console.log(`native/${platform}: real MediaRecorder/WebAudio with synthetic signal, waveform, review, direct send, failures, drafts, silence, input preference and cleanup PASS`);
+        console.log(`native/${platform}: MediaRecorder/WebAudio, review, direct send, spoken notice reply, drafts and cleanup PASS`);
       } finally { await context.close(); }
     }
   }

@@ -110,6 +110,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             await WriteStreamErrorAsync(exception.Message, "conversation_not_found", StatusCodes.Status404NotFound, cancellationToken);
         }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplyToMessageId) && !Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(exception.Message, "invalid_message_reply", StatusCodes.Status400BadRequest, cancellationToken);
+        }
         catch (ArgumentException exception) when (
             (request.InterruptedGeneration is not null || request.InterruptionReceipt.HasValue || request.ResearchJobId.HasValue) &&
             !Response.HasStarted)

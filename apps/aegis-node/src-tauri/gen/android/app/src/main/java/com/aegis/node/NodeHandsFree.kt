@@ -148,7 +148,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     @Volatile private var retryNotBefore=0L
     @Volatile private var retriesExhausted=false
     private var conversationId:String?=null
-    private val conversationContinuity=HandsFreeConversationContinuity{SystemClock.elapsedRealtime()}
+    private val conversationContinuity=HandsFreeConversationContinuity()
     private var continuityActivation:HandsFreeConversationContinuity.Activation?=null
     @Volatile private var sessionId:String?=null
     internal fun activeSessionToken():String?=sessionId
@@ -244,8 +244,8 @@ internal class HandsFreeRuntime(private val context:Context) {
         researchReplies.remove(reply.jobId)
         if (currentIdentity() != reply.identity) return null
         val token = UUID.randomUUID().toString()
-        continuityActivation = conversationContinuity.activate(reply.identity, now)
-        conversationId = reply.conversationId
+        continuityActivation = conversationContinuity.activate(reply.identity, reply.conversationId)
+        conversationId = continuityActivation?.conversationId
         sessionId = token
         sessionCancelled = false
         endReason = null
@@ -500,10 +500,9 @@ internal class HandsFreeRuntime(private val context:Context) {
         if(!enabled || modelChanging || manualLease!=null || service==null)return null
         if(pendingActivation)return sessionId
         if(status=="listening") {
-            val activatedAt=SystemClock.elapsedRealtime()
             val token=UUID.randomUUID().toString();sessionId=token;sessionCancelled=false;endReason=null
             if(!diagnostic) {
-                continuityActivation=conversationContinuity.activate(currentIdentity(),activatedAt)
+                continuityActivation=conversationContinuity.activate(currentIdentity())
                 conversationId=continuityActivation?.conversationId
             }
             pendingActivationAt=HandsFreeTurnLatency.now();snapshotActivationScreen()
@@ -1393,16 +1392,15 @@ internal class HandsFreeRuntime(private val context:Context) {
                     response?.provisional?.await()
                     synchronized(lock) {
                         if(!ownsTurn(generation,session,active))throw CancellationException()
-                        conversationId=turn.conversationId
-                        // Commit only a fully successful response, anchored at the actual drain,
-                        // before AudioTrack.close or bookkeeping can move the deadline.
-                        if(turn.playedAudio) {
+                        conversationId=if(turn.playedAudio) checkNotNull(turn.conversationId) else turn.conversationId
+                        val completedAt=if(turn.playedAudio) {
                             val activation=continuityActivation?:throw java.util.concurrent.CancellationException()
-                            if(!conversationContinuity.playbackCompleted(activation,checkNotNull(turn.conversationId),currentIdentity(),checkNotNull(playbackCompletedAt)))
+                            if(!conversationContinuity.canCompletePlayback(activation,currentIdentity()))
                                 throw NodeNativeSession.IdentityUnavailable()
-                        }
+                            checkNotNull(playbackCompletedAt)
+                        } else playbackCompletedAt
                         continuation=turn.continueListening && turn.playedAudio
-                        continuationDeadline=(playbackCompletedAt?:SystemClock.elapsedRealtime())+2000
+                        continuationDeadline=(completedAt?:SystemClock.elapsedRealtime())+2000
                         turnOutcome=when {
                             turn.readingStopped -> "stopped"
                             turn.ignored -> "ignored"
@@ -1905,8 +1903,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         if (!diagnostic && !continuation && !assistantActivation)
                             datasetClips.find { it.decision == event }?.disposition = "activated"
                         if(!continuation && !assistantActivation && !diagnostic) {
-                            val activatedAt=SystemClock.elapsedRealtime()
-                            continuityActivation=conversationContinuity.activate(verifiedPending?.election?.grantedIdentity() ?: currentIdentity(),activatedAt)
+                            continuityActivation=conversationContinuity.activate(verifiedPending?.election?.grantedIdentity() ?: currentIdentity())
                             conversationId=continuityActivation?.conversationId
                         }
                         val acceptedCandidate=if(assistantActivation)null else verifiedCandidate

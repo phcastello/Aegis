@@ -86,6 +86,7 @@ export interface ConversationPage {
 export interface SendMessageRequest {
   turnId?: string;
   conversationId?: string | null;
+  replyToMessageId?: string;
   content: string;
   attachmentUploadIds?: string[];
   attachmentLinks?: string[];
