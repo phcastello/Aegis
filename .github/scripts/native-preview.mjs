@@ -1,15 +1,22 @@
 // Trusted control plane: run this file from the workflow's main checkout only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, appendFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, appendFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { allocateVersionCode, androidVersionCode, parseDistributionVersion, compareVersions, rollbackVersion } from '../../apps/aegis-node/scripts/version.mjs';
 import { metadata } from '../../apps/aegis-node/scripts/release-metadata.mjs';
-import { DistributionState, historicalFloor, recommendedFeed } from './distribution-state.mjs';
+import { DistributionState, fedoraFeedPath, historicalFloor, recommendedFeed } from './distribution-state.mjs';
 
 export const signingEnvironment = 'aegis-native-signing';
+const fedoraFeed = new URL(fedoraFeedPath, recommendedFeed).href;
+const nativeInstallers = {
+  'Android-arm64': 'Aegis-Android-arm64.apk',
+  'Windows-x86_64': 'Aegis-Windows-x86_64-Setup.exe',
+  'Fedora-x86_64': 'Aegis-Fedora-x86_64.rpm'
+};
+
 export function parameters({ sha, branch, number, platform }) {
   assert.match(sha, /^[0-9a-f]{40}$/, 'Supply a full lowercase commit SHA from this repository.');
   assert.match(branch, /^[A-Za-z0-9][A-Za-z0-9_./-]*$/, 'Supply a branch name, not a repository or URL.');
@@ -156,12 +163,16 @@ export function output(name, value) {
   appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
-export function prepareCandidate(candidate, trusted, version, versionCode) {
+export function prepareCandidate(candidate, trusted, version, versionCode, fedora = false) {
   const node = join(candidate, 'apps/aegis-node');
   const baseline = json(join(trusted, 'apps/aegis-node/src-tauri/tauri.conf.json'));
   const config = json(join(node, 'src-tauri/tauri.conf.json'));
   for (const key of ['productName', 'identifier']) assert.equal(config[key], baseline[key], `Preview changes ${key}.`);
   assert.deepEqual(config.plugins.updater, { ...baseline.plugins.updater, endpoints: [recommendedFeed] }, 'Distribution must retain updater identity/key/settings and use the exact recommended endpoint.');
+  if (fedora) {
+    const linux = json(join(node, 'src-tauri/tauri.linux.conf.json'));
+    assert.deepEqual(linux.plugins?.updater, { endpoints: [fedoraFeed] }, 'Fedora must retain the signed updater key and the exact Fedora endpoint.');
+  }
   assert.deepEqual(config.bundle.windows, baseline.bundle.windows, 'Preview must retain Windows installation settings.');
   assert.equal(config.app.windows[0].label, baseline.app.windows[0].label);
   const packagePath = join(node, 'package.json');
@@ -206,6 +217,7 @@ export async function resolvePreview({ reserve = true } = {}) {
   if (!reserve) assert.ok(requested.stable, 'Read-only stable preflight only accepts a stable version.');
   if (requested.stable) {
     assert.equal(args.branch, 'main', 'Stable distribution source must already be integrated into main.');
+    assert.equal(args.platform, 'both', 'Stable distribution requires all supported platforms.');
     if (reserve) assert.equal(process.env.ACCEPTED_STABLE_SHA, args.sha, 'Stable reservation requires the exact source accepted by the full release gate.');
   }
   const [environment, branchPolicies] = await Promise.all([
@@ -232,6 +244,14 @@ export async function resolvePreview({ reserve = true } = {}) {
     assert.deepEqual(restored.compatibility, { api: 1, nodeData: 1 }, 'Unsupported recovery compatibility.');
     recovery = { rollbackOf: faulty.version, restoresVersion: restored.version };
   } else assert.equal(requested.base, sourceVersion.split('-')[0], 'Distribution must match the source release line.');
+  const fedora = requested.kind === 'normal' && args.platform === 'both';
+  if (fedora) {
+    const refs = await api('git/matching-refs/tags/node-fedora-v');
+    for (const { ref } of refs) {
+      const prior = /^refs\/tags\/node-fedora-v(\d+\.\d+\.\d+(?:-unstable\.[1-9]\d*)?)$/.exec(ref)?.[1];
+      if (prior) assert.ok(compareVersions(version, prior) > 0, `Version must follow Fedora tag ${prior}.`);
+    }
+  }
   const [releases, runs] = await Promise.all([pages('releases'), pages('actions/workflows/aegis-native-preview.yml/runs', 'workflow_runs')]);
   const state = new DistributionState();
   const snapshot = await state.read();
@@ -279,7 +299,7 @@ export async function resolvePreview({ reserve = true } = {}) {
     if (name && !knownVersions.has(name)) { try { floor = Math.max(floor, androidVersionCode(name)); } catch { /* v2 codes are durably recorded in the ledger. */ } }
   }
   const identity = { schema: 2, ...args, version, kind: requested.kind, sourceCommit: args.sha, sourceVersion,
-    compatibility: { api: 1, nodeData: 1 }, ...(deployment ? { deployment } : {}), ...recovery, publishedAt: new Date().toISOString(), repository: process.env.GITHUB_REPOSITORY,
+    compatibility: { api: 1, nodeData: 1 }, ...(fedora ? { fedora } : {}), ...(deployment ? { deployment } : {}), ...recovery, publishedAt: new Date().toISOString(), repository: process.env.GITHUB_REPOSITORY,
     runId: process.env.GITHUB_RUN_ID, runAttempt, controlSha: process.env.GITHUB_SHA,
     limits: deployment ? 'Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.'
       : 'Build/signing only; publication requires explicit promotion. No backend deployment or physical acceptance.' };
@@ -302,6 +322,7 @@ export async function resolvePreview({ reserve = true } = {}) {
   for (const name of ['sha', 'version', 'versionCode']) output(name, plan[name]);
   output('sourceVersion', sourceVersion);
   output('stable', String(requested.stable));
+  output('fedora', String(fedora));
   output('runAttempt', runAttempt);
   output('matrix', JSON.stringify({ include: [
     ...(args.platform !== 'windows' ? [{ platform: 'Android-arm64', android: 'true', os: 'ubuntu-24.04' }] : []),
@@ -311,8 +332,10 @@ export async function resolvePreview({ reserve = true } = {}) {
 }
 
 export function manifest(directory, plan, platform, signed = false) {
-  const filenames = platform === 'Android-arm64' ? ['Aegis-Android-arm64.apk'] :
-    ['Aegis-Windows-x86_64-Setup.exe', ...(signed ? ['Aegis-Windows-x86_64-Setup.exe.sig'] : [])];
+  assert.ok(Object.hasOwn(nativeInstallers, platform), 'Unknown native artifact platform.');
+  const file = nativeInstallers[platform];
+  if (platform === 'Fedora-x86_64') assert.equal(plan.fedora, true, 'Reservation does not include Fedora.');
+  const filenames = [file, ...(signed && platform !== 'Android-arm64' ? [`${file}.sig`] : [])];
   for (const name of filenames) assert.equal(realpathSync(join(directory, name)), resolve(directory, name), 'Artifacts cannot be symlinks.');
   const hashes = Object.fromEntries(filenames.map(name => [name, digest(join(directory, name))]));
   writeJson(join(directory, 'preview.json'), { ...plan, artifactPlatform: platform, signatures: signed ? 'official' : 'not-for-installation', sha256: hashes });
@@ -321,15 +344,26 @@ export function manifest(directory, plan, platform, signed = false) {
 }
 
 export function verifyInput(directory, plan, platform) {
+  assert.ok(Object.hasOwn(nativeInstallers, platform), 'Unknown native artifact platform.');
+  if (platform === 'Fedora-x86_64') assert.equal(plan.fedora, true, 'Reservation does not include Fedora.');
   const received = json(join(directory, 'preview.json'));
   const { artifactPlatform, signatures, sha256, ...identity } = received;
   assert.deepEqual(identity, plan, 'Artifact reservation/provenance mismatch.');
   assert.equal(signatures, 'not-for-installation');
   assert.equal(artifactPlatform, platform);
-  const file = platform === 'Android-arm64' ? 'Aegis-Android-arm64.apk' : 'Aegis-Windows-x86_64-Setup.exe';
+  const file = nativeInstallers[platform];
   assert.deepEqual(readdirSync(directory).sort(), [file, 'preview.json', 'SHA256SUMS', ...(platform === 'Android-arm64' ? ['BuildConfig.java'] : [])].sort(), 'Unexpected build artifact.');
-  assert.equal(realpathSync(join(directory, file)), resolve(directory, file));
-  assert.equal(digest(join(directory, file)), received.sha256[file], 'Candidate artifact digest mismatch.');
+  const path = join(directory, file);
+  assert.equal(realpathSync(path), resolve(directory, file));
+  if (platform === 'Fedora-x86_64') {
+    const info = lstatSync(path);
+    assert.ok(info.isFile() && info.size > 96 && info.size <= 64 * 1024 * 1024, 'Invalid Fedora RPM size.');
+    const bytes = readFileSync(path);
+    assert.ok(bytes.subarray(0, 4).equals(Buffer.from('edabeedb', 'hex')), 'Invalid RPM lead.');
+  }
+  assert.deepEqual(Object.keys(sha256), [file]);
+  assert.equal(digest(path), sha256[file], 'Candidate artifact digest mismatch.');
+  assert.equal(readFileSync(join(directory, 'SHA256SUMS'), 'utf8'), `${sha256[file]}  ${file}\n`, 'Candidate checksum file differs.');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -338,7 +372,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   else if (command === 'preflight-stable') await resolvePreview({ reserve: false });
   else if (command === 'verify-attempt') assertPlanAttempt(json(args[0]));
   else if (command === 'verify-reservation-attempt') await verifyReservedAttempt(json(args[0]));
-  else if (command === 'prepare') prepareCandidate(resolve(args[0]), resolve(args[1]), args[2], args[3]);
+  else if (command === 'prepare') prepareCandidate(resolve(args[0]), resolve(args[1]), args[2], args[3], args[4] === '--fedora');
   else if (command === 'manifest') manifest(resolve(args[0]), json(args[1]), args[2], args[3] === 'signed');
   else if (command === 'verify-input') verifyInput(resolve(args[0]), json(args[1]), args[2]);
   else throw Error('Unknown preview control command.');

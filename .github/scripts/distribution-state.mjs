@@ -6,9 +6,37 @@ import { allocateVersionCode, compareVersions } from '../../apps/aegis-node/scri
 export const repository = 'phcastello/Aegis';
 export const stateBranch = 'aegis-distribution';
 export const recommendedFeed = `https://raw.githubusercontent.com/${repository}/${stateBranch}/latest.json`;
+export const fedoraFeedPath = 'fedora-rpm.json';
 export const historicalFloor = 7002001; // v0.7.1 + admitted preview run 40038742314; never lower this floor.
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const digest = value => createHash('sha256').update(json(value)).digest('hex');
+
+export function assertRecommendation(ledger, plan, manifest, fedora) {
+  assert.equal(manifest.version, plan.version, 'Manifest differs from reserved version.');
+  assert.equal(manifest.versionCode, plan.versionCode, 'Manifest differs from reserved installation code.');
+  assert.equal(fedora !== undefined, plan.fedora === true, 'The reservation determines whether Fedora is included.');
+  if (fedora !== undefined) {
+    assert.equal(fedora.version, plan.version, 'Fedora manifest differs from reserved version.');
+    assert.equal(fedora.sourceCommit, plan.sourceCommit, 'Fedora manifest differs from reserved source.');
+  }
+  const reservation = ledger.reservations.find(item => item.version === plan.version);
+  assert.deepEqual(reservation, plan, 'Publication must use the exact durable reservation.');
+  const current = ledger.recommended;
+  if (current) {
+    const difference = compareVersions(manifest.version, current.version);
+    assert.ok(difference >= 0 && manifest.versionCode >= current.versionCode, 'Recommended distribution cannot regress.');
+    if (difference === 0) {
+      assert.equal(current.sha256, digest(manifest), 'Recommended version cannot change bytes or provenance.');
+      if (fedora !== undefined) {
+        assert.equal(ledger.fedoraRecommended?.version, fedora.version, 'Recommended Fedora version is missing.');
+        assert.equal(ledger.fedoraRecommended.sha256, digest(fedora), 'Recommended Fedora version cannot change bytes or provenance.');
+      }
+      return false;
+    }
+    assert.ok(manifest.versionCode > current.versionCode, 'Recommended installation code must increase.');
+  }
+  return true;
+}
 
 export class GitHubError extends Error {
   constructor(status, path) { super(`GitHub distribution operation failed: ${path.split('?')[0]} (${status}).`); this.status = status; }
@@ -48,9 +76,10 @@ export class DistributionState {
     }
     return { head: ref.object.sha, tree: commit.tree.sha, ledger };
   }
-  async commit(snapshot, ledger, manifest) {
+  async commit(snapshot, ledger, manifest, fedora) {
     const entries = [{ path: 'ledger.json', mode: '100644', type: 'blob', content: json(ledger) }];
     if (manifest) entries.push({ path: 'latest.json', mode: '100644', type: 'blob', content: json(manifest) });
+    if (fedora) entries.push({ path: fedoraFeedPath, mode: '100644', type: 'blob', content: json(fedora) });
     const tree = await this.api('git/trees', 'POST', { ...(snapshot.tree ? { base_tree: snapshot.tree } : {}), tree: entries });
     const commit = await this.api('git/commits', 'POST', { message: manifest ? `Recommend Aegis ${manifest.version}` : `Reserve Aegis ${ledger.reservations.at(-1).version}`,
       tree: tree.sha, parents: snapshot.head ? [snapshot.head] : [] });
@@ -79,27 +108,14 @@ export class DistributionState {
     }
     throw Error('Concurrent allocation did not converge; no version/code was reused.');
   }
-  async recommend(plan, manifest) {
-    assert.equal(manifest.version, plan.version, 'Manifest differs from reserved version.');
-    assert.equal(manifest.versionCode, plan.versionCode, 'Manifest differs from reserved installation code.');
+  async recommend(plan, manifest, fedora) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const snapshot = await this.read();
-      const reservation = snapshot.ledger.reservations.find(item => item.version === plan.version);
-      assert.deepEqual(reservation, plan, 'Publication must use the exact durable reservation.');
-      const current = snapshot.ledger.recommended;
-      if (current) {
-        const difference = compareVersions(manifest.version, current.version);
-        assert.ok(difference >= 0 && manifest.versionCode >= current.versionCode, 'Recommended distribution cannot regress.');
-        if (difference === 0) {
-          assert.equal(current.sha256, digest(manifest), 'Recommended version cannot change bytes or provenance.');
-          return snapshot.head;
-        }
-        assert.ok(manifest.versionCode > current.versionCode, 'Recommended installation code must increase.');
-      }
-      // Store only an identity in the ledger; latest.json is the authoritative manifest.
-      // A hash/identity is not another mutable copy of the complete distribution contract.
+      if (!assertRecommendation(snapshot.ledger, plan, manifest, fedora)) return snapshot.head;
+      // The manifests are authoritative. Retain hashes in the ledger for immutable retries.
       const ledger = { ...snapshot.ledger, recommended: { version: manifest.version, versionCode: manifest.versionCode, sha256: digest(manifest) } };
-      try { return await this.commit(snapshot, ledger, manifest); }
+      if (fedora) ledger.fedoraRecommended = { version: fedora.version, sha256: digest(fedora) };
+      try { return await this.commit(snapshot, ledger, manifest, fedora); }
       catch (error) { if (!(error instanceof GitHubError) || ![409, 422].includes(error.status)) throw error; }
     }
     throw Error('Concurrent publication did not converge; previous recommendation remains valid.');

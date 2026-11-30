@@ -76,6 +76,34 @@ do plugin Tauri com a chave existente e verifica o SHA-256 dos mesmos bytes ante
 de liberá-los para instalação. Nenhum caminho apaga dados, identidade,
 NodeId, pareamento, cofre ou preferências.
 
+### Fedora x86_64
+
+O Fedora recebe as mesmas prévias completas e versões estáveis de Windows e
+Android. O mesmo workflow reserva a versão, compila o RPM sem segredos e testa
+a instalação e a abertura no Fedora 42 e 44. O job de assinatura verifica a
+proveniência do artefato, assina o RPM com a chave Tauri no ambiente protegido e
+confere se a assinatura vincula os bytes à versão reservada. A promoção de uma
+estável também verifica essa assinatura.
+
+O pacote usa a tag `node-fedora-v<version>` e o feed
+[`fedora-rpm.json`](https://raw.githubusercontent.com/phcastello/Aegis/aegis-distribution/fedora-rpm.json).
+Os dois feeds avançam no mesmo commit de distribuição após a verificação dos
+arquivos públicos. A assinatura e o SHA-256 do RPM ficam no feed do Fedora.
+Esses endereços preservam a compatibilidade com as instalações `.5` e `.6`,
+que podem receber a primeira publicação assinada de versão superior diretamente.
+
+Na tela **Configurações → Atualizações**, a Aegis baixa e verifica o RPM. O
+botão **Instalar e reiniciar** solicita autorização gráfica do Fedora. A
+instalação preserva o perfil e o pareamento. A prévia inicial `0.test.*`
+requer instalar um RPM mais recente para ingressar no fluxo. Os eventos de
+recuperação existentes cobrem Windows e Android. O feed Fedora conserva a
+última distribuição recomendada durante esses eventos.
+
+O RPM usa `X.Y.Z` no cabeçalho, com release `0.unstable.N` para prévias e
+`1` para estáveis. O aplicativo compara o SemVer completo. O publicador
+considera as versões de teste registradas em tags, mesmo após a remoção
+das páginas de pré-release.
+
 ## Versionamento e recuperação
 
 A versão SemVer identifica a distribuição. O código interno é uma reserva

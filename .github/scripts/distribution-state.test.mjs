@@ -74,3 +74,35 @@ test('reservation preserves current manifest, pointer retries are idempotent and
   assert.deepEqual(JSON.parse(f.files()['latest.json']), manifest);
   assert.equal(f.calls.some(call => call.body?.force === true), false);
 });
+
+test('Fedora and other recommended manifests move in one Git ref update', async () => {
+  const f = githubFixture();
+  const first = await f.state.reserve({ ...planFor('0.7.2-unstable.2'), fedora: true });
+  const manifest = plan => ({ version: plan.version, versionCode: plan.versionCode });
+  const fedora = plan => ({ schema: 1, version: plan.version, sourceCommit: plan.sourceCommit });
+  const start = f.calls.length;
+  const head = await f.state.recommend(first, manifest(first), fedora(first));
+  const written = f.calls.slice(start);
+  assert.deepEqual(written.find(call => call.path === 'git/trees').body.tree.map(entry => entry.path),
+    ['ledger.json', 'latest.json', 'fedora-rpm.json']);
+  assert.equal(written.filter(call => call.method === 'PATCH').length, 1);
+  assert.equal(await f.state.recommend(first, manifest(first), fedora(first)), head);
+  await assert.rejects(f.state.recommend(first, manifest(first)), /determines whether Fedora/);
+  await assert.rejects(f.state.recommend(first, manifest(first), { ...fedora(first), tampered: true }), /Fedora version cannot change/);
+
+  const second = await f.state.reserve({ ...planFor('0.7.2-unstable.3', '3'), fedora: true });
+  f.setFailure((path, method) => method === 'PATCH');
+  await assert.rejects(f.state.recommend(second, manifest(second), fedora(second)), GitHubError);
+  assert.deepEqual(JSON.parse(f.files()['latest.json']), manifest(first));
+  assert.deepEqual(JSON.parse(f.files()['fedora-rpm.json']), fedora(first));
+  f.setFailure();
+  await f.state.recommend(second, manifest(second), fedora(second));
+  assert.deepEqual(JSON.parse(f.files()['latest.json']), manifest(second));
+  assert.deepEqual(JSON.parse(f.files()['fedora-rpm.json']), fedora(second));
+  await assert.rejects(f.state.recommend(first, manifest(first), fedora(first)), /cannot regress/);
+
+  const rollback = await f.state.reserve({ ...planFor('0.7.2-unstable.3.rollback.1', '4'), kind: 'rollback' });
+  await f.state.recommend(rollback, manifest(rollback));
+  assert.deepEqual(JSON.parse(f.files()['latest.json']), manifest(rollback));
+  assert.deepEqual(JSON.parse(f.files()['fedora-rpm.json']), fedora(second));
+});

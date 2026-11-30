@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { DistributionState, repository } from './distribution-state.mjs';
 import { assemble, publishRecommended } from './recommended-publish.mjs';
 
-export async function integratedPublish({ directory, plan, android, windows, state = new DistributionState() }) {
+export async function integratedPublish({ directory, plan, android, windows, fedora, state = new DistributionState() }) {
   // Health and contract preparation completed before dispatch and is part of the
   // durable reservation. Signing/publication need no live private-host process.
   assert.equal(plan.kind, 'normal');
@@ -13,7 +13,7 @@ export async function integratedPublish({ directory, plan, android, windows, sta
   assert.equal(plan.platform, 'both');
   assert.deepEqual(plan.compatibility, { api: 1, nodeData: 1 });
   assert.equal(plan.deployment?.sourceCommit, plan.sha, 'Missing prepared deployment.');
-  assemble(directory, android, windows, plan);
+  assemble(directory, android, windows, plan, fedora);
   return retryPublication(() => publishRecommended({ directory, plan, state }));
 }
 
@@ -30,12 +30,12 @@ export async function retryPublication(publish, wait = () => new Promise(resolve
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command, directory, planFile, android, windows] = process.argv.slice(2);
+  const [command, directory, planFile, android, windows, fedora] = process.argv.slice(2);
   assert.equal(process.env.GITHUB_REF, 'refs/heads/main');
   assert.equal(process.env.GITHUB_WORKFLOW_REF, `${repository}/.github/workflows/aegis-native-preview.yml@refs/heads/main`);
   assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
   assert.equal(command, 'publish');
   const plan = JSON.parse(readFileSync(planFile));
   assert.equal(plan.controlSha, process.env.GITHUB_SHA);
-  console.log(await integratedPublish({ directory, plan, android, windows }));
+  console.log(await integratedPublish({ directory, plan, android, windows, fedora }));
 }

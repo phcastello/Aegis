@@ -22,6 +22,7 @@ import uuid
 
 REPOSITORY = "phcastello/Aegis"
 REVISION = "org.opencontainers.image.revision"
+MAX_PREVIEW_NUMBER = 65535
 # Reviewed Up: additive columns with defaults, new tables and indexes; replaces
 # a nonunique ConversationId index with a prefix-compatible composite index.
 # The UPDATE initializes NEW columns only. Down is never executed.
@@ -768,7 +769,14 @@ class PrivateHost:
         reservations = json.loads(base64.b64decode(ledger["content"]))["reservations"]
         line = json.loads((self.source / "apps/aegis-node/package.json").read_text())["version"].split("-")[0]
         events = [int(m[1]) for r in reservations if (m := re.fullmatch(re.escape(line) + r"-unstable\.(\d+)(?:\.rollback\.\d+)?", r["version"]))]
-        version = line + "-unstable." + str(max(events, default=0) + 1)
+        # Early Fedora RPMs were distributed before the shared ledger covered
+        # Fedora. Their tags outlive the pre-release pages and installed copies.
+        fedora_tags = self.gh("git/matching-refs/tags/node-fedora-v")
+        pattern = rf"refs/tags/node-fedora-v{re.escape(line)}-unstable\.([1-9]\d*)"
+        events.extend(int(match[1]) for tag in fedora_tags if (match := re.fullmatch(pattern, tag["ref"])))
+        number = max(events, default=0) + 1
+        require(1 <= number <= MAX_PREVIEW_NUMBER, "Preview number exceeds the native version range.")
+        version = line + "-unstable." + str(number)
         actual = json.loads((self.state / "current.json").read_text())
         require(actual["sourceCommit"] == plan["sha"] and actual["health"].get("clientApiV1"),
                 "Prepare and validate the selected private API before native publication.")
@@ -829,8 +837,8 @@ def main():
     parser = argparse.ArgumentParser(description="Publish selected development code on the existing private Aegis host.")
     parser.add_argument("--ref", required=True, help="pushed branch or full commit SHA")
     parser.add_argument("--full", action="store_true", help="explicitly rebuild all components, allocating a native preview")
-    parser.add_argument("--rebuild", action="append", choices=("backend", "pwa"), default=[],
-                        help="force a private component rebuild without forcing a native preview")
+    parser.add_argument("--rebuild", action="append", choices=("backend", "pwa", "native"), default=[],
+                        help="force a component rebuild; native allocates a preview")
     parser.add_argument("--plan", action="store_true", help="inspect and print scope without builds/deploy/versions")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

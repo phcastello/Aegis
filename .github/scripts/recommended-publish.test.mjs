@@ -12,6 +12,7 @@ function fixture(t, changes = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aegis-recommend-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const android = join(work, 'android'), windows = join(work, 'windows'), directory = join(work, 'release');
+  const fedora = changes.fedora ? join(work, 'fedora') : undefined;
   mkdirSync(android); mkdirSync(windows);
   const plan = { schema: 2, version: '0.7.2-unstable.2', versionCode: 7002002, kind: 'normal', sha: 'a'.repeat(40), sourceCommit: 'a'.repeat(40),
     sourceVersion: '0.7.2', compatibility: { api: 1, nodeData: 1 }, publishedAt: '2026-10-23T00:00:00.000Z',
@@ -20,7 +21,15 @@ function fixture(t, changes = {}) {
   writeFileSync(join(windows, 'Aegis-Windows-x86_64-Setup.exe'), 'signed updater bytes');
   writeFileSync(join(windows, 'Aegis-Windows-x86_64-Setup.exe.sig'), signature(plan.version));
   artifactManifest(android, plan, 'Android-arm64', true); artifactManifest(windows, plan, 'Windows-x86_64', true);
-  const result = assemble(directory, android, windows, plan);
+  if (fedora) {
+    mkdirSync(fedora);
+    const rpm = Buffer.alloc(128);
+    Buffer.from('edabeedb', 'hex').copy(rpm);
+    writeFileSync(join(fedora, 'Aegis-Fedora-x86_64.rpm'), rpm);
+    writeFileSync(join(fedora, 'Aegis-Fedora-x86_64.rpm.sig'), signature(plan.version));
+    artifactManifest(fedora, plan, 'Fedora-x86_64', true);
+  }
+  const result = assemble(directory, android, windows, plan, fedora);
   const releases = new Map(), tags = new Map(), calls = [], recommendations = [];
   let failure;
   const view = value => ({ tag_name: value.tag_name, draft: value.draft, prerelease: value.prerelease, assets: [...value.files.keys()].map(name => ({ name })) });
@@ -56,14 +65,23 @@ function fixture(t, changes = {}) {
     else throw Error(`Unexpected command ${args}`);
     return ok();
   }
-  const state = { read: async () => ({ ledger: { reservations: [plan] } }), recommend: async (received, candidate) => {
+  const state = { read: async () => ({ ledger: { reservations: [plan] } }), recommend: async (received, candidate, fedoraManifest) => {
     assert.deepEqual(received, plan); const published = releases.get(`node-v${plan.version}`);
     assert.ok(published && !published.draft); assert.equal(published.files.size, releaseFiles.length);
     for (const name of releaseFiles) assert.ok(published.files.get(name).equals(readFileSync(join(directory, name))));
+    if (fedora) {
+      const rpmRelease = releases.get(`node-fedora-v${plan.version}`);
+      assert.ok(rpmRelease && !rpmRelease.draft);
+      assert.deepEqual([...rpmRelease.files.keys()], ['Aegis-Fedora-x86_64.rpm', 'Aegis-Fedora-x86_64.rpm.sig', 'SHA256SUMS']);
+      for (const [name, bytes] of rpmRelease.files) assert.ok(bytes.equals(readFileSync(join(directory, 'fedora', name))));
+      assert.deepEqual(fedoraManifest, JSON.parse(readFileSync(join(directory, 'fedora-rpm.json'))));
+    } else {
+      assert.equal(fedoraManifest, undefined);
+    }
     recommendations.push(candidate); return 'c'.repeat(40);
   } };
   const publish = (options = {}) => publishRecommended({ directory, plan, state, runGh, ...options });
-  return { work, android, windows, directory, plan, result, releases, tags, calls, recommendations, state, publish,
+  return { work, android, windows, fedora, directory, plan, result, releases, tags, calls, recommendations, state, publish,
     setFailure: fn => { failure = fn; } };
 }
 
@@ -86,6 +104,47 @@ test('publication makes all immutable bytes public and verifies downloads before
   const before = f.calls.length; await f.publish();
   assert.ok(!f.calls.slice(before).some(args => ['create', 'upload', 'edit'].includes(args[1])), 'same bytes retry is publication no-op');
 });
+test('Fedora promotion requires the signed RPM and preserves the exact updater feed schema and tag', async t => {
+  const f = fixture(t, { fedora: true, version: '0.10.0-unstable.7', versionCode: 10000002, sourceVersion: '0.10.0' });
+  assert.throws(() => assemble(f.directory, f.android, f.windows, f.plan), /reservation determines/);
+  await f.publish();
+  const [name, metadata] = Object.entries(JSON.parse(readFileSync(join(f.directory, 'fedora-rpm.json'))).platforms)[0];
+  assert.equal(name, 'linux-x86_64-rpm');
+  assert.equal(metadata.url, 'https://github.com/phcastello/Aegis/releases/download/node-fedora-v0.10.0-unstable.7/Aegis-Fedora-x86_64.rpm');
+  assert.equal(metadata.signature, signature(f.plan.version));
+  assert.match(metadata.sha256, /^[a-f0-9]{64}$/);
+  const before = f.calls.length;
+  await f.publish();
+  assert.ok(!f.calls.slice(before).some(args => ['create', 'upload', 'edit'].includes(args[1])));
+});
+test('partial Fedora publication leaves both update feeds untouched and resumes with the same public bytes', async t => {
+  const f = fixture(t, { fedora: true }), fedoraTag = `node-fedora-v${f.plan.version}`;
+  f.setFailure(args => args[1] === 'edit' && args[2] === fedoraTag);
+  await assert.rejects(f.publish(), /interruption/);
+  assert.equal(f.recommendations.length, 0);
+  assert.equal(f.releases.get(fedoraTag).draft, true);
+  assert.equal(f.releases.get(`node-v${f.plan.version}`).draft, false);
+  const before = f.calls.length;
+  f.setFailure(); await f.publish();
+  assert.equal(f.recommendations.length, 1);
+  assert.deepEqual(f.calls.slice(before).filter(args => ['create', 'upload', 'edit'].includes(args[1])).map(args => args.slice(1, 3)),
+    [['edit', fedoraTag]]);
+});
+test('republished Fedora bytes, signatures or metadata must match the exact reservation', async t => {
+  const f = fixture(t, { fedora: true }), rpm = 'Aegis-Fedora-x86_64.rpm';
+  await f.publish(); f.recommendations.length = 0;
+  const release = f.releases.get(`node-fedora-v${f.plan.version}`);
+  const original = release.files.get(rpm);
+  release.files.set(rpm, Buffer.from('other bytes'));
+  await assert.rejects(f.publish(), /Immutable asset differs/);
+  release.files.set(rpm, original);
+  writeFileSync(join(f.fedora, `${rpm}.sig`), signature('0.7.2-unstable.1'));
+  artifactManifest(f.fedora, f.plan, 'Fedora-x86_64', true);
+  assert.throws(() => assemble(f.directory, f.android, f.windows, f.plan, f.fedora), /must bind the exact reserved version/);
+  writeFileSync(join(f.directory, 'fedora-rpm.json'), json({ schema: 1 }));
+  await assert.rejects(f.publish(), /Fedora manifest differs/);
+  assert.equal(f.recommendations.length, 0);
+});
 test('stable promotion retains its historical code and advances both recommended and legacy stable feed', async t => {
   const f=fixture(t,{version:'0.7.2',versionCode:7002999});
   assert.equal((await f.publish()).compatibilityFeed,'stable');
@@ -93,6 +152,12 @@ test('stable promotion retains its historical code and advances both recommended
   assert.deepEqual(JSON.parse(f.releases.get('node-preview').files.get('latest.json')),f.result);
   const before=f.calls.length;await f.publish();
   assert.ok(!f.calls.slice(before).some(args=>['create','upload','edit'].includes(args[1])));
+});
+test('stable Fedora follows the same promotion without changing legacy stable installer metadata', async t => {
+  const f = fixture(t, { version:'0.10.0', versionCode: 10000999, sourceVersion: '0.10.0', fedora: true });
+  assert.equal((await f.publish()).compatibilityFeed, 'stable');
+  assert.equal(f.releases.get('node-fedora-v0.10.0').prerelease, false);
+  assert.deepEqual(JSON.parse(f.releases.get('node-preview').files.get('latest.json')), f.result);
 });
 test('partial upload leaves the previous recommendation and resumes only missing immutable assets', async t => {
   const f = fixture(t), tag = `node-v${f.plan.version}`;

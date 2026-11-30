@@ -320,7 +320,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(sum(c[:2] == ["docker", "build"] for c in commands), 1)
                 self.assertFalse(any("test" in c or "createdb" in c or "pg_dump" in c for c in commands))
 
-    def native_fixture(self, directory, *, listing_failure=False, incompatible=False):
+    def native_fixture(self, directory, *, listing_failure=False, incompatible=False, fedora_tags=()):
         import base64
         host = dev.PrivateHost(Path(directory), Path(directory))
         package = host.source / "apps/aegis-node/package.json"
@@ -337,6 +337,8 @@ class PublicationTests(unittest.TestCase):
             if path.startswith("contents/ledger.json"):
                 return {"content": base64.b64encode(json.dumps({"reservations": [
                     {"version": "0.7.2-unstable.2"}, {"version": "0.7.2-unstable.3"}]}).encode()).decode()}
+            if path == "git/matching-refs/tags/node-fedora-v":
+                return [{"ref": "refs/tags/node-fedora-v" + version} for version in fedora_tags]
             if "/runs?" in path:
                 listings += 1
                 if listings == 2 and listing_failure:
@@ -375,6 +377,22 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(publication["status"], "requested")
             self.assertIn("actions/workflows/aegis-native-preview.yml", publication["url"])
             self.assertEqual(sum(c[1] == "POST" for c in calls), 1)
+
+    def test_native_preview_follows_manual_fedora_tags_without_requiring_a_release_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, calls = self.native_fixture(directory, fedora_tags=("0.7.1-unstable.20", "0.7.2-unstable.6"))
+            publication = host.native(plan(("native",), branch="development", compatibility={"api": 1, "nodeData": 1}))
+            self.assertEqual(publication["version"], "0.7.2-unstable.7")
+            dispatched = [call for call in calls if call[1] == "POST"]
+            self.assertEqual(len(dispatched), 1)
+            self.assertEqual(dispatched[0][2]["inputs"]["version"], publication["version"])
+
+    def test_exhausted_fedora_preview_range_blocks_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, calls = self.native_fixture(directory, fedora_tags=("0.7.2-unstable.65535",))
+            with self.assertRaisesRegex(dev.Blocked, "Preview number exceeds the native version range"):
+                host.native(plan(("native",), branch="development", compatibility={"api": 1, "nodeData": 1}))
+            self.assertFalse(any(call[1] == "POST" for call in calls))
 
     def test_unsupported_private_contract_blocks_before_native_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:

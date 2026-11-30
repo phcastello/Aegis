@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_dev:
-        description: Publish both signed previews and recommend after private-host preparation
+        description: Publish signed previews and recommend after private-host preparation
         required: false
         default: false
         type: boolean
@@ -44,7 +44,7 @@ on:
         default: false
         type: boolean
       platform:
-        description: Native installers to build
+        description: Build one focused platform or run the complete native distribution
         required: true
         default: both
         type: choice
@@ -116,6 +116,7 @@ jobs:
       stable: ${{ steps.plan.outputs.stable }}
       runAttempt: ${{ steps.plan.outputs.runAttempt }}
       sourceVersion: ${{ steps.plan.outputs.sourceVersion }}
+      fedora: ${{ steps.plan.outputs.fedora }}
     steps:
       - name: Require registered trusted main workflow
         env:
@@ -262,9 +263,19 @@ jobs:
           path: apps/aegis-node/release-assets/*
           if-no-files-found: error
           retention-days: 1
+  fedora:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.fedora == 'true' }}
+    uses: ./.github/workflows/aegis-native-fedora.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      version_code: ${{ needs.plan.outputs.versionCode }}
+      source_version: ${{ needs.plan.outputs.sourceVersion }}
+      run_attempt: ${{ needs.plan.outputs.runAttempt }}
   sign:
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' }}
+    needs: [plan, build, fedora]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.plan.outputs.fedora != 'true' || needs.fedora.result == 'success') }}
     # Explicit authorized dispatch is the request. Only trusted main code runs here;
     # candidate installers are parsed/signed as data, never installed or executed.
     environment: aegis-native-signing
@@ -303,15 +314,24 @@ jobs:
         with:
           name: Untrusted-build-Windows-x86_64-${{ github.run_id }}
           path: candidate-windows
+      - if: needs.plan.outputs.fedora == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Untrusted-build-Fedora-x86_64-${{ github.run_id }}
+          path: candidate-fedora
       - name: Verify artifact provenance before any key is available
         env:
           PLATFORM: ${{ inputs.platform }}
+          FEDORA: ${{ needs.plan.outputs.fedora }}
         run: |
           if [ "$PLATFORM" != windows ]; then
             node .github/scripts/native-preview.mjs verify-input candidate-android preview-plan/preview.json Android-arm64
           fi
           if [ "$PLATFORM" != android ]; then
             node .github/scripts/native-preview.mjs verify-input candidate-windows preview-plan/preview.json Windows-x86_64
+          fi
+          if [ "$FEDORA" = true ]; then
+            node .github/scripts/native-preview.mjs verify-input candidate-fedora preview-plan/preview.json Fedora-x86_64
           fi
       - if: inputs.platform != 'windows'
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -332,8 +352,8 @@ jobs:
         uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
         with:
           toolchain: '1.94.0'
-      - name: Prepare signed artifact directory
-        run: mkdir signed-android signed-windows
+      - name: Prepare signed artifact directories
+        run: mkdir signed-android signed-windows signed-fedora
       - if: inputs.platform != 'windows'
         name: Verify and re-sign APK with the existing official certificate
         env:
@@ -344,14 +364,19 @@ jobs:
           FIREBASE_CLIENT_B64: ${{ vars.AEGIS_ANDROID_FIREBASE_CLIENT_B64 }}
         run: python3 .github/scripts/native-preview-android.py sign candidate-android signed-android preview-plan/preview.json
       - if: inputs.platform != 'android'
-        name: Sign Windows updater bytes with their exact preview version
+        name: Sign desktop updater bytes with their exact distribution version
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           PREVIEW_VERSION: ${{ needs.plan.outputs.version }}
+          FEDORA: ${{ needs.plan.outputs.fedora }}
         run: |
           cp candidate-windows/Aegis-Windows-x86_64-Setup.exe signed-windows/
           apps/aegis-node/node_modules/.bin/tauri signer sign --app-version "$PREVIEW_VERSION" signed-windows/Aegis-Windows-x86_64-Setup.exe > /dev/null
+          if [ "$FEDORA" = true ]; then
+            cp candidate-fedora/Aegis-Fedora-x86_64.rpm signed-fedora/
+            apps/aegis-node/node_modules/.bin/tauri signer sign --app-version "$PREVIEW_VERSION" signed-fedora/Aegis-Fedora-x86_64.rpm > /dev/null
+          fi
       - if: inputs.platform != 'android'
         name: Verify updater signature with the committed existing public key
         env:
@@ -365,15 +390,30 @@ jobs:
           JS
           cargo run --quiet --locked --manifest-path .github/scripts/preview-updater-verifier/Cargo.toml -- \
             signed-windows/Aegis-Windows-x86_64-Setup.exe updater.pub updater.sig "$PREVIEW_VERSION"
+      - if: needs.plan.outputs.fedora == 'true'
+        name: Verify Fedora updater signature with the committed existing public key
+        env:
+          PREVIEW_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          writeFileSync('fedora-updater.sig', Buffer.from(readFileSync('signed-fedora/Aegis-Fedora-x86_64.rpm.sig', 'utf8').trim(), 'base64'));
+          JS
+          cargo run --quiet --locked --manifest-path .github/scripts/preview-updater-verifier/Cargo.toml -- \
+            signed-fedora/Aegis-Fedora-x86_64.rpm updater.pub fedora-updater.sig "$PREVIEW_VERSION"
       - name: Write public hashes and immutable source provenance
         env:
           PLATFORM: ${{ inputs.platform }}
+          FEDORA: ${{ needs.plan.outputs.fedora }}
         run: |
           if [ "$PLATFORM" != windows ]; then
             node .github/scripts/native-preview.mjs manifest signed-android preview-plan/preview.json Android-arm64 signed
           fi
           if [ "$PLATFORM" != android ]; then
             node .github/scripts/native-preview.mjs manifest signed-windows preview-plan/preview.json Windows-x86_64 signed
+          fi
+          if [ "$FEDORA" = true ]; then
+            node .github/scripts/native-preview.mjs manifest signed-fedora preview-plan/preview.json Fedora-x86_64 signed
           fi
       - if: inputs.platform != 'windows'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -389,8 +429,21 @@ jobs:
           path: signed-windows/*
           if-no-files-found: error
           retention-days: 14
+      - if: needs.plan.outputs.fedora == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Preview-${{ needs.plan.outputs.version }}-Fedora-x86_64-${{ needs.plan.outputs.sha }}
+          path: signed-fedora/*
+          if-no-files-found: error
+          retention-days: 14
       - if: inputs.publish_dev
         name: Publish immutable distribution and update the recommended feed
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/publish-dev-native.mjs publish release-assets preview-plan/preview.json signed-android signed-windows
+          FEDORA: ${{ needs.plan.outputs.fedora }}
+        run: |
+          args=(release-assets preview-plan/preview.json signed-android signed-windows)
+          if [ "$FEDORA" = true ]; then
+            args+=(signed-fedora)
+          fi
+          node .github/scripts/publish-dev-native.mjs publish "${args[@]}"
