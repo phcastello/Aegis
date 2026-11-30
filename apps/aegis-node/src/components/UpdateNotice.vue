@@ -11,16 +11,18 @@ defineProps<{ updates: ReturnType<typeof useUpdates>; workActive?: boolean }>();
         <span class="update-version">Versão {{ updates.update.value.version }}</span>
         <span v-if="updates.update.value.distributionKind === 'rollback'" class="update-recovery">Esta distribuição restaura o código da {{ updates.update.value.restoresVersion }} após problemas encontrados na {{ updates.update.value.rollbackOf }}.</span>
       </template>
-      <span v-if="updates.state.value === 'installing'">{{ updates.update.value?.kind === 'apk' ? 'Preparando instalador…' : 'Baixando atualização…' }} {{ updates.progress.value !== null ? `${updates.progress.value}%` : '' }}</span>
-      <span v-else-if="updates.state.value === 'ready'">Download concluído. Instale quando terminar seu trabalho; a Aegis será reiniciada.</span>
+      <span v-if="updates.state.value === 'installing' && updates.update.value?.kind === 'rpm' && updates.readyToInstall.value">Instalando a atualização. Confirme a autorização do Fedora se for solicitada.</span>
+      <span v-else-if="updates.state.value === 'installing'">{{ updates.update.value?.kind === 'apk' ? 'Preparando instalador…' : 'Baixando atualização…' }} {{ updates.progress.value !== null ? `${updates.progress.value}%` : '' }}</span>
+      <span v-else-if="updates.state.value === 'ready'">Download concluído. Instale quando terminar seu trabalho. A Aegis será reiniciada.</span>
       <span v-else-if="updates.state.value === 'permissionRequired'">Autorize a instalação pela Aegis nas configurações do Android e toque em Continuar instalação.</span>
       <span v-else-if="updates.state.value === 'opened'">Confirme a instalação na janela do sistema.</span>
-      <span v-else>{{ updates.error.value ?? (workActive ? 'Finalize a gravação ou a resposta antes de atualizar.' : updates.update.value?.kind === 'installer' ? 'Baixe agora e confirme a instalação quando estiver pronto.' : 'A instalação exige sua confirmação no Android.') }}</span>
+      <span v-else-if="updates.state.value === 'restarting'">Atualização instalada. Reiniciando a Aegis…</span>
+      <span v-else>{{ updates.error.value ?? (workActive ? 'Finalize a gravação ou a resposta antes de atualizar.' : updates.update.value?.kind === 'apk' ? 'A instalação exige sua confirmação no Android.' : 'Baixe agora e confirme a instalação quando estiver pronto.') }}</span>
       <small v-if="updates.diagnostic.value">Código: {{ updates.diagnostic.value.code }}</small>
     </div>
     <div class="update-notice-actions">
       <button v-if="updates.state.value === 'available' || updates.state.value === 'error' || updates.state.value === 'permissionRequired' || updates.state.value === 'ready'" :disabled="workActive" @click="updates.install">{{ updates.state.value === 'permissionRequired' ? 'Continuar instalação' : updates.update.value?.kind === 'apk' ? 'Baixar e instalar' : updates.readyToInstall.value ? 'Instalar e reiniciar' : 'Baixar atualização' }}</button>
-      <button v-if="updates.state.value !== 'installing'" class="update-dismiss" @click="updates.dismiss">Agora não</button>
+      <button v-if="updates.state.value !== 'installing' && updates.state.value !== 'restarting'" class="update-dismiss" @click="updates.dismiss">Agora não</button>
     </div>
   </aside>
 </template>

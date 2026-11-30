@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { createServer as createPortAllocator } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { createServer, normalizePath } from 'vite';
 import vue from '@vitejs/plugin-vue';
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,8 +49,8 @@ const resolvedVirtualId = `\0${virtualId}`;
 const fixtureEntry = `
 import { createApp, h, ref, nextTick } from 'vue';
 import UpdateNotice from '/src/components/UpdateNotice.vue';
-import SettingsShell from '/@fs/${join(repoRoot, 'packages/aegis-client/src/components/SettingsShell.vue')}';
-import '/@fs/${join(repoRoot, 'packages/aegis-client/src/styles.css')}';
+import SettingsShell from '/@fs/${normalizePath(join(repoRoot, 'packages/aegis-client/src/components/SettingsShell.vue'))}';
+import '/@fs/${normalizePath(join(repoRoot, 'packages/aegis-client/src/styles.css'))}';
 import '/src/styles.css';
 const updates = {
   update: ref(null), state: ref('available'), visible: ref(true),
@@ -243,6 +243,18 @@ try {
   assert.deepEqual(await page.evaluate(() => window.__visualCalls), { install: 1, dismiss: 1 });
   await page.evaluate(version => window.__setUpdateNoticeFixture({ state: 'available', kind: 'apk', version, workActive: true }), normalVersion);
   assert.equal(await card.locator('button:not(.update-dismiss)').isDisabled(), true, 'active work must block install');
+  if (options.phase === 'after') {
+    await page.evaluate(version => window.__setUpdateNoticeFixture({ state: 'ready', kind: 'rpm', version, ready: true }), normalVersion);
+    await card.getByRole('button', { name: 'Instalar e reiniciar', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.__visualCalls), { install: 1, dismiss: 0 });
+    await page.evaluate(version => window.__setUpdateNoticeFixture({ state: 'installing', kind: 'rpm', version, ready: true }), normalVersion);
+    assert.match(await card.innerText(), /Confirme a autorização do Fedora/);
+    assert.equal(await card.getByRole('button').count(), 0);
+    await page.evaluate(version => window.__setUpdateNoticeFixture({ state: 'restarting', kind: 'rpm', version }), normalVersion);
+    assert.match(await card.innerText(), /Reiniciando a Aegis/);
+    assert.equal(await card.getByRole('button').count(), 0);
+    report.fedora = { userConfirmation: true, authorizationFeedback: true, restartingFeedback: true };
+  }
   assert.deepEqual(sourceHashes(), sourceAtStart, 'Component/CSS changed during one capture run; repeat with a stable source');
   report.callbackWiring = { retryCallsInstall: true, dismissCallsDismiss: true, activeWorkDisablesInstall: true };
   report.failures.push(...report.pageErrors.map(error => `Vue/page error: ${error}`));

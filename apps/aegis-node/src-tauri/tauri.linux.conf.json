@@ -1,4 +1,9 @@
 {
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://raw.githubusercontent.com/phcastello/Aegis/aegis-distribution/fedora-rpm.json"]
+    }
+  },
   "bundle": {
     "targets": ["rpm"],
     "createUpdaterArtifacts": false,
@@ -10,6 +15,7 @@
           "webkit2gtk4.1",
           "libxdo",
           "libappindicator-gtk3",
+          "polkit",
           "gstreamer1-plugins-base",
           "gstreamer1-plugins-good"
         ]

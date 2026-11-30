@@ -269,3 +269,52 @@ test('a Windows installer launch failure can retry the same verified download', 
   assert.equal(downloads, 1); assert.equal(attempts, 2);
   await update.dispose();
 });
+
+test('Fedora checks on launch, downloads on demand and installs verified bytes only on separate confirmation', async () => {
+  globalThis.window = { crypto: globalThis.crypto };
+  const calls = [];
+  const failures = ['update_install_cancelled', 'update_authorization_failed'];
+  const metadata = { updateRid: 17, version: '0.10.0-unstable.4', sourceCommit: 'a'.repeat(40), publishedAt: '2026-11-29T12:00:00Z' };
+  mockIPC((command, args) => {
+    calls.push(command);
+    if (command === 'check_linux_update') {
+      assert.deepEqual(args ?? {}, {});
+      return metadata;
+    }
+    if (command === 'prepare_linux_update') {
+      assert.equal(args.updateRid, 17);
+      args.onProgress.onmessage({ received: 8, total: 10 });
+      return 31;
+    }
+    if (command === 'install_linux_update') {
+      assert.deepEqual(args, { updateRid: 17, bytesRid: 31 });
+      if (failures.length) throw failures.shift();
+      return;
+    }
+    assert.fail(`Unexpected native command: ${command}`);
+  });
+  const state = useUpdates(() => checkUpdate({ platform: 'linux', version: '0.10.0-unstable.3', backendUrl: null }));
+  await state.start();
+  assert.deepEqual(calls, ['check_linux_update']);
+  assert.equal(state.update.value.kind, 'rpm');
+  assert.equal(state.update.value.sourceCommit, metadata.sourceCommit);
+  await assert.rejects(() => state.update.value.install(), /update_archive_invalid/);
+  await state.install();
+  assert.deepEqual(calls, ['check_linux_update', 'prepare_linux_update']);
+  assert.equal(state.progress.value, 80);
+  assert.equal(state.state.value, 'ready');
+  for (const code of ['update_install_cancelled', 'update_authorization_failed']) {
+    await state.install();
+    assert.equal(state.state.value, 'error');
+    assert.equal(state.readyToInstall.value, true);
+    assert.deepEqual(state.diagnostic.value, updateFailure(code, 'install_permission'));
+  }
+  await Promise.all([state.install(), state.install()]);
+  assert.equal(state.state.value, 'restarting');
+  assert.equal(state.busy.value, true);
+  await state.start(true);
+  assert.deepEqual(calls, [
+    'check_linux_update', 'prepare_linux_update',
+    'install_linux_update', 'install_linux_update', 'install_linux_update',
+  ]);
+});

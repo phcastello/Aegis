@@ -18,7 +18,7 @@ import NodesPanel from './components/NodesPanel.vue';
 import DiagnosticsPanel from './components/DiagnosticsPanel.vue';
 import HandsFreeSettings from './components/HandsFreeSettings.vue';
 import DesktopVoiceStatus from './components/DesktopVoiceStatus.vue';
-import { useUpdates } from './composables/useUpdates';
+import { CHECK_INTERVAL, useUpdates } from './composables/useUpdates';
 import { checkUpdate } from './services/updates';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
@@ -170,6 +170,13 @@ let stopConversationListener: (() => void) | undefined;
 async function subscribeReminderOpen() { try { const stop = await listen<{conversationId:string}>('aegis-conversation-open', event => showConversation(event.payload.conversationId)); if (disposed) stop(); else stopConversationListener = stop; } catch {} try { const unlisten = await listen<{reminderId:string}>('aegis-reminder-open', event => showReminder(event.payload.reminderId)); if (disposed) unlisten(); else stopReminderListener = unlisten; } catch { /* Android DOM bridge remains available. */ } try { const pending = await invoke<{reminderId:string|null;conversationId?:string|null}>('node_consume_reminder_open'); if (!disposed) { showReminder(pending.reminderId); showConversation(pending.conversationId); } } catch { /* Older runtimes have no stored deep link. */ } }
 function syncNavigation() { void invoke('node_settings_open', { open: section.value !== null || hasNavigationLayer() }).catch(() => undefined); }
 watch(section, value => { syncNavigation(); if (value === 'updates') void updates.start(); });
+let fedoraUpdateInterval: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  if (props.runtime.platform === 'linux') {
+    fedoraUpdateInterval = setInterval(() => void updates.start(), CHECK_INTERVAL);
+  }
+});
+onUnmounted(() => clearInterval(fedoraUpdateInterval));
 onMounted(() => { window.addEventListener('aegis-navigation-layer', syncNavigation); window.addEventListener('aegis-conversation-changed', nativeConversationChanged); window.addEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.addEventListener('aegis-app-visibility', foreground); window.addEventListener('online', conversationRecovery); void syncConversationChanges(); void subscribeDesktopConversationSync(); void subscribeDesktopVoiceStream(); void subscribeReminderOpen(); void refreshIdentity(); void refreshPendingActions(); void updates.start(); document.addEventListener('visibilitychange', foreground); window.addEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.addEventListener('aegis-back', nativeBack); window.addEventListener('aegis-reminder-open', openReminder); window.addEventListener('aegis-conversation-open', openConversation); });
 onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNavigation); window.removeEventListener('aegis-conversation-changed', nativeConversationChanged); window.removeEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.removeEventListener('aegis-app-visibility', foreground); window.removeEventListener('online', conversationRecovery); disposed = true; clearTimeout(changeRetryTimer); stopReminderListener?.(); stopConversationListener?.(); desktopSyncListener?.(); desktopVoiceStreamListener?.(); document.removeEventListener('visibilitychange', foreground); window.removeEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.removeEventListener('aegis-back', nativeBack); window.removeEventListener('aegis-reminder-open', openReminder); window.removeEventListener('aegis-conversation-open', openConversation); if (foregroundTimer !== null) clearTimeout(foregroundTimer); void invoke('node_settings_open', { open: false }).catch(() => undefined); });
 </script>
@@ -185,11 +192,29 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event" />
     <PlacesPanel v-else-if="section === 'places'" ref="placesPanel" :platform="runtime.platform" @dirty="dirty = $event" />
-    <section v-else-if="section === 'updates' && runtime.platform === 'linux'">
+    <section v-else-if="section === 'updates'">
       <h2>Atualizações</h2>
-      <p class="settings-muted">Versão instalada: {{ runtime.version }}. Atualize instalando o próximo RPM pelo gerenciador de pacotes do Fedora.</p>
+      <p class="settings-muted">Versão instalada: {{ runtime.version }}. O download e a instalação precisam de sua ação.</p>
+      <UpdateNotice :updates="updates" :work-active="activity" />
+      <div class="settings-actions">
+        <button :disabled="updates.busy.value" @click="updates.start(true)">{{ updates.state.value === 'checking' ? 'Verificando…' : 'Verificar atualizações' }}</button>
+      </div>
+      <p v-if="updates.checkedMessage.value" role="status">{{ updates.checkedMessage.value }}</p>
+      <p v-if="updates.checkedAt.value" class="settings-muted">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></p>
+      <details v-if="runtime.platform !== 'linux'" class="update-recovery">
+        <summary>Recuperar este Node</summary>
+        <p>Uma atualização de recuperação publicada aparece acima e pode ser instalada pelo mesmo fluxo, preservando os dados deste Node.</p>
+        <button :disabled="updates.busy.value" @click="updates.start(true)">Buscar atualização de recuperação</button>
+        <p>Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação. Não instale um pacote antigo por cima da versão atual.</p>
+        <button @click="openRecoveryPublication">Abrir publicação de recuperação</button>
+        <p v-if="recoveryLinkError" role="alert">{{ recoveryLinkError }}</p>
+        <p class="settings-muted">Se a Aegis não iniciar, instale por cima o instalador oficial da recuperação publicada, sem desinstalar ou apagar os dados. Consulte o procedimento de recuperação na documentação de distribuição.</p>
+      </details>
+      <details v-if="runtime.platform === 'android'">
+        <summary>Downloads antigos do navegador</summary>
+        <p>APKs baixados anteriormente pelo navegador continuam na pasta Downloads. Você pode removê-los uma vez pelo gerenciador de arquivos do Android. A Aegis não procura nem apaga arquivos pessoais nessa pasta.</p>
+      </details>
     </section>
-    <section v-else-if="section === 'updates'"><h2>Atualizações</h2><p class="settings-muted">Versão instalada: {{ runtime.version }}. O download e a instalação precisam de sua ação.</p><UpdateNotice :updates="updates" :work-active="activity" /><div class="settings-actions"><button :disabled="updates.state.value === 'checking' || updates.state.value === 'installing'" @click="updates.start(true)">{{ updates.state.value === 'checking' ? 'Verificando…' : 'Verificar atualizações' }}</button></div><p v-if="updates.checkedMessage.value" role="status">{{ updates.checkedMessage.value }}</p><p v-if="updates.checkedAt.value" class="settings-muted">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></p><details class="update-recovery"><summary>Recuperar este Node</summary><p>Uma atualização de recuperação publicada aparece acima e pode ser instalada pelo mesmo fluxo, preservando os dados deste Node.</p><button :disabled="updates.state.value === 'checking' || updates.state.value === 'installing'" @click="updates.start(true)">Buscar atualização de recuperação</button><p>Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação. Não instale um pacote antigo por cima da versão atual.</p><button @click="openRecoveryPublication">Abrir publicação de recuperação</button><p v-if="recoveryLinkError" role="alert">{{ recoveryLinkError }}</p><p class="settings-muted">Se a Aegis não iniciar, instale por cima o instalador oficial da recuperação publicada, sem desinstalar ou apagar os dados. Consulte o procedimento de recuperação na documentação de distribuição.</p></details><details v-if="runtime.platform === 'android'"><summary>Downloads antigos do navegador</summary><p>APKs baixados anteriormente pelo navegador continuam na pasta Downloads. Você pode removê-los uma vez pelo gerenciador de arquivos do Android. A Aegis não procura nem apaga arquivos pessoais nessa pasta.</p></details></section>
     <section v-else-if="section === 'about'">
       <div class="about-brand"><div><AegisMark /></div><div><h2>Sobre a Aegis</h2><span class="settings-badge">{{ releaseIdentity.versionLabel }}</span></div></div>
       <p class="about-release-codename">{{ releaseIdentity.codename }}</p>

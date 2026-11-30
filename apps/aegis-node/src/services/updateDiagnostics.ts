@@ -12,6 +12,9 @@ const messages: Record<string, [UpdatePhase, string]> = {
   update_version_mismatch: ['verification', 'O instalador não corresponde à versão anunciada.'],
   update_signature_mismatch: ['verification', 'A assinatura do instalador não corresponde à Aegis instalada.'],
   update_permission_failed: ['install_permission', 'Não foi possível abrir a permissão de instalação do Android.'],
+  update_authorization_failed: ['install_permission', 'Não foi possível abrir a autorização do Fedora. Tente novamente na sessão gráfica.'],
+  update_install_cancelled: ['install_permission', 'Instalação cancelada. Você pode tentar novamente.'],
+  update_install_busy: ['installer_launch', 'Já há uma instalação em andamento.'],
   update_installer_failed: ['installer_launch', 'Não foi possível abrir o instalador do sistema.'],
 };
 

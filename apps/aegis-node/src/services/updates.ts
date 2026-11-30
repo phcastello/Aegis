@@ -3,14 +3,42 @@ import { validateWindowsUpdate, type DistributionDetails } from './updateMetadat
 import type { RuntimeInfo } from './runtime.js';
 import type { UpdatePhase } from './updateDiagnostics.js';
 
-type InstallResult = { status: 'permission_required' | 'installer_opened' } | { status: 'failed'; phase: UpdatePhase; code: string };
+type InstallResult = { status: 'permission_required' | 'installer_opened' | 'restarting' } | { status: 'failed'; phase: UpdatePhase; code: string };
+type UpdateDetails = Pick<DistributionDetails, 'version'> & Partial<Omit<DistributionDetails, 'version'>>;
+type DesktopUpdateKind = 'installer' | 'rpm';
 
-export interface AvailableUpdate extends Partial<Omit<DistributionDetails, 'version'>> {
-  version: string;
-  kind: 'installer' | 'apk';
+export interface AvailableUpdate extends UpdateDetails {
+  kind: DesktopUpdateKind | 'apk';
   prepare?(onProgress: (received: number, total?: number) => void): Promise<void>;
   dispose?(): Promise<void>;
   install(onProgress: (received: number, total?: number) => void): Promise<void | InstallResult>;
+}
+
+function desktopUpdate(details: UpdateDetails, resource: Resource, kind: DesktopUpdateKind): AvailableUpdate {
+  const prepareCommand = kind === 'rpm' ? 'prepare_linux_update' : 'prepare_windows_update';
+  const installCommand = kind === 'rpm' ? 'install_linux_update' : 'install_windows_update';
+  let verifiedBytes: Resource | null = null;
+  return {
+    ...details, kind,
+    async dispose() {
+      try { await verifiedBytes?.close(); }
+      finally { verifiedBytes = null; await resource.close(); }
+    },
+    async prepare(onProgress) {
+      if (verifiedBytes) return;
+      const progress = new Channel<{ received: number; total?: number | null }>();
+      progress.onmessage = event => onProgress(event.received, event.total ?? undefined);
+      const bytesRid = await invoke<number>(prepareCommand, { updateRid: resource.rid, onProgress: progress });
+      // Only native signature and SHA-256 verification can produce this handle.
+      verifiedBytes = new Resource(bytesRid);
+    },
+    async install() {
+      if (!verifiedBytes) throw new Error('update_archive_invalid');
+      await invoke<void>(installCommand, { updateRid: resource.rid, bytesRid: verifiedBytes.rid });
+      verifiedBytes = null;
+      if (kind === 'rpm') return { status: 'restarting' };
+    }
+  };
 }
 
 export async function checkUpdate(runtime: RuntimeInfo): Promise<AvailableUpdate | null> {
@@ -26,36 +54,18 @@ export async function checkUpdate(runtime: RuntimeInfo): Promise<AvailableUpdate
       await update.close();
       throw error;
     }
-    let verifiedBytes: Resource | null = null;
-    return {
-      ...details, kind: 'installer',
-      async dispose() {
-        try { await verifiedBytes?.close(); }
-        finally { verifiedBytes = null; await update.close(); }
-      },
-      async prepare(onProgress) {
-        if (verifiedBytes) return;
-        const progress = new Channel<{ received: number; total?: number | null }>();
-        progress.onmessage = event => onProgress(event.received, event.total ?? undefined);
-        const bytesRid = await invoke<number>('prepare_windows_update', {
-          updateRid: update.rid, onProgress: progress
-        });
-        // Rust keeps these exact bytes only after Tauri's signature and the
-        // manifest SHA-256 both pass. No second transfer precedes installation.
-        verifiedBytes = new Resource(bytesRid);
-      },
-      // Windows exits only after this separately confirmed installer handoff.
-      async install() {
-        if (!verifiedBytes) throw new Error('update_archive_invalid');
-        await invoke<void>('install_windows_update', { updateRid: update.rid, bytesRid: verifiedBytes.rid });
-        verifiedBytes = null;
-      }
-    };
+    return desktopUpdate(details, update, 'installer');
   }
   if (platform === 'android') {
     const update = await invoke<Omit<DistributionDetails, 'distributionKind'> & { url: string; kind: 'normal' | 'rollback' } | null>('check_android_update');
     if (!update) return null;
     return { ...update, distributionKind: update.kind, kind: 'apk', install: () => invoke<InstallResult>('install_android_update', {version:update.version}) };
+  }
+  if (platform === 'linux') {
+    const result = await invoke<(Pick<DistributionDetails, 'version' | 'sourceCommit' | 'publishedAt'> & { updateRid: number }) | null>('check_linux_update');
+    if (!result) return null;
+    const { updateRid, ...details } = result;
+    return desktopUpdate({ ...details, distributionKind: 'normal' }, new Resource(updateRid), 'rpm');
   }
   return null;
 }

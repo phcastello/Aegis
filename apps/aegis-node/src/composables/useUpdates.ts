@@ -2,12 +2,12 @@ import { computed, ref, shallowRef } from 'vue';
 import type { AvailableUpdate } from '../services/updates.js';
 import { updateFailure, type UpdatePhase } from '../services/updateDiagnostics.js';
 
-const CHECK_INTERVAL = 30 * 60 * 1000;
+export const CHECK_INTERVAL = 30 * 60 * 1000;
 const FAILED_CHECK_INTERVAL = 60 * 1000;
 
 export function useUpdates(check: () => Promise<AvailableUpdate | null>) {
   const update = shallowRef<AvailableUpdate | null>(null);
-  const state = ref<'idle' | 'checking' | 'available' | 'installing' | 'opened' | 'ready' | 'permissionRequired' | 'error'>('idle');
+  const state = ref<'idle' | 'checking' | 'available' | 'installing' | 'opened' | 'ready' | 'permissionRequired' | 'restarting' | 'error'>('idle');
   const error = ref<string | null>(null);
   const progress = ref<number | null>(null);
   const checkedMessage = ref<string | null>(null);
@@ -17,9 +17,10 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>) {
   const readyToInstall = computed(() => preparedVersion.value !== null && preparedVersion.value === update.value?.version);
   let nextAutomaticCheck = 0;
   let dismissedVersion: string | null = null;
-  const visible = computed(() => ['available', 'installing', 'opened', 'ready', 'permissionRequired', 'error'].includes(state.value));
+  const busy = computed(() => ['checking', 'installing', 'restarting'].includes(state.value));
+  const visible = computed(() => ['available', 'installing', 'opened', 'ready', 'permissionRequired', 'restarting', 'error'].includes(state.value));
   async function start(manual = false): Promise<void> {
-    if (state.value === 'checking' || state.value === 'installing' || (!manual && (Date.now() < nextAutomaticCheck || ['opened', 'ready', 'permissionRequired'].includes(state.value)))) return;
+    if (busy.value || (!manual && (Date.now() < nextAutomaticCheck || ['opened', 'ready', 'permissionRequired'].includes(state.value)))) return;
     nextAutomaticCheck = Date.now() + CHECK_INTERVAL;
     state.value = 'checking';
     error.value = null; checkedMessage.value = null; diagnostic.value = null;
@@ -42,16 +43,17 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>) {
       const failure = updateFailure(cause, 'discovery'); diagnostic.value = failure; checkedMessage.value = failure.message;
     } finally { checkedAt.value = Date.now(); } // Errors remain visible in Updates without interrupting chat.
   }
-  function dismiss(): void { if (state.value !== 'installing') { dismissedVersion = update.value?.version ?? null; state.value = 'idle'; } }
+  function dismiss(): void { if (!busy.value) { dismissedVersion = update.value?.version ?? null; state.value = 'idle'; } }
   async function install(): Promise<void> {
-    if (!update.value || state.value === 'installing') return;
+    if (!update.value || busy.value) return;
     state.value = 'installing'; error.value = null; progress.value = null; diagnostic.value = null;
     try {
       if (update.value.prepare && !readyToInstall.value) { await update.value.prepare((received,total) => {progress.value = total ? Math.min(100,Math.round(received/total*100)) : null;}); preparedVersion.value = update.value.version; state.value = 'ready'; return; }
       const result = await update.value.install((received, total) => { progress.value = total ? Math.min(100, Math.round(received / total * 100)) : null; });
       if (result?.status === 'failed') { const failure = updateFailure(result.code, result.phase); diagnostic.value = failure; error.value = failure.message; state.value = 'error'; return; }
+      if (result?.status === 'restarting') { preparedVersion.value = null; state.value = 'restarting'; return; }
       state.value = result?.status === 'permission_required' ? 'permissionRequired' : 'opened';
     } catch (cause) { const failure = updateFailure(cause, readyToInstall.value ? 'installer_launch' : 'download'); state.value = 'error'; error.value = failure.message; diagnostic.value = failure; }
   }
-  return { update, state, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
+  return { update, state, busy, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
 }

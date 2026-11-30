@@ -7,6 +7,8 @@ mod hands_free;
 mod health;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_notifications;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_updates;
 #[cfg(feature = "native-runtime")]
 mod native_notifications;
 mod node_capabilities;
@@ -47,7 +49,7 @@ mod windows_barge_in_signal;
 #[cfg(feature = "native-runtime")]
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WindowsDownloadProgress {
+struct DownloadProgress {
     received: u64,
     total: Option<u64>,
 }
@@ -57,7 +59,7 @@ struct WindowsDownloadProgress {
 async fn prepare_windows_update(
     webview: tauri::Webview,
     update_rid: u32,
-    on_progress: tauri::ipc::Channel<WindowsDownloadProgress>,
+    on_progress: tauri::ipc::Channel<DownloadProgress>,
 ) -> Result<u32, String> {
     #[cfg(windows)]
     {
@@ -212,6 +214,8 @@ pub fn run() {
                 .build(),
         );
     let builder = builder.plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(native_notifications::plugin());
     let mut context = tauri::generate_context!();
@@ -330,6 +334,12 @@ pub fn run() {
             check_android_update,
             prepare_windows_update,
             install_windows_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::check_linux_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::prepare_linux_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::install_linux_update,
             node_commands::node_status,
             node_commands::node_transport_status,
             node_commands::node_transport_reconnect,

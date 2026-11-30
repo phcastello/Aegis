@@ -1,7 +1,7 @@
 // Preserve the official updater's signature/version verification, then bind the
 // same downloaded bytes to the shared distribution hash before native install.
 use crate::updates;
-use crate::WindowsDownloadProgress;
+use crate::DownloadProgress;
 use tauri::{ipc::Channel, Manager, Resource, ResourceId, Webview};
 use tauri_plugin_updater::Update;
 
@@ -47,7 +47,7 @@ fn verified_metadata(update: &Update) -> Result<String, String> {
 pub async fn prepare(
     webview: Webview,
     update_rid: ResourceId,
-    on_progress: Channel<WindowsDownloadProgress>,
+    on_progress: Channel<DownloadProgress>,
 ) -> Result<ResourceId, String> {
     let update = webview
         .resources_table()
@@ -59,7 +59,7 @@ pub async fn prepare(
         .download(
             |chunk, total| {
                 received = received.saturating_add(chunk as u64);
-                let _ = on_progress.send(WindowsDownloadProgress { received, total });
+                let _ = on_progress.send(DownloadProgress { received, total });
             },
             || {},
         )

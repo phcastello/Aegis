@@ -23,6 +23,7 @@ dependencies = [
  "notify-rust",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

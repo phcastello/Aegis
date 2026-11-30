@@ -29,6 +29,7 @@
         "node-identity",
         "external-links",
         "windows-updater",
+        "linux-updater",
         "android-updates",
         "android-hands-free",
         "android-share-inbox"
