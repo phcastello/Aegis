@@ -1,0 +1,466 @@
+//! Opt-in Fedora wake word and native audio session.
+use crate::{
+    linux_voice_audio::{play_cue, Input, Output},
+    linux_wakeword::{self, Detector},
+    windows_voice_backend::{Backend, Result, TurnInspection, VoiceTurnRequest},
+    windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const SETTINGS_FILE: &str = "linux-listener.json";
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+const DIAGNOSTIC_NOTICE: Duration = Duration::from_secs(2);
+const CAPTURE_BLOCK: Duration = Duration::from_millis(20);
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+struct Settings {
+    enabled: bool,
+    diagnostic: bool,
+}
+
+struct State {
+    settings: Settings,
+    status: &'static str,
+    generation: u64,
+    lease: Option<Uuid>,
+    importing: bool,
+    worker: Option<CancellationToken>,
+    exiting: bool,
+}
+
+struct Shared {
+    app: AppHandle,
+    dir: PathBuf,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+pub(crate) struct LinuxHandsFree {
+    shared: Arc<Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn message(status: &str) -> &'static str {
+    match status {
+        "disabled" => "Escuta desligada.",
+        "starting" => "Preparando a escuta.",
+        "listening" => "Aguardando a palavra Aegis.",
+        "capturing" => "Escutando o pedido.",
+        "processing" => "Preparando a resposta.",
+        "speaking" => "Reproduzindo a resposta.",
+        "continuation" => "Aguardando sua continuação.",
+        "manual_audio" => "Áudio em uso pelo chat.",
+        "pairing_required" => "Pareie e habilite este computador para usar a escuta.",
+        "model_missing" => "Importe o modelo de ativação.",
+        "microphone_unavailable" | "microphone_disconnected" | "device_unavailable" => {
+            "Verifique o microfone padrão nas configurações de áudio do Fedora."
+        }
+        "speaker_unavailable" => "Verifique a saída de áudio padrão do Fedora.",
+        "backend_unavailable" | "backend_response" | "election_timeout" => {
+            "O servidor de voz não respondeu a tempo ou está indisponível."
+        }
+        "diagnostic_wake" => "Palavra de ativação detectada.",
+        _ => "Falha ao preparar a escuta. Verifique o modelo e os dispositivos de áudio.",
+    }
+}
+
+impl Shared {
+    fn publish(&self, status: &'static str) -> u64 {
+        let generation = {
+            let mut state = self.state.lock().unwrap();
+            if state.status == status {
+                return state.generation;
+            }
+            state.status = status;
+            state.generation += 1;
+            state.generation
+        };
+        let _ = self.app.emit_to(
+            "main",
+            "aegis-linux-voice-state",
+            json!({"status": status, "message": message(status), "generation": generation}),
+        );
+        generation
+    }
+
+    fn view(&self) -> Value {
+        let installed = linux_wakeword::installed(&self.dir);
+        let state = self.state.lock().unwrap();
+        json!({
+            "enabled": state.settings.enabled,
+            "diagnostic": state.settings.diagnostic,
+            "assistantSelected": true,
+            "permissionGranted": !matches!(state.status, "microphone_unavailable" | "microphone_disconnected" | "device_unavailable"),
+            "captureConfirmed": matches!(state.status, "listening" | "capturing" | "continuation"),
+            "modelReady": installed,
+            "modelName": installed.then_some("Aegis Open v2"),
+            "status": state.status,
+            "message": message(state.status),
+            "generation": state.generation,
+        })
+    }
+}
+
+impl LinuxHandsFree {
+    pub fn start(app: &AppHandle) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        let dir = app.path().app_local_data_dir()?.join("hands-free");
+        let settings = fs::read(dir.join(SETTINGS_FILE))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
+            .unwrap_or_default();
+        let shared = Arc::new(Shared {
+            app: app.clone(),
+            dir,
+            state: Mutex::new(State {
+                settings,
+                status: if settings.enabled {
+                    "starting"
+                } else {
+                    "disabled"
+                },
+                generation: 0,
+                lease: None,
+                importing: false,
+                worker: None,
+                exiting: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let worker = shared.clone();
+        let thread = thread::Builder::new()
+            .name("AegisLinuxVoice".into())
+            .spawn(move || worker_loop(worker))?;
+        Ok(Self {
+            shared,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    pub fn shutdown(&self) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.exiting = true;
+            if let Some(worker) = &state.worker {
+                worker.cancel();
+            }
+            self.shared.changed.notify_all();
+        }
+        // Re-exec after an RPM update bypasses destructors. Wait for PipeWire children to close.
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+    }
+
+    pub fn operate(
+        &self,
+        operation: &str,
+        enabled: Option<bool>,
+        diagnostic: Option<bool>,
+        lease: Option<String>,
+    ) -> Result<Value> {
+        let shared = &self.shared;
+        match operation {
+            "state" => {}
+            "configure" => {
+                let mut state = shared.state.lock().unwrap();
+                if state.importing {
+                    return Err("audio_busy");
+                }
+                let settings = Settings {
+                    enabled: enabled.ok_or("invalid_request")?,
+                    diagnostic: diagnostic.unwrap_or(false),
+                };
+                if settings.enabled && !linux_wakeword::installed(&shared.dir) {
+                    return Err("model_missing");
+                }
+                persist(&shared.dir, settings)?;
+                state.settings = settings;
+                if let Some(worker) = &state.worker {
+                    worker.cancel();
+                }
+                shared.changed.notify_all();
+            }
+            "import" => {
+                {
+                    let mut state = shared.state.lock().unwrap();
+                    if state.settings.enabled || state.importing || state.worker.is_some() {
+                        return Err("audio_busy");
+                    }
+                    state.importing = true;
+                }
+                let result = linux_wakeword::import(&shared.app, &shared.dir);
+                shared.state.lock().unwrap().importing = false;
+                result?;
+            }
+            "cancel" => {
+                if let Some(worker) = &shared.state.lock().unwrap().worker {
+                    worker.cancel();
+                }
+            }
+            "manualAcquire" | "manualRelease" => {
+                let id = lease
+                    .and_then(|value| Uuid::parse_str(&value).ok())
+                    .filter(|id| !id.is_nil())
+                    .ok_or("invalid_request")?;
+                let mut state = shared.state.lock().unwrap();
+                if operation == "manualRelease" {
+                    if state.lease == Some(id) {
+                        state.lease = None;
+                        shared.changed.notify_all();
+                    }
+                    return Ok(json!({"released": true}));
+                }
+                if state.lease.is_some_and(|lease| lease != id)
+                    || matches!(
+                        state.status,
+                        "capturing" | "processing" | "speaking" | "continuation"
+                    )
+                {
+                    return Ok(json!({"acquired": false}));
+                }
+                state.lease = Some(id);
+                if let Some(worker) = &state.worker {
+                    worker.cancel();
+                }
+                shared.changed.notify_all();
+                let (mut state, _) = shared
+                    .changed
+                    .wait_timeout_while(state, RETRY_DELAY, |state| state.worker.is_some())
+                    .unwrap();
+                let acquired = state.worker.is_none() && state.lease == Some(id);
+                if !acquired && state.lease == Some(id) {
+                    state.lease = None;
+                    shared.changed.notify_all();
+                }
+                return Ok(json!({"acquired": acquired}));
+            }
+            _ => return Err("unsupported"),
+        }
+        Ok(shared.view())
+    }
+}
+
+fn persist(dir: &Path, settings: Settings) -> Result<()> {
+    fs::create_dir_all(dir).map_err(|_| "native_failure")?;
+    let temporary = dir.join("linux-listener.tmp");
+    let bytes = serde_json::to_vec(&settings).map_err(|_| "native_failure")?;
+    fs::write(&temporary, bytes).map_err(|_| "native_failure")?;
+    fs::rename(temporary, dir.join(SETTINGS_FILE)).map_err(|_| "native_failure")
+}
+
+fn worker_loop(shared: Arc<Shared>) {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|_| "backend_unavailable");
+    loop {
+        let (cancel, diagnostic) = {
+            let mut state = shared.state.lock().unwrap();
+            while !state.exiting && (!state.settings.enabled || state.lease.is_some()) {
+                let status = if state.lease.is_some() {
+                    "manual_audio"
+                } else {
+                    "disabled"
+                };
+                if state.status != status {
+                    drop(state);
+                    shared.publish(status);
+                    state = shared.state.lock().unwrap();
+                } else {
+                    state = shared.changed.wait(state).unwrap();
+                }
+            }
+            if state.exiting {
+                return;
+            }
+            let cancel = CancellationToken::new();
+            state.worker = Some(cancel.clone());
+            (cancel, state.settings.diagnostic)
+        };
+        let outcome = http
+            .as_ref()
+            .map_err(|error| *error)
+            .and_then(|http| cycle(&shared, http, &cancel, diagnostic));
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.worker = None;
+            shared.changed.notify_all();
+            if cancel.is_cancelled() || state.exiting {
+                continue;
+            }
+        }
+        let delay = match outcome {
+            Ok(()) if diagnostic => Some(DIAGNOSTIC_NOTICE),
+            Ok(()) => None,
+            Err(error) => {
+                shared.publish(error);
+                Some(RETRY_DELAY)
+            }
+        };
+        if let Some(delay) = delay {
+            let state = shared.state.lock().unwrap();
+            if !state.exiting && state.settings.enabled && state.lease.is_none() {
+                drop(shared.changed.wait_timeout(state, delay).unwrap());
+            }
+        }
+    }
+}
+
+fn cycle(
+    shared: &Shared,
+    http: &reqwest::Client,
+    cancel: &CancellationToken,
+    diagnostic: bool,
+) -> Result<()> {
+    shared.publish("starting");
+    let mut backend = if diagnostic {
+        None
+    } else {
+        Some(Backend::open(&shared.app, http, cancel)?)
+    };
+    let mut detector = Detector::open(&shared.dir)?;
+    let mut input = Input::open()?;
+    let mut background = Background::default();
+    let confidence = loop {
+        let Some(samples) = input.read(cancel)? else {
+            continue;
+        };
+        shared.publish("listening");
+        background.push(&samples);
+        if let Some(score) = detector.accept(&samples)? {
+            break score;
+        }
+    };
+    if diagnostic {
+        shared.publish("diagnostic_wake");
+        return Ok(());
+    }
+
+    let session = Uuid::new_v4();
+    let backend = backend.as_mut().ok_or("backend_unavailable")?;
+    let now = Instant::now();
+    let detected = now
+        .checked_sub(CAPTURE_BLOCK * queued_blocks(&input) as u32)
+        .unwrap_or(now);
+    if !backend
+        .claim(session, detected, confidence, background.snr())?
+        .granted
+    {
+        return Ok(());
+    }
+    if cancel.is_cancelled() {
+        return Err("cancelled");
+    }
+    drop(detector);
+    let generation = shared.publish("capturing");
+    let _ = shared.app.emit_to(
+        "main",
+        "aegis-linux-voice-conversation",
+        json!({"conversationId": null}),
+    );
+    play_cue(cancel)?;
+    converse(
+        shared, input, backend, cancel, session, background, generation,
+    )
+}
+
+fn converse(
+    shared: &Shared,
+    mut input: Input,
+    backend: &mut Backend,
+    cancel: &CancellationToken,
+    session: Uuid,
+    background: Background,
+    mut generation: u64,
+) -> Result<()> {
+    let mut destination = None;
+    let mut first = true;
+    loop {
+        let status = if first { "capturing" } else { "continuation" };
+        let mut endpoint = Endpoint::new(background.noise(), if first { 6 } else { 2 })
+            .prefer_near_speech(background.sustained_speech_floor());
+        if first {
+            endpoint.after_cue(queued_blocks(&input));
+        }
+        let mut waveform = Waveform::default();
+        let samples = loop {
+            let Some(block) = input.read(cancel)? else {
+                continue;
+            };
+            if let Some(levels) = waveform.push(&block, true, Instant::now(), queued_blocks(&input))
+            {
+                let _ = shared.app.emit_to(
+                    "main",
+                    "aegis-linux-voice-waveform",
+                    json!({"status": status, "generation": generation, "levels": levels.as_slice()}),
+                );
+            }
+            match endpoint.push(&block) {
+                Capture::More => {}
+                Capture::Empty => return Ok(()),
+                Capture::Complete(audio) => break audio,
+            }
+        };
+        // Stop capture while speaking so the assistant cannot trigger its own listener.
+        drop(input);
+        shared.publish("processing");
+        let report = backend.run_controlled_turn(
+            VoiceTurnRequest {
+                session,
+                destination,
+                samples: &samples,
+                legacy_interruption: None,
+                replacement: None,
+                inspection: &TurnInspection::new(destination),
+                playback_stop: &CancellationToken::new(),
+            },
+            |conversation| {
+                let _ = shared.app.emit_to(
+                    "main",
+                    "aegis-linux-voice-conversation",
+                    json!({"conversationId": conversation}),
+                );
+            },
+            |event| {
+                let _ = shared
+                    .app
+                    .emit_to("main", "aegis-linux-voice-chat-stream", event);
+            },
+            || {
+                let output = Output::open()?;
+                shared.publish("speaking");
+                Ok(output)
+            },
+        );
+        let reply = report.result?;
+        if reply.ignored || !reply.continuation {
+            return Ok(());
+        }
+        destination = Some(
+            report
+                .conversation
+                .or(destination)
+                .ok_or("backend_response")?,
+        );
+        input = Input::open()?;
+        generation = shared.publish("continuation");
+        first = false;
+    }
+}
+
+fn queued_blocks(input: &Input) -> usize {
+    (input.pending() / BLOCK).min(125)
+}

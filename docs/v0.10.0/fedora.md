@@ -31,6 +31,21 @@ arquivo comum. No aplicativo empacotado, a navegação interna fica restrita a
 `tauri://localhost`, origem que já consta da lista CORS da API. A versão
 empacotada usa HTTPS para acessar o backend. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/).
 
+## Palavra de ativação
+
+Em **Configurações → Áudio e voz**, importe o modelo privado **Stream Open v2**
+e ative a escuta. O mesmo pacote do Windows pode ser importado no Fedora. O
+RPM inclui a dependência de áudio. O arquivo de modelo é distribuído
+separadamente e o aplicativo verifica seus bytes antes de usá-lo.
+
+A detecção de **Aegis** usa a CPU local com o microfone padrão da sessão
+PipeWire e o ONNX Runtime. Depois da detecção, o Node usa a autorização do dispositivo
+pareado para disputar a ativação e processar o pedido. A reprodução do chat
+pausa a escuta. O modo diagnóstico mostra a detecção local na interface sem
+enviar um pedido. A escuta começa desativada e depende da
+sessão gráfica e do processo da Aegis em execução.
+[Captura e reprodução PipeWire](https://pipewire.pages.freedesktop.org/pipewire/page_man_pw-cat_1.html) · [ONNX Runtime 1.24.2](https://pypi.org/project/onnxruntime/1.24.2/).
+
 ## Compilar no Fedora
 
 Em Fedora x86_64, com Node 24 e Rust 1.94.0, instale as dependências e execute
@@ -62,8 +77,8 @@ da CI está fixada por digest. [Pré-requisitos Tauri](https://v2.tauri.app/star
   reinício, conversa sincronizada, pesquisa com fontes, anexos, arquivos
   gerados pelo workspace, voz manual e notificações do desktop. Deve incluir
   uma atualização manual entre dois RPMs sem redefinir o perfil.
-- A primeira entrega tem como alvo voz manual e notificações com o Node em
-  execução. Wake word, hands-free nativo, barge-in, execução local com o
-  aplicativo fechado e atualização no feed precisam de validação ou
-  implementação própria antes de contar como paridade. Os trabalhos executados
-  pelo backend são independentes do processo local.
+- A homologação da palavra de ativação usa o modelo privado, um microfone
+  padrão e um dispositivo pareado. Primeiro verifique a detecção em modo
+  diagnóstico. Depois desative o diagnóstico, diga **Aegis**, aguarde o sinal,
+  faça um pedido e confirme a resposta pelo alto-falante. Confira também que
+  desligar a escuta libera o microfone.

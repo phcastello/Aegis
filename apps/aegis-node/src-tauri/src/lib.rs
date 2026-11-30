@@ -6,9 +6,15 @@ mod hands_free;
 mod hands_free_acl_contract;
 mod health;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_hands_free;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_notifications;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_updates;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_voice_audio;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_wakeword;
 #[cfg(feature = "native-runtime")]
 mod native_notifications;
 mod node_capabilities;
@@ -37,9 +43,9 @@ mod windows_barge_in_signal;
 mod windows_hands_free;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_voice_audio;
-#[cfg(all(feature = "native-runtime", windows))]
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
 mod windows_voice_backend;
-#[cfg(any(test, all(feature = "native-runtime", windows)))]
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
 mod windows_voice_signal;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_wake_dataset;
@@ -238,6 +244,8 @@ pub fn run() {
                 native_notifications::tray(app.handle())?;
                 app.manage(windows_hands_free::WindowsHandsFree::start(app.handle())?);
             }
+            #[cfg(target_os = "linux")]
+            app.manage(linux_hands_free::LinuxHandsFree::start(app.handle())?);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 handle
@@ -397,6 +405,8 @@ pub fn run() {
             #[cfg(windows)]
             app.state::<windows_hands_free::WindowsHandsFree>()
                 .shutdown();
+            #[cfg(target_os = "linux")]
+            app.state::<linux_hands_free::LinuxHandsFree>().shutdown();
             app.state::<node_commands::NodeRuntime>().shutdown();
         }
     };

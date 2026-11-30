@@ -6,6 +6,7 @@ import { PlaybackSpectrumDisplay } from '../services/playbackSpectrum';
 import { recentVoiceHistory, voiceHistoryBarHeight, VOICE_HISTORY_STEP_MS } from '@aegis/client/services/voiceWaveform';
 import './thinking-motion.css';
 
+const props = defineProps<{ platform: 'windows' | 'linux' }>();
 const labels = new Map([
   ['capturing', 'Escutando'],
   ['processing', 'Preparando resposta'],
@@ -123,8 +124,9 @@ function visibilityChanged() {
 }
 
 onMounted(async () => {
+  const eventPrefix = `aegis-${props.platform}-voice`;
   try {
-    const unlisten = await listen<{ status: string; generation?: number }>('aegis-windows-voice-state', event => {
+    const unlisten = await listen<{ status: string; generation?: number }>(`${eventPrefix}-state`, event => {
       if (disposed) return;
       revision++;
       applyStatus(event.payload?.status ?? '', event.payload?.generation);
@@ -133,14 +135,14 @@ onMounted(async () => {
     stopState = unlisten;
   } catch { return; }
   try {
-    const unlisten = await listen<Parameters<typeof updateWaveform>[0]>('aegis-windows-voice-waveform', event => {
+    const unlisten = await listen<Parameters<typeof updateWaveform>[0]>(`${eventPrefix}-waveform`, event => {
       updateWaveform(event.payload);
     });
     if (disposed) { unlisten(); return; }
     stopWave = unlisten;
   } catch { /* The status indicator remains useful if waveform events are unavailable. */ }
   try {
-    const unlisten = await listen<{ conversationId?: unknown }>('aegis-windows-voice-conversation', event => {
+    const unlisten = await listen<{ conversationId?: unknown }>(`${eventPrefix}-conversation`, event => {
       const id = event.payload?.conversationId;
       if (!disposed && (id === null || typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))
         emit('conversation', id);

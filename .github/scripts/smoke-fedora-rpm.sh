@@ -7,6 +7,9 @@ if (( EUID == 0 )) || [[ -z ${DISPLAY:-} || -z ${DBUS_SESSION_BUS_ADDRESS:-} ]];
   exit 1
 fi
 
+test -x /usr/bin/pw-record
+test -x /usr/bin/pw-play
+
 log=$(mktemp)
 /usr/bin/aegis-node >"$log" 2>&1 &
 process=$!

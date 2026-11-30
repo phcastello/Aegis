@@ -30,7 +30,7 @@ async function start(): Promise<void> {
     } : undefined,
     releaseSharedAttachment: runtime.platform === 'android' ? handle => invoke('node_shared_attachment', { operation: 'release', handle }) : undefined,
     nativeSpeech: runtime.platform === 'android' ? nativeSpeech : undefined,
-    acquireAudio: ['android', 'windows'].includes(runtime.platform) ? acquireNativeAudio : undefined });
+    acquireAudio: ['android', 'windows', 'linux'].includes(runtime.platform) ? acquireNativeAudio : undefined });
   createApp(App, { runtime }).mount('#app');
 }
 void start().catch((error: unknown) => {

@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer as createNetServer } from 'node:net';
 
-// UI integration only. This IPC fixture cannot prove Tauri ACL or Android execution.
+// UI integration only. This IPC fixture cannot prove Tauri ACL or hardware behavior.
 const require = createRequire(new URL('../package.json', import.meta.url));
 const clientRequire = createRequire(new URL('../../../packages/aegis-client/package.json', import.meta.url));
 const { chromium } = clientRequire('playwright-core');
@@ -31,31 +31,34 @@ try {
   await context.addInitScript(({ version }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
     const initial = { enabled: false, diagnostic: false, assistantSelected: false, permissionGranted: false, modelReady: false, captureConfirmed: false, status: 'disabled', message: 'Escuta desligada.' };
-    const windows = new URLSearchParams(location.search).has('windows');
+    const parameters = new URLSearchParams(location.search);
+    const platform = parameters.has('windows') ? 'windows' : parameters.has('linux') ? 'linux' : 'android';
+    const hasDesktopVoice = platform !== 'android';
+    const voiceEventPrefix = `aegis-${platform}-voice`;
     const wakeNode = 'aef00000-0000-4000-8000-000000000001';
     let wakeSample = { nodeId: wakeNode, eventId: 'aef00000-0000-4000-8000-000000000002',
       activatedAt: '2026-11-27T19:10:00Z', disposition: 'activated', commandDisposition: 'ignored',
       hasPostAudio: true, humanLabel: null, commandLabel: null };
-    initial.wakeSync = { enabled: false, status: 'ready' };
-    if (windows) { initial.assistantSelected = true; initial.permissionGranted = true; initial.generation = 0; }
-    window.hfFixture = { fail: windows ? null : 'command_not_authorized', calls: [], initial, queue: [], active: 0, peak: 0 };
+    if (platform !== 'linux') initial.wakeSync = { enabled: false, status: 'ready' };
+    if (hasDesktopVoice) { initial.assistantSelected = true; initial.permissionGranted = true; initial.generation = 0; }
+    window.hfFixture = { fail: hasDesktopVoice ? null : 'command_not_authorized', calls: [], initial, queue: [], active: 0, peak: 0 };
     const callbacks = new Map();
     const events = new Map();
     let nextId = 1;
     window.hfFixture.voiceEvent = status => {
       Object.assign(initial, { status, generation: initial.generation + 1 });
       for (const [id, name] of events) {
-        if (name === 'aegis-windows-voice-state') callbacks.get(id)({ id, event: name, payload: { status, generation: initial.generation } });
+        if (name === `${voiceEventPrefix}-state`) callbacks.get(id)({ id, event: name, payload: { status, generation: initial.generation } });
       }
     };
     window.hfFixture.conversationEvent = conversationId => {
       for (const [id, name] of events) {
-        if (name === 'aegis-windows-voice-conversation') callbacks.get(id)({ id, event: name, payload: { conversationId } });
+        if (name === `${voiceEventPrefix}-conversation`) callbacks.get(id)({ id, event: name, payload: { conversationId } });
       }
     };
     window.hfFixture.waveEvent = (levels, generation = initial.generation, status = initial.status) => {
       for (const [id, name] of events) {
-        if (name === 'aegis-windows-voice-waveform') callbacks.get(id)({ id, event: name, payload: { status, generation, levels } });
+        if (name === `${voiceEventPrefix}-waveform`) callbacks.get(id)({ id, event: name, payload: { status, generation, levels } });
       }
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_name, id) => { events.delete(id); callbacks.delete(id); } };
@@ -71,8 +74,8 @@ try {
         try {
           if (f.hold) { f.hold = false; return await new Promise((resolve, reject) => { f.resolve = resolve; f.reject = reject; }); }
           if (f.fail) throw { code: f.fail, message: 'private exception must never be rendered' };
-          if (windows && args.operation === 'import') Object.assign(f.initial, { modelReady: true, modelName: 'Aegis Open v2' });
-          if (windows && args.operation === 'configure') Object.assign(f.initial, { enabled: args.enabled, diagnostic: args.diagnostic });
+          if (hasDesktopVoice && args.operation === 'import') Object.assign(f.initial, { modelReady: true, modelName: 'Aegis Open v2' });
+          if (hasDesktopVoice && args.operation === 'configure') Object.assign(f.initial, { enabled: args.enabled, diagnostic: args.diagnostic });
           if (args.operation === 'collectionSync') f.initial.wakeSync = { enabled: args.enabled, status: 'ready' };
           if (args.operation === 'mediaReferenceStart') f.initial.mediaReference = f.mediaGrant
             ? { supported: true, session: true, status: 'ready' }
@@ -85,7 +88,7 @@ try {
           return JSON.parse(JSON.stringify(f.initial));
         } finally { f.active--; }
       }
-      if (command === 'runtime_info') return { platform: windows ? 'windows' : 'android', backendUrl: location.origin, version };
+      if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
       if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
       if (command === 'node_wake_dataset') {
         const request = args.request;
@@ -102,7 +105,7 @@ try {
       if (command === 'node_transport_status') return { transportState: 'offline' };
       if (command === 'node_consume_reminder_open') return { reminderId: null };
       if (command === 'node_list') return [];
-      if (command === 'check_android_update') return null;
+      if (command === 'check_android_update' || command === 'check_linux_update') return null;
       if (command === 'check_backend') return { status: 'unavailable', message: null };
       if (command === 'node_settings_open' || command === 'node_hide_keyboard') return;
       if (command.startsWith('plugin:event|')) return 0;
@@ -719,5 +722,40 @@ try {
   assert.equal(await voice.getByRole('button', { name: 'Selecionar assistente no Android' }).count(), 0);
   assert.equal(await voice.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)' }).count(), 0);
   console.log('Windows settings: model import, opt-in and platform controls PASS');
+
+  const linux = await context.newPage();
+  await linux.goto(origin + '?linux');
+  await linux.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
+  await linux.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
+  await linux.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+  const linuxVoice = linux.locator('.hands-free-settings');
+  const linuxToggle = linuxVoice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true });
+  await linuxVoice.getByText(/usa o microfone padrão enquanto a Aegis está em execução/).waitFor();
+  await linuxToggle.waitFor();
+  assert.equal(await linuxToggle.isDisabled(), true, 'Linux must import the private model before listening');
+  await linux.evaluate(() => {
+    window.hfFixture.initial.permissionGranted = false;
+    window.hfFixture.voiceEvent('disabled');
+  });
+  await linuxVoice.getByText('Confira a entrada padrão nas configurações de som do Linux.', { exact: true }).waitFor();
+  assert.equal(await linuxVoice.getByRole('button', { name: 'Permitir microfone', exact: true }).count(), 0);
+  await linux.evaluate(() => { window.hfFixture.initial.permissionGranted = true; });
+  await linuxVoice.getByRole('button', { name: 'Importar modelo privado', exact: true }).click();
+  await linuxVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor();
+  assert.equal(await linuxToggle.isChecked(), false, 'model import never opts the user in');
+  await linuxToggle.check();
+  await linuxVoice.getByRole('checkbox', { name: 'Diagnóstico: detectar chamadas sem enviar comandos', exact: true }).check();
+  assert.deepEqual(await linux.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'configure')),
+    [{ operation: 'configure', enabled: true, diagnostic: false }, { operation: 'configure', enabled: true, diagnostic: true }]);
+  for (const group of ['Amostras da palavra de ativação', 'Coleta local de ativações', 'Investigar consumo de bateria'])
+    assert.equal(await linuxVoice.getByRole('group', { name: group, exact: true }).count(), 0);
+  await linux.getByRole('button', { name: 'Fechar configurações', exact: true }).click();
+  await linux.evaluate(() => window.hfFixture.voiceEvent('capturing'));
+  const linuxIndicator = linux.locator('.composer .desktop-voice-indicator[data-phase="capturing"]');
+  await linuxIndicator.waitFor();
+  assert.equal((await linuxIndicator.locator('.sr-only').textContent()).trim(), 'Escutando');
+  await linux.evaluate(() => window.hfFixture.voiceEvent('listening'));
+  await linuxIndicator.waitFor({ state: 'detached' });
+  console.log('Linux settings and voice indicator: private model, opt-in, local diagnostic and desktop events PASS (mock IPC)');
   await context.close();
 } finally { await browser.close(); await server.close(); }

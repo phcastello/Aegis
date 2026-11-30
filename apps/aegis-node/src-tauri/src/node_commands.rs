@@ -142,7 +142,7 @@ impl NodeRuntime {
     }
     /// A native voice session pins an enabled, paired identity and rechecks it
     /// before delivering each authenticated request or streaming audio.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn voice_credential(&self) -> Option<String> {
         let guard = self.identity.lock().await;
         let identity = guard.as_ref().ok()?;

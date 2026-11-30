@@ -1,4 +1,4 @@
-//! Closed Android assistant controls. Audio and credentials never cross WebView IPC.
+//! Closed native hands-free controls. Audio and credentials never cross WebView IPC.
 use serde_json::{json, Value};
 
 #[derive(Debug, serde::Serialize)]
@@ -41,17 +41,19 @@ pub async fn node_hands_free(
     assistant_message_id: Option<String>,
     speech_request_id: Option<String>,
 ) -> Result<Value, HandsFreeError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id);
         return tauri::async_runtime::spawn_blocking(move || {
             use tauri::Manager;
-            app.state::<crate::windows_hands_free::WindowsHandsFree>()
-                .operate(&operation, enabled, diagnostic, lease_id)
-                .map_err(HandsFreeError::new)
+            #[cfg(windows)]
+            let control = app.state::<crate::windows_hands_free::WindowsHandsFree>();
+            #[cfg(target_os = "linux")]
+            let control = app.state::<crate::linux_hands_free::LinuxHandsFree>();
+            control.operate(&operation, enabled, diagnostic, lease_id).map_err(HandsFreeError::new)
         }).await.map_err(|_| HandsFreeError::new("native_failure"))?;
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
     let (method, payload) = match operation.as_str() {
         "state" => ("handsFreeState", json!({})),

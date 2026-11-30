@@ -8,6 +8,11 @@
     "targets": ["rpm"],
     "createUpdaterArtifacts": false,
     "category": "Utility",
+    "resources": [
+      "licenses/linux-voice/ONNXRuntime-MIT.txt",
+      "licenses/linux-voice/ONNXRuntime-ThirdPartyNotices.txt",
+      "licenses/windows-voice/Sonora-WebRTC-BSD-3-Clause.txt"
+    ],
     "linux": {
       "rpm": {
         "depends": [
@@ -16,6 +21,7 @@
           "libxdo",
           "libappindicator-gtk3",
           "polkit",
+          "pipewire-utils",
           "gstreamer1-plugins-base",
           "gstreamer1-plugins-good"
         ]

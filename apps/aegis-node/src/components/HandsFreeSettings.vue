@@ -5,7 +5,7 @@ import { batteryRateDifference, batteryRunsForComparison, latestBatteryRuns, typ
 import { useHandsFreeSettings } from '../composables/useHandsFreeSettings';
 import WakeDatasetReview from './WakeDatasetReview.vue';
 
-const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' }>(), { platform: 'android' });
+const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' | 'linux' }>(), { platform: 'android' });
 const { state, busy, stale, canAct, canConfigure, batteryLocked, error, diagnosticCode, refresh, run, configureCollection, automationSupported, automationLive, canStartBattery, startBattery, finishBattery, canStartAuto, startAuto, cancelAuto, exportBattery } = useHandsFreeSettings();
 const mediaReferenceMessage: Record<HandsFreeMediaReferenceStatus,string> = {
   unsupported: 'Disponível a partir do Android 10.',
@@ -49,9 +49,9 @@ let stopVoiceEvents: UnlistenFn | undefined;
 let mounted = false;
 onMounted(async () => {
   mounted = true;
-  if (props.platform !== 'windows') return;
+  if (props.platform === 'android') return;
   try {
-    const stop = await listen('aegis-windows-voice-state', () => { if (document.visibilityState === 'visible') void refresh(); });
+    const stop = await listen(`aegis-${props.platform}-voice-state`, () => { if (document.visibilityState === 'visible') void refresh(); });
     if (mounted) { stopVoiceEvents = stop; void refresh(); } else stop();
   } catch { /* Focus and the refresh control also read native state. */ }
 });
@@ -64,17 +64,19 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
   <section class="hands-free-settings" aria-labelledby="hands-free-title">
     <h3 id="hands-free-title">Hands-free</h3>
     <p v-if="props.platform === 'windows'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta continua com a Aegis na bandeja. Importe o pacote privado Micro v2 + Open v2 para ativar a escuta.</p>
+    <p v-else-if="props.platform === 'linux'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta usa o microfone padrão enquanto a Aegis está em execução. Importe o pacote privado Micro v2 + Open v2 para ativar a escuta.</p>
     <p v-else>Diga “Aegis” seguido do pedido, inclusive com a tela bloqueada. A detecção acontece no celular. Somente o comando ativado é enviado para transcrição.</p>
     <template v-if="state">
-      <label class="audio-preference"><input type="checkbox" :checked="state.enabled" :disabled="!canConfigure || (props.platform === 'windows' && !state.enabled && !state.modelReady)" @change="run('configure', ($event.target as HTMLInputElement).checked)" /> Escutar “Aegis”</label>
+      <label class="audio-preference"><input type="checkbox" :checked="state.enabled" :disabled="!canConfigure || (props.platform !== 'android' && !state.enabled && !state.modelReady)" @change="run('configure', ($event.target as HTMLInputElement).checked)" /> Escutar “Aegis”</label>
       <p role="status">{{ stale ? 'Último estado conhecido: ' : '' }}{{ state.message }}</p>
       <p v-if="stale" class="settings-muted">A escuta e o recebimento de áudio não estão confirmados neste momento.</p>
       <p v-if="state.modelReady" class="settings-muted">{{ stale ? 'Último modelo informado:' : 'Modelo instalado:' }} <strong>{{ state.modelName || 'Identificação indisponível' }}</strong></p>
       <div class="settings-actions">
-        <button v-if="!state.permissionGranted" type="button" :disabled="!canConfigure" @click="run('permission')">Permitir microfone</button>
+        <button v-if="props.platform !== 'linux' && !state.permissionGranted" type="button" :disabled="!canConfigure" @click="run('permission')">Permitir microfone</button>
         <button v-if="props.platform === 'android' && !state.assistantSelected" type="button" :disabled="!canConfigure" @click="run('assistant')">Selecionar assistente no Android</button>
         <button type="button" :disabled="!canConfigure || state.enabled" @click="run('import')">{{ state.modelReady ? 'Importar modelo novamente' : 'Importar modelo privado' }}</button>
       </div>
+      <p v-if="props.platform === 'linux' && !state.permissionGranted" class="settings-muted">Confira a entrada padrão nas configurações de som do Linux.</p>
       <p v-if="props.platform === 'android'" class="settings-muted">A seleção de assistente é feita na tela oficial do Android. O modelo pessoal deve ser importado uma vez, com a escuta desligada.</p>
       <label class="audio-preference"><input type="checkbox" :checked="state.diagnostic" :disabled="!canConfigure" @change="run('configure', undefined, ($event.target as HTMLInputElement).checked)" /> Diagnóstico: detectar chamadas sem enviar comandos</label>
       <div class="settings-actions"><button type="button" :disabled="!canConfigure" @click="run('cancel')">Cancelar interação</button><button v-if="props.platform === 'android'" type="button" :disabled="!canConfigure" @click="run('export')">Exportar métricas e ativações (ZIP)</button></div>

@@ -26,6 +26,10 @@ const RemindersPanel = defineAsyncComponent(() => import('./components/Reminders
 const PlacesPanel = defineAsyncComponent(() => import('./components/PlacesPanel.vue'));
 const props = defineProps<{ runtime: RuntimeInfo }>();
 const releaseIdentity = computed(() => getReleaseIdentity(props.runtime.version));
+const desktopVoicePlatform = computed(() => {
+  const { platform } = props.runtime;
+  return platform === 'windows' || platform === 'linux' ? platform : null;
+});
 const section = ref<SettingsSection | null>(null); const dirty = ref(false); const activity = ref(false);
 const chat = ref<InstanceType<typeof ChatView> | null>(null);
 const nativeVoiceActive = ref(false);
@@ -59,9 +63,10 @@ function foreground() {
 const desktopConversationPush = ref(false);
 let desktopVoiceStreamListener: UnlistenFn | undefined;
 async function subscribeDesktopVoiceStream() {
-  if (props.runtime.platform !== 'windows') return;
+  const platform = desktopVoicePlatform.value;
+  if (!platform) return;
   try {
-    const stop = await listen<unknown>('aegis-windows-voice-chat-stream', event => {
+    const stop = await listen<unknown>(`aegis-${platform}-voice-chat-stream`, event => {
       if (!disposed) chat.value?.acceptNativeVoiceStream(event.payload);
     });
     if (disposed) stop(); else desktopVoiceStreamListener = stop;
@@ -182,12 +187,12 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
 </script>
 <template>
   <ChatView ref="chat" :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" @activity-changed="activity = $event">
-    <template v-if="runtime.platform === 'windows'" #native-voice-composer><DesktopVoiceStatus @active-changed="nativeVoiceActive = $event" @conversation="followNativeVoiceConversation" /></template>
+    <template v-if="desktopVoicePlatform" #native-voice-composer><DesktopVoiceStatus :platform="desktopVoicePlatform" @active-changed="nativeVoiceActive = $event" @conversation="followNativeVoiceConversation" /></template>
     <template #global-navigation><SettingsTrigger @click="navigate('devices')" /></template>
     <template #notice><div v-if="pendingActions || actionStatusUnavailable" class="native-node-notice" role="status"><template v-if="actionStatusUnavailable">Consulta das ações locais temporariamente indisponível. Não foi possível confirmar as pendências.<template v-if="pendingActions"> Última leitura: {{ pendingActionLabel(pendingActions) }}.</template></template><template v-else>{{ pendingActionLabel(pendingActions) }}. Adiamentos pendentes não têm horário offline garantido.</template><button @click="navigate('reminders')">Ver lembretes</button></div><div v-if="updates.visible.value && section !== 'updates'" class="native-node-notice" role="status"><span>{{ updates.update.value?.distributionKind === 'rollback' ? 'Atualização de recuperação da Aegis' : 'Atualização da Aegis' }}{{ updates.update.value ? ` ${updates.update.value.version}` : '' }}. Acompanhe em Atualizações.</span><button @click="navigate('updates')">Ver Atualizações</button></div><div v-if="identity && identity.state !== 'paired'" class="native-node-notice">{{ identity.state === 'disabled' ? 'Este dispositivo está desativado.' : identity.state === 'revoked' ? 'A identidade deixou de ser válida. Pareie este dispositivo novamente.' : 'Pareie este dispositivo para receber lembretes nativos.' }} <button @click="navigate('devices')">Abrir dispositivos</button></div></template>
   </ChatView>
   <SettingsShell ref="shell" :section="section" :dirty="dirty" @navigate="navigate" @close="close" @discard="dirty = false">
-    <template #native-audio><HandsFreeSettings v-if="(runtime.platform === 'android' || runtime.platform === 'windows') && section === 'audio'" :platform="runtime.platform" /></template>
+    <template #native-audio><HandsFreeSettings v-if="runtime.platform !== 'unsupported' && section === 'audio'" :platform="runtime.platform" /></template>
     <NodesPanel v-if="section === 'devices'" :platform="runtime.platform" @dirty="dirty = $event" />
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event" />

@@ -258,7 +258,7 @@ fn provisional_interruption_sends_only_candidate_then_reuses_receipt_and_transcr
             legacy_interruption: None,
             replacement: Some(&replacement),
             inspection: &TurnInspection::new(Some(conversation)),
-            playback: &PlaybackControl::default(),
+            playback_stop: &CancellationToken::new(),
         },
         |_| {},
         |_| {},
@@ -324,13 +324,13 @@ fn stop_only_drains_persisted_text_without_starting_synthesis_of_later_segments(
         first_write: Some(wrote),
         ..Default::default()
     };
-    let control = PlaybackControl::default();
+    let control = CancellationToken::new();
     let events = Mutex::new(Vec::new());
     let report = thread::scope(|scope| {
         let control = &control;
         scope.spawn(move || {
             heard.recv_timeout(Duration::from_secs(3)).unwrap();
-            control.stop();
+            control.cancel();
             stopped.send(()).unwrap();
         });
         backend.run_controlled_turn(
@@ -341,7 +341,7 @@ fn stop_only_drains_persisted_text_without_starting_synthesis_of_later_segments(
                 legacy_interruption: None,
                 replacement: None,
                 inspection: &TurnInspection::new(Some(conversation)),
-                playback: control,
+                playback_stop: control,
             },
             |_| {},
             |event| events.lock().unwrap().push(event.kind),

@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["native-runtime"]
 # Allows portable unit tests without linking a desktop WebView runtime.
-native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart", "dep:notify-rust", "dep:zbus-secret-service-keyring-store", "dep:rustix"]
+native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart", "dep:notify-rust", "dep:zbus-secret-service-keyring-store", "dep:rustix", "dep:gtk", "dep:ort", "dep:tempfile", "dep:zip"]
 tauri-plugin-notification = ["dep:tauri-plugin-notification"]
 tauri-plugin-autostart = ["dep:tauri-plugin-autostart"]
 # Disposable x86_64 emulator APK only; forbidden for distributable ARM64 builds.
@@ -54,8 +54,14 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2.13.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
 notify-rust = { version = "4.18.1", optional = true }
-rustix = { version = "1.1.5", features = ["fs"], optional = true }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24", "download-binaries", "tls-native"], optional = true }
+rustix = { version = "1.1.5", features = ["event", "fs"], optional = true }
+sonora-agc2 = "=0.3.0"
+sonora-simd = "=0.3.0"
+tempfile = { version = "3", optional = true }
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

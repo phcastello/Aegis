@@ -1,8 +1,6 @@
-use crate::{
-    node_commands::NodeRuntime,
-    windows_voice_audio::{Output, PlaybackControl},
-    windows_voice_signal::wav,
-};
+#[cfg(windows)]
+use crate::windows_voice_audio::Output;
+use crate::{node_commands::NodeRuntime, windows_voice_signal::wav};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -89,7 +87,7 @@ pub(crate) struct VoiceTurnRequest<'a> {
     pub legacy_interruption: Option<&'a Interruption>,
     pub replacement: Option<&'a AcceptedInterruption>,
     pub inspection: &'a TurnInspection,
-    pub playback: &'a PlaybackControl,
+    pub playback_stop: &'a CancellationToken,
 }
 
 pub(crate) struct TurnReport {
@@ -255,6 +253,7 @@ pub(crate) trait TurnAudio {
     fn played_frames(&self) -> Option<u64>;
 }
 
+#[cfg(windows)]
 impl TurnAudio for Output {
     fn write(&mut self, samples: &[i16], cancel: &CancellationToken) -> Result<()> {
         Output::write(self, samples, cancel)
@@ -728,7 +727,7 @@ impl Backend {
                 legacy_interruption: interruption,
                 replacement: None,
                 inspection: &TurnInspection::new(destination),
-                playback: &PlaybackControl::default(),
+                playback_stop: &CancellationToken::new(),
             },
             on_conversation,
             on_stream,
@@ -750,7 +749,7 @@ impl Backend {
             legacy_interruption,
             replacement,
             inspection,
-            playback: audio,
+            playback_stop: audio,
         } = request;
         let turn_id = inspection.id;
         let mut report = TurnReport {
@@ -1139,7 +1138,7 @@ impl Backend {
         turn: Uuid,
         mut receive: tokio::sync::mpsc::Receiver<ChatEvent>,
         send: tokio::sync::mpsc::Sender<SpeechEvent>,
-        audio: &PlaybackControl,
+        audio: &CancellationToken,
     ) -> Result<()> {
         let slots = Arc::new(tokio::sync::Semaphore::new(2));
         let failure = Arc::new(Mutex::new(None));
@@ -1160,14 +1159,14 @@ impl Backend {
                             );
                         }
                         ChatEvent::Segment(segment) => {
-                            if audio.stopped().is_cancelled() {
+                            if audio.is_cancelled() {
                                 continue;
                             }
                             if let Some(ready) = previous_ready.take() {
                                 let started = tauri::async_runtime::block_on(async {
                                     tokio::select! { biased;
                                         _=self.cancel.cancelled()=>Err("cancelled"),
-                                        _=audio.stopped().cancelled()=>Ok(false),
+                                        _=audio.cancelled()=>Ok(false),
                                         value=ready=>value.map(|()|true).map_err(|_|"backend_response")
                                     }
                                 })?;
@@ -1178,7 +1177,7 @@ impl Backend {
                             let slot = tauri::async_runtime::block_on(async {
                                 tokio::select! { biased;
                                     _=self.cancel.cancelled()=>Err("cancelled"),
-                                    _=audio.stopped().cancelled()=>Ok(None),
+                                    _=audio.cancelled()=>Ok(None),
                                     value=slots.clone().acquire_owned()=>value.map(Some).map_err(|_|"backend_response")
                                 }
                             })?;
@@ -1209,7 +1208,7 @@ impl Backend {
                                         send_event(&pcm_send, AudioChunk::Complete(frames), &cancel)
                                     });
                                 if let Err(error) = result {
-                                    if audio.stopped().is_cancelled() && !cancel.is_cancelled() {
+                                    if audio.is_cancelled() && !cancel.is_cancelled() {
                                         // End the local mailbox without issuing the
                                         // legacy speech DELETE (it also ends text).
                                         downloader.speech = None;
@@ -1255,7 +1254,7 @@ impl Backend {
         playback: &Mutex<PlaybackProgress>,
         output: &mut Option<A>,
         open: impl FnOnce() -> Result<A>,
-        audio: &PlaybackControl,
+        audio: &CancellationToken,
     ) -> Result<TurnReply> {
         let cancel = self.cancel.clone();
         let mut open = Some(open);
@@ -1271,7 +1270,7 @@ impl Backend {
                     })
                 }
                 SpeechEvent::Done(continuation) => {
-                    if !audio.stopped().is_cancelled() {
+                    if !audio.is_cancelled() {
                         match output.as_mut().ok_or("backend_response")?.finish(&cancel) {
                             Ok(()) | Err("playback_stopped") => {}
                             Err(error) => return Err(error),
@@ -1280,7 +1279,7 @@ impl Backend {
                     self.current()?;
                     return Ok(TurnReply {
                         ignored: false,
-                        continuation: continuation && !audio.stopped().is_cancelled(),
+                        continuation: continuation && !audio.is_cancelled(),
                     });
                 }
                 SpeechEvent::Unit(mut unit) => {
@@ -1289,7 +1288,7 @@ impl Backend {
                     loop {
                         match receive_while_playing(&mut unit.receive, &cancel, audio, output)? {
                             AudioChunk::Pcm(pcm) => {
-                                if audio.stopped().is_cancelled() {
+                                if audio.is_cancelled() {
                                     continue;
                                 }
                                 if last_identity.elapsed() >= Duration::from_secs(1) {
@@ -1321,7 +1320,7 @@ impl Backend {
                                 }
                             }
                             AudioChunk::Complete(frames) => {
-                                if !audio.stopped().is_cancelled() && frames != submitted - start {
+                                if !audio.is_cancelled() && frames != submitted - start {
                                     return Err("backend_response");
                                 }
                                 playback.lock().unwrap().length(frames);
@@ -1445,14 +1444,14 @@ fn receive_event<T>(
 fn receive_while_playing<T, A>(
     receive: &mut tokio::sync::mpsc::Receiver<T>,
     cancel: &CancellationToken,
-    audio: &PlaybackControl,
+    audio: &CancellationToken,
     output: &mut Option<A>,
 ) -> Result<T> {
     if output.is_some() {
         let event = tauri::async_runtime::block_on(async {
             tokio::select! { biased;
                 _=cancel.cancelled()=>Err("cancelled"),
-                _=audio.stopped().cancelled()=>Ok(None),
+                _=audio.cancelled()=>Ok(None),
                 value=receive.recv()=>value.map(Some).ok_or("backend_response"),
             }
         })?;

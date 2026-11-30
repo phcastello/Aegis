@@ -962,7 +962,7 @@ fn monitor_turn(
                     legacy_interruption: None,
                     replacement,
                     inspection,
-                    playback: worker_audio,
+                    playback_stop: worker_audio.stopped(),
                 },
                 |conversation| {
                     let _guard = phase.lock().unwrap();

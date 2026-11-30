@@ -207,7 +207,7 @@ const diagnosticMessages: Record<HandsFreeDiagnosticCode, string> = {
   unsupported: 'Este controle hands-free está indisponível neste dispositivo.',
   invalid_request: 'A configuração de escuta é inválida.',
   model_invalid: 'Escolha o ZIP original do modelo Micro v2 + Open v2.',
-  model_runtime_unavailable: 'O Windows não conseguiu carregar o modelo de voz neste computador.',
+  model_runtime_unavailable: 'Não foi possível carregar o modelo de voz neste computador.',
   audio_busy: 'O áudio está em uso pela sessão hands-free. Aguarde ou cancele a interação.'
 };
 export class HandsFreeError extends Error {
