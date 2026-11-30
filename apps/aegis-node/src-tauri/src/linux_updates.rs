@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::{self, Write},
     os::fd::AsRawFd,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     sync::Mutex,
@@ -347,8 +348,21 @@ pub(crate) async fn install_linux_update(
     .map_err(|_| "update_installer_failed")??;
 
     let _ = webview.resources_table().close(bytes_rid);
-    webview.app_handle().request_restart();
+    webview.app_handle().exit(tauri::RESTART_EXIT_CODE);
     Ok(())
+}
+
+pub(crate) fn exit_or_restart(exit_code: i32) -> ! {
+    if exit_code == tauri::RESTART_EXIT_CODE {
+        // Keep the desktop service's main PID when replacing the installed binary.
+        // A separate child can be stopped with the old process by the user manager.
+        let error = Command::new(EXECUTABLE)
+            .args(std::env::args_os().skip(1))
+            .exec();
+        eprintln!("Failed to restart Aegis after RPM update: {error}");
+        std::process::exit(1);
+    }
+    std::process::exit(exit_code);
 }
 
 #[cfg(test)]

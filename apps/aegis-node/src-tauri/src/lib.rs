@@ -1,9 +1,9 @@
 mod config;
+#[cfg(feature = "native-runtime")]
+mod hands_free;
 #[cfg(test)]
 #[path = "../hands_free_acl.rs"]
 mod hands_free_acl_contract;
-#[cfg(feature = "native-runtime")]
-mod hands_free;
 mod health;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_notifications;
@@ -31,20 +31,20 @@ mod windows_notifications;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_updates;
 
+#[cfg(any(test, all(feature = "native-runtime", windows)))]
+mod windows_barge_in_signal;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_hands_free;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_voice_audio;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_voice_backend;
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_hands_free;
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_wakeword;
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_wake_dataset;
 #[cfg(any(test, all(feature = "native-runtime", windows)))]
 mod windows_voice_signal;
-#[cfg(any(test, all(feature = "native-runtime", windows)))]
-mod windows_barge_in_signal;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_wake_dataset;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_wakeword;
 
 #[cfg(feature = "native-runtime")]
 #[derive(Clone, serde::Serialize)]
@@ -229,7 +229,7 @@ pub fn run() {
                 tauri::utils::config::Csp::Policy(endpoint.client_content_policy(&csp.to_string()));
         }
     }
-    builder
+    let app = builder
         .setup(|app| {
             use tauri::Manager;
             app.manage(node_commands::NodeRuntime::initialize(app.handle().clone()));
@@ -266,8 +266,12 @@ pub fn run() {
                 .on_permission_request(|_, kind| match kind {
                     // WebKitGTK denies unhandled capture. Only the local app can navigate
                     // this WebView, which starts manual recording on user action.
-                    PermissionKind::Microphone if cfg!(target_os = "linux") => PermissionResponse::Allow,
-                    PermissionKind::Microphone | PermissionKind::Autoplay => PermissionResponse::Default,
+                    PermissionKind::Microphone if cfg!(target_os = "linux") => {
+                        PermissionResponse::Allow
+                    }
+                    PermissionKind::Microphone | PermissionKind::Autoplay => {
+                        PermissionResponse::Default
+                    }
                     _ => PermissionResponse::Deny,
                 })
                 .build()?;
@@ -373,28 +377,33 @@ pub fn run() {
             install_android_update
         ])
         .build(context)
-        .expect("error while building Aegis")
-        .run(|app, event| {
-            use tauri::Manager;
-            #[cfg(not(target_os = "android"))]
-            if matches!(event, tauri::RunEvent::Resumed) {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    // The first desktop resume can precede setup. Setup initializes transport.
-                    if let Some(runtime) = handle.try_state::<node_commands::NodeRuntime>() {
-                        runtime.lifecycle(true).await;
-                    }
-                });
-            }
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
-                #[cfg(windows)]
-                app.state::<windows_hands_free::WindowsHandsFree>().shutdown();
-                app.state::<node_commands::NodeRuntime>().shutdown();
-            }
-        });
+        .expect("error while building Aegis");
+    let handle_event = |app: &tauri::AppHandle, event: tauri::RunEvent| {
+        use tauri::Manager;
+        #[cfg(not(target_os = "android"))]
+        if matches!(event, tauri::RunEvent::Resumed) {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // The first desktop resume can precede setup. Setup initializes transport.
+                if let Some(runtime) = handle.try_state::<node_commands::NodeRuntime>() {
+                    runtime.lifecycle(true).await;
+                }
+            });
+        }
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            #[cfg(windows)]
+            app.state::<windows_hands_free::WindowsHandsFree>()
+                .shutdown();
+            app.state::<node_commands::NodeRuntime>().shutdown();
+        }
+    };
+    #[cfg(target_os = "linux")]
+    linux_updates::exit_or_restart(app.run_return(handle_event));
+    #[cfg(not(target_os = "linux"))]
+    app.run(handle_event);
 }
 
 // Exercise the exact dependency error check without requiring an Android JNI runtime.
