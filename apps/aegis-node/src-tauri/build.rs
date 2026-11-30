@@ -4,6 +4,7 @@ mod hands_free_acl;
 
 fn main() {
     println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=hands_free_acl.rs");
     let config: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string("tauri.conf.json").expect("Tauri configuration"),
     )
@@ -132,7 +133,9 @@ fn main() {
         hands_free_acl::verify(&config, &manifests, capabilities, target)
             .expect("hands-free effective ACL contract");
         // These are resolved permissions, not merely the discovered capability files.
-        let evidence = serde_json::json!({"schema":1,"target":target,"command":"node_hands_free","window":"main","localOnly":true,"allowed":target==tauri_utils::platform::Target::Android,"resolver":"tauri_utils::acl::get_capabilities + Resolved::resolve"});
+        use tauri_utils::platform::Target;
+        let allowed = matches!(target, Target::Android | Target::Linux | Target::Windows);
+        let evidence = serde_json::json!({"schema":1,"target":target,"command":"node_hands_free","window":"main","localOnly":true,"allowed":allowed,"resolver":"tauri_utils::acl::get_capabilities + Resolved::resolve"});
         std::fs::write(out.join("hands-free-acl.json"), evidence.to_string())
             .expect("ACL evidence");
     }
