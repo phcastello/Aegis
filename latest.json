@@ -1,27 +1,27 @@
 {
-  "version": "0.9.0",
-  "notes": "Aegis 0.9.0",
-  "pub_date": "2026-11-29T06:47:26.756Z",
+  "version": "0.10.0-unstable.6",
+  "notes": "Aegis 0.10.0-unstable.6",
+  "pub_date": "2026-11-30T01:46:10.729Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Windows-x86_64-Setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcTVpWXJsWi84di9SRTBmemcxM3ZBb0VSalR6TVdYNlY1TEdQT3lWdmJqaDUxWGNRQURHVjllSEdFd3h4ZTkyM3NMYXZKeFpJUjM3em9pK1Rmd0ZuTXdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTM1NjQ1CWZpbGU6QWVnaXMtV2luZG93cy14ODZfNjQtU2V0dXAuZXhlCXZlcnNpb246MC45LjAKSnJia00vRC9rbEE3czF2TkJzVDBtRUYrYklMV2lEUGVBZUJoYWpPU2dDMWxjNENwd3dvVHRVdk14eUhSN2hVT1Z4K2p4YktTa2d6V281dWlZMlBsQXc9PQo=",
-      "sha256": "13fd247dff6b2609fd627f4fdf57c6dec6bbe783af204526e9f91e1cecb9a888"
+      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.6/Aegis-Windows-x86_64-Setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcTI5VDJrQjFaZk1YSjdrV2plUDNhSitoUWVQd1dxRHZoeHpMU2kzMVU5dFhZMytWR2NNRU93T2pPdlp0b0hSNENIY0JtYUFGbEFzZXBjdjRTS2wrTXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDAzODA3CWZpbGU6QWVnaXMtV2luZG93cy14ODZfNjQtU2V0dXAuZXhlCXZlcnNpb246MC4xMC4wLXVuc3RhYmxlLjYKV1lKaGtCZTNRVTFGSXBJWEtVdUZkU0xZbXNNd3hscVJWQTErUWM5WUNLWll5QmhLYXU4eFhVZE1uWWdWcmlnZGljN3VPOWF0dUVpdVNNZXBmNkZQQWc9PQo=",
+      "sha256": "71f3870273979776ef7d47827a3fd77487e561d4378cb6a91feb5d5ef7eb6a7a"
     }
   },
   "android": {
     "aarch64": {
-      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Android-arm64.apk",
-      "versionCode": 9000999,
-      "sha256": "5596f61ad56fb6076d0354de095e4b86b1e6bfb3f3a880f2e8a8c83d333cde0c"
+      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.6/Aegis-Android-arm64.apk",
+      "versionCode": 10000001,
+      "sha256": "a9b725b7e1480c9019b97ae0be0f538798f2b2a3a44d0bdb22b229119abd215c"
     }
   },
   "schema": 2,
-  "versionCode": 9000999,
+  "versionCode": 10000001,
   "kind": "normal",
-  "sourceCommit": "f7dcf2e5e276595e2ddd5dd3a6395c6c2d9cdd7c",
-  "sourceVersion": "0.9.0",
-  "publishedAt": "2026-11-29T06:47:26.756Z",
+  "sourceCommit": "44fa3e120b93354427c13752fee7a72c0057dcfe",
+  "sourceVersion": "0.10.0",
+  "publishedAt": "2026-11-30T01:46:10.729Z",
   "compatibility": {
     "api": 1,
     "nodeData": 1
