@@ -1,5 +1,6 @@
 using Aegis.Application.Sentinels;
 using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
 using Microsoft.EntityFrameworkCore;
@@ -56,8 +57,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
             if (sentinel is { Status: GeneralActiveStatus }) return View(sentinel, Gmail, now);
             if (sentinel is null)
             {
-                var conversation = new Conversation(GeneralConversationTitle);
-                db.Conversations.Add(conversation);
+                var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
                 sentinel = new Sentinel
                 {
                     Id = Guid.NewGuid(), ConversationId = conversation.Id, Objective = GeneralConversationTitle,

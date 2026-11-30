@@ -4,7 +4,7 @@ use crate::node_notification::{
 };
 use notify_rust::{Hint, Notification, NotificationResponse};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::Semaphore;
 
 const OPEN_ACTION: &str = "default";
@@ -23,7 +23,7 @@ pub async fn available() -> bool {
 }
 
 pub async fn show(app: &AppHandle, command: &NotificationCommand) -> NotificationResult {
-    let (title, body, conversation_id) = match command.capability.as_str() {
+    let (title, body, destination) = match command.capability.as_str() {
         "notification.show" => {
             let Ok(input) = serde_json::from_value::<NotificationInput>(command.input.clone())
             else {
@@ -37,7 +37,8 @@ pub async fn show(app: &AppHandle, command: &NotificationCommand) -> Notificatio
             else {
                 return NotificationResult::new(NotificationStatus::Failed);
             };
-            (input.title, input.body, Some(input.conversation_id))
+            let destination = input.destination();
+            (input.title, input.body, Some(destination))
         }
         _ => return NotificationResult::new(NotificationStatus::Unsupported),
     };
@@ -51,8 +52,8 @@ pub async fn show(app: &AppHandle, command: &NotificationCommand) -> Notificatio
         .summary(&title)
         .body(&plain_body(&body))
         .hint(Hint::DesktopEntry("Aegis".into()));
-    if conversation_id.is_some() {
-        notification.action(OPEN_ACTION, "Abrir conversa");
+    if destination.is_some() {
+        notification.action(OPEN_ACTION, "Abrir na Aegis");
     }
 
     let Ok(handle) = notification.show_async().await else {
@@ -66,14 +67,8 @@ pub async fn show(app: &AppHandle, command: &NotificationCommand) -> Notificatio
         let _ = tokio::time::timeout(
             ACTION_TIMEOUT,
             handle.wait_for_action_async(|response| {
-                if let (NotificationResponse::Default, Some(conversation_id)) =
-                    (response, conversation_id)
-                {
-                    crate::native_notifications::open(&app);
-                    let _ = app.emit(
-                        "aegis-conversation-open",
-                        serde_json::json!({ "conversationId": conversation_id }),
-                    );
+                if let (NotificationResponse::Default, Some(target)) = (response, destination) {
+                    crate::native_notifications::activate_conversation(&app, target);
                 }
             }),
         )

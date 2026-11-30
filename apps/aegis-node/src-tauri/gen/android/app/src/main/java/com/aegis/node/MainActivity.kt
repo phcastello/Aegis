@@ -48,16 +48,20 @@ class MainActivity : TauriActivity() {
       currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
   }
   private fun openReminder(intent:android.content.Intent?) {
-    intent?.getStringExtra("conversationId")?.let { id ->
-      intent.removeExtra("conversationId")
-      try {
-        if(java.util.UUID.fromString(id).toString()==id) {
-          NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen",id).commit()
-          currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-conversation-open',{detail:{conversationId:'$id'}}))",null) }
-        }
-      } catch(_:Exception) {}
+    if (intent == null) return
+    val conversation = NodeConversationNotificationDestination.parse(intent.getStringExtra("conversationId"), intent.getStringExtra("messageId"))
+    intent.removeExtra("conversationId")
+    intent.removeExtra("messageId")
+    if (conversation != null) {
+      val prefs = NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen", conversation.conversationId)
+      if (conversation.messageId == null) prefs.remove("pendingConversationMessageOpen")
+      else prefs.putString("pendingConversationMessageOpen", conversation.messageId)
+      prefs.commit()
+      val detail = org.json.JSONObject().put("conversationId", conversation.conversationId)
+        .put("messageId", conversation.messageId ?: org.json.JSONObject.NULL)
+      currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-conversation-open',{detail:$detail}))", null) }
     }
-    val id=intent?.getStringExtra("reminderId") ?: return
+    val id=intent.getStringExtra("reminderId") ?: return
     intent.removeExtra("reminderId")
     try { if(java.util.UUID.fromString(id).toString()!=id)return }catch(_:Exception){return}
     NodeNativeNotifications.prefs(this).edit().putString("pendingReminderOpen",id).commit()
@@ -130,9 +134,12 @@ class MainActivity : TauriActivity() {
   fun consumeReminderOpen(payload:String):String {
     val prefs=NodeNativeNotifications.prefs(this)
     val id=prefs.getString("pendingReminderOpen",null)
-    val conversationId=prefs.getString("pendingConversationOpen",null)
-    prefs.edit().remove("pendingReminderOpen").remove("pendingConversationOpen").commit()
-    return org.json.JSONObject().put("reminderId",id ?: org.json.JSONObject.NULL).put("conversationId",conversationId ?: org.json.JSONObject.NULL).toString()
+    val conversation = NodeConversationNotificationDestination.parse(
+      prefs.getString("pendingConversationOpen", null), prefs.getString("pendingConversationMessageOpen", null))
+    prefs.edit().remove("pendingReminderOpen").remove("pendingConversationOpen").remove("pendingConversationMessageOpen").commit()
+    return org.json.JSONObject().put("reminderId", id ?: org.json.JSONObject.NULL)
+      .put("conversationId", conversation?.conversationId ?: org.json.JSONObject.NULL)
+      .put("messageId", conversation?.messageId ?: org.json.JSONObject.NULL).toString()
   }
   fun nodeActionState(payload:String):String {
     return NodeReminderActions.diagnostics(this).toString()

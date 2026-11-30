@@ -599,7 +599,7 @@ public sealed class OpenAIResponsesClient(
         return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
     }
 
-    private static string ExtractOutputText(JsonElement root)
+    internal static string ExtractOutputText(JsonElement root)
     {
         if (root.TryGetProperty("output_text", out var outputTextElement) &&
             outputTextElement.ValueKind == JsonValueKind.String)

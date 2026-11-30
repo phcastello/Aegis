@@ -2,12 +2,18 @@ package com.aegis.node
 import org.junit.Assert.*
 import org.junit.Test
 class NodeNotificationPayloadTest {
- @Test fun conversationNotificationsRequireTwoRealCanonicalIds() {
+ @Test fun conversationNotificationsPreserveMessageIdAndAcceptLegacyDestination() {
   val conversation="00000000-0000-4000-8000-000000000001";val message="00000000-0000-4000-8000-000000000002"
-  assertTrue(NodeNotificationPayload.validConversationDestination(conversation,message))
+  val destination = requireNotNull(NodeConversationNotificationDestination.parse(conversation, message))
+  assertEquals(conversation, destination.conversationId)
+  assertEquals(message, destination.messageId)
+  val legacy = requireNotNull(NodeConversationNotificationDestination.parse(conversation, null))
+  assertEquals(conversation, legacy.conversationId)
+  assertNull(legacy.messageId)
+  assertNull(NodeConversationNotificationDestination.parse(null, message))
   for(invalid in listOf("", "https://example.test", "00000000-0000-0000-0000-000000000000", "1-1-1-1-1")) {
-   assertFalse(NodeNotificationPayload.validConversationDestination(invalid,message))
-   assertFalse(NodeNotificationPayload.validConversationDestination(conversation,invalid))
+   assertNull(NodeConversationNotificationDestination.parse(invalid,message))
+   assertNull(NodeConversationNotificationDestination.parse(conversation,invalid))
   }
  }
 

@@ -1,8 +1,9 @@
 //! Real Windows toast actions use a registered URI activation and a native durable outbox.
-//! URIs contain an opaque local ActionId only. Credentials and interaction tokens stay native.
+//! Reminder-action URIs contain only an opaque local ActionId. Credentials and interaction tokens stay native.
 use crate::node_notification::{
-    AndroidDiagnosticCode as Diagnostic, NotificationCommand, NotificationResult,
-    NotificationStatus, ReminderNotificationInput, ReminderWithdrawInput,
+    AndroidDiagnosticCode as Diagnostic, ConversationNotificationDestination,
+    ConversationNotificationInput, NotificationCommand, NotificationResult, NotificationStatus,
+    ReminderNotificationInput, ReminderWithdrawInput,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
@@ -19,7 +20,6 @@ use windows::{
     },
 };
 static PRESENTATION_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static CONVERSATION_OPEN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 static OPEN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 static WAKE: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
 static IDENTITY_BOOTSTRAPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -27,6 +27,7 @@ const TOAST_ACTIVATOR_CLSID: &str = "{D8B06B09-79F3-42D2-9B58-542E8694CE97}";
 const PENDING_ACTION_TAG: &str = "reminder-actions-pending";
 const SYSTEM_TOAST_GROUP: &str = "aegis-system";
 const PENDING_FEEDBACK_KEY: &str = "pendingFeedbackActionId";
+const CONVERSATION_URI: &str = "aegis-reminder://conversation/";
 // windows-core caches agile activation factories for the process lifetime. Keep
 // their MTA alive when the last temporary worker's balanced RoUninitialize runs.
 // The process owns this one cookie, as windows-core's automatic MTA fallback does;
@@ -479,12 +480,13 @@ pub fn show(app: &AppHandle, command: &NotificationCommand) -> NotificationResul
                 group(input.reminder_id),
             )
         } else if command.capability == "conversation.notify" {
-            let input: crate::node_notification::ConversationNotificationInput =
+            let input: ConversationNotificationInput =
                 serde_json::from_value(command.input.clone()).map_err(|_| ())?;
+            let launch = conversation_launch(input.destination());
             (
                 input.title,
                 input.body,
-                format!("aegis-reminder://conversation/{}", input.conversation_id),
+                launch,
                 String::new(),
                 command.command_id.simple().to_string(),
                 "conversation".into(),
@@ -590,27 +592,37 @@ fn withdraw_locked(app: &AppHandle, id: uuid::Uuid, generation: u64) -> Result<(
     }
     Ok(())
 }
-pub fn consume_conversation_open() -> Option<String> {
-    CONVERSATION_OPEN
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .ok()?
-        .take()
+fn conversation_launch(target: ConversationNotificationDestination) -> String {
+    match target.message_id {
+        Some(message_id) => format!("{CONVERSATION_URI}{}/{message_id}", target.conversation_id),
+        None => format!("{CONVERSATION_URI}{}", target.conversation_id),
+    }
 }
+
+fn parse_conversation_launch(uri: &str) -> Option<ConversationNotificationDestination> {
+    fn parse_id(raw: &str) -> Option<uuid::Uuid> {
+        let id = uuid::Uuid::parse_str(raw).ok()?;
+        (!id.is_nil() && id.to_string() == raw).then_some(id)
+    }
+
+    let raw = uri.strip_prefix(CONVERSATION_URI)?;
+    let (conversation_id, message_id) = match raw.split_once('/') {
+        Some((conversation_id, message_id)) => {
+            (parse_id(conversation_id)?, Some(parse_id(message_id)?))
+        }
+        None => (parse_id(raw)?, None),
+    };
+    Some(ConversationNotificationDestination {
+        conversation_id,
+        message_id,
+    })
+}
+
 pub fn activate(app: &AppHandle, args: &[String]) -> bool {
-    if let Some(uri) = args
-        .iter()
-        .find(|v| v.starts_with("aegis-reminder://conversation/"))
-    {
-        let raw = uri.trim_start_matches("aegis-reminder://conversation/");
-        if let Ok(id) = uuid::Uuid::parse_str(raw) {
-            if !id.is_nil() && id.to_string() == raw && bind_scope(app).ok().flatten().is_some() {
-                *CONVERSATION_OPEN
-                    .get_or_init(|| std::sync::Mutex::new(None))
-                    .lock()
-                    .unwrap() = Some(raw.to_owned());
-                crate::native_notifications::open(app);
-                let _ = app.emit("aegis-conversation-open", json!({"conversationId":raw}));
+    if let Some(uri) = args.iter().find(|v| v.starts_with(CONVERSATION_URI)) {
+        if let Some(target) = parse_conversation_launch(uri) {
+            if bind_scope(app).ok().flatten().is_some() {
+                crate::native_notifications::activate_conversation(app, target);
                 return true;
             }
         }
@@ -1004,6 +1016,36 @@ pub fn request_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toast_activation_preserves_the_exact_message_and_accepts_legacy_uris() {
+        let conversation_id = uuid::Uuid::new_v4();
+        let message_id = uuid::Uuid::new_v4();
+        for message_id in [Some(message_id), None] {
+            let target = ConversationNotificationDestination {
+                conversation_id,
+                message_id,
+            };
+            assert_eq!(
+                parse_conversation_launch(&conversation_launch(target)),
+                Some(target)
+            );
+        }
+        assert_eq!(
+            parse_conversation_launch(&format!("aegis-reminder://conversation/{conversation_id}")),
+            Some(ConversationNotificationDestination {
+                conversation_id,
+                message_id: None,
+            })
+        );
+        for invalid in [
+            format!("{CONVERSATION_URI}{conversation_id}/"),
+            format!("{CONVERSATION_URI}{conversation_id}/{}", uuid::Uuid::nil()),
+            format!("{CONVERSATION_URI}{conversation_id}/{message_id}/extra"),
+        ] {
+            assert_eq!(parse_conversation_launch(&invalid), None);
+        }
+    }
 
     #[test]
     fn fresh_unpacked_identity_has_real_notification_setting_and_no_registration_card() {

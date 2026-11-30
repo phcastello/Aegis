@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Application.Nodes.INodeTransportHistory, Aegis.Infrastructure.Nodes.NodeTransportHistory>();
         services.AddScoped<Aegis.Application.Nodes.INodeRegistry, Aegis.Infrastructure.Nodes.NodeRegistry>();
         services.AddScoped<IAegisDbContext>(provider => provider.GetRequiredService<AegisDbContext>());
+        services.AddScoped<IPrimaryConversation, PrimaryConversationService>();
         services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
         services.AddScoped<ChatUploadStore>();
         services.AddSingleton<IScriptArtifactStore, ScriptArtifactStore>();
@@ -222,6 +223,10 @@ public static class DependencyInjection
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
         services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelPersonalContext, Aegis.Infrastructure.Sentinels.SentinelPersonalContext>();
         services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelEvaluator, Aegis.Infrastructure.Sentinels.SentinelEvaluator>();
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.ISentinelNotificationPreviewGenerator, Aegis.Infrastructure.Sentinels.SentinelNotificationPreviewGenerator>((provider, client) =>
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+        });
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelProcessor>();
         services.AddHostedService<Aegis.Infrastructure.Sentinels.SentinelWorker>();
         services.AddOptions<GoogleCalendarOptions>()

@@ -303,6 +303,12 @@ export async function getConversation(conversationId: string): Promise<Conversat
   return requestJson<Conversation>(`/api/chat/conversations/${conversationId}`, { cache: 'no-store' });
 }
 
+export async function getPrimaryConversation(signal: AbortSignal): Promise<string | null> {
+  const target = await requestJson<{ conversationId?: string }>('/api/chat/conversations/primary', { cache: 'no-store', signal });
+  const id = target?.conversationId;
+  return typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+}
+
 export function getMemoryActivity(assistantMessageId: string, signal?: AbortSignal): Promise<MemoryActivitySnapshot> {
   return requestJson<MemoryActivitySnapshot>(`/api/chat/messages/${encodeURIComponent(assistantMessageId)}/memory-activity`, {
     cache: 'no-store', signal

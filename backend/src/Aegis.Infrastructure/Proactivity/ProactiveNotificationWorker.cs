@@ -1,6 +1,7 @@
 using Aegis.Application.Nodes;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Sentinels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -35,8 +36,13 @@ public sealed class ProactiveNotificationProcessor(AegisDbContext db, ReminderIn
         if (claim.State != "sending") return true;
         NotificationDispatchResult result;
         try {
+            var metadata = await db.ChatMessages.AsNoTracking()
+                .Where(message => message.Id == claim.MessageId && message.ConversationId == claim.ConversationId && message.IsProactive)
+                .Select(message => message.MetadataJson).SingleOrDefaultAsync(ct);
+            var preview = SentinelNotificationPreview.ReadMetadata(metadata);
             result = await dispatcher.DispatchToNodeAsync(claim.NodeId!.Value, new(claim.Id, NotificationContract.ConversationCapability, 1,
-                clock.GetUtcNow().AddMinutes(5), new("Aegis", "Nova mensagem da Aegis", ConversationId: claim.ConversationId, MessageId: claim.MessageId)), ct);
+                clock.GetUtcNow().AddMinutes(5), new(preview?.Title ?? "Aegis", preview?.Body ?? "Nova mensagem da Aegis",
+                    ConversationId: claim.ConversationId, MessageId: claim.MessageId)), ct);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { result = new(null, "unknown", null, "unconfirmed", claim.Id); }
         var token = claim.LeaseToken;

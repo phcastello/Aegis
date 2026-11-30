@@ -4,11 +4,14 @@ import ConversationMenu from './ConversationMenu.vue';
 import ConversationTitle from './ConversationTitle.vue';
 import type { ConversationSummary } from '../types/chat';
 import AegisIdentityCard from './AegisIdentityCard.vue';
+import AegisMark from './AegisMark.vue';
 
 const props = defineProps<{
   conversations: ConversationSummary[];
   appVersion?: string;
   activeConversationId?: string | null;
+  primaryConversationId?: string | null;
+  primaryConversationUnread?: boolean;
   generatingConversationIds?: readonly string[];
   disabled?: boolean;
   open?: boolean;
@@ -31,12 +34,13 @@ const emit = defineEmits<{
 const loadMoreSentinel = ref<HTMLElement | null>(null);
 let observer: IntersectionObserver | null = null;
 
+const history = computed(() => props.conversations.filter(row => row.id !== props.primaryConversationId));
 const historyCountLabel = computed(() => {
-  if (props.conversations.length === 0) {
+  if (history.value.length === 0) {
     return 'Vazio';
   }
 
-  return props.hasMore ? 'Recentes' : `${props.conversations.length}`;
+  return props.hasMore ? 'Recentes' : `${history.value.length}`;
 });
 
 function getTitle(conversation: ConversationSummary): string {
@@ -63,7 +67,7 @@ function configureObserver(): void {
 }
 
 watch(
-  () => [props.hasMore, props.isLoadingMore, props.conversations.length, props.open],
+  () => [props.hasMore, props.isLoadingMore, history.value.length, props.open],
   () => {
     void nextTick(configureObserver);
   }
@@ -99,6 +103,21 @@ onBeforeUnmount(() => {
     </div>
 
     <button
+      v-if="primaryConversationId"
+      type="button"
+      class="history-item primary-conversation-button"
+      :class="{ 'history-item--active': primaryConversationId === activeConversationId }"
+      :aria-current="primaryConversationId === activeConversationId ? 'page' : undefined"
+      :disabled="disabled"
+      @click="emit('openConversation', primaryConversationId)"
+    >
+      <AegisMark class="primary-conversation-mark" />
+      <strong>Aegis</strong>
+      <span v-if="generatingConversationIds?.includes(primaryConversationId)" class="history-generating-dot" role="img" aria-label="Aegis está respondendo"></span>
+      <span v-if="primaryConversationUnread" class="unread-dot" role="img" aria-label="Mensagem da Aegis não lida"></span>
+    </button>
+
+    <button
       type="button"
       class="new-conversation-button"
       :disabled="disabled"
@@ -119,9 +138,9 @@ onBeforeUnmount(() => {
         <span class="history-count">{{ historyCountLabel }}</span>
       </header>
 
-      <div v-if="conversations.length > 0" class="history-list">
+      <div v-if="history.length > 0 || hasMore" class="history-list">
         <div
-          v-for="conversation in conversations"
+          v-for="conversation in history"
           :key="conversation.id"
           class="history-item"
           :class="{ 'history-item--active': conversation.id === activeConversationId }"

@@ -243,8 +243,27 @@ pub struct ConversationNotificationInput {
     pub title: String,
     pub body: String,
     pub conversation_id: uuid::Uuid,
-    pub message_id: uuid::Uuid,
+    pub message_id: Option<uuid::Uuid>,
 }
+
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+impl ConversationNotificationInput {
+    pub fn destination(&self) -> ConversationNotificationDestination {
+        ConversationNotificationDestination {
+            conversation_id: self.conversation_id,
+            message_id: self.message_id,
+        }
+    }
+}
+
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationNotificationDestination {
+    pub conversation_id: uuid::Uuid,
+    pub message_id: Option<uuid::Uuid>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReminderNotificationInput {
@@ -271,7 +290,7 @@ fn valid_command_input(c: &NotificationCommand) -> bool {
         )
         .is_ok_and(|i| {
             !i.conversation_id.is_nil()
-                && !i.message_id.is_nil()
+                && i.message_id.is_none_or(|id| !id.is_nil())
                 && valid(&NotificationInput {
                     title: i.title,
                     body: i.body,
@@ -387,12 +406,24 @@ mod tests {
             NotificationStatus::Duplicate
         ));
         c.command_id = uuid::Uuid::new_v4();
+        let conversation_id = c.input["conversationId"].clone();
         c.input["conversationId"] = serde_json::json!(uuid::Uuid::nil());
         assert!(matches!(
             executor.execute(&c, now).await.status,
             NotificationStatus::Failed
         ));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        c.input["conversationId"] = conversation_id;
+        c.input["messageId"] = serde_json::json!(uuid::Uuid::nil());
+        assert!(matches!(
+            executor.execute(&c, now).await.status,
+            NotificationStatus::Failed
+        ));
+        c.input.as_object_mut().unwrap().remove("messageId");
+        assert!(matches!(
+            executor.execute(&c, now).await.status,
+            NotificationStatus::Success
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
     #[test]
     fn native_clock_counts_queue_delay_without_changing_the_external_command() {

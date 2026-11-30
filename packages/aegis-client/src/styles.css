@@ -319,6 +319,25 @@ button:disabled {
   background: var(--surface-raised);
 }
 
+.primary-conversation-button {
+  gap: 9px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.primary-conversation-mark {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+}
+
+.message-row[data-chat-message-id]:focus-visible .message-stack {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
 .history-item__main {
   min-width: 0;
   flex: 1;

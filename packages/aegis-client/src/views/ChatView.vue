@@ -31,6 +31,7 @@ import {
   cancelTurn,
   completeTurnWithoutSpeech,
   getConversation,
+  getPrimaryConversation,
   getProactiveActivity, getProactiveMessages, markProactiveRead,
   getConversations,
   getEmailStatus,
@@ -54,7 +55,7 @@ import type {
   SubmitMessageFeedbackRequest
 } from '../types/chat';
 
-const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean }>();
+const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean; usePrimaryConversation?: boolean }>();
 const emit = defineEmits<{ activityChanged: [active: boolean] }>();
 
 const STORAGE_KEY = 'aegis.currentConversationId';
@@ -104,6 +105,8 @@ function openVideo(citation: VideoCitation): void {
 }
 watch(selected, () => { videoTarget.value = null; });
 const conversationId = computed(() => selected.value.id);
+const primaryConversationId = ref<string | null>(null);
+const isPrimaryConversation = computed(() => primaryConversationId.value !== null && primaryConversationId.value === conversationId.value);
 const draft = computed({ get: () => selected.value.draft, set: value => { selected.value.draft = value; } });
 const isLoading = computed(() => selectedHasActiveTurn.value);
 const isRestoring = ref(false);
@@ -140,6 +143,7 @@ const sidebarGesture = useSidebarGesture(sidebarGestureSurface, isSidebarOpen, s
 const activeConversationTitle = computed({ get: () => selected.value.title, set: value => { selected.value.title = value; } });
 const activeConversationCreatedAt = computed({ get: () => selected.value.createdAt, set: value => { selected.value.createdAt = value; } });
 const conversations = ref<ConversationSummary[]>([]);
+const primaryConversationUnread = computed(() => conversations.value.find(row => row.id === primaryConversationId.value)?.hasUnreadProactive ?? false);
 const nextHistoryCursor = ref<string | null>(null);
 const hasMoreHistory = ref(false);
 const isLoadingHistory = ref(false);
@@ -539,6 +543,24 @@ function restoreReadingPosition(owner: ConversationContext): void {
   });
 }
 
+function focusMessage(messageId: string): boolean {
+  const container = messagesContainer.value;
+  const target = container?.querySelector<HTMLElement>(`[data-chat-message-id="${CSS.escape(messageId)}"]`);
+  if (!container || !target) return false;
+  const owner = selected.value;
+  owner.following = false;
+  manualScroll = false;
+  container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
+  owner.scrollTop = container.scrollTop;
+  programmaticScrollTop = container.scrollTop;
+  measuredScrollOwner = owner;
+  lastScrollTop = container.scrollTop;
+  lastScrollHeight = container.scrollHeight;
+  lastViewportHeight = container.clientHeight;
+  target.focus({ preventScroll: true });
+  return true;
+}
+
 function handleMessagesLayout(): void {
   if (selected.value.following) { scrollToLatestDuringStream(); return; }
   const container = messagesContainer.value;
@@ -870,6 +892,8 @@ function acceptNativeVoiceStream(payload: unknown): void {
     if (!contexts.has(conversation)) contexts.set(conversation, owner);
     turn = { owner, protocol: new NativeVoiceSegments(event.turnId, conversation), generationDone: false, researchSites: new Map() };
     nativeVoiceTurns.set(event.turnId, turn);
+    if (event.type === 'conversation' && conversation === primaryConversationId.value && conversation !== conversationId.value)
+      navigateNativeVoiceConversation(conversation);
     conversationChanged(conversation, false);
   }
   if (!turn) {
@@ -953,8 +977,44 @@ function resumeMemoryActivityPolling(): void {
   if (latest) startMemoryActivityPolling(latest);
 }
 
+let primaryAbort: AbortController | null = null;
+let primaryLookup: Promise<string | null> | null = null;
+function resolvePrimaryConversation(): Promise<string | null> {
+  if (disposed || primaryConversationId.value || !props.usePrimaryConversation)
+    return Promise.resolve(primaryConversationId.value);
+  if (primaryLookup) return primaryLookup;
+  const controller = primaryAbort = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  primaryLookup = getPrimaryConversation(controller.signal)
+    .then(id => { if (!disposed && id) primaryConversationId.value = id; return id; })
+    .catch(() => null)
+    .finally(() => { clearTimeout(timeout); primaryLookup = null; primaryAbort = null; });
+  return primaryLookup;
+}
+
 async function restoreConversation(): Promise<void> {
-  if (conversationId.value) await openConversation(conversationId.value, true);
+  if (conversationId.value) {
+    void resolvePrimaryConversation();
+    await openConversation(conversationId.value, true);
+    return;
+  }
+  if (!props.usePrimaryConversation) return;
+  const owner = selected.value;
+  const revision = conversationLoad;
+  isRestoring.value = true;
+  try {
+    const id = await resolvePrimaryConversation();
+    if (id && !disposed && revision === conversationLoad && !explicitDestination && !hasDraft(owner))
+      await openConversation(id, true);
+  } finally {
+    if (!disposed && revision === conversationLoad) isRestoring.value = false;
+  }
+}
+
+function recoverPrimaryConversation(removedId: string): void {
+  if (primaryConversationId.value !== removedId) return;
+  primaryConversationId.value = null;
+  void resolvePrimaryConversation();
 }
 
 let summaryRevision = 0;
@@ -999,6 +1059,7 @@ function applyRemoteConversationDeletion(id: string): void {
   if (infoTarget.value?.id === id) infoTarget.value = null;
   if (renameTarget.value?.id === id) renameTarget.value = null;
   if (deleteTarget.value?.id === id) deleteTarget.value = null;
+  recoverPrimaryConversation(id);
 }
 
 // Invalidation never navigates to an unrelated chat or replaces a live turn.
@@ -1265,8 +1326,8 @@ function closeSidebarDrawer(): void {
   if (sidebarDrawerQuery.matches) isSidebarOpen.value = false;
 }
 
-async function openConversation(targetConversationId: string, restoring = false): Promise<void> {
-  if (!restoring && targetConversationId === conversationId.value && !isRestoring.value) {
+async function openConversation(targetConversationId: string, restoring = false, refresh = false): Promise<void> {
+  if (!restoring && !refresh && targetConversationId === conversationId.value && !isRestoring.value) {
     closeSidebarDrawer();
     return;
   }
@@ -1556,7 +1617,10 @@ async function checkServerHealth(force = false): Promise<void> {
   }
 }
 function serverForeground(): void { void checkServerHealth(); }
-function serverNetworkChanged(): void { void checkServerHealth(true); }
+function serverNetworkChanged(): void {
+  void checkServerHealth(true);
+  if (navigator.onLine) void resolvePrimaryConversation();
+}
 
 function replayMessage(message: LocalChatMessage): void {
   if (!message.serverId) return;
@@ -1670,10 +1734,11 @@ async function confirmDeleteConversation(): Promise<void> {
     contexts.get(targetId)?.files.forEach(file => releaseAttachment(file, true));
     contexts.delete(targetId);
     conversations.value = conversations.value.filter((conversation) => conversation.id !== targetId);
-  if (conversationId.value === targetId) {
+    if (conversationId.value === targetId) {
       startNewConversation(false);
     }
 
+    recoverPrimaryConversation(targetId);
     deleteTarget.value = null;
     await loadConversationHistory(true);
   } catch {
@@ -1724,28 +1789,60 @@ async function handleFeedbackSubmit(request: SubmitMessageFeedbackRequest): Prom
   }
 }
 
-let explicitDestination: string | null = null;
-function navigateToConversation(id: string): void {
-  if (isRestoring.value) { explicitDestination = id; return; }
-  void openConversation(id);
+type ConversationDestination = { id: string; messageId?: string };
+let explicitDestination: ConversationDestination | null = null;
+let destinationRevision = 0;
+let pendingMessageFocus: { id: string; messageId: string; load: number } | null = null;
+async function openDestination({ id, messageId }: ConversationDestination): Promise<void> {
+  const revision = destinationRevision;
+  const missing = !!messageId && !contexts.get(id)?.messages.some(message => (message.serverId ?? message.id) === messageId);
+  const opening = openConversation(id, false, missing);
+  const load = conversationLoad;
+  await opening;
+  if (!messageId || disposed || revision !== destinationRevision || conversationLoad !== load || conversationId.value !== id) return;
+  await nextTick();
+  if (disposed || revision !== destinationRevision || conversationLoad !== load) return;
+  if (!focusMessage(messageId) && selectedHasActiveTurn.value) {
+    pendingMessageFocus = { id, messageId, load };
+    conversationChanged(id);
+  }
+}
+function navigateToConversation(id: string, messageId?: string): void {
+  const destination = { id, messageId };
+  destinationRevision++;
+  pendingMessageFocus = null;
+  if (isRestoring.value) { explicitDestination = destination; return; }
+  void openDestination(destination);
 }
 // The native hands-free session selects its own chat without foregrounding the
 // window or focusing the keyboard. Drafts belong to their original contexts.
-function navigateNativeVoiceConversation(id: string | null): void {
+function navigateNativeVoiceConversation(target: string | null): void {
   if (transcription.isBusy.value) return;
+  const id = target ?? primaryConversationId.value;
   if (id) {
     if (conversationId.value !== id) void openConversation(id);
     conversationChanged(id, false);
-  } else if (conversationId.value && !selectedHasActiveTurn.value) {
+  } else if (!props.usePrimaryConversation && conversationId.value && !selectedHasActiveTurn.value) {
     startNewConversation(false);
   }
 }
 watch(nativeComposerActive, active => { if (!active) resizeComposer(); });
 watch(() => props.nativeVoiceActive, active => { if (!active) clearNativeVoiceStreams(true); });
 watch(isRestoring, restoring => {
-  if (!restoring && shareRequested) void receiveSharedFiles();
-  if (!restoring && explicitDestination) { const id = explicitDestination; explicitDestination = null; void openConversation(id); }
+  if (restoring) return;
+  if (explicitDestination) {
+    const destination = explicitDestination;
+    explicitDestination = null;
+    void openDestination(destination);
+  }
+  if (shareRequested) void receiveSharedFiles();
 });
+watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.value], () => {
+  const target = pendingMessageFocus;
+  if (!target) return;
+  if (target.load !== conversationLoad || target.id !== conversationId.value || focusMessage(target.messageId))
+    pendingMessageFocus = null;
+}, { flush: 'post' });
 defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges });
 onMounted(() => {
   document.addEventListener('visibilitychange', serverForeground);
@@ -1815,6 +1912,7 @@ onBeforeUnmount(() => {
   for (const p of textPresentations.values()) clearTimeout(p.timer);
   textPresentations.clear(); nativeVoiceTurns.clear(); closedNativeVoiceTurns.clear();
   disposed = true;
+  primaryAbort?.abort();
   conversationSync.dispose(); clearTimeout(conversationSyncTimer); clearTimeout(pushRecoveryTimer); for (const timer of conversationRetryTimers.values()) clearTimeout(timer); conversationRetryTimers.clear();
   healthController?.abort();
   clearTimeout(conversationHeadTimer);
@@ -1884,6 +1982,8 @@ onBeforeUnmount(() => {
         :conversations="conversations"
         :generating-conversation-ids="generatingConversationIds"
         :active-conversation-id="conversationId"
+        :primary-conversation-id="primaryConversationId"
+        :primary-conversation-unread="primaryConversationUnread"
         :open="isSidebarOpen"
         :has-more="hasMoreHistory"
         :is-loading-more="isLoadingHistory"
@@ -1931,8 +2031,8 @@ onBeforeUnmount(() => {
 
         <div v-else-if="messages.length === 0" class="empty-state">
           <RuriMascot />
-          <span class="empty-state__eyebrow">Aegis</span>
-          <strong>Nova conversa</strong>
+          <span v-if="!isPrimaryConversation" class="empty-state__eyebrow">Aegis</span>
+          <strong v-if="!isPrimaryConversation">Nova conversa</strong>
           <span>Digite ou fale uma mensagem.</span>
         </div>
 
@@ -1940,6 +2040,8 @@ onBeforeUnmount(() => {
           <template v-for="message in messages" :key="message.id">
           <ChatMessage
             :message="message"
+            :data-chat-message-id="message.serverId ?? message.id"
+            tabindex="-1"
             :data-proactive-sequence="message.isProactive ? message.proactiveSequence : undefined"
             :data-proactive-conversation="message.isProactive ? message.conversationId : undefined"
             :feedback-status="feedbackStatusByMessageId[message.serverId ?? message.id]"

@@ -646,6 +646,8 @@ public sealed class AegisDbContext(
                 .UsePropertyAccessMode(PropertyAccessMode.Field);
 
             entity.HasIndex(conversation => new { conversation.DeletedAt, conversation.UpdatedAt, conversation.Id });
+            entity.HasIndex(conversation => conversation.IsPrimary).IsUnique()
+                .HasFilter("\"IsPrimary\" AND \"DeletedAt\" IS NULL");
         });
 
         modelBuilder.Entity<ReminderIntervention>(e => {

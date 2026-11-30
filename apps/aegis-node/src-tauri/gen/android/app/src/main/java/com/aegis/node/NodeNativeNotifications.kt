@@ -82,9 +82,11 @@ object NodeNativeNotifications {
       val input=command.getJSONObject("input")
       val reminder=if(capability=="reminder.notify") NodeReminderActions.read(input,command.getString("commandId")) else null
       val conversation=if(capability=="conversation.notify") {
-        require(input.keys().asSequence().toSet()==setOf("title","body","conversationId","messageId"))
-        require(NodeNotificationPayload.validConversationDestination(input.getString("conversationId"),input.getString("messageId")))
-        input.getString("conversationId")
+        val requiredKeys = setOf("title", "body", "conversationId")
+        val keys = input.keys().asSequence().toSet()
+        require(keys == requiredKeys || keys == requiredKeys + "messageId")
+        val messageId = if (input.isNull("messageId")) null else input.getString("messageId")
+        requireNotNull(NodeConversationNotificationDestination.parse(input.getString("conversationId"), messageId))
       } else null
       if(reminder==null && conversation==null) require(input.keys().asSequence().toSet()==setOf("title","body"))
       show(context,command.getString("commandId"),command.getString("expiresAt"),input.getString("title"),input.getString("body"),reminder,clock,conversation)
@@ -92,7 +94,7 @@ object NodeNativeNotifications {
   } catch (error: NotificationPhaseFailure) { NodeNotificationResult("failed", error.diagnostic) }
     catch (error: Exception) { notificationLog("payload_parse", error); NodeNotificationResult("failed", NotificationDiagnostic.PAYLOAD_PARSE) }
 
-  fun show(context: Context, id: String, expires: String, title: String, body: String, reminder: NodeReminderActions.Presentation? = null,clock:NodeNotificationClock=NodeNotificationClock.wall,conversationId:String?=null): NodeNotificationResult { synchronized(NodeNotificationGate.lock) { return try {
+  fun show(context: Context, id: String, expires: String, title: String, body: String, reminder: NodeReminderActions.Presentation? = null,clock:NodeNotificationClock=NodeNotificationClock.wall,conversation:NodeConversationNotificationDestination?=null): NodeNotificationResult { synchronized(NodeNotificationGate.lock) { return try {
     val now = notificationPhase("expiry_parse", NotificationDiagnostic.EXPIRY_PARSE) { Instant.now().epochSecond }
     val commandNow=notificationPhase("expiry_parse",NotificationDiagnostic.EXPIRY_PARSE){clock.nowEpochSecond()}
     val expiry = notificationPhase("expiry_parse", NotificationDiagnostic.EXPIRY_PARSE) { NodeNotificationPayload.expiryEpochSecond(expires) }
@@ -117,7 +119,10 @@ object NodeNativeNotifications {
           if(reminder!=null && !NodeReminderActions.remember(context,reminder)) return NodeNotificationResult("expired")
           val click = notificationPhase("pending_intent", NotificationDiagnostic.PENDING_INTENT) {
             val intent=Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            if(conversationId!=null) intent.setAction("com.aegis.node.conversation.$id").putExtra("conversationId",conversationId)
+            if (conversation != null) {
+              intent.setAction("com.aegis.node.conversation.$id").putExtra("conversationId", conversation.conversationId)
+              conversation.messageId?.let { intent.putExtra("messageId", it) }
+            }
             if(reminder!=null) intent.setAction("com.aegis.node.open.${reminder.id}.${reminder.generation}").putExtra("reminderId",reminder.id)
             PendingIntent.getActivity(context,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
           }
@@ -127,6 +132,7 @@ object NodeNativeNotifications {
             val builder=NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_node_notification)
               .setContentTitle(title).setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body))
               .setContentIntent(click).setAutoCancel(true).setOnlyAlertOnce(true)
+            if (conversation != null) builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             if(reminder!=null) NodeReminderActions.addButtons(context,builder,reminder)
             builder.build()
           }

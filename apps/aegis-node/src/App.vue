@@ -143,16 +143,21 @@ onUnmounted(() => window.removeEventListener('aegis-show-shared-draft', revealSh
 const remindersNavigation = ref(0);
 const pendingDestinations = new Set<string>();
 let lastDestination: { key: string; at: number } | null = null;
-async function showDestination(kind: 'conversation' | 'reminder', id: unknown) {
-  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return;
-  const key = `${kind}:${id.toLowerCase()}`;
+type ConversationDestination = { conversationId?: unknown; messageId?: unknown };
+function isDestinationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
+async function showDestination(kind: 'conversation' | 'reminder', id: unknown, target?: unknown) {
+  if (!isDestinationId(id)) return;
+  const messageId = kind === 'conversation' && isDestinationId(target) ? target.toLowerCase() : undefined;
+  const key = `${kind}:${id.toLowerCase()}:${messageId ?? ''}`;
   if (pendingDestinations.has(key) || lastDestination?.key === key && Date.now() - lastDestination.at < 1000) return;
   consumeNativeDestination();
   pendingDestinations.add(key);
   const hadUnsavedChanges = dirty.value;
   const open = () => {
     if (disposed) return;
-    if (kind === 'conversation') { close(); void chat.value?.openConversation(id); }
+    if (kind === 'conversation') { close(); chat.value?.openConversation(id.toLowerCase(), messageId); }
     else {
       // Discarding within the same section must also dispose of its editor.
       if (section.value === 'reminders' && hadUnsavedChanges) remindersNavigation.value++;
@@ -168,11 +173,24 @@ async function showDestination(kind: 'conversation' | 'reminder', id: unknown) {
   }
 }
 function showReminder(id: unknown) { void showDestination('reminder', id); }
-function showConversation(id: unknown) { void showDestination('conversation', id); }
-function openConversation(event: Event) { showConversation((event as CustomEvent<{conversationId?:unknown}>).detail?.conversationId); }
+function showConversation(target?: ConversationDestination) { void showDestination('conversation', target?.conversationId, target?.messageId); }
+function openConversation(event: Event) { showConversation((event as CustomEvent<ConversationDestination>).detail); }
 function openReminder(event: Event) { showReminder((event as CustomEvent<{reminderId?:unknown}>).detail?.reminderId); }
 let stopConversationListener: (() => void) | undefined;
-async function subscribeReminderOpen() { try { const stop = await listen<{conversationId:string}>('aegis-conversation-open', event => showConversation(event.payload.conversationId)); if (disposed) stop(); else stopConversationListener = stop; } catch {} try { const unlisten = await listen<{reminderId:string}>('aegis-reminder-open', event => showReminder(event.payload.reminderId)); if (disposed) unlisten(); else stopReminderListener = unlisten; } catch { /* Android DOM bridge remains available. */ } try { const pending = await invoke<{reminderId:string|null;conversationId?:string|null}>('node_consume_reminder_open'); if (!disposed) { showReminder(pending.reminderId); showConversation(pending.conversationId); } } catch { /* Older runtimes have no stored deep link. */ } }
+async function subscribeReminderOpen() {
+  try {
+    const stop = await listen<ConversationDestination>('aegis-conversation-open', event => showConversation(event.payload));
+    if (disposed) stop(); else stopConversationListener = stop;
+  } catch { /* Android DOM bridge remains available. */ }
+  try {
+    const stop = await listen<{ reminderId: string }>('aegis-reminder-open', event => showReminder(event.payload.reminderId));
+    if (disposed) stop(); else stopReminderListener = stop;
+  } catch { /* Android DOM bridge remains available. */ }
+  try {
+    const pending = await invoke<ConversationDestination & { reminderId?: string | null }>('node_consume_reminder_open');
+    if (!disposed && pending) { showReminder(pending.reminderId); showConversation(pending); }
+  } catch { /* Older runtimes have no stored deep link. */ }
+}
 function syncNavigation() { void invoke('node_settings_open', { open: section.value !== null || hasNavigationLayer() }).catch(() => undefined); }
 watch(section, value => { syncNavigation(); if (value === 'updates') void updates.start(); });
 let fedoraUpdateInterval: ReturnType<typeof setInterval> | undefined;
@@ -186,7 +204,7 @@ onMounted(() => { window.addEventListener('aegis-navigation-layer', syncNavigati
 onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNavigation); window.removeEventListener('aegis-conversation-changed', nativeConversationChanged); window.removeEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.removeEventListener('aegis-app-visibility', foreground); window.removeEventListener('online', conversationRecovery); disposed = true; clearTimeout(changeRetryTimer); stopReminderListener?.(); stopConversationListener?.(); desktopSyncListener?.(); desktopVoiceStreamListener?.(); document.removeEventListener('visibilitychange', foreground); window.removeEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.removeEventListener('aegis-back', nativeBack); window.removeEventListener('aegis-reminder-open', openReminder); window.removeEventListener('aegis-conversation-open', openConversation); if (foregroundTimer !== null) clearTimeout(foregroundTimer); void invoke('node_settings_open', { open: false }).catch(() => undefined); });
 </script>
 <template>
-  <ChatView ref="chat" :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" @activity-changed="activity = $event">
+  <ChatView ref="chat" use-primary-conversation :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" @activity-changed="activity = $event">
     <template v-if="desktopVoicePlatform" #native-voice-composer><DesktopVoiceStatus :platform="desktopVoicePlatform" @active-changed="nativeVoiceActive = $event" @conversation="followNativeVoiceConversation" /></template>
     <template #global-navigation><SettingsTrigger @click="navigate('devices')" /></template>
     <template #notice><div v-if="pendingActions || actionStatusUnavailable" class="native-node-notice" role="status"><template v-if="actionStatusUnavailable">Consulta das ações locais temporariamente indisponível. Não foi possível confirmar as pendências.<template v-if="pendingActions"> Última leitura: {{ pendingActionLabel(pendingActions) }}.</template></template><template v-else>{{ pendingActionLabel(pendingActions) }}. Adiamentos pendentes não têm horário offline garantido.</template><button @click="navigate('reminders')">Ver lembretes</button></div><div v-if="updates.visible.value && section !== 'updates'" class="native-node-notice" role="status"><span>{{ updates.update.value?.distributionKind === 'rollback' ? 'Atualização de recuperação da Aegis' : 'Atualização da Aegis' }}{{ updates.update.value ? ` ${updates.update.value.version}` : '' }}. Acompanhe em Atualizações.</span><button @click="navigate('updates')">Ver Atualizações</button></div><div v-if="identity && identity.state !== 'paired'" class="native-node-notice">{{ identity.state === 'disabled' ? 'Este dispositivo está desativado.' : identity.state === 'revoked' ? 'A identidade deixou de ser válida. Pareie este dispositivo novamente.' : 'Pareie este dispositivo para receber lembretes nativos.' }} <button @click="navigate('devices')">Abrir dispositivos</button></div></template>

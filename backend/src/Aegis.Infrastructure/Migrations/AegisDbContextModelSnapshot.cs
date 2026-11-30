@@ -271,6 +271,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("IsPrimary")
+                        .HasColumnType("boolean");
+
                     b.Property<long>("LastProactiveSequence")
                         .HasColumnType("bigint");
 
@@ -295,6 +298,10 @@ namespace Aegis.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("IsPrimary")
+                        .IsUnique()
+                        .HasFilter("\"IsPrimary\" AND \"DeletedAt\" IS NULL");
 
                     b.HasIndex("DeletedAt", "UpdatedAt", "Id");
 

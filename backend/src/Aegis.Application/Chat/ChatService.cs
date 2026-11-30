@@ -33,7 +33,8 @@ public sealed class ChatService(
     ILogger<ChatService>? logger = null,
     IResearchDelegationQueue? researchQueue = null,
     VoiceInterruptionReceipts? interruptionReceipts = null,
-    IScriptWorkspaceCleanup? scriptWorkspaces = null) : IChatService
+    IScriptWorkspaceCleanup? scriptWorkspaces = null,
+    IPrimaryConversation? primaryConversation = null) : IChatService
 {
     private const int DefaultConversationSummaryLimit = 30;
     private const int MaxConversationSummaryLimit = 100;
@@ -485,6 +486,8 @@ public sealed class ChatService(
             else
                 interruptedContent = RetainInterruptedContent(interruption.PreviousContent);
         }
+        if (destination is null && request.IsHandsFree && primaryConversation is not null)
+            destination = await primaryConversation.GetOrCreateAsync(cancellationToken);
         var isNewConversation = destination is null;
         conversation ??= await TurnLatencyProfile.MeasureAsync("chat.conversation_load", async () =>
             destination is { } conversationId

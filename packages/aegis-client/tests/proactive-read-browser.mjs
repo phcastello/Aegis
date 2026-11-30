@@ -12,6 +12,7 @@ const data = new Map([first, second].map((id, index) => [id, {
   id, title: index ? 'Outra conversa' : 'Conversa proativa', read: 0, messages: []
 }]));
 const posts = [];
+let primaryConversation;
 let nextActivitySnapshot, releaseActivity, holdActivity = false;
 const summary = row => ({ id: row.id, title: row.title, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-27T00:00:00Z', messageCount: row.messages.length,
   hasUnreadProactive: row.messages.length > row.read });
@@ -38,6 +39,8 @@ const server = http.createServer(async (req, res) => {
     return json(res, snapshot);
   }
   if (url.pathname === '/api/chat/conversations') return json(res, { items: [...data.values()].map(summary), hasMore: false });
+  if (url.pathname === '/api/chat/conversations/primary' && primaryConversation)
+    return json(res, { conversationId: primaryConversation });
   const match = /^\/api\/chat\/conversations\/([^/]+)(?:\/(proactive-messages|proactive-read))?$/.exec(url.pathname);
   const row = data.get(match?.[1]);
   if (row && match[2] === 'proactive-read') {
@@ -55,9 +58,9 @@ let android, windows;
 const pause = () => new Promise(resolve => setTimeout(resolve, 180));
 const poll = async page => { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await pause(); };
 const unread = page => page.locator('[aria-label="Mensagem da Aegis não lida"]');
-const add = (number, long = false) => {
+const add = (number, long = false, id = `proactive-${number}`) => {
   const content = `Aviso proativo ${number}.` + (long ? '\n\n' + Array.from({length: 35}, (_, i) => `Parágrafo ${i + 1} do aviso ${number}, para verificar a posição real de leitura.`).join('\n\n') : ' Ative a localização para recuperar os lembretes.');
-  data.get(first).messages.push({ id: `proactive-${number}`, conversationId: first, role: 'assistant', content, createdAt: `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`, isProactive: true, proactiveSequence: number });
+  data.get(first).messages.push({ id, conversationId: first, role: 'assistant', content, createdAt: `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`, isProactive: true, proactiveSequence: number });
 };
 // Pair the deterministic position with user intent; scrollTop alone also occurs
 // during layout restoration and does not represent a manual reading gesture.
@@ -107,20 +110,27 @@ try {
   await unread(phone).waitFor(); assert.equal(data.get(first).read, 0);
   // A second client represents the Windows/UI consumer of the shared server marker.
   windows = await browser.newContext({ viewport: { width: 1500, height: 900 } });
-  await windows.addInitScript(({ version }) => {
+  const target = '30000000-0000-4000-8000-000000000003';
+  await windows.addInitScript(({ version, first, second, target }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
+    const route = new URLSearchParams(location.search);
+    let pending = route.has('push') ? { conversationId: first, messageId: target }
+      : route.has('legacy-push') ? { conversationId: second } : null;
     window.__TAURI_INTERNALS__ = { invoke: async command => {
-      if (command === 'runtime_info') return { platform: 'windows', backendUrl: 'http://127.0.0.1:18094', version, processSessionId: 'read-fixture-desktop' };
+      if (command === 'runtime_info') return { platform: 'windows', backendUrl: 'http://127.0.0.1:18094', version, processSessionId: `read-fixture-desktop${location.search}` };
       if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
       if (command === 'node_transport_status') return { transportState: 'online' };
       if (command === 'node_action_state') return { pendingActions: 0 };
       if (command === 'node_notification_settings') return { granted: false, pushConfigured: false };
-      if (command === 'node_consume_reminder_open') return { reminderId: null, conversationId: null };
+      if (command === 'node_consume_reminder_open') {
+        const destination = pending; pending = null;
+        return { reminderId: null, ...destination };
+      }
       if (command === 'plugin:updater|check') return null;
       if (command === 'check_backend') return { status: 'connected' };
       return;
     } };
-  }, { version });
+  }, { version, first, second, target });
   const desktop = await windows.newPage(); desktop.on('pageerror', error => errors.push(error.message));
   await desktop.goto('http://127.0.0.1:1420'); await unread(desktop).waitFor();
   await phone.getByRole('button', { name: /^Conversa proativa/ }).click();
@@ -201,8 +211,35 @@ try {
   await phone.locator('[data-proactive-sequence="6"]').waitFor(); await end(phone); await waitRead(6);
   await poll(desktop); await unread(desktop).waitFor({ state: 'hidden' });
   assert.deepEqual(posts.map(post => post.sequence), [1, 2, 3, 4, 5, 6], 'Each visible sequence is acknowledged once; no stale or regressing writes');
+
+  primaryConversation = first; data.get(first).title = 'Aegis';
+  add(7, false, target); add(8, true);
+  await desktop.goto('http://127.0.0.1:1420/?primary');
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).count(), 1, 'Aegis has one pinned entry');
+  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).getAttribute('aria-current'), 'page');
+  await desktop.getByRole('button', { name: 'Outra conversa', exact: true }).click();
+  await desktop.getByRole('heading', { name: 'Outra conversa' }).waitFor();
+  await desktop.getByRole('button', { name: 'Aegis', exact: true }).click();
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+
+  const checkFocused = async () => {
+    await desktop.waitForFunction(id => document.activeElement?.dataset.chatMessageId === id, target);
+    assert.ok(await desktop.locator(`[data-chat-message-id="${target}"]`).evaluate(element => {
+      const top = element.getBoundingClientRect().top;
+      const viewport = element.closest('.messages').getBoundingClientRect();
+      return top >= viewport.top && top < viewport.bottom;
+    }));
+  };
+  await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
+    { conversationId: first, messageId: target });
+  await checkFocused();
+  await desktop.goto('http://127.0.0.1:1420/?push');
+  await checkFocused();
+  await desktop.goto('http://127.0.0.1:1420/?legacy-push');
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Outra conversa', exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS proactive reading: two shared Vue clients, actual layout/scroll, history, clipped end, tall message, overlay, background/resume, offline retry, stale activity, rapid navigation and notification deep link (native IPC simulated).');
+  console.log('PASS proactive reading, primary conversation, and exact notification message on both running and cold app (native IPC simulated).');
 } finally {
   releaseActivity?.(); await android?.close(); await windows?.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
 }

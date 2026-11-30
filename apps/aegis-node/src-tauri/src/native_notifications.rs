@@ -365,6 +365,30 @@ pub fn open(app: &AppHandle) {
         let _ = window.set_focus();
     }
 }
+#[cfg(any(windows, target_os = "linux"))]
+static CONVERSATION_OPEN: std::sync::Mutex<
+    Option<crate::node_notification::ConversationNotificationDestination>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn activate_conversation(
+    app: &AppHandle,
+    target: crate::node_notification::ConversationNotificationDestination,
+) {
+    use tauri::Emitter;
+    if let Ok(mut pending) = CONVERSATION_OPEN.lock() {
+        *pending = Some(target);
+    }
+    open(app);
+    let _ = app.emit("aegis-conversation-open", target);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn consume_conversation_open(
+) -> Option<crate::node_notification::ConversationNotificationDestination> {
+    CONVERSATION_OPEN.lock().ok()?.take()
+}
+
 #[cfg(windows)]
 const TRAY_ID: &str = "aegis";
 

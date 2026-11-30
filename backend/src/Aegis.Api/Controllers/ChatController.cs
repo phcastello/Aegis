@@ -166,6 +166,15 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         return Ok(conversation);
     }
 
+    [HttpGet("conversations/primary")]
+    public async Task<IActionResult> GetPrimaryConversation([FromServices] IPrimaryConversation primary,
+        CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var conversationId = await primary.GetOrCreateAsync(cancellationToken);
+        return Ok(new { conversationId });
+    }
+
     [HttpGet("messages/{assistantMessageId:guid}/memory-activity")]
     public async Task<ActionResult<MemoryActivitySnapshot>> GetMemoryActivity(
         Guid assistantMessageId, CancellationToken cancellationToken)

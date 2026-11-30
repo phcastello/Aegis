@@ -11,7 +11,10 @@ using Aegis.Application.Runtime;
 using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
+using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -109,6 +112,50 @@ public sealed class HandsFreeVoiceTests
         Assert.Equal("o que tem hoje?", HandsFreeReply.UserContent(new() { Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), Content = "Aegis, o que tem hoje?" }));
         Assert.Equal("Aegis está aqui", HandsFreeReply.UserContent(new() { Content = "Aegis está aqui" }));
         Assert.Equal("Aegisteste", HandsFreeReply.UserContent(new() { Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), Content = "Aegisteste" }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WakewordResumesThePrimaryConversationAndHonorsAnExplicitConversation(bool streaming)
+    {
+        await using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var other = new Conversation("Contexto explícito");
+        db.Conversations.Add(other);
+        await db.SaveChangesAsync();
+        var primary = new PrimaryConversationService(db, new ReminderInterventionStore(db, TimeProvider.System));
+        var primaryId = await primary.GetOrCreateAsync(default);
+        using var metrics = new AegisMetrics();
+        using var registry = new ActiveTurnRegistry(metrics);
+        var voice = DispatchProxy.Create<IVoiceService, Proxy>();
+        ((Proxy)(object)voice).Call = (_, args) => Task.FromResult(registry.Register((Guid)args![0]!, (Guid)args[1]!));
+        var titles = DispatchProxy.Create<IConversationTitleJobQueue, Proxy>();
+        ((Proxy)(object)titles).Call = (_, _) => ValueTask.CompletedTask;
+        var loop = new AegisToolLoop(new Model([Reply("close"), Reply("close"), Reply("close")]),
+            new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, titles, registry, voice,
+            primaryConversation: primary);
+
+        var destinations = new[] { (Given: (Guid?)null, Expected: primaryId), (Given: (Guid?)other.Id, Expected: other.Id),
+            (Given: (Guid?)null, Expected: primaryId) };
+        foreach (var attempt in destinations)
+        {
+            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = attempt.Given,
+                Origin = HandsFreeReply.Origin, VoiceSessionId = Guid.NewGuid(), Content = "Aegis, veja minha agenda." };
+            if (streaming)
+            {
+                var events = new List<ChatStreamEvent>();
+                await foreach (var evt in chat.StreamMessageAsync(request)) events.Add(evt);
+                Assert.Equal(attempt.Expected, Assert.Single(events, evt => evt.Type == "done").ConversationId);
+            }
+            else
+                Assert.Equal(attempt.Expected, (await chat.SendMessageAsync(request))?.ConversationId);
+            Assert.True(registry.TryBeginSpeech(request.TurnId!.Value, Guid.NewGuid(), "test-native"));
+        }
+        Assert.Equal(2, await db.Conversations.CountAsync());
+        Assert.Equal(4, await db.ChatMessages.CountAsync(message => message.ConversationId == primaryId));
+        Assert.Equal(2, await db.ChatMessages.CountAsync(message => message.ConversationId == other.Id));
     }
 
     [Theory]

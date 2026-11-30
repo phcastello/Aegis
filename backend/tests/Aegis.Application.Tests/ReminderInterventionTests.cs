@@ -8,6 +8,7 @@ using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Nodes;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
+using Aegis.Infrastructure.Sentinels;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Xunit;
@@ -255,6 +256,39 @@ public sealed class ReminderInterventionTests
         dispatcher.Status = status; clock.Now = clock.Now.AddSeconds(10); await processor.ProcessNextAsync(default);
         Assert.Equal(id, dispatcher.Command.CommandId); var delivery = await db.Set<ProactiveNotification>().SingleAsync(n => n.NodeId != null);
         Assert.NotNull(delivery.AcceptedAt); Assert.Equal(posted, delivery.PostedAt is not null); Assert.False(await processor.ProcessNextAsync(default));
+    }
+    [Fact]
+    public async Task SentinelPushKeepsTheSavedPreviewAndMessageDestinationOnRetry()
+    {
+        await using var db = MemoryDb();
+        var clock = new Clock();
+        var ids = await Seed(db, clock);
+        var conversation = await db.Conversations.SingleAsync();
+        var preview = new SentinelNotificationPreview("Prazo do relatório mudou", "A entrega passou para 11 de dezembro às 18h.");
+        var message = conversation.AddProactiveMessage(preview.Body + "\n\n[Abrir no Gmail](https://mail.google.com/mail/#all/fixture)", clock.Now);
+        message.AttachAuditData(null, null, null, preview.ToMetadataJson());
+        db.ChatMessages.Add(message);
+        db.Set<ProactiveNotification>().Add(new()
+        {
+            ConversationId = ids.Conversation, MessageId = message.Id, CreatedAt = clock.Now, NextAttemptAt = clock.Now
+        });
+        await db.SaveChangesAsync();
+
+        var dispatcher = new Dispatcher { Status = "failed" };
+        var processor = new ProactiveNotificationProcessor(db, new(db, clock), new NodeRegistry(db, clock), dispatcher, clock);
+        Assert.True(await processor.ProcessNextAsync(default));
+        Assert.True(await processor.ProcessNextAsync(default));
+        var first = Assert.IsType<NodeNotificationCommand>(dispatcher.Command);
+        Assert.Equal(preview.Title, first.Input.Title);
+        Assert.Equal(preview.Body, first.Input.Body);
+        Assert.Equal(ids.Conversation, first.Input.ConversationId);
+        Assert.Equal(message.Id, first.Input.MessageId);
+
+        clock.Now = clock.Now.AddSeconds(10);
+        dispatcher.Status = "success";
+        Assert.True(await processor.ProcessNextAsync(default));
+        Assert.Equal(first.CommandId, dispatcher.Command!.CommandId);
+        Assert.Equal(first.Input, dispatcher.Command.Input);
     }
     [Fact] public async Task NormalAssistantResponseCreatesNoProactiveNotificationOrUnreadMarker() {
         await using var db = MemoryDb(); var clock = new Clock(); await Seed(db, clock); db.ChatMessages.Add((await db.Conversations.SingleAsync()).AddMessage("assistant", "Resposta normal")); await db.SaveChangesAsync();

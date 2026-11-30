@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Aegis.Application.Sentinels;
 using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
 using Microsoft.EntityFrameworkCore;
@@ -35,7 +36,8 @@ public sealed class SentinelWorker(IServiceScopeFactory scopes, TimeProvider clo
 }
 
 public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionStore transactions,
-    IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock)
+    IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock,
+    ISentinelNotificationPreviewGenerator? previews = null)
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
@@ -43,7 +45,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
 
     private sealed record Claim(Guid Id, Guid Token, string Objective, bool IsGeneral, bool Poll,
         IReadOnlyList<SentinelSourceState> Sources, SentinelDecision? Recheck);
-    private sealed record Result(SentinelObservation Observation, SentinelAssessment Assessment, string? RecheckedObservationId = null);
+    private sealed record Result(SentinelObservation Observation, SentinelAssessment Assessment,
+        string? RecheckedObservationId = null, SentinelNotificationPreview? Preview = null);
     private sealed record SourceResult(string Kind, SentinelSourceBatch? Batch, IReadOnlyList<Result> Results, string? Error);
     private sealed record RecheckResult(Result? Result, string? Reason, bool Retry);
 
@@ -120,7 +123,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     var history = inBatch.Reverse().Concat(previous).Take(24).ToArray();
                     var now = clock.GetUtcNow();
                     if (!await IsLeaseCurrentAsync(claim, now, run)) return new(state.Kind, null, [], null);
-                    try { assessed.Add(new(observation, await AssessAsync(claim, observation, history, now, run))); }
+                    try { assessed.Add(await AssessAsync(claim, observation, history, now, run, ct)); }
                     catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_assessment")
                     {
                         assessed.Add(new(observation, new("deferred", "invalid_assessment",
@@ -151,14 +154,16 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             var history = await PriorAsync(claim, fresh.ThreadKey, run);
             var now = clock.GetUtcNow();
             if (!await IsLeaseCurrentAsync(claim, now, run)) return new(null, null, false);
-            var assessment = await AssessAsync(claim, fresh, history, now, run);
+            var result = await AssessAsync(claim, fresh, history, now, run, ct);
+            var assessment = result.Assessment;
             if (assessment.Outcome == "deferred")
             {
                 var expires = previous.ExpiresAt < assessment.ExpiresAt ? previous.ExpiresAt : assessment.ExpiresAt;
                 if (expires <= assessment.RecheckAt) return new(null, "recheck_expired", false);
                 assessment = assessment with { ExpiresAt = expires };
             }
-            return new(new(fresh with { Id = $"recheck:{previous.Id:N}" }, assessment, fresh.Id), null, false);
+            return new(result with { Observation = fresh with { Id = $"recheck:{previous.Id:N}" },
+                Assessment = assessment, RecheckedObservationId = fresh.Id }, null, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { return new(null, "recheck_source_unavailable", true); }
@@ -168,10 +173,21 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         db.Sentinels.AsNoTracking().AnyAsync(s => s.Id == claim.Id &&
             s.LeaseToken == claim.Token && s.LeaseUntil > now && (s.EndsAt == null || s.EndsAt > now), ct);
 
-    private Task<SentinelAssessment> AssessAsync(Claim claim, SentinelObservation observation,
-        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) =>
-        claim.IsGeneral ? evaluator.AssessGeneralAsync(observation, history, now, ct) :
-            evaluator.AssessAsync(claim.Objective, observation, history, now, ct);
+    private async Task<Result> AssessAsync(Claim claim, SentinelObservation observation,
+        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken run, CancellationToken ct)
+    {
+        var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run) :
+            await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
+        if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
+
+        SentinelNotificationPreview? preview = null;
+        if (previews is not null)
+        {
+            try { preview = await previews.GenerateAsync(summary, run); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        }
+        return new(observation, assessment, Preview: preview ?? SentinelNotificationPreview.FromSummary(summary));
+    }
 
     private Task<SentinelPrior[]> PriorAsync(Claim claim, string thread, CancellationToken ct) =>
         db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
@@ -233,7 +249,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     sentinel.NextRunAt = Min(sentinel.NextRunAt, now + Retry);
                     if (sentinel.LastError is null)
                     {
-                        var message = await NotifyAsync(sentinel, SentinelService.SourceProblem(failure.Kind, code), now, ct);
+                        var content = SentinelService.SourceProblem(failure.Kind, code);
+                        var message = await NotifyAsync(sentinel, content, SentinelNotificationPreview.FromSummary(content), now, ct);
                         db.SentinelDecisions.Add(new() { Id = Guid.NewGuid(), SentinelId = claim.Id, SourceKind = failure.Kind,
                             ObservationId = $"incident:{Guid.NewGuid():N}", ThreadKey = "sync", ObservedAt = now, DecidedAt = now,
                             Outcome = "source_incident", Reason = code, MessageId = message });
@@ -249,7 +266,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     private async Task<SentinelDecision> SaveDecisionAsync(Sentinel sentinel, string source, Result result,
         IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
     {
-        var (observation, assessment, _) = result;
+        var (observation, assessment, _, preview) = result;
         var decision = new SentinelDecision
         {
             Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = source, ObservationId = observation.Id,
@@ -281,7 +298,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             else
             {
                 var content = decision.ReferenceUrl is { } url ? $"{summary}\n\n[Abrir no Gmail]({url})" : summary;
-                decision.MessageId = await NotifyAsync(sentinel, content, now, ct);
+                decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct);
                 decision.Outcome = "notified";
             }
         }
@@ -294,24 +311,14 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             d.ThreadKey == thread && d.Outcome == "notified" && (d.RecheckedObservationId ?? d.ObservationId) == observationId &&
             (d.SentinelId == id || otherMode != null && db.Sentinels.Any(s => s.Id == d.SentinelId && s.IsGeneral == otherMode)), ct);
 
-    private async Task<Guid> NotifyAsync(Sentinel sentinel, string content, DateTimeOffset now, CancellationToken ct)
+    private async Task<Guid> NotifyAsync(Sentinel sentinel, string content, SentinelNotificationPreview preview,
+        DateTimeOffset now, CancellationToken ct)
     {
-        Conversation? conversation = null;
-        if (sentinel.ConversationId is { } id)
-        {
-            conversation = db.Conversations.Local.FirstOrDefault(c => c.Id == id);
-            conversation ??= db.Database.IsNpgsql()
-                ? await db.Conversations.FromSqlInterpolated($"SELECT * FROM conversations WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)
-                : await db.Conversations.SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (conversation?.DeletedAt is not null) conversation = null;
-        }
-        if (conversation is null)
-        {
-            conversation = new Conversation(sentinel.IsGeneral ? SentinelService.GeneralConversationTitle : "Sentinels");
-            db.Conversations.Add(conversation);
+        var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
+        if (sentinel.IsGeneral)
             sentinel.ConversationId = conversation.Id;
-        }
         var message = conversation.AddProactiveMessage(content, now);
+        message.AttachAuditData(null, null, null, preview.ToMetadataJson());
         db.ChatMessages.Add(message);
         db.Set<ProactiveNotification>().Add(new() { ConversationId = conversation.Id, MessageId = message.Id,
             CreatedAt = now, NextAttemptAt = now });

@@ -41,6 +41,14 @@ public sealed class Conversation : AuditableEntity
 
     public DateTimeOffset? DeletedAt { get; private set; }
 
+    public bool IsPrimary { get; private set; }
+
+    public void MarkPrimary()
+    {
+        IsPrimary = true;
+        if (TitleSource != ManualTitleSource) Rename("Aegis");
+    }
+
     public ICollection<ChatMessage> Messages => _messages;
 
     public bool CanGenerateAutomaticTitle =>

@@ -262,6 +262,8 @@ public sealed class SentinelEngineTests
     {
         await using var db = create();
         var sentinel = await db.Sentinels.SingleAsync(s => s.Id == sentinelId);
+        var primary = await db.Conversations.SingleAsync(c => c.IsPrimary && c.DeletedAt == null);
+        Assert.NotEqual(sentinel.ConversationId, primary.Id);
         Assert.Equal(cursor, (await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == sentinelId)).Cursor);
         var messages = await db.ChatMessages.OrderBy(message => message.ProactiveSequence).ToArrayAsync();
         var outbox = await db.Set<ProactiveNotification>().ToArrayAsync();
@@ -270,12 +272,12 @@ public sealed class SentinelEngineTests
         Assert.All(messages, message =>
         {
             Assert.True(message.IsProactive);
-            Assert.Equal(sentinel.ConversationId, message.ConversationId);
+            Assert.Equal(primary.Id, message.ConversationId);
             Assert.Contains($"[Abrir no Gmail]({GmailUrl})", message.Content);
         });
         Assert.All(outbox, item =>
         {
-            Assert.Equal(sentinel.ConversationId, item.ConversationId);
+            Assert.Equal(primary.Id, item.ConversationId);
             Assert.Equal("pending", item.State);
         });
     }

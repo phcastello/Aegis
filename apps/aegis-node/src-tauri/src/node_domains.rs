@@ -275,14 +275,26 @@ pub async fn node_consume_reminder_open(app: AppHandle) -> Result<Value, String>
         return serde_json::from_str(&value)
             .map_err(|_| "Não foi possível abrir o lembrete.".into());
     }
-    #[cfg(windows)]
-    return Ok(
-        json!({"reminderId":crate::windows_notifications::consume_open(),"conversationId":crate::windows_notifications::consume_conversation_open()}),
-    );
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Ok(json!({"reminderId":null}))
+        #[cfg(windows)]
+        let reminder_id = crate::windows_notifications::consume_open();
+        #[cfg(not(windows))]
+        let reminder_id = None::<String>;
+        #[cfg(any(windows, target_os = "linux"))]
+        let target = crate::native_notifications::consume_conversation_open();
+        #[cfg(any(windows, target_os = "linux"))]
+        let (conversation_id, message_id) = target
+            .map(|target| (Some(target.conversation_id), target.message_id))
+            .unwrap_or_default();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let (conversation_id, message_id) = (None::<String>, None::<String>);
+        Ok(json!({
+            "reminderId": reminder_id,
+            "conversationId": conversation_id,
+            "messageId": message_id,
+        }))
     }
 }
 
