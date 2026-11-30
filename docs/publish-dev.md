@@ -22,6 +22,8 @@ Nodes. Backend altera só a API; o gateway estático altera só o componente pri
 Documentação não publica componentes. Componente sem identidade
 verificável é reconstruído uma vez. `--rebuild backend` ou `--rebuild pwa` força
 somente esse componente privado, sem forçar uma versão nativa; `--full` força todos.
+`--rebuild native` solicita uma prévia nativa mesmo quando a mudança está
+restrita à distribuição. O publicador verifica os serviços privados já em execução.
 API nova provoca apenas reload do nginx do gateway para resolver seu novo IP.
 
 O agente executa os testes pertinentes antes do commit/push. `publish-dev` constrói
@@ -70,9 +72,13 @@ implantados de `backend`/`pwa` (esta última identifica o gateway estático) e
 `compatibility: { api: 1, nodeData: 1 }`; o plano
 e a reserva conservam esses metadados, sem prazo de validade. O workflow
 confere a solicitação autorizada e os contratos, reserva versão/código, compila
-sem segredos, verifica os artefatos, assina Android e Windows com código confiável
-e publica os mesmos bytes no feed recomendado. O código candidato nunca executa
-no job que recebe as chaves oficiais.
+sem segredos, verifica os artefatos e assina Android, Windows e Fedora x86_64 no
+job confiável. Só recomenda a nova versão depois de verificar os três downloads
+públicos. O código candidato nunca executa no job que recebe as chaves oficiais.
+
+O publicador usa o ledger e as tags existentes de RPMs do Fedora para escolher a
+próxima prévia. O workflow conserva a alocação independente e monotônica do
+código Android.
 
 O comando termina depois de solicitar a execução; o terminal pode ser fechado.
 Não envia heartbeat nem status com validade curta, não acompanha o workflow por
@@ -84,8 +90,8 @@ confira a execução no GitHub e o feed recomendado para afirmar publicação co
 Nos Nodes compatíveis, a atualização aparece em **Configurações → Atualizações**;
 a instalação continua exigindo a ação normal do usuário no aplicativo.
 
-Os controles entram na `main` pelo PR de infraestrutura com `Aegis Node CI result`
-aprovado; a proteção da branch permanece obrigatória. O environment
+Os controles entram na `main` no ciclo de uma versão completa, com
+`Aegis Node CI result` aprovado. O environment
 `aegis-native-signing` conserva as chaves oficiais e a allowlist de `main`/`node-v*`,
 sem reviewer obrigatório para a rotina autorizada. Mudanças administrativas devem
 usar a configuração do GitHub, sem bypass nem aprovação automática de reviewers.
