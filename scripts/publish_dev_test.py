@@ -1,9 +1,11 @@
 import importlib.util
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -376,6 +378,25 @@ class PublicationTests(unittest.TestCase):
             self.assertIn("actions/workflows/aegis-native-preview.yml", publication["url"])
             self.assertEqual(sum(c[1] == "POST" for c in calls), 1)
 
+    def test_native_preview_respects_explicit_minimum_and_existing_reservations(self):
+        for floor, expected in ((2, "0.7.2-unstable.4"), (6, "0.7.2-unstable.6")):
+            with self.subTest(floor=floor), tempfile.TemporaryDirectory() as directory:
+                host, calls = self.native_fixture(directory, listing_failure=True)
+                publication = host.native(plan(("native",), branch="development", minimumPreviewNumber=floor,
+                                               compatibility={"api": 1, "nodeData": 1}))
+                self.assertEqual(publication["version"], expected)
+                dispatched = [call for call in calls if call[1] == "POST"]
+                self.assertEqual(len(dispatched), 1)
+                self.assertEqual(dispatched[0][2]["inputs"]["version"], expected)
+
+    def test_invalid_minimum_preview_number_is_rejected_before_opening_publish_state(self):
+        for minimum in ("0", "65536"):
+            with self.subTest(minimum=minimum), patch.object(sys, "argv", ["publish-dev.py", "--ref", "main", "--minimum-preview-number", minimum]), \
+                    patch.object(dev, "locked", side_effect=AssertionError("Invalid number must not open state")), \
+                    patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as result:
+                dev.main()
+            self.assertEqual(result.exception.code, 2)
+
     def test_unsupported_private_contract_blocks_before_native_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:
             host, calls = self.native_fixture(directory, incompatible=True)
@@ -417,6 +438,10 @@ class PublicationTests(unittest.TestCase):
                     dev.migration_policy(root, ["reviewed"])
                 with self.assertRaises(dev.Blocked):
                     dev.migration_policy(root, ["unreviewed"])
+
+    def test_sentinel_migration_matches_its_exact_reviewed_bytes(self):
+        root = Path(__file__).resolve().parents[1]
+        dev.migration_policy(root, ["20261130013109_AddSentinelInfrastructure"])
 
     def test_backup_or_restore_failure_never_migrates_and_restarts_writer(self):
         for failure in ("backup", "restore"):

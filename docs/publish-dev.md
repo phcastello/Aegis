@@ -74,6 +74,11 @@ sem segredos, verifica os artefatos, assina Android e Windows com código confi�
 e publica os mesmos bytes no feed recomendado. O código candidato nunca executa
 no job que recebe as chaves oficiais.
 
+Use `--minimum-preview-number N` quando uma instalação de teste já usar um
+número que a próxima `unstable` oficial precisa superar. O publicador escolhe
+o maior entre `N` e o próximo número do ledger e solicita uma única revisão.
+O workflow conserva a alocação independente e monotônica do código Android.
+
 O comando termina depois de solicitar a execução; o terminal pode ser fechado.
 Não envia heartbeat nem status com validade curta, não acompanha o workflow por
 horas e não precisa de uma sessão no servidor privado durante a assinatura.

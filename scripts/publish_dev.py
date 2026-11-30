@@ -22,6 +22,7 @@ import uuid
 
 REPOSITORY = "phcastello/Aegis"
 REVISION = "org.opencontainers.image.revision"
+MAX_PREVIEW_NUMBER = 65535
 LINUX_PAIRING_MIGRATION = "20261129215953_AllowLinuxNodePairing"
 LINUX_READ_COMPATIBLE_API = "4301c1841144369878fb35ec73ab7f9b64fb702f"
 # Reviewed Up: additive columns with defaults, new tables and indexes; replaces
@@ -58,6 +59,11 @@ SAFE_MIGRATIONS = {
     # The recovery API must be able to read Linux identities after pairing.
     LINUX_PAIRING_MIGRATION:
         "10cb3773377a90dc44e5e3afdf0f3606e7080e60cd433b1ab2eddbd0bcbec453",
+    # Reviewed Up creates only the sentinel, source state and decision tables
+    # and their indexes. References to existing conversations and messages
+    # are nullable with SetNull. Existing rows and table definitions stay intact.
+    "20261130013109_AddSentinelInfrastructure":
+        "bf96b1eee077d2e0b88283cbd58f86cd48908785483df5a0a77218eb1cf3dc08",
 }
 
 
@@ -343,7 +349,7 @@ class PrivateHost:
         labels = container["Config"].get("Labels") or {}
         return {"sha": labels.get(REVISION), "image": container["Image"]}
 
-    def discover(self, ref, full=False, rebuild=()):
+    def discover(self, ref, full=False, rebuild=(), minimum_preview_number=1):
         require(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"),
                 "Use the local private Docker socket; remote Docker endpoints are not supported.")
         require(self.run(["docker", "context", "show"]).strip() == "default", "Use the local private Docker context.")
@@ -414,6 +420,8 @@ class PrivateHost:
         plan = dict(sha=sha, branch=branch, components=components, pending=pending, appliedMigrations=applied, previous=known,
                     previousRecommended=self.feed["version"], compatibility=self.feed["compatibility"],
                     composeProject=self.project, privateAccess="local Docker socket on existing private host")
+        if minimum_preview_number > 1:
+            plan["minimumPreviewNumber"] = minimum_preview_number
         save(self.op / "plan.json", plan)
         return plan
 
@@ -781,7 +789,9 @@ class PrivateHost:
         reservations = json.loads(base64.b64decode(ledger["content"]))["reservations"]
         line = json.loads((self.source / "apps/aegis-node/package.json").read_text())["version"].split("-")[0]
         events = [int(m[1]) for r in reservations if (m := re.fullmatch(re.escape(line) + r"-unstable\.(\d+)(?:\.rollback\.\d+)?", r["version"]))]
-        version = line + "-unstable." + str(max(events, default=0) + 1)
+        number = max(max(events, default=0) + 1, plan.get("minimumPreviewNumber", 1))
+        require(1 <= number <= MAX_PREVIEW_NUMBER, "Preview number exceeds the native version range.")
+        version = line + "-unstable." + str(number)
         actual = json.loads((self.state / "current.json").read_text())
         require(actual["sourceCommit"] == plan["sha"] and actual["health"].get("clientApiV1"),
                 "Prepare and validate the selected private API before native publication.")
@@ -844,13 +854,17 @@ def main():
     parser.add_argument("--full", action="store_true", help="explicitly rebuild all components, allocating a native preview")
     parser.add_argument("--rebuild", action="append", choices=("backend", "pwa"), default=[],
                         help="force a private component rebuild without forcing a native preview")
+    parser.add_argument("--minimum-preview-number", type=int, default=1,
+                        help="use at least this number for the next unstable (1..65535)")
     parser.add_argument("--plan", action="store_true", help="inspect and print scope without builds/deploy/versions")
     args = parser.parse_args()
+    if not 1 <= args.minimum_preview_number <= MAX_PREVIEW_NUMBER:
+        parser.error("--minimum-preview-number must be between 1 and 65535")
     root = Path(__file__).resolve().parents[1]
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "aegis/publish-dev"
     with locked(state):
         port = PrivateHost(root, state)
-        plan = port.discover(args.ref, args.full, args.rebuild)
+        plan = port.discover(args.ref, args.full, args.rebuild, args.minimum_preview_number)
         print(json.dumps(plan, indent=2), flush=True)
         if args.plan:
             return
