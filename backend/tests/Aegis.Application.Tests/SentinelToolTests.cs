@@ -64,6 +64,45 @@ public sealed class SentinelToolTests
     }
 
     [Fact]
+    public async Task TechnologyNewsActivationReusesTheObservedSentinelAndKeepsCadenceAutomatic()
+    {
+        var service = new FakeService();
+        var references = new SentinelToolReferences(TimeProvider.System);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(),
+            "Quero receber notícias de tecnologia sobre chips de inferência.", "hands_free");
+        var enable = new SentinelEnableTechnologyNewsTool(service, references);
+        var update = new SentinelUpdateTool(service, references);
+        var noArguments = Args(new { });
+
+        Assert.Equal("sentinel_user_intent_required",
+            (await enable.ExecuteAsync(noArguments, context with { UserMessageId = Guid.Empty })).ErrorCode);
+        Assert.Equal("invalid_tool_arguments",
+            (await enable.ExecuteAsync(Args(new { intervalMinutes = 5 }), context)).ErrorCode);
+        Assert.Equal("invalid_tool_arguments",
+            (await enable.ExecuteAsync(Args(new { sources = new[] { "gmail" } }), context)).ErrorCode);
+        Assert.Equal("sentinel_invalid_interests",
+            (await enable.ExecuteAsync(Args(new { interests = " " }), context)).ErrorCode);
+        Assert.Equal(0, service.TechnologyNewsEnables);
+
+        var enabled = await enable.ExecuteAsync(Args(new { interests = " Chips de inferência. " }), context);
+        Assert.True(enabled.Success);
+        Assert.Equal("Chips de inferência.", service.NewsInterests);
+        using var result = JsonDocument.Parse(enabled.Content);
+        var sentinel = result.RootElement.GetProperty("sentinel");
+        var id = sentinel.GetProperty("id").GetGuid();
+        Assert.True(sentinel.GetProperty("isGeneral").GetBoolean());
+        Assert.Equal("technology_news", Assert.Single(sentinel.GetProperty("sources").EnumerateArray()).GetString());
+
+        Assert.True((await update.ExecuteAsync(Args(new { sentinelId = id, state = "paused" }), context)).Success);
+        Assert.True((await enable.ExecuteAsync(noArguments, context)).Success);
+        Assert.Equal(id, service.Sentinel.Id);
+        Assert.Equal("active", service.Sentinel.State);
+        Assert.Equal("Chips de inferência.", service.NewsInterests);
+        Assert.Equal(2, service.TechnologyNewsEnables);
+        Assert.Equal(0, service.GeneralEnables);
+    }
+
+    [Fact]
     public async Task SpecificSentinelsAcceptATimeZoneAwareEndWhenCreatedOrUpdated()
     {
         var service = new FakeService();
@@ -153,6 +192,8 @@ public sealed class SentinelToolTests
         public DateTimeOffset? RequestedEndsAt { get; private set; }
         public int? HistoryLimit { get; private set; }
         public int GeneralEnables { get; private set; }
+        public int TechnologyNewsEnables { get; private set; }
+        public string? NewsInterests { get; private set; }
         public int Updates { get; private set; }
         public int Acknowledgements { get; private set; }
 
@@ -171,6 +212,14 @@ public sealed class SentinelToolTests
         {
             GeneralEnables++;
             Sentinel = Sentinel with { IsGeneral = true, State = "active" };
+            return Task.FromResult(Sentinel);
+        }
+
+        public Task<SentinelView> EnableTechnologyNewsAsync(string? interests, CancellationToken ct)
+        {
+            TechnologyNewsEnables++;
+            NewsInterests = interests ?? NewsInterests;
+            Sentinel = Sentinel with { IsGeneral = true, Sources = ["technology_news"], State = "active" };
             return Task.FromResult(Sentinel);
         }
 

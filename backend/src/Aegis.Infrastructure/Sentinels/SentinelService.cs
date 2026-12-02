@@ -14,7 +14,14 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     // A previous worker only claims "active" rows and cannot enforce the new modes.
     internal const string GeneralActiveStatus = "general_active";
     internal const string TimedActiveStatus = "timed_active";
+    internal const string NewsActiveStatus = "technology_news_active";
+    internal const int DefaultNewsIntervalMinutes = 360;
+    private const string NewsObjective = "Notícias de tecnologia";
+    // The legacy IsGeneral singleton is reserved for Gmail. News has a stable
+    // identity of its own and can be recreated or resumed without losing history.
+    private static readonly Guid NewsSentinelId = new("ed381374-b576-4ce3-81b4-75da03dadd25");
     private static readonly string[] Gmail = ["gmail"];
+    private static readonly string[] News = [TechnologyNewsSource.SourceKind];
     private readonly Dictionary<string, ISentinelSource> connectors = sources.ToDictionary(s => s.Kind, StringComparer.Ordinal);
 
     public async Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
@@ -22,6 +29,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     {
         objective = ValidateObjective(objective);
         var kinds = ValidateSources(sources);
+        if (kinds.Contains(TechnologyNewsSource.SourceKind))
+            throw NewsScope();
         var interval = ValidateInterval(intervalMinutes ?? 5);
         endsAt = ValidateEnd(endsAt, clock.GetUtcNow());
         var baselines = await GetBaselinesAsync(kinds, ct);
@@ -81,6 +90,42 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         }, ct);
     }
 
+    public async Task<SentinelView> EnableTechnologyNewsAsync(string? interests, CancellationToken ct)
+    {
+        var kinds = ValidateSources(News);
+        var objective = interests is null ? null : ValidateObjective(interests);
+        return await transactions.Locked(async () =>
+        {
+            var now = clock.GetUtcNow();
+            var sentinel = await db.Sentinels.SingleOrDefaultAsync(s => s.Id == NewsSentinelId, ct);
+            if (sentinel is { Status: NewsActiveStatus } && (objective is null || sentinel.Objective == objective))
+                return View(sentinel, kinds, now);
+
+            var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
+            if (sentinel is null)
+            {
+                sentinel = new Sentinel
+                {
+                    Id = NewsSentinelId, CreatedAt = now, Objective = NewsObjective,
+                    IntervalMinutes = DefaultNewsIntervalMinutes
+                };
+                db.Sentinels.Add(sentinel);
+                db.SentinelSourceStates.Add(new()
+                    { SentinelId = sentinel.Id, Kind = TechnologyNewsSource.SourceKind });
+            }
+            var wasActive = sentinel.Status == NewsActiveStatus;
+            if (objective is not null) sentinel.Objective = objective;
+            sentinel.ConversationId = conversation.Id;
+            sentinel.Status = NewsActiveStatus;
+            sentinel.LastError = null;
+            ResetLease(sentinel, now);
+            if (wasActive && await db.SentinelSourceStates.SingleOrDefaultAsync(
+                s => s.SentinelId == sentinel.Id && s.Kind == TechnologyNewsSource.SourceKind, ct) is { } source)
+                source.Cursor = null;
+            return View(sentinel, kinds, now);
+        }, ct);
+    }
+
     public async Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct)
     {
         var watchers = await db.Sentinels.AsNoTracking().Where(s => s.Status != "deleted")
@@ -107,11 +152,16 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
 
         var current = await db.Sentinels.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id, ct);
         RequireExisting(current);
+        var isNews = id == NewsSentinelId;
+        if (isNews && (objective is not null || sources is not null || interval is not null || endsAt is not null))
+            throw NewsScope();
         if (current!.IsGeneral && (objective is not null || sources is not null || endsAt is not null))
             throw new SentinelException("sentinel_general_scope", "O acompanhamento geral permanece vinculado ao Gmail. Use um Sentinel específico para mudar o objetivo ou definir um prazo.");
         var prior = await db.SentinelSourceStates.AsNoTracking().Where(s => s.SentinelId == id)
             .OrderBy(s => s.Kind).Select(s => s.Kind).ToArrayAsync(ct);
         var kinds = sources is null ? prior : ValidateSources(sources);
+        if (!isNews && kinds.Contains(TechnologyNewsSource.SourceKind))
+            throw NewsScope();
         var finalEnd = endsAt ?? current.EndsAt;
         if (state == "active" && finalEnd <= startedAt)
             throw new SentinelException("sentinel_expired", "Defina um novo horário de encerramento para reativar esse Sentinel.");
@@ -143,7 +193,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
             if (interval is { } value) sentinel.IntervalMinutes = value;
             if (endsAt is not null) sentinel.EndsAt = ValidateEnd(endsAt, now);
             if (willRun)
-                sentinel.Status = sentinel.IsGeneral ? GeneralActiveStatus : sentinel.EndsAt is null ? "active" : TimedActiveStatus;
+                sentinel.Status = isNews ? NewsActiveStatus : sentinel.IsGeneral ? GeneralActiveStatus :
+                    sentinel.EndsAt is null ? "active" : TimedActiveStatus;
             else if (state is not null)
                 sentinel.Status = state;
             ResetLease(sentinel, now);
@@ -179,7 +230,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         transactions.Locked(async () =>
         {
             var sentinel = await db.Sentinels.SingleOrDefaultAsync(s => s.Id == sentinelId &&
-                (s.Status == "active" || s.Status == GeneralActiveStatus || s.Status == TimedActiveStatus), ct);
+                (s.Status == "active" || s.Status == GeneralActiveStatus || s.Status == TimedActiveStatus || s.Status == NewsActiveStatus), ct);
             if (sentinel is null || sentinel.EndsAt <= clock.GetUtcNow() ||
                 !await db.SentinelSourceStates.AnyAsync(s => s.SentinelId == sentinelId && s.Kind == source, ct))
                 return false;
@@ -270,13 +321,15 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     }
 
     private static SentinelException NotFound() => new("sentinel_not_found", "Consulte a lista de Sentinels para localizar esse observador.");
-    internal static bool IsRunning(Sentinel sentinel) => sentinel.Status is "active" or GeneralActiveStatus or TimedActiveStatus;
+    private static SentinelException NewsScope() => new("sentinel_news_scope", "Use o acompanhamento geral de notícias. Você pode ativar, pausar e indicar interesses. A Aegis escolhe a cadência e as fontes.");
+    internal static bool IsRunning(Sentinel sentinel) => sentinel.Status is "active" or GeneralActiveStatus or TimedActiveStatus or NewsActiveStatus;
     private static string ViewState(Sentinel sentinel, DateTimeOffset now) =>
         IsRunning(sentinel) ? (sentinel.EndsAt <= now ? "expired" : "active") : sentinel.Status;
     private static SentinelView View(Sentinel s, IReadOnlyList<string> kinds, DateTimeOffset now)
     {
         var state = ViewState(s, now);
-        return new(s.Id, s.Objective, kinds, s.IntervalMinutes, state, state == "active" ? s.NextRunAt : null, s.LastError, s.IsGeneral, s.EndsAt);
+        return new(s.Id, s.Objective, kinds, s.IntervalMinutes, state, state == "active" ? s.NextRunAt : null, s.LastError,
+            s.IsGeneral || s.Id == NewsSentinelId, s.EndsAt);
     }
     private static SentinelHistoryItem Item(SentinelDecision s) =>
         new(s.Id, s.SourceKind, s.ObservedAt, s.DecidedAt, s.Outcome, s.Reason, s.IsRead, s.Completion,

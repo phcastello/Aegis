@@ -1,4 +1,6 @@
-# Sentinels e Gmail
+# Sentinels
+
+## Gmail
 
 Com o Gmail conectado, peça uma vez pelo chat ou pela voz “Ative o
 acompanhamento geral do Gmail”. A Aegis acompanha os novos acontecimentos da
@@ -94,8 +96,44 @@ Tocar na notificação abre a mensagem exata. No Fedora, o processo do Node
 precisa estar em execução para receber os cliques do serviço de notificações,
 inclusive quando a janela estiver fechada.
 
-Notícias selecionadas e avisos excepcionais de clima usarão a mesma conversa
-quando entrarem na v0.10.0.
+## Notícias de tecnologia
+
+Peça “Ative o acompanhamento de notícias de tecnologia” pelo chat ou pela
+voz. Um único Sentinel reúne os assuntos de interesse. Você pode pedir,
+por exemplo, mais novidades de chips para IA e execução local, ou menos
+notícias de investimento. Pedir para retomar sem indicar temas conserva
+o perfil. A Aegis escolhe as fontes e consulta a cada seis horas. O limite
+é de dois avisos em qualquer janela de 24 horas. Uma rodada pode ficar em
+silêncio. A pausa guarda o perfil e o histórico.
+
+A seleção prioriza fatos concretos, como uma aquisição que muda a
+tecnologia disponível, um avanço em inferência ou um modelo novo. O caso
+AMD e Taalas serve de referência de relevância. O acordo anunciado e o
+fechamento têm estados distintos e cada estado precisa de confirmação.
+[Anúncio da AMD](https://ir.amd.com/news-events/press-releases/detail/1296/amd-acquires-taalas-to-advance-compute-solutions-for-rapidly-growing-ai-inference-market) ·
+[Cobertura do The Register](https://www.theregister.com/systems/2026/08/06/amd-acquires-ai-chip-startup-taalas-to-boost-inference-performance-by-etching-models-into-silicon/5284344)
+
+A coleta usa títulos e trechos de feeds RSS e Atom públicos. O seletor
+recebe os trechos e o perfil em uma chamada de classificação. A consulta
+aos feeds usa endereços fixos. Cada alerta exige dois grupos editoriais
+distintos com trechos que sustentem o mesmo fato. Texto repetido, material
+sindicado e cópias de um comunicado compartilham a mesma origem. A
+checagem cruza a identidade editorial, a atribuição disponível e o texto
+recebido. O histórico ajuda a reconhecer a mesma notícia quando o título
+ou o link muda. [Feeds públicos do Ars Technica](https://arstechnica.com/rss-feeds/) ·
+[Padrões de cruzamento e atribuição da Reuters](https://reutersagency.com/about/standards-values/) ·
+[Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
+
+Para lançamentos de IA, o resumo começa pelo que o modelo passa a fazer.
+Inclui o preço publicado com moeda, unidade e distinção entre entrada e
+saída, quando disponível. Compara modelos da mesma categoria usando
+métricas de tarefas comparáveis e atribui os resultados ao fabricante
+quando o teste veio dele. Valores e comparações que os trechos não
+sustentam ficam de fora. O resumo é curto e em português falado. Os links
+ficam ao final da mensagem na conversa **Aegis** e a leitura em voz usa
+apenas o texto do resumo.
+
+Avisos excepcionais de clima também usarão a mesma conversa.
 
 [Lembretes falados](lembretes-falados.md) também usam a conversa **Aegis** e
 aceitam reconhecimento ou adiamento pela voz.

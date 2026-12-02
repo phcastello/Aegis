@@ -81,7 +81,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         {
             var now = clock.GetUtcNow();
             var sentinel = await db.Sentinels.Where(s => (s.Status == "active" || s.Status == SentinelService.GeneralActiveStatus ||
-                s.Status == SentinelService.TimedActiveStatus) &&
+                s.Status == SentinelService.TimedActiveStatus || s.Status == SentinelService.NewsActiveStatus) &&
                 (s.EndsAt == null || s.EndsAt > now) &&
                 (s.LeaseUntil == null || s.LeaseUntil <= now) &&
                 (s.NextRunAt <= now || s.LeaseUntil != null ||
@@ -107,7 +107,9 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var assessed = new List<Result>();
         try
         {
-            var batch = await source.ReadAsync(state.Cursor, state.LastSyncedAt, run);
+            var batch = source is IContextualSentinelSource contextual
+                ? await contextual.ReadAsync(state.Cursor, state.LastSyncedAt, await ReadSourceContextAsync(claim, state.Kind, run), run)
+                : await source.ReadAsync(state.Cursor, state.LastSyncedAt, run);
             if (!batch.Rebaselined)
             {
                 foreach (var observation in batch.Observations.DistinctBy(o => o.Id).OrderBy(o => o.ObservedAt))
@@ -128,7 +130,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     var history = inBatch.Reverse().Concat(previous).Take(24).ToArray();
                     var now = clock.GetUtcNow();
                     if (!await IsLeaseCurrentAsync(claim, now, run)) return new(state.Kind, null, [], null);
-                    try { assessed.Add(await AssessAsync(claim, observation, history, now, run, ct)); }
+                    try { assessed.Add(await AssessAsync(claim, state.Kind, observation, history, now, run, ct)); }
                     catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_assessment")
                     {
                         assessed.Add(new(observation, new("deferred", "invalid_assessment",
@@ -160,7 +162,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             var history = await PriorAsync(claim, fresh.ThreadKey, run);
             var now = clock.GetUtcNow();
             if (!await IsLeaseCurrentAsync(claim, now, run)) return new(null, null, false);
-            var result = await AssessAsync(claim, fresh, history, now, run, ct);
+            var result = await AssessAsync(claim, previous.SourceKind, fresh, history, now, run, ct);
             var assessment = result.Assessment;
             if (assessment.Outcome == "deferred")
             {
@@ -181,9 +183,18 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         db.Sentinels.AsNoTracking().AnyAsync(s => s.Id == claim.Id &&
             s.LeaseToken == claim.Token && s.LeaseUntil > now && (s.EndsAt == null || s.EndsAt > now), ct);
 
-    private async Task<Result> AssessAsync(Claim claim, SentinelObservation observation,
+    private async Task<Result> AssessAsync(Claim claim, string kind, SentinelObservation observation,
         IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken run, CancellationToken ct)
     {
+        if (kind == TechnologyNewsSource.SourceKind)
+        {
+            if (observation.ConfirmedFact is not { } confirmed || !HasIndependentLinks(NewsLinks(confirmed)) ||
+                observation.ObservedAt < now - TechnologyNewsSource.Freshness || observation.ObservedAt > now ||
+                observation.Text.Length is < 3 or > 400 || observation.Text.Any(char.IsControl))
+                return new(observation, new("silent", "unverified_evidence"));
+            return new(observation, new("notify", "independent_sources", confirmed.FactKey, confirmed.MaterialKey,
+                Summary: observation.Text), Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
+        }
         var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run) :
             await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
         if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
@@ -195,6 +206,18 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
         return new(observation, assessment, Preview: preview ?? SentinelNotificationPreview.FromSummary(summary));
+    }
+
+    private async Task<SentinelSourceContext> ReadSourceContextAsync(Claim claim, string kind, CancellationToken ct)
+    {
+        var sent = db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
+            d.SourceKind == kind && d.Outcome == "notified" && d.FactKey != null && d.MaterialKey != null);
+        var cutoff = clock.GetUtcNow().AddDays(-1);
+        var countToday = await sent.CountAsync(d => d.DecidedAt >= cutoff, ct);
+        if (countToday >= TechnologyNewsSource.MaximumDailyNotices) return new(claim.Objective, [], 0);
+        var known = await sent.OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(40)
+            .Select(d => new SentinelKnownFact(d.FactKey!, d.MaterialKey!, d.ReferenceUrl, d.ObservedAt)).ToArrayAsync(ct);
+        return new(claim.Objective, known, TechnologyNewsSource.MaximumDailyNotices - countToday);
     }
 
     private Task<SentinelPrior[]> PriorAsync(Claim claim, string thread, CancellationToken ct) =>
@@ -257,7 +280,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 var notices = actionable.Length == 0 ? failures.Take(1) : actionable;
                 foreach (var failure in notices)
                 {
-                    sentinel.NextRunAt = Min(sentinel.NextRunAt, now + Retry);
+                    if (failure.Kind != TechnologyNewsSource.SourceKind || failure.Authentication is not null)
+                        sentinel.NextRunAt = Min(sentinel.NextRunAt, now + Retry);
                     var lastSyncedAt = claim.Sources.FirstOrDefault(source => source.Kind == failure.Kind)?.LastSyncedAt;
                     await RecordSourceFailureAsync(sentinel, failure, lastSyncedAt, now, ct);
                 }
@@ -287,7 +311,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
 
         var summary = SentinelService.SourceProblem(failure.Kind, failure.Code, failure.Authentication);
         var content = reconnectUrl is null ? summary : $"{summary}\n\n[Reconectar](<{reconnectUrl}>)";
-        var message = await NotifyAsync(sentinel, content, SentinelNotificationPreview.FromSummary(summary), now, ct);
+        Guid? message = failure.Kind == TechnologyNewsSource.SourceKind && failure.Authentication is null ? null :
+            await NotifyAsync(sentinel, content, SentinelNotificationPreview.FromSummary(summary), now, ct);
         db.SentinelDecisions.Add(new()
         {
             Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = failure.Kind, ObservationId = $"incident:{Guid.NewGuid():N}",
@@ -300,13 +325,16 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
     {
         var (observation, assessment, _, preview) = result;
+        var newsLinks = source == TechnologyNewsSource.SourceKind && observation.ConfirmedFact is { } verified
+            ? NewsLinks(verified) : [];
         var decision = new SentinelDecision
         {
             Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = source, ObservationId = observation.Id,
             ThreadKey = observation.ThreadKey, ObservedAt = observation.ObservedAt, DecidedAt = now,
             RecheckedObservationId = result.RecheckedObservationId,
             Outcome = assessment.Outcome, Reason = assessment.Reason, IsRead = observation.IsRead, Completion = assessment.Completion,
-            FactKey = assessment.FactKey, MaterialKey = assessment.MaterialKey, ReferenceUrl = SafeLink(source, observation.Url),
+            FactKey = assessment.FactKey, MaterialKey = assessment.MaterialKey,
+            ReferenceUrl = newsLinks.FirstOrDefault()?.Url ?? SafeLink(source, observation.Url),
             RecheckAt = assessment.RecheckAt, ExpiresAt = assessment.ExpiresAt,
             RecheckEvidence = assessment.RecheckAt is null ? null : JsonSerializer.Serialize(observation with { Text = "" }),
         };
@@ -328,15 +356,56 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 decision.Outcome = "silent";
                 decision.Reason = "already_communicated";
             }
+            else if (source == TechnologyNewsSource.SourceKind && await NewsLimitReachedAsync(sentinel.Id, recent, now, ct))
+            {
+                decision.Outcome = "silent";
+                decision.Reason = "news_volume_limit";
+            }
             else
             {
-                var content = decision.ReferenceUrl is { } url ? $"{summary}\n\n[Abrir no Gmail]({url})" : summary;
-                decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct);
+                var content = newsLinks.Length > 0 ? summary + "\n\n### Fontes\n\n" +
+                    string.Join('\n', newsLinks.Select(link => $"- [{link.Publisher}](<{link.Url}>)")) :
+                    decision.ReferenceUrl is { } url ? $"{summary}\n\n[Abrir no Gmail]({url})" : summary;
+                decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
+                    speechText: newsLinks.Length > 0 ? summary : null);
                 decision.Outcome = "notified";
             }
         }
         db.SentinelDecisions.Add(decision);
         return decision;
+    }
+
+    private async Task<bool> NewsLimitReachedAsync(Guid id, IReadOnlyList<SentinelDecision> inBatch, DateTimeOffset now, CancellationToken ct)
+    {
+        var cutoff = now.AddDays(-1);
+        var published = await db.SentinelDecisions.AsNoTracking().CountAsync(d => d.SentinelId == id &&
+            d.SourceKind == TechnologyNewsSource.SourceKind && d.Outcome == "notified" && d.DecidedAt >= cutoff, ct);
+        return published + inBatch.Count(d => d.SourceKind == TechnologyNewsSource.SourceKind && d.Outcome == "notified") >=
+            TechnologyNewsSource.MaximumDailyNotices;
+    }
+
+    private static bool HasIndependentLinks(IReadOnlyList<SentinelEvidenceLink> links) =>
+        links.Select(link => link.OriginGroup).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() == 2 &&
+        links.Select(link => new Uri(link.Url).IdnHost).Select(host =>
+            host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() == 2;
+
+    private static SentinelEvidenceLink[] NewsLinks(SentinelConfirmedFact fact)
+    {
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        var verified = new List<SentinelEvidenceLink>();
+        foreach (var link in fact.Links)
+        {
+            if (link.Publisher.Length is < 2 or > 60 ||
+                !link.Publisher.All(c => char.IsLetterOrDigit(c) || c is ' ' or '.' or '-' or '&' or '\'' or '’') ||
+                string.IsNullOrWhiteSpace(link.OriginGroup) || !Uri.TryCreate(link.Url, UriKind.Absolute, out var uri) ||
+                uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                uri.HostNameType != UriHostNameType.Dns || uri.AbsoluteUri.Any(c => c is '<' or '>' or '\r' or '\n')) continue;
+            if (!urls.Add(uri.AbsoluteUri)) continue;
+            verified.Add(link with { Url = uri.AbsoluteUri });
+            if (verified.Count == 4) break;
+        }
+        return verified.ToArray();
     }
 
     private Task<bool> HasNoticeAsync(Guid id, string source, string thread, string observationId, bool? otherMode, CancellationToken ct) =>
@@ -345,13 +414,13 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             (d.SentinelId == id || otherMode != null && db.Sentinels.Any(s => s.Id == d.SentinelId && s.IsGeneral == otherMode)), ct);
 
     private async Task<Guid> NotifyAsync(Sentinel sentinel, string content, SentinelNotificationPreview preview,
-        DateTimeOffset now, CancellationToken ct)
+        DateTimeOffset now, CancellationToken ct, string? speechText = null)
     {
         var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
-        if (sentinel.IsGeneral)
+        if (sentinel.IsGeneral || sentinel.Status == SentinelService.NewsActiveStatus)
             sentinel.ConversationId = conversation.Id;
         var message = conversation.AddProactiveMessage(content, now);
-        message.AttachAuditData(null, null, null, preview.ToMetadataJson());
+        message.AttachAuditData(null, null, null, preview.ToMetadataJson(speechText));
         db.ChatMessages.Add(message);
         db.Set<ProactiveNotification>().Add(new() { ConversationId = conversation.Id, MessageId = message.Id,
             CreatedAt = now, NextAttemptAt = now });

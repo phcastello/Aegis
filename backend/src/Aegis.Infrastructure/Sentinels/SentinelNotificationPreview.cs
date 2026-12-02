@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Aegis.Application.Sentinels;
 using Aegis.Infrastructure.Models;
 using Microsoft.Extensions.Options;
 
@@ -13,15 +14,16 @@ public sealed partial record SentinelNotificationPreview(string Title, string Bo
     internal const int MaximumTitleLength = 55;
     internal const int MaximumBodyLength = 160;
     private const int MaximumFallbackBodyLength = 400;
-    private const string MetadataKind = "aegis.sentinel_push_preview.v1";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    private sealed record Metadata(string Kind, SentinelNotificationPreview Preview);
+    private sealed record Metadata(string Kind, SentinelNotificationPreview Preview,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SpeechText = null);
 
-    internal string ToMetadataJson() => JsonSerializer.Serialize(new Metadata(MetadataKind, this), Json);
+    internal string ToMetadataJson(string? speechText = null) =>
+        JsonSerializer.Serialize(new Metadata(SentinelNoticeSpeech.MetadataKind, this, speechText), Json);
 
     internal static SentinelNotificationPreview? ReadMetadata(string? input)
     {
@@ -29,7 +31,8 @@ public sealed partial record SentinelNotificationPreview(string Title, string Bo
         try
         {
             var metadata = JsonSerializer.Deserialize<Metadata>(input, Json);
-            return metadata?.Kind == MetadataKind && IsValid(metadata.Preview, MaximumFallbackBodyLength) ? metadata.Preview : null;
+            return metadata?.Kind == SentinelNoticeSpeech.MetadataKind && IsValid(metadata.Preview, MaximumFallbackBodyLength)
+                ? metadata.Preview : null;
         }
         catch (JsonException) { return null; }
     }
@@ -64,6 +67,16 @@ public sealed partial record SentinelNotificationPreview(string Title, string Bo
         var words = plainText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var body = string.Join(' ', words.Where(word => !ContainsLink(word)));
         return new("Aviso da Aegis", IsValidLine(body, MaximumFallbackBodyLength) ? body : "Abra a conversa para ver os detalhes do aviso.");
+    }
+
+    internal static SentinelNotificationPreview FromHeadline(string headline, string summary)
+    {
+        var preview = FromSummary(summary);
+        if (IsValidLine(headline, MaximumTitleLength)) return preview with { Title = headline };
+        if (headline.Length <= MaximumTitleLength) return preview;
+        var limit = headline.LastIndexOf(' ', MaximumTitleLength - 1);
+        var compact = limit >= 3 ? headline[..limit] + "…" : "";
+        return IsValidLine(compact, MaximumTitleLength) ? preview with { Title = compact } : preview;
     }
 
     private static bool IsValid(SentinelNotificationPreview? preview, int maximumBodyLength) => preview is not null &&

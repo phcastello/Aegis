@@ -1,5 +1,6 @@
 using Aegis.Application.Common;
 using Aegis.Application.Reminders;
+using Aegis.Application.Sentinels;
 using Aegis.Application.Turns;
 using Aegis.Domain;
 
@@ -102,7 +103,8 @@ public sealed class VoiceService(
         {
             var upstream = await speechClient.StreamSpeechAsync(
                 new SpeechRequest(turn.TurnId, request.SpeechRequestId, nativeRequestId,
-                    new SpeechTextFilter().Append(SpokenReminderMessage.TextForSpeech(message)), message.ConversationId),
+                    new SpeechTextFilter().Append(SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message)),
+                    message.ConversationId),
                 turn.Cancellation.Token);
             if (!turnRegistry.TrySetStreamingAudio(turn.TurnId, request.SpeechRequestId))
             {

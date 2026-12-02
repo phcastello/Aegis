@@ -607,6 +607,7 @@ public sealed class AegisToolLoop(
         "reminder_cancel" => ("reminder", "Cancelando lembrete…", "Lembrete cancelado"),
         "sentinel_create" => ("sentinel", "Criando sentinel…", "Sentinel criado"),
         "sentinel_enable_general_gmail" => ("sentinel", "Ativando acompanhamento do Gmail…", "Acompanhamento do Gmail ativado"),
+        "sentinel_enable_technology_news" => ("sentinel", "Ativando acompanhamento de notícias…", "Acompanhamento de notícias ativado"),
         "sentinel_list" or "sentinel_history" => ("sentinel", "Consultando sentinels…", "Consulta concluída"),
         "sentinel_update" => ("sentinel", "Atualizando sentinel…", "Sentinel atualizado"),
         "sentinel_acknowledge" => ("sentinel", "Registrando reconhecimento…", "Aviso reconhecido"),

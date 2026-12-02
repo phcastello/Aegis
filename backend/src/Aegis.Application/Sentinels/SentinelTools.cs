@@ -119,7 +119,7 @@ public abstract class SentinelTool(ISentinelService service, SentinelToolReferen
 public sealed class SentinelCreateTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_create";
-    public override string Description => "Cria um acompanhamento específico após pedido explícito do usuário ou aceitação de um acompanhamento. Preserve o assunto, o que ele quer descobrir e quando vale avisar em objective. Para o acompanhamento geral da caixa, use sentinel_enable_general_gmail. Use sources [gmail] quando ele pedir acompanhamento de e-mails ou delegar a fonte. Omita intervalMinutes quando ele não escolher um intervalo. Quando ele limitar a duração, como até sexta, passe o horário de encerramento em endsAt no formato ISO 8601 com fuso. Uma busca pontual no Gmail usa email_search. Só um pedido do usuário autoriza criar um acompanhamento.";
+    public override string Description => "Cria um acompanhamento específico de e-mails após pedido explícito ou aceitação do usuário. Preserve o assunto, o que ele quer descobrir e quando vale avisar em objective. Para o acompanhamento geral da caixa, use sentinel_enable_general_gmail. Para receber notícias de tecnologia continuamente, use sentinel_enable_technology_news. Use sources [gmail] quando ele pedir acompanhamento de e-mails ou delegar a fonte. Omita intervalMinutes quando ele não escolher um intervalo. Quando ele limitar a duração, como até sexta, passe o horário de encerramento em endsAt no formato ISO 8601 com fuso. Uma busca pontual no Gmail usa email_search.";
     public override JsonElement ParametersSchema { get; } = Schema("""
         {"type":"object","properties":{"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":1440},"endsAt":{"type":"string","format":"date-time","description":"Data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["objective"],"additionalProperties":false}
         """);
@@ -153,10 +153,32 @@ public sealed class SentinelEnableGeneralGmailTool(ISentinelService service, Sen
     }
 }
 
+public sealed class SentinelEnableTechnologyNewsTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
+{
+    public override string Name => "sentinel_enable_technology_news";
+    public override string Description => "Ativa ou retoma o acompanhamento geral de notícias de tecnologia a pedido explícito do usuário. O mesmo acompanhamento seleciona poucas notícias de acordo com os interesses, verifica fontes independentes e publica um resumo bom de ouvir com links na conversa Aegis. Em interests envie o perfil completo de interesses em linguagem natural quando o usuário pedir para escolhê-lo ou mudá-lo. Omita para manter o perfil existente ou usar os interesses padrão. Use exemplos de notícias anteriores para entender os temas preferidos. Uma consulta pontual de notícias usa pesquisa web. Para consultar ou pausar o acompanhamento, use sentinel_list e sentinel_update.";
+    public override JsonElement ParametersSchema { get; } = Schema("""
+        {"type":"object","properties":{"interests":{"type":"string","minLength":1,"maxLength":1000,"description":"Perfil de interesses em linguagem natural. Exemplo: dou prioridade a chips de inferência, modelos implementados em silício e aquisições que mudem a tecnologia. Omitir conserva a preferência atual."}},"additionalProperties":false}
+        """);
+
+    private sealed record Arguments(string? Interests = null);
+
+    protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
+    {
+        RequireUserTurn(context);
+        var interests = arguments.Deserialize<Arguments>(JsonOptions)!.Interests?.Trim();
+        if (interests is { Length: 0 or > 1000 })
+            throw new SentinelException("sentinel_invalid_interests", "Descreva os temas que mais te interessam em até mil caracteres.");
+        var sentinel = await Service.EnableTechnologyNewsAsync(interests, ct);
+        References.Remember(context.ConversationId, sentinel.Id);
+        return Ok(new { sentinel });
+    }
+}
+
 public sealed class SentinelListTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_list";
-    public override string Description => "Lista o acompanhamento geral do Gmail (isGeneral) e os acompanhamentos específicos, com situação, fontes, próxima checagem e encerramento previsto quando definido. Consulte antes de alterar ou revisar um sentinel cujo identificador ainda não foi observado nesta conversa. Esclareça com o usuário se houver mais de um alvo plausível.";
+    public override string Description => "Lista os acompanhamentos gerais do Gmail e de notícias de tecnologia (isGeneral) e os acompanhamentos específicos de e-mails. Use sources para distinguir gmail de technology_news. A lista inclui situação, próxima checagem e encerramento previsto quando definido. Consulte antes de alterar um sentinel cujo identificador ainda não foi observado nesta conversa. Esclareça com o usuário se houver mais de um alvo plausível.";
     public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{},"additionalProperties":false}""");
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
@@ -171,7 +193,7 @@ public sealed class SentinelListTool(ISentinelService service, SentinelToolRefer
 public sealed class SentinelUpdateTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_update";
-    public override string Description => "Atualiza um acompanhamento após pedido explícito do usuário. Use um sentinelId observado nesta conversa. Omita os campos que devem ser preservados. Use state paused ou active para pausar ou retomar. Use deleted para excluir um acompanhamento específico. Em acompanhamentos específicos, passe endsAt no formato ISO 8601 com fuso para alterar a data de encerramento. Pergunte qual é o alvo se houver ambiguidade. Só o usuário autoriza alterações.";
+    public override string Description => "Atualiza um acompanhamento após pedido explícito do usuário. Use um sentinelId observado nesta conversa. Omita os campos que devem ser preservados. Use state paused ou active para pausar ou retomar, inclusive no acompanhamento de notícias. Use deleted para excluir um acompanhamento específico. Em acompanhamentos específicos, passe endsAt no formato ISO 8601 com fuso para alterar a data de encerramento. Para redefinir os interesses de notícias, use sentinel_enable_technology_news quando o usuário pedir para acompanhar com o novo perfil. Esclareça qual é o alvo se houver ambiguidade.";
     public override JsonElement ParametersSchema { get; } = Schema("""
         {"type":"object","properties":{"sentinelId":{"type":"string"},"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":1440},"state":{"type":"string","enum":["active","paused","deleted"]},"endsAt":{"type":"string","format":"date-time","description":"Nova data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["sentinelId"],"additionalProperties":false}
         """);

@@ -15,7 +15,13 @@ public sealed class SentinelSourceException(string code, SentinelSourceAuthentic
 }
 
 public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOffset ObservedAt,
-    string Subject, string Sender, string Text, bool? IsRead, string? Url, bool IsStateOnly = false);
+    string Subject, string Sender, string Text, bool? IsRead, string? Url, bool IsStateOnly = false,
+    SentinelConfirmedFact? ConfirmedFact = null);
+
+public sealed record SentinelEvidenceLink(string Publisher, string OriginGroup, string Url);
+public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, IReadOnlyList<SentinelEvidenceLink> Links);
+public sealed record SentinelKnownFact(string FactKey, string MaterialKey, string? ReferenceUrl, DateTimeOffset ObservedAt);
+public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices);
 
 public sealed record SentinelSourceBatch(string Cursor, IReadOnlyList<SentinelObservation> Observations,
     bool HasMore = false, bool Rebaselined = false);
@@ -25,6 +31,12 @@ public interface ISentinelSource
     string Kind { get; }
     Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct);
     Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct);
+}
+
+// A source can select a small batch using the owner's brief and previously delivered facts.
+public interface IContextualSentinelSource : ISentinelSource
+{
+    Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, SentinelSourceContext context, CancellationToken ct);
 }
 
 public sealed record SentinelView(Guid Id, string Objective, IReadOnlyList<string> Sources, int IntervalMinutes,
@@ -39,6 +51,7 @@ public interface ISentinelService
     Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
         int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null);
     Task<SentinelView> EnableGeneralGmailAsync(CancellationToken ct);
+    Task<SentinelView> EnableTechnologyNewsAsync(string? interests, CancellationToken ct);
     Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct);
     Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
         int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null);
