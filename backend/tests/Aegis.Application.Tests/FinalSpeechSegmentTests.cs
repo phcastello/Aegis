@@ -218,6 +218,33 @@ public sealed class FinalSpeechSegmentTests
             item.GetProperty("role").GetString() == "user" && item.GetProperty("content").ToString().Contains("avisoRespondido"));
     }
 
+    [Theory]
+    [InlineData(true, true, "Pega o livro antes de sair.")]
+    [InlineData(true, false, "Lembrete: Pega o livro antes de sair.")]
+    [InlineData(false, true, "Lembrete: Pega o livro antes de sair.")]
+    public async Task SpeechSkipsTheFixedHeadingOnlyForSpokenReminders(bool proactive, bool reminderMetadata,
+        string expectedSpeech)
+    {
+        using var fixture = new Fixture();
+        const string savedText = "Lembrete: Pega o livro antes de sair.";
+        var conversation = new Conversation("Aegis");
+        var message = proactive
+            ? conversation.AddProactiveMessage(savedText, DateTimeOffset.UtcNow)
+            : conversation.AddMessage("assistant", savedText);
+        if (reminderMetadata)
+            message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
+            {
+                spokenReminder = new { reminderId = Guid.NewGuid(), Generation = 1, nodeId = Guid.NewGuid() }
+            }));
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
+
+        Assert.Equal(expectedSpeech, Assert.Single(fixture.Speech.Requests).Text);
+        Assert.Equal(savedText, (await fixture.Db.ChatMessages.SingleAsync()).Content);
+    }
+
     [Fact]
     public async Task ReplyToNoticeRejectsMissingDestinationOrdinaryMessagesAndInvalidConversationsBeforeSending()
     {

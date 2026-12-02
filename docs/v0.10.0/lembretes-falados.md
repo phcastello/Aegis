@@ -82,6 +82,10 @@ entrega. A reserva de fala é única e fica registrada na conversa **Aegis**
 antes de tocar. Lembretes que vencem próximos uns dos outros e falhas na
 reprodução continuam cobertos pela entrega visual.
 
+Na fala, a Aegis vai direto ao texto do aviso. Quando cria um lembrete na
+conversa, já formula uma frase breve, como “Pega o livro antes de sair”.
+Se você ditar um texto específico, ela usa esse texto.
+
 Se o microfone já está autorizado e a Aegis está em primeiro plano, ela abre
 uma janela curta para resposta depois que o áudio termina. “Ok” reconhece a ocorrência. “Adiar” usa dez
 minutos e “me lembra daqui a quinze minutos” usa a duração informada. As ações

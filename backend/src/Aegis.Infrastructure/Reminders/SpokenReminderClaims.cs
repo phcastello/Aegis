@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
@@ -73,7 +74,7 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             if (winner is null || winner.Value.NodeId != nodeId) return null;
 
             var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
-            var message = conversation.AddProactiveMessage("Lembrete: " + LiteralMarkdown(locked.Text), now);
+            var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Text), now);
             message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
             {
                 spokenReminder = new { reminderId = id, locked.Generation, nodeId }
