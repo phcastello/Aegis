@@ -118,6 +118,18 @@ A conversa e os lembretes guardam a grafia original. O alias entra no
 pedido de síntese já existente, sem uma etapa adicional de geração.
 [Pronúncia de Steam](https://dictionary.cambridge.org/pronunciation/english/steam)
 
+Nos lembretes e nas conversas, o backend escreve os preços por extenso no
+texto enviado ao F5 para que a voz leia tanto a moeda quanto a fração em
+português. Assim, `R$ 19,90` soa como “dezenove reais e noventa centavos”
+e `US$ 1.50` como “um dólar e cinquenta centavos”. A grafia original aparece
+na conversa. [Nomes e símbolos de moedas em português no Unicode CLDR](https://github.com/unicode-org/cldr-json/blob/main/cldr-json/cldr-numbers-full/main/pt/currencies.json) · [Normalização de texto para síntese de voz no W3C](https://www.w3.org/TR/speech-synthesis/#S1.2)
+
+Em preços de API, `US$ 0.005` vira “cinco milésimos de dólar”. Em aquisições,
+`US$ 2 milhões` vira “dois milhões de dólares”. Por convenção, `$` junto a um
+valor indica dólar americano e `¥` indica iene. Os qualificadores distinguem
+`CA$`, `AU$` e `CN¥`. Se um único separador antes de três algarismos admite
+duas leituras, prevalece a convenção da moeda, como em `R$ 1.250` e `US$ 1,250`.
+
 Se o microfone já está autorizado e a Aegis está em primeiro plano, ela abre
 uma janela curta para resposta depois que o áudio termina. “Ok” reconhece a ocorrência. “Adiar” usa dez
 minutos e “me lembra daqui a quinze minutos” usa a duração informada. As ações
