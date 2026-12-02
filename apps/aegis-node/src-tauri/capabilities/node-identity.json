@@ -39,6 +39,9 @@
     "allow-node-read-visibility",
     "allow-node-can-announce-reminder",
     "allow-node-reminder-activity",
+    "allow-node-reminder-readiness",
+    "allow-node-play-private-reminder",
+    "allow-node-cancel-private-reminder",
     "allow-node-consume-reminder-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

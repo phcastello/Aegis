@@ -1351,6 +1351,23 @@ impl Backend {
         Ok(frames)
     }
 
+    pub(crate) fn saved_message_pcm(
+        &mut self,
+        turn: Uuid,
+        assistant: Uuid,
+        speech: Uuid,
+        max_frames: u64,
+        deliver: impl FnMut(&[i16]) -> Result<()>,
+    ) -> Result<()> {
+        self.speech = Some(speech);
+        let response = self.send(self.post("/api/voice/speech", 40).json(&json!({
+            "turnId": turn, "speechRequestId": speech, "assistantMessageId": assistant
+        })))?;
+        self.read_pcm(response, Some(speech), Some(max_frames), deliver)?;
+        self.speech = None;
+        Ok(())
+    }
+
     fn read_pcm(
         &self,
         mut response: Response,

@@ -6,6 +6,10 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -13,12 +17,17 @@ import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var currentWebView:WebView?=null
-  private var readResumed=false
+  @Volatile private var readResumed=false
+  @Volatile private var lastReminderInputAt=0L
   // A cleared WebView input focus does not mean the Activity is in background.
   // Query the current Activity/window state through the existing closed JNI bridge.
   fun readVisibility(payload:String):String = (readResumed && hasWindowFocus()).toString()
-  fun canAnnounceReminder(payload: String): String = runCatching {
-    if (!readResumed || !hasWindowFocus()) return "false"
+  fun canAnnounceReminder(payload: String): String = (reminderReadiness(payload) != "null").toString()
+  fun reminderReadiness(payload: String): String = runCatching {
+    val lastInput = lastReminderInputAt
+    if (!readResumed || !hasWindowFocus() || lastInput == 0L) return "null"
+    val idleMilliseconds = SystemClock.uptimeMillis() - lastInput
+    if (idleMilliseconds !in 0L..45_000L) return "null"
     val keyguard = getSystemService(KeyguardManager::class.java)
     val power = getSystemService(PowerManager::class.java)
     val notifications = getSystemService(NotificationManager::class.java)
@@ -27,18 +36,41 @@ class MainActivity : TauriActivity() {
       notifications.getNotificationChannel(NodeNativeNotifications.CHANNEL)?.let {
         it.importance >= NotificationManager.IMPORTANCE_DEFAULT && it.sound != null
       } == true
-    (power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked &&
+    val ready = power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked &&
       NodeNativeNotifications.granted(this) && channelAudible &&
       notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
       audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
       !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 &&
-      NodeHomeNetwork.canSpeak(this))
-  }.getOrDefault(false).toString()
+      NodeHomeNetwork.canSpeak(this)
+    if (!ready || !readResumed || !hasWindowFocus() || lastReminderInputAt < lastInput) return "null"
+    // AudioRouting only lets this AudioTrack prefer a device. Android may reroute
+    // to a speaker when the device disconnects, so the phone stays daytime-only.
+    org.json.JSONObject().put("idleMilliseconds", idleMilliseconds).put("privateAudio", false).toString()
+  }.getOrDefault("null")
+
+  private fun noteReminderInput(time: Long) {
+    if (readResumed && hasWindowFocus() && time in 1..SystemClock.uptimeMillis())
+      lastReminderInputAt = maxOf(lastReminderInputAt, time)
+  }
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN && event.device?.isVirtual == false &&
+      (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) || event.isFromSource(InputDevice.SOURCE_MOUSE)))
+      noteReminderInput(event.eventTime)
+    return super.dispatchTouchEvent(event)
+  }
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+      (event.flags and (KeyEvent.FLAG_VIRTUAL_HARD_KEY or KeyEvent.FLAG_SOFT_KEYBOARD)) == 0 &&
+      event.device?.isVirtual == false && event.isFromSource(InputDevice.SOURCE_KEYBOARD))
+      noteReminderInput(event.eventTime)
+    return super.dispatchKeyEvent(event)
+  }
   private fun notifyReadVisibility() {
     currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-app-visibility'))",null) }
   }
   override fun onWindowFocusChanged(hasFocus:Boolean) {
     super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) lastReminderInputAt = 0
     notifyReadVisibility()
   }
   private val settingsBack=object:androidx.activity.OnBackPressedCallback(false) {
@@ -142,6 +174,7 @@ class MainActivity : TauriActivity() {
   }
   override fun onPause() {
     readResumed=false
+    lastReminderInputAt=0
     if(NodeConversationChanges.listener===conversationChanged)NodeConversationChanges.listener=null
     voiceSearchGeneration++
     if(NodeConversationChanges.voiceSearchListener===voiceSearchProgress)NodeConversationChanges.voiceSearchListener=null

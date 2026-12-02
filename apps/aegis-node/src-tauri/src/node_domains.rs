@@ -154,9 +154,21 @@ pub async fn node_location(
 ) -> Result<Value, String> {
     if matches!(
         operation.as_str(),
-        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork"
+        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork" | "removeHomeNetwork"
     ) {
-        if id.is_some() || payload.is_some() {
+        let remove = operation == "removeHomeNetwork";
+        let payload = payload.unwrap_or(Value::Null);
+        let valid_removal = payload.as_object().is_some_and(|args| {
+            args.len() == 1
+                && args
+                    .get("networkId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| {
+                        key.len() == 64
+                            && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    })
+        });
+        if id.is_some() || (remove && !valid_removal) || (!remove && !payload.is_null()) {
             return Err("Dados de Wi-Fi inválidos.".into());
         }
         #[cfg(target_os = "android")]
@@ -164,12 +176,13 @@ pub async fn node_location(
             let method = match operation.as_str() {
                 "saveHomeNetwork" => "saveHomeNetwork",
                 "clearHomeNetwork" => "clearHomeNetwork",
+                "removeHomeNetwork" => "removeHomeNetwork",
                 _ => "homeNetworkStatus",
             };
             return app
                 .state::<crate::native_notifications::AndroidBridge>()
                 .0
-                .run_mobile_plugin_async(method, ())
+                .run_mobile_plugin_async(method, payload)
                 .await
                 .map_err(|_| "Não foi possível verificar o Wi-Fi de casa.".into());
         }

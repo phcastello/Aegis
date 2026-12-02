@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { cancelSpeech, getVoiceStatus, streamSpeech } from '../services/aegisApi';
 import { VoicePlaybackService, type VoicePlaybackState } from '../services/voicePlaybackService';
 import { acquireAudio } from '../services/audioOwnership';
-import { clientEnvironment } from '../services/clientEnvironment';
+import { clientEnvironment, type ClientEnvironment } from '../services/clientEnvironment';
 
 import { autoSpeak, setAutoSpeakPreference } from '../services/voicePreference';
 
@@ -13,6 +13,7 @@ export function useAegisVoice() {
   const voiceMessage = ref<string | null>(null);
   let activeTurnId: string | null = null;
   let activeSpeechRequestId: string | null = null;
+  let activeNativeSpeech: ClientEnvironment['nativeSpeech'];
   let controller: AbortController | null = null;
   let playbackRequest = 0;
   let releaseAudio: (() => Promise<void>) | null = null;
@@ -36,11 +37,11 @@ export function useAegisVoice() {
     }
   }
 
-  async function speak(turnId: string, assistantMessageId: string, manual = false): Promise<boolean> {
+  async function speak(turnId: string, assistantMessageId: string, manual = false, privateSpeech?: ClientEnvironment['nativeSpeech']): Promise<boolean> {
     const stopping = stop();
     const request = playbackRequest;
     await stopping;
-    if (request !== playbackRequest || !(await prepare()) || request !== playbackRequest) return false;
+    if (request !== playbackRequest || (!privateSpeech && !(await prepare())) || request !== playbackRequest) return false;
     if (!manual && !autoSpeak.value) return false;
     let lease: () => Promise<void>;
     try { lease = await acquireAudio('playback'); }
@@ -51,6 +52,8 @@ export function useAegisVoice() {
     const generation = player.begin();
     activeTurnId = turnId;
     activeSpeechRequestId = speechRequestId;
+    const native = privateSpeech ?? clientEnvironment().nativeSpeech;
+    activeNativeSpeech = native;
     const speechController = new AbortController();
     controller = speechController;
     const ownsSpeech = (): boolean => request === playbackRequest && activeTurnId === turnId &&
@@ -58,7 +61,6 @@ export function useAegisVoice() {
     voiceMessage.value = 'Preparando voz';
     let played = false;
     try {
-      const native = clientEnvironment().nativeSpeech;
       if (native) {
         playbackState.value = 'buffering';
         await native.speak(turnId, assistantMessageId, speechRequestId);
@@ -80,10 +82,15 @@ export function useAegisVoice() {
       }
     } catch (error) {
       if (ownsSpeech()) {
-        player.fail();
-        voiceAvailable.value = false;
-        voiceMessage.value = error instanceof TypeError ? 'Serviço de voz indisponível.'
-          : error instanceof Error ? error.message : 'Não consegui reproduzir a voz.';
+        if (privateSpeech) {
+          player.stop();
+          voiceMessage.value = null;
+        } else {
+          player.fail();
+          voiceAvailable.value = false;
+          voiceMessage.value = error instanceof TypeError ? 'Serviço de voz indisponível.'
+            : error instanceof Error ? error.message : 'Não consegui reproduzir a voz.';
+        }
       }
     } finally {
       if (releaseAudio === lease) releaseAudio = null;
@@ -95,6 +102,8 @@ export function useAegisVoice() {
   async function stop(): Promise<void> {
     playbackRequest++;
     const speechRequestId = activeSpeechRequestId;
+    const native = activeNativeSpeech;
+    activeNativeSpeech = undefined;
     activeTurnId = null;
     activeSpeechRequestId = null;
     const stoppedController = controller;
@@ -106,7 +115,7 @@ export function useAegisVoice() {
     voiceMessage.value = null;
     // Snapshot ownership before asynchronous native cancellation; an old stop must
     // never abort the controller or release the lease of a newer replay.
-    if (speechRequestId) await clientEnvironment().nativeSpeech?.stop(speechRequestId).catch(() => undefined);
+    if (speechRequestId) await native?.stop(speechRequestId).catch(() => undefined);
     if (release) await release().catch(() => undefined);
     if (speechRequestId) {
       try { await cancelSpeech(speechRequestId); } catch { /* local stop is already complete */ }

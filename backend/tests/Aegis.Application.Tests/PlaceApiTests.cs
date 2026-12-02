@@ -95,14 +95,29 @@ public sealed class PlaceApiTests
         Enumerable.Range(0, count).Select(i => new PlaceCircle(Guid.NewGuid(), 10 + (seed + i) * .000123456789, 20 + (seed + i) * .000987654321, 123.123456789 + i)).ToArray(), []);
     private static async Task<JsonElement> Read(HttpResponseMessage response, HttpStatusCode expected = HttpStatusCode.OK)
     { Assert.Equal(expected, response.StatusCode); return (await response.Content.ReadFromJsonAsync<JsonElement>()); }
+    private static object SpokenCandidate(int idleMilliseconds, bool privateAudio = false) => new { idleMilliseconds, privateAudio };
+
+    [Theory]
+    [InlineData("2026-10-16T00:59:14Z", false)]
+    [InlineData("2026-10-16T00:59:15Z", true)]
+    [InlineData("2026-10-16T09:59:59Z", true)]
+    [InlineData("2026-10-16T10:00:00Z", false)]
+    public void SpokenReminderUsesTheHomeScheduleAndPreventsPlaybackFromCrossingIntoTheNight(
+        string utc, bool requiresPrivateAudio)
+    {
+        var context = new ReminderDeliveryContext(new Clock { Now = DateTimeOffset.Parse(utc) });
+        Assert.Equal(requiresPrivateAudio, context.RequiresPrivateAudio());
+    }
 
     [Fact]
     public async Task SpokenReminderClaimsRequireEligibleNodeAndPublishOnlyOneFreshNotice()
     {
         const string path = "/api/nodes/reminders/spoken-claim";
         const string observation = "/api/nodes/reminders/home-observation";
+        const string opportunity = "/api/nodes/reminders/spoken-opportunity";
         await using var host = await Host.Create();
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync(opportunity)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.PostAsJsonAsync(observation,
             new ReminderHomeObservation(Guid.NewGuid(), 1, "home"))).StatusCode);
         var speaker = await host.Pair("android");
@@ -131,19 +146,25 @@ public sealed class PlaceApiTests
         host.Authenticate(speaker.Credential);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.GetAsync(opportunity)).StatusCode);
         host.Clock.Now = now.AddSeconds(2);
-        var phonePayload = new { idleMilliseconds = (int?)null };
+        var phonePayload = SpokenCandidate(300);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, phonePayload)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home"))).StatusCode);
+        Assert.False((await Read(await host.Client.GetAsync(opportunity))).GetProperty("requiresPrivateAudio").GetBoolean());
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, phonePayload)).StatusCode);
         host.Clock.Now = now.AddSeconds(8);
         host.Authenticate(silent.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
         host.Authenticate(other.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
 
         host.Authenticate(speaker.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = (int?)null, privateAudio = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10, privateAudio = (bool?)null })).StatusCode);
         var claim = await Read(await host.Client.PostAsJsonAsync(path, phonePayload));
+        Assert.False(claim.GetProperty("requiresPrivateAudio").GetBoolean());
         Assert.Equal(due.Id, claim.GetProperty("reminderId").GetGuid());
         Assert.Equal(1, claim.GetProperty("revision").GetInt32());
         Assert.Equal(1, claim.GetProperty("generation").GetInt32());
@@ -160,8 +181,9 @@ public sealed class PlaceApiTests
             await new NodeRegistry(db, host.Clock).SetReceiveRemindersAsync(other.Id, other.Id, true);
         }
 
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.GetAsync(opportunity)).StatusCode);
         host.Authenticate(other.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
         host.Authenticate(speaker.Credential);
         var snoozed = await Read(await host.Client.PostAsJsonAsync($"/api/nodes/reminders/{due.Id}/actions",
             new ReminderActionRequest(Guid.NewGuid(), 1, 1, "snooze", 1)));
@@ -219,9 +241,10 @@ public sealed class PlaceApiTests
         }
         host.Clock.Now = now.AddSeconds(evidence == "stale" ? 13 : 6);
         host.Authenticate(desktop.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 20 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.GetAsync("/api/nodes/reminders/spoken-opportunity")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(20))).StatusCode);
         host.Authenticate(phone.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = (int?)null })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(300))).StatusCode);
         await using var read = host.Db();
         Assert.Empty(await read.ChatMessages.ToArrayAsync());
     }
@@ -253,17 +276,83 @@ public sealed class PlaceApiTests
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("/api/nodes/reminders/home-observation",
             new ReminderHomeObservation(reminder.Id, 1, "home"))).StatusCode);
         host.Authenticate(linux.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = linuxIdle })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(linuxIdle))).StatusCode);
         host.Authenticate(windows.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = windowsIdle })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(windowsIdle))).StatusCode);
 
         host.Clock.Now = now.AddSeconds(6);
         host.Authenticate(phone.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = (int?)null })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(100))).StatusCode);
         host.Authenticate(windows.Credential);
-        Assert.Equal(reminder.Id, (await Read(await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = windowsIdle + 6_000 }))).GetProperty("reminderId").GetGuid());
+        Assert.Equal(reminder.Id, (await Read(await host.Client.PostAsJsonAsync(path, SpokenCandidate(windowsIdle + 6_000)))).GetProperty("reminderId").GetGuid());
         host.Authenticate(linux.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = linuxIdle })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(linuxIdle))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(200, true, 3_000, true, "windows")]
+    [InlineData(3_000, true, 200, true, "linux")]
+    [InlineData(100, false, 3_000, true, "linux")]
+    [InlineData(16_000, true, 100, false, "nobody")]
+    [InlineData(200, false, 100, false, "nobody")]
+    public async Task SpokenReminderAtNightRequiresPrivateAudioAndRecentInputOnTheWinningDevice(
+        int windowsIdle, bool windowsPrivate, int linuxIdle, bool linuxPrivate, string winner)
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        await using var host = await Host.Create();
+        host.Clock.Now = DateTimeOffset.Parse("2026-10-15T06:30:00Z"); // 03:30 in São Paulo even for a reminder stored in UTC.
+        var now = host.Clock.Now;
+        var phone = await host.Pair();
+        var windows = await host.Pair("windows");
+        var linux = await host.Pair("linux");
+        var reminder = new Reminder("Synthetic late-night reminder", now, "UTC", null, now.AddMinutes(-1));
+        reminder.BeginTrigger(now);
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            foreach (var node in new[] { phone.Id, windows.Id, linux.Id })
+                db.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(node, "audio.input", 1), new NodeCapabilitySnapshot(node, "audio.output", 1));
+            db.Reminders.Add(reminder);
+            await db.SaveChangesAsync();
+        }
+
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("/api/nodes/reminders/home-observation",
+            new ReminderHomeObservation(reminder.Id, 1, "home"))).StatusCode);
+        Assert.True((await Read(await host.Client.GetAsync("/api/nodes/reminders/spoken-opportunity")))
+            .GetProperty("requiresPrivateAudio").GetBoolean());
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(0, true))).StatusCode);
+        host.Authenticate(windows.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(windowsIdle, windowsPrivate))).StatusCode);
+        host.Authenticate(linux.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(linuxIdle, linuxPrivate))).StatusCode);
+
+        host.Clock.Now = now.AddSeconds(6);
+        async Task<HttpResponseMessage> Claim(string credential, int idle, bool isPrivate)
+        {
+            host.Authenticate(credential);
+            return await host.Client.PostAsJsonAsync(path, SpokenCandidate(idle + 6_000, isPrivate));
+        }
+
+        // Android cannot pin private playback in this version, even if a client reports the flag.
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(0, true))).StatusCode);
+        if (winner != "windows")
+            Assert.Equal(HttpStatusCode.NoContent, (await Claim(windows.Credential, windowsIdle, windowsPrivate)).StatusCode);
+        if (winner != "linux")
+            Assert.Equal(HttpStatusCode.NoContent, (await Claim(linux.Credential, linuxIdle, linuxPrivate)).StatusCode);
+        if (winner == "nobody")
+        {
+            await using var read = host.Db();
+            Assert.Empty(await read.ChatMessages.ToArrayAsync());
+            return;
+        }
+        var response = winner == "windows" ? await Claim(windows.Credential, windowsIdle, windowsPrivate)
+            : await Claim(linux.Credential, linuxIdle, linuxPrivate);
+        var claim = await Read(response);
+        Assert.Equal(reminder.Id, claim.GetProperty("reminderId").GetGuid());
+        Assert.True(claim.GetProperty("requiresPrivateAudio").GetBoolean());
     }
 
     [Fact]

@@ -44,6 +44,9 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  @Command fun homeNetworkStatus(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::status) }
  @Command fun saveHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::save) }
  @Command fun clearHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::clear) }
+ @Command fun removeHomeNetwork(invoke:Invoke) {
+  homeNetwork(invoke) { context -> NodeHomeNetwork.remove(context, invoke.getArgs().getString("networkId")) }
+ }
  private fun homeNetwork(invoke:Invoke, operation:(android.content.Context)->org.json.JSONObject) {
   NodeGeofences.background {
    try { invoke.resolve(JSObject(operation(activity.applicationContext).toString())) }

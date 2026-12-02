@@ -296,21 +296,21 @@ public sealed class ReminderCompletionPostgresTests
             var context = new ReminderDeliveryContext(clock);
             var seeded = new SpokenReminderClaims(setup, new ReminderInterventionStore(setup, clock), clock, context);
             await seeded.ObserveHomeAsync(android, new(firstDue.Id, 1, "home"), default);
-            Assert.Null(await seeded.ClaimAsync(desktop, 10, default));
+            Assert.Null(await seeded.ClaimAsync(desktop, 10, true, default));
             clock.Advance(TimeSpan.FromSeconds(6));
 
             await using var first = Db(schema);
             await using var second = Db(schema);
-            var outcomes = await Task.WhenAll(new SpokenReminderClaims(first, new ReminderInterventionStore(first, clock), clock, context).ClaimAsync(android, null, default),
-                new SpokenReminderClaims(second, new ReminderInterventionStore(second, clock), clock, context).ClaimAsync(desktop, 10, default));
+            var outcomes = await Task.WhenAll(new SpokenReminderClaims(first, new ReminderInterventionStore(first, clock), clock, context).ClaimAsync(android, 5_000, true, default),
+                new SpokenReminderClaims(second, new ReminderInterventionStore(second, clock), clock, context).ClaimAsync(desktop, 10, true, default));
             Assert.Null(outcomes[0]);
             var winner = Assert.IsType<SpokenReminderClaim>(outcomes[1]);
             Assert.Equal(firstDue.Id, winner.ReminderId);
 
             await using var restarted = Db(schema);
-            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, context).ClaimAsync(desktop, 10, default));
+            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, context).ClaimAsync(desktop, 10, true, default));
             var restartedWithoutHome = new ReminderDeliveryContext(clock);
-            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, restartedWithoutHome).ClaimAsync(desktop, 10, default));
+            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, restartedWithoutHome).ClaimAsync(desktop, 10, true, default));
             Assert.Equal(winner.MessageId, (await restarted.ChatMessages.SingleAsync()).Id);
             Assert.Empty(await restarted.Set<ReminderRecipient>().ToArrayAsync());
         }

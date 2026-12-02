@@ -7,6 +7,7 @@ pub struct NodeCapability {
     pub version: u32,
 }
 pub(crate) struct CapabilityRegistry;
+pub(crate) const REMINDER_OPPORTUNITY: &str = "reminder.opportunity";
 impl CapabilityRegistry {
     // Supported Tauri builds embed shared push-to-talk/MediaRecorder and PCM/WebAudio.
     // Unknown/unsupported builds advertise nothing. No notification/location placeholders.
@@ -20,6 +21,7 @@ impl CapabilityRegistry {
                         "conversation.notify",
                         "reminder.notify",
                         "reminder.withdraw",
+                        REMINDER_OPPORTUNITY,
                     ] {
                         capabilities.push(NodeCapability {
                             name: name.into(),
@@ -55,6 +57,7 @@ impl CapabilityRegistry {
                             "notification.show",
                             "conversation.notify",
                             "conversation.sync",
+                            REMINDER_OPPORTUNITY,
                         ]
                         .map(|name| NodeCapability {
                             name: name.into(),
@@ -118,6 +121,7 @@ mod tests {
                         ("conversation.notify", 1),
                         ("reminder.notify", 1),
                         ("reminder.withdraw", 1),
+                        (REMINDER_OPPORTUNITY, 1),
                     ]);
                     if crate::platform::current() == crate::platform::Platform::Windows {
                         capabilities.push(("conversation.sync", 1));
@@ -136,6 +140,7 @@ mod tests {
                         ("notification.show", 1),
                         ("conversation.notify", 1),
                         ("conversation.sync", 1),
+                        (REMINDER_OPPORTUNITY, 1),
                     ]);
                 }
                 capabilities

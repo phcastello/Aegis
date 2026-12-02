@@ -3,6 +3,7 @@ package com.aegis.node
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class NodeHomeNetworkTest {
@@ -27,5 +28,20 @@ class NodeHomeNetworkTest {
     for (bssid in listOf(null, "invalid", "00:00:00:00:00:00", "02:00:00:00:00:00", "ff:ff:ff:ff:ff:ff")) {
       assertNull(HomeWifiIdentity.read("casa", bssid))
     }
+  }
+
+  @Test fun aSecondSsidCanBeRegisteredIndependentlyOfMeshPoints() {
+    val first = checkNotNull(HomeWifiIdentity.read("\"Casa principal\"", "a8:01:02:03:04:05"))
+    val extender = checkNotNull(HomeWifiIdentity.read("Casa principal", "a8:01:02:03:04:08"))
+    val second = checkNotNull(HomeWifiIdentity.read("Outra rede autorizada", "a8:01:02:03:04:05"))
+    val all = setOf(first.key, extender.key, second.key)
+
+    assertEquals(first.networkId, extender.networkId)
+    assertNotEquals(first.networkId, second.networkId)
+    assertEquals("Casa principal", first.displayName)
+    assertEquals("home", second.presence(all))
+    val remaining = all.filterNot { it.startsWith("${first.networkId}:") }.toSet()
+    assertEquals("away", extender.presence(remaining))
+    assertEquals("home", second.presence(remaining))
   }
 }

@@ -11,9 +11,9 @@ interface HomeNetworkStatus {
   backgroundLocation: boolean;
   locationEnabled: boolean;
   state: 'home' | 'away' | 'unknown';
-  accessPointCount: number;
+  networks: { id: string; name: string | null; accessPointCount: number }[];
   saved?: boolean;
-  cleared?: boolean;
+  removed?: boolean;
 }
 
 const state = ref<HomeNetworkStatus | null>(null);
@@ -25,7 +25,7 @@ const stateText = {
   unknown: 'O celular ainda não confirmou o Wi-Fi de casa.',
 };
 
-async function update(operation: 'homeNetworkStatus' | 'saveHomeNetwork' | 'clearHomeNetwork' | 'precise' | 'background' = 'homeNetworkStatus') {
+async function update(operation: 'homeNetworkStatus' | 'saveHomeNetwork' | 'removeHomeNetwork' | 'precise' | 'background' = 'homeNetworkStatus', networkId?: string) {
   if (busy.value) return;
   busy.value = true;
   feedback.value = '';
@@ -34,9 +34,9 @@ async function update(operation: 'homeNetworkStatus' | 'saveHomeNetwork' | 'clea
       await locationApi('requestPermission', { background: operation === 'background', precise: true });
       state.value = await locationApi<HomeNetworkStatus>('homeNetworkStatus');
     } else {
-      state.value = await locationApi<HomeNetworkStatus>(operation);
+      state.value = await locationApi<HomeNetworkStatus>(operation, networkId ? { networkId } : undefined);
       if (operation === 'saveHomeNetwork' && !state.value.saved) feedback.value = 'Não foi possível cadastrar o Wi-Fi atual.';
-      if (operation === 'clearHomeNetwork' && !state.value.cleared) feedback.value = 'Não foi possível remover o cadastro do Wi-Fi.';
+      if (operation === 'removeHomeNetwork' && !state.value.removed) feedback.value = 'Não foi possível remover esta rede.';
     }
   } catch {
     state.value = null;
@@ -61,18 +61,23 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="settings-card" aria-labelledby="home-network-title">
-    <h4 id="home-network-title">Wi-Fi de casa</h4>
-    <p class="settings-muted">Em Dispositivos, selecione este aparelho em <strong>Usar como meu celular</strong>. Depois, cadastre o Wi-Fi enquanto estiver em casa. Os dados da rede ficam no celular.</p>
+    <h4 id="home-network-title">Redes Wi-Fi de casa</h4>
+    <p class="settings-muted">Em Dispositivos, selecione <strong>Usar como meu celular</strong>. Conecte-se a cada rede ou ponto de acesso doméstico que quiser cadastrar. Os nomes das redes ficam neste celular.</p>
     <p v-if="state && !state.paired" role="status">Pareie este celular para cadastrar o Wi-Fi de casa.</p>
     <template v-else-if="state?.supported">
-      <p role="status">{{ stateText[state.state] }}<template v-if="state.configured"> {{ state.accessPointCount }} {{ state.accessPointCount === 1 ? 'ponto cadastrado' : 'pontos cadastrados' }}.</template></p>
+      <p role="status">{{ stateText[state.state] }}</p>
+      <ul v-if="state.networks?.length">
+        <li v-for="network in state.networks" :key="network.id" class="settings-card-header">
+          <div><strong>{{ network.name || 'Rede cadastrada anteriormente' }}</strong><br><small>{{ network.accessPointCount }} {{ network.accessPointCount === 1 ? 'ponto de acesso' : 'pontos de acesso' }}</small></div>
+          <button type="button" :disabled="busy" :aria-label="`Remover ${network.name || 'rede cadastrada anteriormente'}`" @click="update('removeHomeNetwork', network.id)">Remover</button>
+        </li>
+      </ul>
       <p v-if="!state.locationEnabled" class="settings-muted">Ative a localização no Android para que a Aegis possa identificar o Wi-Fi.</p>
       <p v-else-if="!state.backgroundLocation" class="settings-muted">Para verificar com a tela bloqueada, permita a localização o tempo todo no Android.</p>
       <div class="settings-actions">
         <button v-if="!state.preciseLocation" type="button" :disabled="busy" @click="update('precise')">Permitir localização precisa</button>
         <button v-else-if="!state.backgroundLocation" type="button" :disabled="busy" @click="update('background')">Permitir em segundo plano</button>
-        <button type="button" :disabled="busy || !state.canSave" @click="update('saveHomeNetwork')">{{ state.configured ? 'Adicionar ponto do Wi-Fi atual' : 'Cadastrar Wi-Fi atual' }}</button>
-        <button v-if="state.configured" type="button" :disabled="busy" @click="update('clearHomeNetwork')">Esquecer Wi-Fi de casa</button>
+        <button type="button" :disabled="busy || !state.canSave" @click="update('saveHomeNetwork')">Adicionar Wi-Fi atual</button>
       </div>
     </template>
     <p v-if="feedback" class="settings-error" role="status">{{ feedback }}</p>

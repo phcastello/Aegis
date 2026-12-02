@@ -6,7 +6,8 @@ public static class NodeCapabilityCatalog
 {
     public const int MaximumCount = 32, MaximumNameLength = 64;
     public const string ConversationSync = "conversation.sync";
-    private static readonly HashSet<string> names = new(StringComparer.Ordinal) { "audio.input", "audio.output", "notification.show", "conversation.notify", "reminder.notify", "reminder.withdraw", "location.current", "geofence.monitor", ConversationSync };
+    public const string ReminderOpportunity = "reminder.opportunity";
+    private static readonly HashSet<string> names = new(StringComparer.Ordinal) { "audio.input", "audio.output", "notification.show", "conversation.notify", "reminder.notify", "reminder.withdraw", "location.current", "geofence.monitor", ConversationSync, ReminderOpportunity };
     public static IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.Order(StringComparer.Ordinal).ToArray());
     public static bool IsKnown(string name) => names.Contains(name);
     public static bool IsValidName(string? name) => name is { Length: > 0 and <= MaximumNameLength } &&

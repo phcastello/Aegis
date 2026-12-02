@@ -55,12 +55,17 @@ pub(crate) fn route(
     match (domain, operation) {
         ("reminders", "list") => return Ok((Method::GET, reminder_list_path(payload)?)),
         ("reminders", "create") => return Ok((Method::POST, "/reminders".into())),
+        ("reminders", "spokenOpportunity")
+            if identifier.is_none()
+                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+        {
+            return Ok((Method::GET, "/reminders/spoken-opportunity".into()));
+        }
         ("reminders", "claimSpoken")
             if identifier.is_none()
-                && payload.as_object().is_some_and(|fields| fields.len() == 1)
-                && payload.get("idleMilliseconds").is_some_and(|idle| {
-                    idle.is_null() || idle.as_u64().is_some_and(|milliseconds| milliseconds <= 45_000)
-                }) =>
+                && payload.as_object().is_some_and(|fields| fields.len() == 2)
+                && payload["idleMilliseconds"].as_u64().is_some_and(|idle| idle <= 45_000)
+                && payload["privateAudio"].is_boolean() =>
         {
             return Ok((Method::POST, "/reminders/spoken-claim".into()));
         }
@@ -175,19 +180,28 @@ mod tests {
     #[test]
     fn spoken_reminder_claim_uses_only_the_fixed_node_route() {
         assert_eq!(
-            route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":null})).unwrap(),
+            route("reminders", "spokenOpportunity", None, &mut json!({})).unwrap(),
+            (Method::GET, "/reminders/spoken-opportunity".into())
+        );
+        assert_eq!(
+            route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":500,"privateAudio":true})).unwrap(),
             (Method::POST, "/reminders/spoken-claim".into())
         );
-        assert!(route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":500})).is_ok());
-        for mut payload in [json!({}), json!({"idleMilliseconds":-1}), json!({"idleMilliseconds":100_000}),
-            json!({"idleMilliseconds":null,"nodeId":"other"})] {
+        for mut payload in [
+            json!({}),
+            json!({"idleMilliseconds":-1,"privateAudio":true}),
+            json!({"idleMilliseconds":100_000,"privateAudio":true}),
+            json!({"idleMilliseconds":null,"privateAudio":true}),
+            json!({"idleMilliseconds":1,"privateAudio":"true"}),
+            json!({"idleMilliseconds":1,"privateAudio":true,"nodeId":"other"}),
+        ] {
             assert!(route("reminders", "claimSpoken", None, &mut payload).is_err());
         }
         assert!(route(
             "reminders",
             "claimSpoken",
             Some(uuid::Uuid::new_v4().to_string()),
-            &mut json!({"idleMilliseconds":null})
+            &mut json!({"idleMilliseconds":1,"privateAudio":true})
         )
         .is_err());
     }

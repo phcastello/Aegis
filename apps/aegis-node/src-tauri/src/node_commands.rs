@@ -64,6 +64,13 @@ impl NodeRuntime {
             });
         if let Some(config) = config.as_mut() {
             config.notifications = Some(crate::native_notifications::executor(&app));
+            {
+                use tauri::Emitter;
+                let app = app.clone();
+                config.reminder_opportunity = Some(Arc::new(move || {
+                    let _ = app.emit("aegis-reminder-opportunity", ());
+                }));
+            }
             #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri::Emitter;

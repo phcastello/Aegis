@@ -24,7 +24,7 @@ import { checkUpdate } from './services/updates';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
 import { remindersApi } from './services/domains';
-import type { SpokenReminder, SpokenReminderAdapter } from '@aegis/client/services/spokenReminders';
+import type { SpokenReminder, SpokenReminderAdapter, SpokenReminderReadiness } from '@aegis/client/services/spokenReminders';
 const RemindersPanel = defineAsyncComponent(() => import('./components/RemindersPanel.vue'));
 const PlacesPanel = defineAsyncComponent(() => import('./components/PlacesPanel.vue'));
 const props = defineProps<{ runtime: RuntimeInfo }>();
@@ -55,12 +55,15 @@ function setSpeakReminders(enabled: boolean) {
   if (enabled) void chat.value?.prepareReminderAudio();
 }
 const spokenReminderAdapter: SpokenReminderAdapter = {
-  canAnnounce: () => invoke<boolean>('node_can_announce_reminder'),
-  claim: async () => {
-    if (props.runtime.platform === 'android') return remindersApi<SpokenReminder | null>('claimSpoken', { idleMilliseconds: null });
-    const idleMilliseconds = await invoke<number | null>('node_reminder_activity');
-    if (idleMilliseconds === null || !Number.isSafeInteger(idleMilliseconds) || idleMilliseconds < 0 || idleMilliseconds > 45_000) return null;
-    return remindersApi<SpokenReminder | null>('claimSpoken', { idleMilliseconds });
+  opportunity: () => remindersApi('spokenOpportunity'),
+  readiness: privateOnly => invoke<SpokenReminderReadiness | null>('node_reminder_readiness', { privateOnly }),
+  claim: readiness => remindersApi<SpokenReminder | null>('claimSpoken', readiness),
+  privateSpeech: {
+    async speak(turnId, assistantMessageId, speechRequestId) {
+      if (!await invoke<boolean>('node_play_private_reminder', { turnId, assistantMessageId, speechRequestId }))
+        throw new Error('Saída de áudio privada indisponível.');
+    },
+    stop: speechRequestId => invoke('node_cancel_private_reminder', { speechRequestId }),
   },
   apply: (reminder, action, actionId) => remindersApi('action', {
     ...action, actionId, expectedRevision: reminder.revision, generation: reminder.generation,
@@ -86,6 +89,15 @@ function foreground() {
 }
 const desktopConversationPush = ref(false);
 let desktopVoiceStreamListener: UnlistenFn | undefined;
+let reminderOpportunityListener: UnlistenFn | undefined;
+async function subscribeReminderOpportunities() {
+  try {
+    const stop = await listen('aegis-reminder-opportunity', () => chat.value?.reminderOpportunityReceived());
+    if (disposed) stop(); else reminderOpportunityListener = stop;
+  } catch { /* The native visual notification still arrives. */ }
+}
+onMounted(() => void subscribeReminderOpportunities());
+onUnmounted(() => reminderOpportunityListener?.());
 async function subscribeDesktopVoiceStream() {
   const platform = desktopVoicePlatform.value;
   if (!platform) return;
@@ -239,7 +251,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
         <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
           <h3 id="spoken-reminders-title">Lembretes falados</h3>
           <label class="audio-preference"><input type="checkbox" :checked="speakReminders" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
-          <p class="settings-muted">A Aegis só fala quando o celular de referência confirma o Wi-Fi de casa. Ela prefere o computador em uso e usa o celular se ele estiver aberto e disponível.</p>
+          <p class="settings-muted">A Aegis só fala em casa e com uso recente do dispositivo. À noite, ela exige uso mais recente e áudio em fones reconhecidos.</p>
           <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
           <HomeNetworkSettings v-if="runtime.platform === 'android'" />
         </section>

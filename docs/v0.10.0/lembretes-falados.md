@@ -3,15 +3,16 @@
 ## Presença em casa
 
 Em **Configurações → Dispositivos**, selecione **Usar como meu celular** no
-Android que costuma acompanhar você. Em **Áudio e voz → Wi-Fi de casa**,
-cadastre o ponto atual enquanto estiver em casa. Em uma rede mesh, cadastre
-cada ponto enquanto estiver conectado a ele. O Android exige localização
+Android que costuma acompanhar você. Em **Áudio e voz → Redes Wi-Fi de casa**,
+use **Adicionar Wi-Fi atual** para registrar cada rede doméstica. Em uma
+rede mesh, repita em cada ponto de acesso. Você pode remover uma rede sem
+alterar as demais. O Android exige localização
 precisa para identificar esses pontos e permissão em segundo plano para
 verificá-los com a tela bloqueada.
 
 Quando o celular recebe o lembrete, compara a rede atual com os pontos
 cadastrados. O servidor recebe apenas o resultado associado à ocorrência.
-O celular guarda apenas as identificações derivadas dos pontos cadastrados.
+O celular guarda os nomes e as identificações derivadas dos pontos cadastrados.
 A evidência expira em segundos
 e o celular conectado é usado como indício de presença. Se ficar em casa
 sem você, o sinal pode dar uma indicação incorreta.
@@ -21,14 +22,35 @@ sem você, o sinal pode dar uma indicação incorreta.
 ## Escolha do dispositivo
 
 Habilite **Anunciar lembretes neste dispositivo** em cada aparelho que pode
-falar. Com presença doméstica confirmada, a Aegis prefere o computador
-elegível usado mais recentemente e usa a prioridade configurada para
-desempatar. O computador precisa estar desbloqueado e ter recebido entrada
-local recente. A janela da Aegis pode ficar atrás de outro aplicativo e deve
-continuar aberta. A bandeja e a janela minimizada ficam no fluxo visual.
-Quando nenhum computador está apto, o celular de referência pode falar se
-estiver com a Aegis em primeiro plano. O futuro Node headless doméstico fica
-previsto para assumir quando nenhum computador estiver em uso.
+falar. A fala exige que o celular confirme o Wi-Fi de casa e que o
+dispositivo de destino tenha recebido entrada local recente. Durante o dia,
+a Aegis usa uma janela de 45 segundos e prefere o computador com interação
+mais recente. O celular pode falar após um toque ou tecla na Aegis em
+primeiro plano, se nenhum computador estiver apto. O futuro Node headless
+terá de receber evidência de que você está acordado antes de falar.
+
+Das 22h às 7h, no fuso de casa (São Paulo por padrão), a janela de atividade
+é de 15 segundos. Só concorrem dispositivos capazes de tocar em uma saída
+privada reconhecida e manter o áudio nela durante a reprodução. Entre os
+aptos vence o que recebeu interação mais recente. Se o destino privado
+indisponibilizar, o aviso visual continua no celular. A Aegis pode ficar atrás
+de outro app no computador, desde que sua janela continue aberta.
+
+No Windows, o áudio noturno usa o identificador fixo de uma saída que o
+sistema reconhece como fone. No Fedora, este caminho está disponível para
+fones Bluetooth que o PipeWire e o WirePlumber expõem como destino próprio.
+A saída analógica compartilhada no Fedora e o Android usam o aviso visual à
+noite. O Android pode trocar o destino de áudio durante a fala.
+[Vinculação de áudio no Windows](https://learn.microsoft.com/en-us/windows/win32/coreaudio/getting-the-default-device-endpoint-for-stream-routing) ·
+[Vinculação no WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) ·
+[Roteamento no Android](https://developer.android.com/reference/android/media/AudioRouting#getPreferredDevice())
+
+O aviso chega pelo canal de conexão já aberto e dispara a consulta de
+atividade durante a janela do lembrete. No Windows, a Aegis lê o tempo
+desde a última entrada da sessão local desbloqueada. No Fedora GNOME,
+consulta a sessão, o bloqueio de tela e o tempo ocioso que o compositor
+já mantém. O servidor recebe a idade da interação. O conteúdo das teclas e
+do mouse fica fora da consulta.
 [Atividade local no Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ·
 [Atividade da sessão GNOME](https://github.com/GNOME/mutter/blob/main/data/dbus-interfaces/org.gnome.Mutter.IdleMonitor.xml)
 

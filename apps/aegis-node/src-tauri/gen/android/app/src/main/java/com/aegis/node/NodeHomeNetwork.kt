@@ -18,12 +18,14 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
 internal class HomeWifiIdentity private constructor(ssid: String, bssid: String) {
   companion object {
     private val bssidPattern = Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}")
+    private val hiddenDisplayCharacters = Regex("[\\p{Cc}\\p{Cf}]")
 
     fun read(ssid: String?, bssid: String?): HomeWifiIdentity? {
       val name = ssid?.removeSurrounding("\"")?.takeIf {
@@ -36,12 +38,13 @@ internal class HomeWifiIdentity private constructor(ssid: String, bssid: String)
     }
   }
 
-  private val networkFingerprint = NodeBackgroundWork.fingerprint(ssid)
-  val key = "$networkFingerprint:${NodeBackgroundWork.fingerprint("$ssid\u0000$bssid")}"
+  val networkId = NodeBackgroundWork.fingerprint(ssid)
+  val displayName = ssid.replace(hiddenDisplayCharacters, "").trim().take(48)
+  val key = "$networkId:${NodeBackgroundWork.fingerprint("$ssid\u0000$bssid")}"
 
   fun presence(registered: Set<String>): String = when {
     key in registered -> "home"
-    registered.isEmpty() || registered.any { it.startsWith("$networkFingerprint:") } -> "unknown"
+    registered.isEmpty() || registered.any { it.startsWith("$networkId:") } -> "unknown"
     else -> "away"
   }
 }
@@ -51,6 +54,8 @@ internal object NodeHomeNetwork {
   private const val MAX_ACCESS_POINTS = 16
   private const val SCOPE_KEY = "scope"
   private const val POINTS_KEY = "accessPoints"
+  private const val NAMES_KEY = "networkNames"
+  private val networkIdPattern = Regex("[0-9a-f]{64}")
   private val lock = Any()
 
   private fun prefs(context: Context) = context.getSharedPreferences("aegis-home-wifi-v1", Context.MODE_PRIVATE)
@@ -59,6 +64,12 @@ internal object NodeHomeNetwork {
     return if (scope != null && prefs.getString(SCOPE_KEY, null) == scope)
       prefs.getStringSet(POINTS_KEY, null)?.toSet().orEmpty()
     else emptySet()
+  }
+  private fun names(context: Context, scope: String?): JSONObject {
+    val prefs = prefs(context)
+    return if (scope != null && prefs.getString(SCOPE_KEY, null) == scope)
+      runCatching { JSONObject(prefs.getString(NAMES_KEY, "{}") ?: "{}") }.getOrDefault(JSONObject())
+    else JSONObject()
   }
 
   private fun hasPermission(context: Context, permission: String): Boolean =
@@ -95,6 +106,13 @@ internal object NodeHomeNetwork {
     val scope = NodeNativeSession.read(context)?.nodeId
     val registered = points(context, scope)
     val active = if (scope != null) current(context) else null
+    val names = names(context, scope)
+    val networks = JSONArray()
+    registered.groupingBy { it.substringBefore(':') }.eachCount().toSortedMap().forEach { (id, count) ->
+      val label = names.optString(id).ifEmpty { active?.takeIf { it.networkId == id }?.displayName.orEmpty() }
+      networks.put(JSONObject().put("id", id).put("name", label.takeIf(String::isNotEmpty) ?: JSONObject.NULL)
+        .put("accessPointCount", count))
+    }
     return JSONObject()
       .put("supported", true)
       .put("paired", scope != null)
@@ -106,6 +124,7 @@ internal object NodeHomeNetwork {
       .put("locationEnabled", runCatching { locationEnabled(context) }.getOrDefault(false))
       .put("state", active?.presence(registered) ?: "unknown")
       .put("accessPointCount", registered.size)
+      .put("networks", networks)
   }
 
   fun save(context: Context): JSONObject {
@@ -115,11 +134,32 @@ internal object NodeHomeNetwork {
       if (scope == null || active == null || NodeNativeSession.read(context)?.nodeId != scope) false
       else {
         val updated = points(context, scope) + active.key
+        val labels = names(context, scope).put(active.networkId, active.displayName)
         updated.size <= MAX_ACCESS_POINTS &&
-          prefs(context).edit().putString(SCOPE_KEY, scope).putStringSet(POINTS_KEY, updated).commit()
+          prefs(context).edit().putString(SCOPE_KEY, scope).putStringSet(POINTS_KEY, updated)
+            .putString(NAMES_KEY, labels.toString()).commit()
       }
     }
     return status(context).put("saved", saved)
+  }
+
+  fun remove(context: Context, networkId: String): JSONObject {
+    require(networkIdPattern.matches(networkId))
+    val scope = NodeNativeSession.read(context)?.nodeId
+    val removed = synchronized(lock) {
+      if (scope == null || NodeNativeSession.read(context)?.nodeId != scope) false
+      else {
+        val registered = points(context, scope)
+        val updated = registered.filterNot { it.startsWith("$networkId:") }.toSet()
+        if (updated.size == registered.size) false
+        else {
+          val labels = names(context, scope)
+          labels.remove(networkId)
+          prefs(context).edit().putStringSet(POINTS_KEY, updated).putString(NAMES_KEY, labels.toString()).commit()
+        }
+      }
+    }
+    return status(context).put("removed", removed)
   }
 
   fun clear(context: Context): JSONObject {

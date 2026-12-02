@@ -76,6 +76,7 @@ pub(crate) struct TransportConfig {
     pub disabled_retry: Duration,
     pub notifications: Option<Arc<crate::node_notification::NotificationExecutor>>,
     pub conversation_sync: Option<Arc<dyn Fn(ConversationSyncEvent) + Send + Sync>>,
+    pub reminder_opportunity: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl TransportConfig {
     pub fn new(origin: &str, version: &str, allow_http: bool) -> Result<Self, &'static str> {
@@ -93,6 +94,7 @@ impl TransportConfig {
             disabled_retry: Duration::from_secs(30),
             notifications: None,
             conversation_sync: None,
+            reminder_opportunity: None,
         })
     }
 }
@@ -568,6 +570,18 @@ async fn session(
                         if let Message::Text(text) = &message {
                             let parsed: Result<Envelope, _> = serde_json::from_str(text);
                             if let Ok(command) = parsed {
+                                if command.kind == "reminder_opportunity" {
+                                    if !config.capabilities.iter().any(|capability|
+                                        capability.name == crate::node_capabilities::REMINDER_OPPORTUNITY && capability.version == 1)
+                                        || command.protocol_version != 1 || uuid::Uuid::parse_str(&command.message_id).is_err()
+                                        || chrono::DateTime::parse_from_rfc3339(&command.sent_at).is_err() || command.payload.is_some() {
+                                        return retry(status, "command", "protocol_error");
+                                    }
+                                    if let Some(publish) = &config.reminder_opportunity {
+                                        publish();
+                                    }
+                                    continue;
+                                }
                                 if command.kind == "conversation_changed" {
                                     if !conversation_changes || command.protocol_version != 1 || uuid::Uuid::parse_str(&command.message_id).is_err() || chrono::DateTime::parse_from_rfc3339(&command.sent_at).is_err() {
                                         return retry(status, "conversation_sync", "protocol_error");
@@ -934,7 +948,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn negotiated_conversation_change_events_share_the_socket_and_legacy_reconnect_disables_push() {
+    async fn negotiated_unsolicited_events_share_the_socket_and_legacy_reconnect_disables_conversation_push() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let changed = uuid::Uuid::new_v4();
@@ -950,6 +964,9 @@ mod tests {
                 assert!(hello["payload"]["capabilities"].as_array().unwrap().iter().any(
                     |capability| capability == &serde_json::json!({"name":"conversation.sync","version":1})
                 ));
+                assert!(hello["payload"]["capabilities"].as_array().unwrap().iter().any(
+                    |capability| capability == &serde_json::json!({"name":crate::node_capabilities::REMINDER_OPPORTUNITY,"version":1})
+                ));
                 let mut payload = serde_json::json!({"heartbeatSeconds":1,"timeoutSeconds":3});
                 if connection == 0 {
                     payload["conversationChanges"] = serde_json::json!(true);
@@ -960,6 +977,10 @@ mod tests {
                 }).to_string().into())).await.unwrap();
                 accepted.fetch_add(1, Ordering::SeqCst);
                 if connection == 0 {
+                    socket.send(Message::Text(serde_json::json!({
+                        "protocolVersion":1,"type":"reminder_opportunity","messageId":uuid::Uuid::new_v4(),
+                        "sentAt":chrono::Utc::now().to_rfc3339(),"payload":null
+                    }).to_string().into())).await.unwrap();
                     for id in [Some(changed), None] {
                         socket.send(Message::Text(serde_json::json!({
                             "protocolVersion":1,"type":"conversation_changed","messageId":uuid::Uuid::new_v4(),
@@ -987,13 +1008,16 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = events.clone();
         let mut options = config(port);
-        options.capabilities.push(crate::node_capabilities::NodeCapability {
-            name: "conversation.sync".into(), version: 1,
-        });
+        options.capabilities = ["conversation.sync", crate::node_capabilities::REMINDER_OPPORTUNITY]
+            .map(|name| crate::node_capabilities::NodeCapability { name: name.into(), version: 1 }).into();
         options.conversation_sync = Some(Arc::new(move |event| captured.lock().unwrap().push(event)));
+        let opportunities = Arc::new(AtomicUsize::new(0));
+        let received = opportunities.clone();
+        options.reminder_opportunity = Some(Arc::new(move || { received.fetch_add(1, Ordering::SeqCst); }));
         let manager = NodeTransportManager::default();
         manager.start(Source::paired(), options);
         until(|| events.lock().unwrap().len() >= 3).await;
+        assert_eq!(opportunities.load(Ordering::SeqCst), 1);
         assert!(manager.state().conversation_changes);
         until(|| connections.load(Ordering::SeqCst) == 2 && manager.state().transport_state == "online").await;
         assert!(!manager.state().conversation_changes);

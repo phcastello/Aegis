@@ -134,11 +134,28 @@ pub(crate) struct Output {
 
 impl Output {
     pub fn open() -> Result<Self> {
+        Self::open_with_properties(r#"{"application.name":"Aegis","media.name":"Aegis voice"}"#)
+    }
+
+    pub fn open_private(serial: u64) -> Result<Self> {
+        let properties = serde_json::json!({
+            "application.name": "Aegis",
+            "media.name": "Aegis private reminder",
+            "target.object": serial.to_string(),
+            "node.dont-fallback": true,
+            "node.dont-reconnect": true,
+            "node.dont-move": true,
+            "node.linger": false,
+        });
+        Self::open_with_properties(&properties.to_string())
+    }
+
+    fn open_with_properties(properties: &str) -> Result<Self> {
         let mut process = AudioProcess(
             audio_command(
                 "/usr/bin/pw-play",
                 &SPEECH_RATE.to_string(),
-                r#"{"application.name":"Aegis","media.name":"Aegis voice"}"#,
+                properties,
             )
             .stdin(Stdio::piped())
             .spawn()

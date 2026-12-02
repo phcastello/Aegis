@@ -27,49 +27,153 @@ pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
     }
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let Some(window) = app.get_webview_window("main") else {
-            return false;
-        };
-        if !window.is_visible().unwrap_or(false)
-            || window.is_minimized().unwrap_or(true)
-            || !crate::desktop_activity::idle_age_ms()
-                .await
-                .is_some_and(|age| age <= crate::desktop_activity::RECENT_INPUT_MS)
-        {
-            return false;
-        }
-        #[cfg(windows)]
-        {
-            let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
-            if app
-                .run_on_main_thread(move || {
-                    if !send_focus.is_closed() {
-                        let _ = send_focus
-                            .send(crate::windows_notifications::focus_allows_announcement());
-                    }
-                })
-                .is_err()
-                || !matches!(
-                    tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
-                    Ok(Ok(true))
-                )
-            {
-                return false;
-            }
-            tauri::async_runtime::spawn_blocking(move || {
-                crate::windows_notifications::can_announce_reminder(&app)
-            })
-            .await
-            .unwrap_or(false)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            crate::linux_notifications::can_announce_reminder().await
-        }
+        desktop_reminder_readiness(&app, false).await.is_some()
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     {
         let _ = app;
+        false
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReminderReadiness {
+    pub(crate) idle_milliseconds: u64,
+    private_audio: bool,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) private_sink: Option<u64>,
+}
+
+pub(crate) const PRIVATE_RECENT_INPUT_MS: u64 = 15_000;
+
+#[tauri::command]
+pub async fn node_reminder_readiness(
+    app: AppHandle,
+    private_only: Option<bool>,
+) -> Option<ReminderReadiness> {
+    let private_only = private_only.unwrap_or(false);
+    #[cfg(target_os = "android")]
+    {
+        const MAX_RECENT_INPUT: u64 = 45_000;
+        let result = android_call(&app, "reminderReadiness", "{}".into())
+            .await
+            .ok()?;
+        let readiness = serde_json::from_str::<ReminderReadiness>(&result).ok()?;
+        let maximum = if private_only {
+            PRIVATE_RECENT_INPUT_MS
+        } else {
+            MAX_RECENT_INPUT
+        };
+        (readiness.idle_milliseconds <= maximum && (!private_only || readiness.private_audio))
+            .then_some(readiness)
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        desktop_reminder_readiness(&app, private_only).await
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    {
+        let _ = (app, private_only);
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_readiness(
+    app: &AppHandle,
+    private_only: bool,
+) -> Option<ReminderReadiness> {
+    let window = app.get_webview_window("main")?;
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    let idle_milliseconds = crate::desktop_activity::idle_age_ms().await?;
+    let maximum = if private_only {
+        PRIVATE_RECENT_INPUT_MS
+    } else {
+        crate::desktop_activity::RECENT_INPUT_MS
+    };
+    if idle_milliseconds > maximum {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            if !send_focus.is_closed() {
+                let _ = send_focus.send(crate::windows_notifications::focus_allows_announcement());
+            }
+        })
+        .ok()?;
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
+            Ok(Ok(true))
+        ) {
+            return None;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::windows_notifications::can_announce_reminder(&app, private_only)
+        })
+        .await
+        .ok()?
+        .then_some(ReminderReadiness {
+            idle_milliseconds,
+            private_audio: private_only,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let private_sink = if private_only {
+            if !crate::linux_notifications::announcements_allowed() {
+                return None;
+            }
+            Some(crate::linux_notifications::private_sink_serial().await?)
+        } else {
+            if !crate::linux_notifications::can_announce_reminder().await {
+                return None;
+            }
+            None
+        };
+        Some(ReminderReadiness {
+            idle_milliseconds,
+            private_audio: private_sink.is_some(),
+            private_sink,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn node_play_private_reminder(
+    app: AppHandle,
+    turn_id: uuid::Uuid,
+    assistant_message_id: uuid::Uuid,
+    speech_request_id: uuid::Uuid,
+) -> Result<bool, &'static str> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_private_speech::play(app, turn_id, assistant_message_id, speech_request_id)
+            .await
+            .map(|()| true)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (app, turn_id, assistant_message_id, speech_request_id);
+        Err("unsupported")
+    }
+}
+
+#[tauri::command]
+pub fn node_cancel_private_reminder(speech_request_id: uuid::Uuid) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_private_speech::cancel(speech_request_id)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = speech_request_id;
         false
     }
 }

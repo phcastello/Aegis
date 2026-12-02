@@ -8,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Aegis.Infrastructure.Reminders;
 
-public sealed record SpokenReminderClaim(Guid ReminderId, int Revision, int Generation, Guid ConversationId, Guid MessageId);
+public sealed record SpokenReminderClaim(Guid ReminderId, int Revision, int Generation, Guid ConversationId, Guid MessageId,
+    bool RequiresPrivateAudio);
 
 public sealed class SpokenReminderClaims(AegisDbContext db, ReminderInterventionStore transactions, TimeProvider clock,
     ReminderDeliveryContext context)
@@ -18,23 +19,22 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
     private static readonly TimeSpan ElectionWindow = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan AnnouncementSpacing = TimeSpan.FromMinutes(1);
 
-    public async Task ObserveHomeAsync(Guid nodeId, ReminderHomeObservation observation, CancellationToken ct)
+    public async Task<bool> ObserveHomeAsync(Guid nodeId, ReminderHomeObservation observation, CancellationToken ct)
     {
         if (observation.ReminderId == Guid.Empty || observation.Generation < 1 || observation.State is not ("home" or "away" or "unknown"))
             throw new ArgumentException("Observação de presença inválida.");
-        if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) != nodeId) return;
-        if (await Candidates(clock.GetUtcNow()).AnyAsync(r => r.Id == observation.ReminderId && r.Generation == observation.Generation, ct))
+        if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) != nodeId) return false;
+        return await Candidates(clock.GetUtcNow()).AnyAsync(r => r.Id == observation.ReminderId && r.Generation == observation.Generation, ct) &&
             context.Observe(nodeId, observation);
     }
 
-    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, int? idleMilliseconds, CancellationToken ct)
+    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, int idleMilliseconds, bool privateAudio, CancellationToken ct)
     {
-        if (idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumDesktopIdleMilliseconds) return null;
-        // Most foreground checks have nothing due and do not contend for the proactivity lock.
-        if (!await Candidates(clock.GetUtcNow()).AnyAsync(ct)) return null;
-        context.ReportAvailable(nodeId, idleMilliseconds);
+        if (idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumIdleMilliseconds ||
+            !context.HasSpokenOpportunity()) return null;
+        context.ReportAvailable(nodeId, idleMilliseconds, privateAudio);
 
-        return await transactions.Locked<SpokenReminderClaim?>(async () =>
+        var claim = await transactions.Locked<SpokenReminderClaim?>(async () =>
         {
             if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) is not { } referencePhone) return null;
             var atHome = context.HomeReminders(referencePhone);
@@ -59,9 +59,10 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
                 : await db.Reminders.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
 
             now = clock.GetUtcNow();
+            var requiresPrivateAudio = context.RequiresPrivateAudio();
             if (locked is null || locked.TriggeredAt > now - ElectionWindow ||
                 !await Candidates(now).AnyAsync(r => r.Id == id, ct) ||
-                context.Winner(id, locked.Generation, referencePhone, eligible) != nodeId) return null;
+                context.Winner(id, locked.Generation, referencePhone, eligible, requiresPrivateAudio) != nodeId) return null;
 
             var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
             var message = conversation.AddProactiveMessage("Lembrete: " + LiteralMarkdown(locked.Text), now);
@@ -71,8 +72,10 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             }));
             db.ChatMessages.Add(message);
             // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.
-            return new(id, locked.Revision, locked.Generation, conversation.Id, message.Id);
+            return new(id, locked.Revision, locked.Generation, conversation.Id, message.Id, requiresPrivateAudio);
         }, ct);
+        if (claim is not null) context.CompleteSpokenOpportunity(claim.ReminderId, claim.Generation);
+        return claim;
     }
 
     private IQueryable<Reminder> Candidates(DateTimeOffset now)

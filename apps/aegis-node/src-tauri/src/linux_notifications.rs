@@ -23,6 +23,10 @@ pub async fn available() -> bool {
 }
 
 pub async fn can_announce_reminder() -> bool {
+    announcements_allowed() && audible_sink("@DEFAULT_AUDIO_SINK@").await
+}
+
+pub(crate) fn announcements_allowed() -> bool {
     use gtk::gio::{prelude::SettingsExt, Settings, SettingsBackend, SettingsSchemaSource};
 
     const BANNERS: &str = "show-banners";
@@ -34,23 +38,96 @@ pub async fn can_announce_reminder() -> bool {
     {
         return false;
     }
-    let banners_enabled = SettingsSchemaSource::default()
+    SettingsSchemaSource::default()
         .and_then(|source| source.lookup("org.gnome.desktop.notifications", true))
         .filter(|schema| schema.has_key(BANNERS))
         .is_some_and(|schema| {
             Settings::new_full(&schema, None::<&SettingsBackend>, None).boolean(BANNERS)
-        });
-    if !banners_enabled {
-        return false;
-    }
+        })
+}
 
-    let mut query = tokio::process::Command::new("/usr/bin/wpctl");
-    query
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .env("LC_ALL", "C")
-        .kill_on_drop(true);
-    matches!(tokio::time::timeout(Duration::from_secs(1), query.output()).await,
-        Ok(Ok(output)) if output.status.success() && volume_is_audible(&output.stdout))
+async fn pipewire_read(command: &str, arguments: &[&str], maximum: usize) -> Option<Vec<u8>> {
+    let mut query = tokio::process::Command::new(command);
+    query.args(arguments).env("LC_ALL", "C").kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(1), query.output())
+        .await
+        .ok()?
+        .ok()?;
+    (output.status.success() && output.stdout.len() <= maximum).then_some(output.stdout)
+}
+
+async fn audible_sink(id: &str) -> bool {
+    pipewire_read("/usr/bin/wpctl", &["get-volume", id], 64)
+        .await
+        .is_some_and(|value| volume_is_audible(&value))
+}
+
+fn inspect_node_id(value: &str) -> Option<u32> {
+    let (id, kind) = value
+        .lines()
+        .next()?
+        .strip_prefix("id ")?
+        .split_once(", type ")?;
+    (kind == "PipeWire:Interface:Node")
+        .then_some(id.parse().ok()?)
+        .filter(|id| *id != 0)
+}
+
+fn pipewire_integer(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|value| *value > 0)
+}
+
+fn private_bluetooth_sink_serial(graph: &serde_json::Value, sink_id: u32) -> Option<u64> {
+    let objects = graph.as_array()?;
+    let has_wireplumber = objects.iter().any(|item| {
+        let daemon = &item["info"]["props"]["wireplumber.daemon"];
+        item["type"].as_str() == Some("PipeWire:Interface:Client")
+            && (daemon.as_bool() == Some(true) || daemon.as_str() == Some("true"))
+    });
+    if !has_wireplumber {
+        return None;
+    }
+    let properties = |id: u64, interface: &str| {
+        objects
+            .iter()
+            .find(|item| {
+                item["id"].as_u64() == Some(id) && item["type"].as_str() == Some(interface)
+            })
+            .map(|item| &item["info"]["props"])
+    };
+    let node = properties(u64::from(sink_id), "PipeWire:Interface:Node")?;
+    if node["media.class"].as_str() != Some("Audio/Sink") {
+        return None;
+    }
+    let device = properties(
+        pipewire_integer(&node["device.id"])?,
+        "PipeWire:Interface:Device",
+    )?;
+    (device["device.api"].as_str() == Some("bluez5")
+        && matches!(
+            device["device.form-factor"].as_str(),
+            Some("headphone" | "headset")
+        ))
+    .then(|| pipewire_integer(&node["object.serial"]))
+    .flatten()
+}
+
+pub(crate) async fn private_sink_serial() -> Option<u64> {
+    let sink = pipewire_read(
+        "/usr/bin/wpctl",
+        &["inspect", "@DEFAULT_AUDIO_SINK@"],
+        32_768,
+    )
+    .await?;
+    let sink_id = inspect_node_id(std::str::from_utf8(&sink).ok()?)?;
+    let graph = pipewire_read("/usr/bin/pw-dump", &[], 1024 * 1024).await?;
+    let serial = private_bluetooth_sink_serial(&serde_json::from_slice(&graph).ok()?, sink_id)?;
+    // A wired default sink can change physical ports without changing its node.
+    // Only a separate Bluetooth sink identified as headphones can be pinned.
+    audible_sink(&sink_id.to_string()).await.then_some(serial)
 }
 
 fn volume_is_audible(output: &[u8]) -> bool {
@@ -150,5 +227,51 @@ mod tests {
         ] {
             assert!(!volume_is_audible(state.as_bytes()));
         }
+    }
+
+    #[test]
+    fn only_device_typed_bluetooth_headphones_are_private() {
+        let graph = |api, form, wireplumber| {
+            serde_json::json!([
+                {"id":33,"type":"PipeWire:Interface:Node","info":{"props":{
+                    "device.id":31,"object.serial":19,"media.class":"Audio/Sink"}}},
+                {"id":31,"type":"PipeWire:Interface:Device","info":{"props":{
+                    "device.api":api,"device.form-factor":form,
+                    "device.description":"Headphone\ndevice.form-factor = \"headphone\""}}},
+                {"id":30,"type":"PipeWire:Interface:Client","info":{"props":{"wireplumber.daemon":wireplumber}}}
+            ])
+        };
+        assert_eq!(
+            inspect_node_id("id 33, type PipeWire:Interface:Node\n"),
+            Some(33)
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "headphone", true), 33),
+            Some(19)
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "headset", true), 33),
+            Some(19)
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "speaker", true), 33),
+            None
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "", true), 33),
+            None
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("alsa", "headphone", true), 33),
+            None
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "headphone", false), 33),
+            None
+        );
+        assert_eq!(
+            private_bluetooth_sink_serial(&graph("bluez5", "headphone", true), 31),
+            None
+        );
     }
 }

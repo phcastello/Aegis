@@ -1,15 +1,21 @@
+import type { ClientEnvironment } from './clientEnvironment';
+
 export interface SpokenReminder {
   reminderId: string;
   revision: number;
   generation: number;
   conversationId: string;
   messageId: string;
+  requiresPrivateAudio: boolean;
 }
 
+export interface SpokenReminderReadiness { idleMilliseconds: number; privateAudio: boolean }
 export type SpokenReminderAction = { action: 'acknowledge' } | { action: 'snooze'; snoozeMinutes: number };
 export interface SpokenReminderAdapter {
-  canAnnounce(): Promise<boolean>;
-  claim(): Promise<SpokenReminder | null>;
+  opportunity(): Promise<{ requiresPrivateAudio: boolean } | null>;
+  readiness(privateOnly: boolean): Promise<SpokenReminderReadiness | null>;
+  claim(readiness: SpokenReminderReadiness): Promise<SpokenReminder | null>;
+  privateSpeech?: ClientEnvironment['nativeSpeech'];
   apply(reminder: SpokenReminder, action: SpokenReminderAction, actionId: string): Promise<{ applied: boolean; pending?: boolean }>;
 }
 

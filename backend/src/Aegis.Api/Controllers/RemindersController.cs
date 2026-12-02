@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Aegis.Api.Nodes;
+using Aegis.Api.Nodes.Transport;
 using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
@@ -73,30 +74,37 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         catch (ArgumentException) { return BadRequest(new { code = "invalid_action" }); }
     }
 
+    [HttpGet("spoken-opportunity")]
+    public IActionResult SpokenOpportunity([FromServices] ReminderDeliveryContext context) =>
+        context.HasSpokenOpportunity() ? Ok(new { requiresPrivateAudio = context.RequiresPrivateAudio() }) : NoContent();
+
     [HttpPost("spoken-claim")]
     public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,
         [FromServices] SpokenReminderClaims claims, CancellationToken ct)
     {
-        // Older clients send no context. Keep their existing visual delivery.
-        if (request is not { ValueKind: JsonValueKind.Object } body || !body.TryGetProperty("idleMilliseconds", out var idle))
+        // Older clients cannot attest to current activity and the audio route.
+        if (request is not { ValueKind: JsonValueKind.Object } body ||
+            !body.TryGetProperty("idleMilliseconds", out var idle) ||
+            !body.TryGetProperty("privateAudio", out var route) || idle.ValueKind == JsonValueKind.Null)
             return NoContent();
-        if (body.EnumerateObject().Count() != 1) return BadRequest(new { code = "invalid_spoken_claim" });
-        int? idleMilliseconds = null;
-        if (idle.ValueKind != JsonValueKind.Null)
-        {
-            if (idle.ValueKind != JsonValueKind.Number || !idle.TryGetInt32(out var milliseconds) ||
-                milliseconds is < 0 or > ReminderDeliveryContext.MaximumDesktopIdleMilliseconds)
-                return BadRequest(new { code = "invalid_spoken_claim" });
-            idleMilliseconds = milliseconds;
-        }
-        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), idleMilliseconds, ct);
+        if (body.EnumerateObject().Count() != 2 || idle.ValueKind != JsonValueKind.Number ||
+            !idle.TryGetInt32(out var idleMilliseconds) || idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumIdleMilliseconds ||
+            route.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return BadRequest(new { code = "invalid_spoken_claim" });
+        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!),
+            idleMilliseconds, route.GetBoolean(), ct);
         return claim is null ? NoContent() : Ok(claim);
     }
 
     [HttpPost("home-observation")]
-    public async Task<IActionResult> ObserveHome(ReminderHomeObservation request, [FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    public async Task<IActionResult> ObserveHome(ReminderHomeObservation request, [FromServices] SpokenReminderClaims claims,
+        [FromServices] NodeConnectionRegistry connections, CancellationToken ct)
     {
-        try { await claims.ObserveHomeAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request, ct); }
+        try
+        {
+            if (await claims.ObserveHomeAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request, ct))
+                await connections.BroadcastReminderOpportunityAsync(ct);
+        }
         catch (ArgumentException) { return BadRequest(new { code = "invalid_home_observation" }); }
         return NoContent();
     }

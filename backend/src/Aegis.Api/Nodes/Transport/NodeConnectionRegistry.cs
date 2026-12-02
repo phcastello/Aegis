@@ -36,6 +36,7 @@ public sealed class NodeConnectionRegistry : INodeConnections, INodeLiveNotifica
         internal int UnknownResults { get; set; }
         public bool Ready { get; internal set; }
         internal bool ConversationChangesReady { get; set; }
+        internal bool ReminderOpportunitiesReady { get; set; }
         public DateTimeOffset LastSeenAt { get; internal set; } = now;
         public DateTimeOffset? LastHeartbeatAt { get; internal set; }
         public CancellationTokenSource Ended { get; } = new();
@@ -77,11 +78,12 @@ public sealed class NodeConnectionRegistry : INodeConnections, INodeLiveNotifica
         object payload = supportsSync
             ? new { heartbeatSeconds = options.HeartbeatSeconds, timeoutSeconds = options.TimeoutSeconds, conversationChanges = true }
             : new { heartbeatSeconds = options.HeartbeatSeconds, timeoutSeconds = options.TimeoutSeconds };
-        return WriteAsync(lease, "hello_ack", messageId, payload, ct, supportsSync);
+        var supportsReminders = lease.Capabilities.Any(c => c.Name == NodeCapabilityCatalog.ReminderOpportunity && c.Version >= 1);
+        return WriteAsync(lease, "hello_ack", messageId, payload, ct, supportsSync, supportsReminders);
     }
 
     public async Task WriteAsync(Lease lease, string type, Guid messageId, object? payload, CancellationToken ct,
-        bool enableConversationChanges = false)
+        bool enableConversationChanges = false, bool enableReminderOpportunities = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, lease.Ended.Token); deadline.CancelAfter(TimeSpan.FromSeconds(2));
         await lease.Writer.WaitAsync(deadline.Token);
@@ -97,6 +99,7 @@ public sealed class NodeConnectionRegistry : INodeConnections, INodeLiveNotifica
                 // subsequent changes queue behind hello_ack. Reconciliation on hello covers
                 // commits preceding this point, including changes while admission was pending.
                 if (enableConversationChanges) lease.ConversationChangesReady = true;
+                if (enableReminderOpportunities) lease.ReminderOpportunitiesReady = true;
             }
             await NodeProtocol.SendAsync(socket, type, messageId, clock.GetUtcNow(), payload, deadline.Token);
         }
@@ -109,6 +112,21 @@ public sealed class NodeConnectionRegistry : INodeConnections, INodeLiveNotifica
         lock (gate)
             subscribers = current.Values.Where(l => IsFresh(l) && l.ConversationChangesReady && l.Socket is not null).ToArray();
         await Task.WhenAll(subscribers.Select(lease => NotifyConversationChangeAsync(lease, conversationId, ct)));
+    }
+
+    public async Task BroadcastReminderOpportunityAsync(CancellationToken ct)
+    {
+        Lease[] subscribers;
+        lock (gate)
+            subscribers = current.Values.Where(l => IsFresh(l) && l.ReminderOpportunitiesReady && l.Socket is not null).ToArray();
+        await Task.WhenAll(subscribers.Select(async lease =>
+        {
+            try { await WriteAsync(lease, "reminder_opportunity", Guid.NewGuid(), null, ct); }
+            catch (Exception exception) when (!ct.IsCancellationRequested && exception is OperationCanceledException or WebSocketException)
+            {
+                // The visual reminder already covered a missed hint.
+            }
+        }));
     }
 
     private async Task NotifyConversationChangeAsync(Lease lease, Guid? conversationId, CancellationToken ct)

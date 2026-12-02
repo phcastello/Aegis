@@ -951,7 +951,7 @@ pub fn focus_allows_announcement() -> bool {
     active.is_ok_and(|active| !active)
 }
 
-pub fn can_announce_reminder(app: &AppHandle) -> bool {
+pub fn can_announce_reminder(app: &AppHandle, private_only: bool) -> bool {
     use windows::Win32::{
         Media::Audio::{
             eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
@@ -976,11 +976,15 @@ pub fn can_announce_reminder(app: &AppHandle) -> bool {
     if !setting.is_ok_and(|state| state == NotificationSetting::Enabled) {
         return false;
     }
-    let volume = unsafe {
+    let device = unsafe {
         CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
-            .and_then(|device| device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
     };
+    let Ok(device) = device else { return false };
+    if private_only && !crate::desktop_private_speech::private_windows_device(&device) {
+        return false;
+    }
+    let volume = unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) };
     volume.is_ok_and(|endpoint| unsafe {
         endpoint.GetMute().is_ok_and(|muted| !muted.as_bool())
             && endpoint

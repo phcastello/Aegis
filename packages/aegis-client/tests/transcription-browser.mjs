@@ -93,8 +93,17 @@ try {
         const testSpoken = localStorage.getItem('test.spoken-reminders') === 'true';
         localStorage.setItem('aegis.voice.autoSpeak', String(testSpoken));
         localStorage.setItem('aegis.reminders.spoken', String(testSpoken));
-        window.syntheticReminder = { eligible: false, offer: null, actions: [], signal: false };
-        let homePointSaved = false;
+        window.syntheticReminder = { eligible: false, offer: null, actions: [], signal: false, idleMilliseconds: 200,
+          privateAudio: false, privateSpoken: [], opportunityChecks: 0, readinessChecks: 0 };
+        const savedNetworks = new Map();
+        window.currentSyntheticNetwork = 'Casa';
+        const callbacks = new Map(), listeners = new Map();
+        let eventSequence = 0;
+        window.syntheticNativeEvent = name => {
+          for (const [id, listener] of listeners) {
+            if (listener.event === name) callbacks.get(listener.handler)?.({ event: name, id, payload: null });
+          }
+        };
         if (testSpoken) {
           const query = navigator.permissions.query.bind(navigator.permissions);
           navigator.permissions.query = descriptor => descriptor.name === 'microphone'
@@ -131,7 +140,17 @@ try {
           window.syntheticAudio.captures.push({ context, stream: destination.stream });
           return destination.stream;
         } });
-        window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+        window.__TAURI_INTERNALS__ = { transformCallback: callback => {
+          const id = ++eventSequence;
+          callbacks.set(id, callback);
+          return id;
+        }, invoke: async (command, args) => {
+          if (command === 'plugin:event|listen') {
+            const id = ++eventSequence;
+            listeners.set(id, args);
+            return id;
+          }
+          if (command === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
           if (command === 'node_hands_free') {
             const hf = window.syntheticHandsFree; hf.calls.push({ ...args });
             if (args.operation === 'playSpeech') return { played: true };
@@ -154,19 +173,33 @@ try {
           if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
           if (command === 'check_backend') return { status: 'connected', message: null };
           if (command === 'node_status') return { state: testSpoken ? 'paired' : 'unpaired', node: null, error: null };
-          if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'clearHomeNetwork'].includes(args.operation)) {
-            if (args.operation === 'saveHomeNetwork') homePointSaved = true;
-            if (args.operation === 'clearHomeNetwork') homePointSaved = false;
-            return { supported: true, paired: true, configured: homePointSaved, canSave: true, preciseLocation: true,
-              backgroundLocation: true, locationEnabled: true, state: homePointSaved ? 'home' : 'unknown',
-              accessPointCount: Number(homePointSaved), saved: homePointSaved, cleared: !homePointSaved };
+          if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'removeHomeNetwork'].includes(args.operation)) {
+            const current = window.currentSyntheticNetwork;
+            if (args.operation === 'saveHomeNetwork') savedNetworks.set(current, { id: current, name: current, accessPointCount: 1 });
+            const removed = args.operation === 'removeHomeNetwork' && savedNetworks.delete(args.payload.networkId);
+            return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, preciseLocation: true,
+              backgroundLocation: true, locationEnabled: true, state: savedNetworks.has(current) ? 'home' : 'unknown',
+              networks: [...savedNetworks.values()], saved: savedNetworks.has(current), removed };
           }
-          if (command === 'node_can_announce_reminder') return window.syntheticReminder.eligible;
-          if (command === 'node_reminder_activity') return 200;
+          if (command === 'node_reminder_readiness') {
+            const reminder = window.syntheticReminder;
+            reminder.readinessChecks++;
+            return reminder.eligible ? { idleMilliseconds: reminder.idleMilliseconds, privateAudio: reminder.privateAudio } : null;
+          }
+          if (command === 'node_play_private_reminder') {
+            window.syntheticReminder.privateSpoken.push(args.assistantMessageId);
+            return true;
+          }
+          if (command === 'node_cancel_private_reminder') return;
           if (command === 'node_reminders') {
             const reminder = window.syntheticReminder;
+            if (args.operation === 'spokenOpportunity') {
+              reminder.opportunityChecks++;
+              return reminder.offer ? { requiresPrivateAudio: reminder.offer.requiresPrivateAudio } : null;
+            }
             if (args.operation === 'claimSpoken') {
-              if (args.payload?.idleMilliseconds !== (platform === 'android' ? null : 200)) throw Error('Invalid local activity signal');
+              if (args.payload?.idleMilliseconds !== reminder.idleMilliseconds || args.payload?.privateAudio !== reminder.privateAudio)
+                throw Error('Invalid local activity signal');
               const offer = reminder.offer;
               reminder.offer = null;
               return offer;
@@ -239,10 +272,14 @@ try {
         const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
         await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
         if (platform === 'android') {
-          const homeNetwork = settings.getByRole('region', { name: 'Wi-Fi de casa' });
-          await homeNetwork.getByRole('button', { name: 'Cadastrar Wi-Fi atual' }).click();
+          const homeNetwork = settings.getByRole('region', { name: 'Redes Wi-Fi de casa' });
+          await homeNetwork.getByRole('button', { name: 'Adicionar Wi-Fi atual' }).click();
           await homeNetwork.getByRole('status').filter({ hasText: 'Wi-Fi de casa detectado neste celular.' }).waitFor();
-          await homeNetwork.getByRole('button', { name: 'Esquecer Wi-Fi de casa' }).click();
+          await page.evaluate(() => { window.currentSyntheticNetwork = 'Casa Visitantes'; });
+          await homeNetwork.getByRole('button', { name: 'Adicionar Wi-Fi atual' }).click();
+          await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).waitFor();
+          await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).click();
+          await homeNetwork.getByRole('button', { name: 'Remover Casa', exact: true }).waitFor();
           await homeNetwork.getByRole('status').filter({ hasText: 'O celular ainda não confirmou o Wi-Fi de casa.' }).waitFor();
           await settings.getByRole('heading', { name: 'Hands-free', exact: true }).waitFor();
           await settings.getByRole('button', { name: 'Permitir microfone', exact: true }).click();
@@ -416,8 +453,13 @@ try {
         await page.reload();
         await record.waitFor();
         await page.locator('.composer textarea').click();
+        await page.waitForFunction(() => window.syntheticReminder.opportunityChecks > 0);
+        const idleChecks = await page.evaluate(() => window.syntheticReminder.opportunityChecks);
+        await page.waitForTimeout(5250);
+        assert.deepEqual(await page.evaluate(() => [window.syntheticReminder.opportunityChecks, window.syntheticReminder.readinessChecks]),
+          [idleChecks, 0], 'idle reminders avoid periodic network and native activity checks');
 
-        const announce = async (text, signal, generation) => {
+        const announce = async (text, signal, generation, requiresPrivateAudio = false) => {
           transcriptionText = text;
           const messageId = crypto.randomUUID();
           const reminderId = crypto.randomUUID();
@@ -427,7 +469,8 @@ try {
             window.syntheticReminder.offer = notice;
             window.syntheticReminder.signal = signal;
             window.syntheticReminder.eligible = true;
-          }, { notice: { reminderId, revision: 3, generation, conversationId, messageId }, signal });
+            window.syntheticNativeEvent('aegis-reminder-opportunity');
+          }, { notice: { reminderId, revision: 3, generation, conversationId, messageId, requiresPrivateAudio }, signal });
           return { reminderId, messageId };
         };
         const beforeSpokenPrompts = prompts.length;
@@ -472,6 +515,19 @@ try {
           await page.waitForTimeout(250);
           assert.equal(await page.evaluate(() => window.syntheticAudio.captures.length), previousCaptures,
             'desktop plays while another app has focus without opening the microphone there');
+          const night = await announce('Lembrete noturno.', false, 9, true);
+          await page.waitForTimeout(250);
+          assert.ok(await page.evaluate(() => window.syntheticReminder.offer), 'a speaker cannot claim a night reminder');
+          await page.evaluate(() => {
+            window.syntheticReminder.privateAudio = true;
+            window.syntheticReminder.idleMilliseconds = 20_000;
+          });
+          await page.waitForTimeout(1900);
+          assert.ok(await page.evaluate(() => window.syntheticReminder.offer), 'old activity cannot claim a night reminder even with headphones');
+          await page.evaluate(() => { window.syntheticReminder.idleMilliseconds = 200; });
+          await page.waitForFunction(id => window.syntheticReminder.privateSpoken.includes(id), night.messageId);
+          assert.ok(!speechRequests.some(request => request.assistantMessageId === night.messageId),
+            'night playback uses only the native private output');
         }
         console.log(`native/${platform}: MediaRecorder/WebAudio, review, direct send, spoken notice reply, drafts and cleanup PASS`);
       } finally { await context.close(); }

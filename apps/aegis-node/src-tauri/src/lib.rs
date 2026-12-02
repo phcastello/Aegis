@@ -11,6 +11,8 @@ mod linux_hands_free;
 mod linux_notifications;
 #[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
 mod desktop_activity;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_private_speech;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_updates;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
@@ -383,6 +385,9 @@ pub fn run() {
             node_domains::node_read_visibility,
             native_notifications::node_can_announce_reminder,
             native_notifications::node_reminder_activity,
+            native_notifications::node_reminder_readiness,
+            native_notifications::node_play_private_reminder,
+            native_notifications::node_cancel_private_reminder,
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
             node_domains::node_shared_attachment,
