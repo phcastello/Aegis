@@ -114,6 +114,12 @@ funcionamento físico em Windows ou Android.
 
 ## Infraestrutura e dados
 
+- O servidor da Aegis só é acessível pela VPN privada do proprietário. Android,
+  Windows e Fedora usam WireGuard no aparelho ou uma rota site-to-site. Valide
+  os fluxos contra a instalação privada com a VPN em funcionamento. Preserve a
+  topologia e a exposição atuais. O aplicativo usa a rota normal do sistema
+  operacional e deve funcionar também quando o túnel é mantido pelo roteador.
+
 Não introduza uma instalação permanente completa da Aegis no computador do
 proprietário apenas para desenvolver. Compilações, testes unitários e bancos
 descartáveis da infraestrutura de desenvolvimento continuam permitidos.

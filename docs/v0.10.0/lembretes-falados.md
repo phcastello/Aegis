@@ -15,9 +15,10 @@ O Android exige localização
 precisa para identificar esses pontos e permissão em segundo plano para
 verificá-los com a tela bloqueada.
 
-O cadastro e a confirmação funcionam com VPN quando o Android identifica
-que a conexão ativa passa pelo Wi-Fi. Aegis lê essa informação sob demanda
-e usa a rota de rede normal do aparelho.
+O cadastro e a confirmação funcionam quando o Android identifica a conexão
+Wi-Fi ativa, inclusive com WireGuard no celular ou VPN site-to-site. O sinal
+de que você está em casa vem do ponto de acesso Wi-Fi cadastrado. A Aegis lê
+essa informação sob demanda e usa a rota de rede normal do aparelho.
 [Transportes de rede no Android](https://developer.android.com/develop/connectivity/network-ops/reading-network-state#network-capabilities-and-link-properties)
 
 Quando o celular recebe o lembrete, compara a rede atual com os pontos

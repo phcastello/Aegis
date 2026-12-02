@@ -11,6 +11,12 @@ orquestrador e continuam úteis para recuperação controlada.
 
 ## Configuração e acesso
 
+Na instalação do proprietário, o servidor da Aegis é acessível somente pela
+VPN privada. Em Android, Windows e Fedora, o acesso pode passar pelo WireGuard
+no próprio aparelho ou pelo roteador em uma conexão site-to-site. Os aplicativos
+usam a rota de rede do sistema. Valide o acesso e os fluxos do aplicativo com a
+rota privada ativa e preserve a configuração do proxy e do firewall.
+
 Copie `.env.example` para um arquivo local ignorado pelo Git e configure os provedores utilizados. Os valores de senha do exemplo são de desenvolvimento. Antes da operação privada, configure suas credenciais locais e mantenha `POSTGRES_PASSWORD`, `POSTGRES_USER`, `POSTGRES_DB` e `AEGIS_DB_CONNECTION_STRING` coerentes; mantenha também a configuração do Neo4j coerente. A mudança de senha de um banco existente requer seu procedimento administrativo próprio; editar `.env` não troca a senha persistida.
 
 Todos os binds publicados no host usam loopback por padrão:
