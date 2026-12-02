@@ -89,6 +89,69 @@ public sealed class ChatAttachmentTests
     }
 
     [Fact]
+    public async Task OlderImageCanBeOpenedOnDemandWithoutResendingItWithEveryQuestion()
+    {
+        using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var conversation = new Conversation(Conversation.DefaultTitle);
+        var otherConversation = new Conversation(Conversation.DefaultTitle);
+        var original = conversation.AddMessage("user", "Segue o material.");
+        var unrelated = otherConversation.AddMessage("user", "Outra conversa.");
+        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
+        var image = ChatAttachmentContent.Prepare(original.Id, [new("horarios.png", null, png)]);
+        var privateImage = ChatAttachmentContent.Prepare(unrelated.Id, [new("outra-conversa.png", null, png)]);
+        conversation.AddMessage("user", "Confirme a matéria.");
+        conversation.AddMessage("user", "Organize por dia.");
+        var last = conversation.AddMessage("user", "Confira minha anotação.");
+        conversation.AddMessage("user", "Organize por ordem.");
+        conversation.AddMessage("user", "Pode deixar.");
+        db.AddConversation(conversation);
+        db.AddConversation(otherConversation);
+        db.AddChatAttachments(image.Files);
+        db.AddChatAttachments(privateImage.Files);
+        db.AddChatAttachments(ChatAttachmentContent.Prepare(last.Id, [Upload("nota.txt", "Nota"u8.ToArray())]).Files);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        const string question = "E quando acaba a de terça?";
+        var history = (await db.GetConversationWithMessagesAsync(conversation.Id))!.Messages;
+        var files = await ChatAttachmentContent.ForFollowUpAsync(db, conversation.Id, history, question, default);
+        Assert.Empty(files.Files);
+        var prompt = files.Apply(new PromptBuildResult("", null, [JsonSerializer.SerializeToElement(new { role = "user", content = question })]), question);
+        Assert.Same(files, prompt.AttachmentReader);
+        Assert.DoesNotContain(png, JsonSerializer.Serialize(prompt.InputItems));
+        Assert.Contains("view_image", JsonSerializer.Serialize(prompt.InputItems));
+        var tool = new AttachmentReadTool();
+        var context = new ToolExecutionContext(conversation.Id, Guid.NewGuid(), question, AttachmentReader: prompt.AttachmentReader);
+        var listing = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "list_images" }), context);
+        Assert.True(listing.Success, listing.Content);
+        using var listingDocument = JsonDocument.Parse(listing.Content);
+        Assert.Equal(JsonValueKind.Null, listingDocument.RootElement.GetProperty("nextOffset").ValueKind);
+        var entry = Assert.Single(listingDocument.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal("horarios.png", entry.GetProperty("name").GetString());
+        var id = entry.GetProperty("id").GetInt32();
+        var opened = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "view_image", id }), context);
+        Assert.True(opened.Success, opened.Content);
+        Assert.Contains(opened.ModelOutput!.Value.EnumerateArray(), item =>
+            item.TryGetProperty("image_url", out var url) && url.GetString() == "data:image/png;base64," + png);
+        Assert.DoesNotContain(png, opened.Content);
+        Assert.Null((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { action = "view_image", id }), context)).ModelOutput);
+
+        var latest = ChatAttachmentContent.Prepare(Guid.NewGuid(), [Upload("outra-nota.txt", "Nota nova"u8.ToArray())]);
+        Assert.Same(latest, await ChatAttachmentContent.ForFollowUpAsync(db, conversation.Id, history, question, default, latest));
+        Assert.True(latest.HasHistoricalImages);
+        var explicitImage = await ChatAttachmentContent.ForFollowUpAsync(db, conversation.Id, history, "Veja a captura de tela que mandei.", default);
+        Assert.Equal("horarios.png", Assert.Single(explicitImage.Files).FileName);
+
+        (await db.Conversations.SingleAsync(c => c.Id == conversation.Id)).Delete();
+        await db.SaveChangesAsync();
+        var deletedContext = context with { AttachmentReader = explicitImage };
+        var viewArguments = JsonSerializer.SerializeToElement(new { action = "view_image", id });
+        Assert.Equal("attachment_image_unavailable", (await tool.ExecuteAsync(viewArguments, deletedContext)).ErrorCode);
+        Assert.Equal("attachment_image_unavailable", (await tool.ExecuteAsync(viewArguments, deletedContext)).ErrorCode);
+    }
+
+    [Fact]
     public void RejectsUnreadableAndUnsafeArchivesBeforePersisting()
     {
         Assert.Throws<ArgumentException>(() => ChatAttachmentContent.Prepare(Guid.NewGuid(), [Upload("erro.zip", "lixo"u8.ToArray())]));

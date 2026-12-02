@@ -286,14 +286,14 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
     internal async Task<ChatAttachmentContent> GetDelegatedAttachmentsAsync(ResearchJobInput job, CancellationToken ct)
     {
         var files = await db.GetMessageAttachmentsAsync(job.UserMessageId, ct);
-        if (files.Count > 0) return await ChatAttachmentContent.FromStoredAsync(db, files, ct);
+        var current = files.Count > 0 ? await ChatAttachmentContent.FromStoredAsync(db, files, ct) : new ChatAttachmentContent();
         var conversation = await db.GetConversationWithMessagesAsync(job.ConversationId, ct);
         var original = conversation?.Messages.FirstOrDefault(m => m.Id == job.UserMessageId);
-        if (original is null) return new ChatAttachmentContent();
+        if (original is null) return current;
         return await ChatAttachmentContent.ForFollowUpAsync(db, job.ConversationId,
             conversation!.Messages.Where(m => m.CreatedAt < original.CreatedAt ||
                 m.CreatedAt == original.CreatedAt && m.Id.CompareTo(original.Id) < 0),
-            original.Content, ct);
+            original.Content, ct, current);
     }
 
     private Task<string?> ReadMetadataAsync(ResearchJob job, CancellationToken ct) => job.Id != job.UserMessageId

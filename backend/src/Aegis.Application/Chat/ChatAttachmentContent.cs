@@ -21,10 +21,11 @@ public sealed partial class ChatAttachmentContent
     private int remainingText = MaxTextCharacters;
     private int remainingMedia = 24 * 1024 * 1024;
     private bool moreItems;
+    private bool offersFileReader;
     private IAegisDbContext? db;
 
     public IReadOnlyList<ChatAttachment> Files { get; private init; } = [];
-    public bool OffersReader { get; private set; }
+    public bool OffersReader => offersFileReader || historicalImages.Count > 0;
     public bool OffersVideoReader { get; private set; }
 
     public static async Task<ChatAttachmentContent> PrepareAsync(IAegisDbContext db, Guid messageId,
@@ -107,13 +108,20 @@ public sealed partial class ChatAttachmentContent
 
     public PromptBuildResult Apply(PromptBuildResult prompt, string question)
     {
-        if (Files.Count == 0) return prompt;
+        if (Files.Count == 0 && historicalImages.Count == 0) return prompt;
         var input = prompt.InputItems.ToList();
-        var position = input.FindLastIndex(item => item.TryGetProperty("role", out var role) && role.GetString() == "user" &&
-            item.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == question);
-        if (position < 0) input.Add(UserInput(question));
-        else input[position] = UserInput(question);
-        var guidance = JsonSerializer.SerializeToElement(new { role = "developer", content = Guidance });
+        if (Files.Count > 0)
+        {
+            var position = input.FindLastIndex(item => item.TryGetProperty("role", out var role) && role.GetString() == "user" &&
+                item.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == question);
+            if (position < 0) input.Add(UserInput(question));
+            else input[position] = UserInput(question);
+        }
+        var guidance = JsonSerializer.SerializeToElement(new
+        {
+            role = "developer",
+            content = historicalImages.Count == 0 ? Guidance : Guidance + " " + HistoricalImageGuidance
+        });
         input.Add(guidance);
         if (OffersVideoReader)
             input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = AttachmentVideoTool.Guidance }));
@@ -144,13 +152,23 @@ public sealed partial class ChatAttachmentContent
     }
 
     public static async Task<ChatAttachmentContent> ForFollowUpAsync(IAegisDbContext db, Guid conversationId,
-        IEnumerable<ChatMessage> history, string question, CancellationToken ct)
+        IEnumerable<ChatMessage> history, string question, CancellationToken ct, ChatAttachmentContent? current = null)
     {
-        if (!history.Any()) return new();
+        if (!history.Any()) return current ?? new();
         var index = await db.GetAttachmentIndexAsync(conversationId, ct);
-        if (index.Count == 0) return new();
+        if (index.Count == 0) return current ?? new();
         var turns = history.Where(m => m.Role == ChatRoles.User || m.Role == ChatRoles.Assistant && index.Contains(m.Id))
             .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).ToArray();
+        var content = current is { Files.Count: > 0 } ? current : await SelectPreviewAsync(db, index, turns, question, ct);
+        content.historicalImages = turns.SelectMany(turn => index[turn.Id].Where(file => IsHistoricalImageType(file.ContentType))
+            .Select(file => new HistoricalImage(turn.Id, file, turn.CreatedAt))).ToArray();
+        content.db ??= db;
+        return content;
+    }
+
+    private static async Task<ChatAttachmentContent> SelectPreviewAsync(IAegisDbContext db,
+        ILookup<Guid, ChatAttachmentResponse> index, IReadOnlyList<ChatMessage> turns, string question, CancellationToken ct)
+    {
         var mentioned = turns.FirstOrDefault(m => index[m.Id].Any(file => question.Contains(file.FileName, StringComparison.OrdinalIgnoreCase)));
         var videoQuestion = new[] { "vídeo", "video", "gravação" }.Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
         var recentVideo = videoQuestion
@@ -161,10 +179,15 @@ public sealed partial class ChatAttachmentContent
         var recentLink = linkQuestion
             ? turns.FirstOrDefault(m => index[m.Id].Any(file => file.LinkUrl is not null))
             : null;
+        var imageQuestion = new[] { "foto", "imagem", "captura de tela", "print" }
+            .Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
+        var recentImage = imageQuestion
+            ? turns.FirstOrDefault(m => index[m.Id].Any(file => IsHistoricalImageType(file.ContentType)))
+            : null;
         var attachmentQuestion = new[] { "anexo", "arquivo", "foto", "imagem", "documento", "pdf", "zip", "planilha", "link", "url" }
             .Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
         // Preserve immediate follow-ups ("e o horário?") without resending private media indefinitely.
-        var relevant = mentioned ?? recentVideo ?? recentLink ??
+        var relevant = mentioned ?? recentVideo ?? recentLink ?? recentImage ??
             (attachmentQuestion ? turns : turns.Take(2)).FirstOrDefault(m => index.Contains(m.Id));
         if (relevant is null) return new();
         var files = await db.GetMessageAttachmentsAsync(relevant.Id, ct);
@@ -341,7 +364,7 @@ public sealed partial class ChatAttachmentContent
 
     private void MarkPartial(Item item, string message)
     {
-        OffersReader = true;
+        offersFileReader = true;
         if (Show(item)) Text($"Arquivo #{item.Id} ({item.Name}, {item.Size} bytes): {message}");
         else if (!moreItems)
         {

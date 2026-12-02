@@ -81,13 +81,14 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             var personality = await PromptBuilder.LoadPersonalityAsync(jobCancellation.Token);
             var instructions = personality + "\n\n" + (job.IsVideo ? VideoInstructions : job.IsPython ? PythonInstructions : WebInstructions);
             var attachments = await store.GetDelegatedAttachmentsAsync(job, jobCancellation.Token);
-            containsAttachments = attachments.Files.Count > 0;
+            containsAttachments = attachments.Files.Count > 0 || attachments.HasHistoricalImages;
             if (containsAttachments) instructions += "\n" + ChatAttachmentContent.Guidance +
                 " Ao comparar um anexo com fontes externas, pesquise somente informações públicas e faça a comparação no contexto privado.";
+            if (attachments.HasHistoricalImages) instructions += "\n" + ChatAttachmentContent.HistoricalImageGuidance;
             if (job.IsHandsFree) instructions += VoiceIntroduction + (job.IsPython || job.IsVideo ? "" : WebVoiceIntroduction);
             var developerInput = JsonSerializer.SerializeToElement(new { role = "developer", content = instructions });
             var briefInput = JsonSerializer.SerializeToElement(new { role = "user", content = job.Content });
-            var userInput = containsAttachments ? attachments.UserInput(job.Content) : briefInput;
+            var userInput = attachments.Files.Count > 0 ? attachments.UserInput(job.Content) : briefInput;
             var input = new List<JsonElement> { developerInput, userInput };
             var audit = new List<JsonElement> { developerInput, job.IsPython || job.IsVideo ? RedactedPythonInput : briefInput };
             // Tasks created before instruction pinning keep their previous behavior.

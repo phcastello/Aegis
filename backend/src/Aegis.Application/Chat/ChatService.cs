@@ -682,8 +682,7 @@ public sealed class ChatService(
         var memoryContext = string.Join("\n", new[] { observedContext.Text, automaticContext.Text }
             .Where(x => !string.IsNullOrWhiteSpace(x)));
         var prompt = await TurnLatencyProfile.MeasureAsync("context.prompt", () => promptBuilder.BuildPromptAsync(history, userContent, pendingState, cancellationToken, memoryContext));
-        if (attachments.Files.Count == 0)
-            attachments = await ChatAttachmentContent.ForFollowUpAsync(dbContext, conversationId, history, userContent, cancellationToken);
+        attachments = await ChatAttachmentContent.ForFollowUpAsync(dbContext, conversationId, history, userContent, cancellationToken, attachments);
         prompt = attachments.Apply(prompt, userContent);
         if (playbackContext is not null)
         {
