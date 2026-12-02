@@ -40,6 +40,10 @@ mod updates;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_notifications;
 #[cfg(all(feature = "native-runtime", windows))]
+mod windows_private_jack;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_private_jack_commands;
+#[cfg(all(feature = "native-runtime", windows))]
 mod windows_media;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_media;
@@ -300,6 +304,10 @@ pub fn run() {
                 if let Ok(hwnd) = window.hwnd() {
                     app.state::<windows_hands_free::WindowsHandsFree>()
                         .set_window_handle(hwnd.0 as isize);
+                    windows_private_jack_commands::initialize(
+                        app.handle(),
+                        windows::Win32::Foundation::HWND(hwnd.0),
+                    );
                 }
                 let opened_window = windows_notifications::initialize(app.handle());
                 if node_window_activation::hide_after_activation(
@@ -407,6 +415,8 @@ pub fn run() {
             native_notifications::node_cancel_private_reminder,
             #[cfg(any(windows, target_os = "linux"))]
             desktop_spoken_reminders::node_spoken_reminders_preference,
+            #[cfg(windows)]
+            windows_private_jack_commands::node_windows_private_jack,
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
             node_domains::node_shared_attachment,

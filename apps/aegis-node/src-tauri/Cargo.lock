@@ -50,6 +50,7 @@ dependencies = [
  "url",
  "uuid",
  "windows",
+ "windows-core",
  "windows-native-keyring-store",
  "windows-registry",
  "zbus-secret-service-keyring-store",

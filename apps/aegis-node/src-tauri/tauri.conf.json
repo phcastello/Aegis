@@ -29,6 +29,7 @@
         "node-identity",
         "external-links",
         "windows-updater",
+        "windows-private-jack",
         "linux-updater",
         "android-updates",
         "android-hands-free",

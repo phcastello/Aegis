@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const MAX_SPEECH_SECONDS: u64 = 40;
+#[cfg(windows)]
+const WINDOWS_JACK_TEST_SECONDS: u64 = 15;
 static ACTIVE: Mutex<Option<(Uuid, CancellationToken)>> = Mutex::new(None);
 static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 
@@ -122,6 +124,24 @@ pub(crate) async fn play_reminder(
         Some(expected_credential),
     )
     .await
+}
+
+#[cfg(windows)]
+pub(crate) async fn test_windows_private_jack(app: AppHandle) -> Result<()> {
+    let request = ReminderSpeech::reserve(Uuid::new_v4())?;
+    let cancel = request.cancel.clone();
+    let _cancel_on_return = cancel.clone().drop_guard();
+    let worker = tauri::async_runtime::spawn_blocking(move || {
+        let speech_request_id = request.id;
+        let _request = request;
+        let _lease = AudioLease::acquire(&app, speech_request_id)?;
+        windows_output::test_analog_output(&cancel)
+    });
+    match tokio::time::timeout(Duration::from_secs(WINDOWS_JACK_TEST_SECONDS + 3), worker).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("audio_unavailable"),
+        Err(_) => Err("playback_timeout"),
+    }
 }
 
 async fn play_inner(
@@ -322,6 +342,7 @@ pub(crate) use windows_output::private_windows_device;
 #[cfg(windows)]
 mod windows_output {
     use super::*;
+    use crate::windows_private_jack::{self, ConfirmedJack, TestJack};
     use std::thread;
     use windows::{
         core::PCWSTR,
@@ -345,6 +366,10 @@ mod windows_output {
     };
 
     pub(crate) fn private_windows_device(device: &IMMDevice) -> bool {
+        system_headphones(device) || windows_private_jack::confirmed_route(device).is_some()
+    }
+
+    fn system_headphones(device: &IMMDevice) -> bool {
         let property = unsafe {
             device
                 .OpenPropertyStore(STGM_READ)
@@ -373,42 +398,125 @@ mod windows_output {
         }
     }
 
+    impl ComApartment {
+        fn enter() -> Result<Self> {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
+                .map_err(|_| "audio_unavailable")?;
+            Ok(Self)
+        }
+    }
+
     pub(super) fn with_output<T>(play: impl FnOnce(&mut Output) -> Result<T>) -> Result<T> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
-            .map_err(|_| "audio_unavailable")?;
-        let _apartment = ComApartment;
-        let mut output = Output::open()?;
+        let _apartment = ComApartment::enter()?;
+        let mut output = Output::open(false)?;
         play(&mut output)
+    }
+
+    pub(super) fn test_analog_output(cancel: &CancellationToken) -> Result<()> {
+        let _apartment = ComApartment::enter()?;
+        let mut output = Output::open(true)?;
+        let signal = neutral_test_signal();
+        let playback = (|| {
+            for _ in 0..WINDOWS_JACK_TEST_SECONDS {
+                output.write(&signal, cancel)?;
+            }
+            output.finish(cancel)
+        })();
+        if let PrivateRoute::Test(jack) = &output.route {
+            if playback == Err("speaker_disconnected") {
+                // WASAPI may invalidate the stream before the endpoint callback arrives.
+                let _ = jack.is_current();
+            }
+            jack.record_output_ended();
+        }
+        output.stop_and_reset();
+        if let PrivateRoute::Test(jack) = &output.route {
+            if jack.observed_disconnect() {
+                return Ok(());
+            }
+        }
+        playback?;
+        Err("jack_test_unplug_required")
+    }
+
+    fn neutral_test_signal() -> Vec<i16> {
+        let rate = crate::windows_voice_signal::SPEECH_RATE;
+        let tone_samples = rate / 5;
+        let ramp = rate / 100;
+        (0..rate)
+            .map(|frame| {
+                let (offset, frequency) = if frame < tone_samples {
+                    (frame, 520.0)
+                } else if (rate / 2..rate / 2 + tone_samples).contains(&frame) {
+                    (frame - rate / 2, 690.0)
+                } else {
+                    return 0;
+                };
+                let envelope = offset.min(tone_samples - offset).min(ramp) as f32 / ramp as f32;
+                let phase = std::f32::consts::TAU * frequency * offset as f32 / rate as f32;
+                (1_700.0 * envelope * phase.sin()) as i16
+            })
+            .collect()
+    }
+
+    enum PrivateRoute {
+        SystemHeadphones,
+        Analog(ConfirmedJack),
+        Test(TestJack),
+    }
+
+    impl PrivateRoute {
+        fn is_current(&self) -> bool {
+            match self {
+                Self::SystemHeadphones => true,
+                Self::Analog(jack) => jack.is_current(),
+                Self::Test(jack) => jack.is_current(),
+            }
+        }
+    }
+
+    fn fixed_default_device() -> windows::core::Result<IMMDevice> {
+        unsafe {
+            let devices =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let default = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let endpoint = default.GetId()?;
+            // Opening the ID pins this client to the selected device.
+            let fixed = devices.GetDevice(PCWSTR(endpoint.0));
+            CoTaskMemFree(Some(endpoint.0.cast()));
+            fixed
+        }
     }
 
     pub(super) struct Output {
         client: IAudioClient,
         render: IAudioRenderClient,
         capacity: u32,
+        route: PrivateRoute,
         started: bool,
     }
 
     impl Output {
-        fn open() -> Result<Self> {
-            let audio = || unsafe {
-                let devices = CoCreateInstance::<_, IMMDeviceEnumerator>(
-                    &MMDeviceEnumerator,
-                    None,
-                    CLSCTX_ALL,
-                )?;
-                let default = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
-                let endpoint = default.GetId()?;
-                // Opening the ID pins this stream and avoids the default switching path.
-                let fixed = devices.GetDevice(PCWSTR(endpoint.0));
-                CoTaskMemFree(Some(endpoint.0.cast()));
-                let fixed = fixed?;
+        fn open(test_jack: bool) -> Result<Self> {
+            let fixed = fixed_default_device().map_err(|_| "private_audio_unavailable")?;
+            let audible = || unsafe {
                 let volume = fixed.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
-                if !private_windows_device(&fixed)
-                    || volume.GetMute()?.as_bool()
-                    || volume.GetMasterVolumeLevelScalar()? <= 0.0
-                {
-                    return Ok(None);
-                }
+                Ok(!volume.GetMute()?.as_bool() && volume.GetMasterVolumeLevelScalar()? > 0.0)
+            };
+            if !audible().map_err(|_: windows::core::Error| "private_audio_unavailable")? {
+                return Err("private_audio_unavailable");
+            }
+            let route = if test_jack {
+                PrivateRoute::Test(windows_private_jack::begin_test(&fixed)?)
+            } else if system_headphones(&fixed) {
+                PrivateRoute::SystemHeadphones
+            } else {
+                PrivateRoute::Analog(
+                    windows_private_jack::confirmed_route(&fixed)
+                        .ok_or("private_audio_unavailable")?,
+                )
+            };
+            let audio = || unsafe {
                 let client = fixed.Activate::<IAudioClient>(CLSCTX_ALL, None)?;
                 let format = WAVEFORMATEX {
                     wFormatTag: 1,
@@ -429,17 +537,52 @@ mod windows_output {
                 )?;
                 let capacity = client.GetBufferSize()?;
                 let render = client.GetService::<IAudioRenderClient>()?;
-                Ok(Some(Self {
+                Ok(Self {
                     client,
                     render,
                     capacity,
+                    route,
                     started: false,
-                }))
+                })
             };
-            audio()
-                .map_err(|_: windows::core::Error| "private_audio_unavailable")?
-                .filter(|output| output.capacity > 0)
-                .ok_or("private_audio_unavailable")
+            let output = audio().map_err(|_: windows::core::Error| "private_audio_unavailable")?;
+            if output.capacity == 0 || !output.route.is_current() {
+                return Err("private_audio_unavailable");
+            }
+            Ok(output)
+        }
+
+        fn stop_and_reset(&mut self) {
+            unsafe {
+                let _ = self.client.Stop();
+                let _ = self.client.Reset();
+            }
+            self.started = false;
+        }
+
+        fn ensure_current(&mut self) -> Result<()> {
+            if self.route.is_current() {
+                return Ok(());
+            }
+            self.stop_and_reset();
+            Err("speaker_disconnected")
+        }
+
+        fn queued_frames_limit(&self) -> u32 {
+            match self.route {
+                PrivateRoute::SystemHeadphones => self.capacity,
+                // Keep little sound buffered while checking the shared analog jack.
+                _ => self
+                    .capacity
+                    .min(crate::windows_voice_signal::SPEECH_RATE * 30 / 1_000),
+            }
+        }
+
+        fn wait_interval(&self) -> Duration {
+            match self.route {
+                PrivateRoute::SystemHeadphones => WAIT_AUDIO,
+                _ => Duration::from_millis(4),
+            }
         }
     }
 
@@ -453,14 +596,18 @@ mod windows_output {
                 if cancel.is_cancelled() {
                     return Err("cancelled");
                 }
+                self.ensure_current()?;
                 let used = unsafe { self.client.GetCurrentPadding() }
                     .map_err(|_| "speaker_disconnected")?;
-                let count = self.capacity.saturating_sub(used).min(samples.len() as u32);
+                let count = self
+                    .queued_frames_limit()
+                    .saturating_sub(used)
+                    .min(samples.len() as u32);
                 if count == 0 {
                     if progress.elapsed() >= OUTPUT_TIMEOUT {
                         return Err("speaker_unavailable");
                     }
-                    thread::sleep(WAIT_AUDIO);
+                    thread::sleep(self.wait_interval());
                     continue;
                 }
                 unsafe {
@@ -476,11 +623,16 @@ mod windows_output {
                     self.render
                         .ReleaseBuffer(count, 0)
                         .map_err(|_| "speaker_disconnected")?;
-                    if !self.started {
-                        self.client.Start().map_err(|_| "speaker_disconnected")?;
-                        self.started = true;
+                }
+                if !self.started {
+                    self.ensure_current()?;
+                    unsafe { self.client.Start() }.map_err(|_| "speaker_disconnected")?;
+                    self.started = true;
+                    if let PrivateRoute::Test(jack) = &self.route {
+                        jack.record_output_started();
                     }
                 }
+                self.ensure_current()?;
                 samples = &samples[count as usize..];
                 progress = Instant::now();
             }
@@ -490,6 +642,7 @@ mod windows_output {
         fn finish(&mut self, cancel: &CancellationToken) -> Result<()> {
             let progress = Instant::now();
             while !cancel.is_cancelled() {
+                self.ensure_current()?;
                 let used = unsafe { self.client.GetCurrentPadding() }
                     .map_err(|_| "speaker_disconnected")?;
                 if used == 0 {
@@ -498,7 +651,7 @@ mod windows_output {
                 if progress.elapsed() >= OUTPUT_TIMEOUT {
                     return Err("speaker_unavailable");
                 }
-                thread::sleep(WAIT_AUDIO);
+                thread::sleep(self.wait_interval());
             }
             Err("cancelled")
         }
@@ -510,8 +663,25 @@ mod windows_output {
 
     impl Drop for Output {
         fn drop(&mut self) {
-            let _ = unsafe { self.client.Stop() };
+            if let PrivateRoute::Test(jack) = &self.route {
+                jack.record_output_ended();
+            }
+            self.stop_and_reset();
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires a physical Windows P2 jack, a listener and an unplug during the tone"]
+    fn p2_analog_sample_reports_unplug_only_while_playing() {
+        use std::io::Write;
+        println!(
+            "A amostra P2 vai começar. Tire o plugue enquanto ouvir o som. PID {}.",
+            std::process::id()
+        );
+        std::io::stdout().flush().unwrap();
+        test_analog_output(&CancellationToken::new()).unwrap();
+        println!("Desconexão registrada durante a amostra. Pode reconectar o fone.");
     }
 
     #[cfg(test)]

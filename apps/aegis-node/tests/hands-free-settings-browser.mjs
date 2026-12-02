@@ -45,6 +45,16 @@ try {
     const callbacks = new Map();
     const events = new Map();
     let nextId = 1;
+    window.privateJack = {
+      calls: [],
+      snapshot: { state: 'ready', canConfirm: false },
+      update(snapshot) {
+        this.snapshot = snapshot;
+        for (const [id, name] of events) {
+          if (name === 'aegis-windows-private-jack-changed') callbacks.get(id)({ id, event: name, payload: null });
+        }
+      },
+    };
     window.hfFixture.voiceEvent = status => {
       Object.assign(initial, { status, generation: initial.generation + 1 });
       for (const [id, name] of events) {
@@ -68,6 +78,17 @@ try {
       return id;
     }, invoke: async (command, args) => {
       if (command === 'plugin:event|listen') { events.set(args.handler, args.event); return args.handler; }
+      if (command === 'node_windows_private_jack') {
+        if (platform !== 'windows') throw new Error('The analog jack is Windows only');
+        const jack = window.privateJack;
+        jack.calls.push(args.operation);
+        if (args.operation === 'test') {
+          return new Promise(resolve => { jack.finishTest = snapshot => { jack.snapshot = snapshot; resolve(snapshot); }; });
+        }
+        if (args.operation === 'confirm' && jack.snapshot.canConfirm) jack.snapshot = { state: 'confirmed', canConfirm: false };
+        if (args.operation === 'clear') jack.snapshot = { state: 'ready', canConfirm: false };
+        return { ...jack.snapshot };
+      }
       if (command === 'node_hands_free') {
         if (args.operation === 'conversationChanges') return { generation: '00000000-0000-4000-8000-000000000001', changes: [] };
         const f = window.hfFixture; f.calls.push({ ...args }); f.peak = Math.max(f.peak, ++f.active);
@@ -119,7 +140,8 @@ try {
   await page.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
   await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
-  const hf = page.locator('.hands-free-settings');
+  const hf = page.getByRole('region', { name: 'Hands-free', exact: true });
+  assert.equal(await page.getByRole('region', { name: 'Fone com fio (P2)', exact: true }).count(), 0);
   await hf.getByRole('button', { name: 'Tentar novamente', exact: true }).waitFor();
   assert.equal(await hf.getByText('Consultando escuta…', { exact: true }).count(), 0, 'failure ends initial loading');
   assert.equal(await hf.getByRole('checkbox').count(), 0, 'failed communication invents no setup state');
@@ -707,7 +729,7 @@ try {
   await desktop.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await desktop.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
   await desktop.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
-  const voice = desktop.locator('.hands-free-settings');
+  const voice = desktop.getByRole('region', { name: 'Hands-free', exact: true });
   const desktopSync = voice.getByRole('checkbox', { name: 'Sincronizar amostras com meu servidor', exact: true });
   await desktopSync.check();
   await voice.getByText('Aguardando uma ativação.', { exact: true }).waitFor();
@@ -723,12 +745,37 @@ try {
   assert.equal(await voice.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)' }).count(), 0);
   console.log('Windows settings: model import, opt-in and platform controls PASS');
 
+  const privateJack = desktop.getByRole('region', { name: 'Fone com fio (P2)', exact: true });
+  const testJack = privateJack.getByRole('button', { name: 'Testar fone', exact: true });
+  const confirmJack = privateJack.getByRole('button', { name: 'Ouvi só no fone', exact: true });
+  const revokeJack = privateJack.getByRole('button', { name: 'Revogar confirmação', exact: true });
+  await testJack.waitFor();
+  assert.equal(await confirmJack.count(), 0);
+  await testJack.click();
+  await privateJack.getByText('Retire o plugue da porta do computador enquanto o som toca.', { exact: true }).waitFor();
+  await desktop.waitForFunction(() => typeof window.privateJack.finishTest === 'function');
+  await desktop.evaluate(() => window.privateJack.finishTest({ state: 'tested', canConfirm: false }));
+  await privateJack.getByText('Reconecte o mesmo fone e selecione a saída do P2 no Windows para confirmar.', { exact: true }).waitFor();
+  assert.equal(await confirmJack.isDisabled(), true);
+  await desktop.evaluate(() => window.privateJack.update({ state: 'tested', canConfirm: true }));
+  await desktop.waitForFunction(() => Array.from(document.querySelectorAll('button'))
+    .some(button => button.textContent === 'Ouvi só no fone' && !button.disabled));
+  assert.equal(await desktop.evaluate(() => window.privateJack.calls.filter(operation => operation === 'confirm').length), 0);
+  await confirmJack.click();
+  await revokeJack.waitFor();
+  await desktop.evaluate(() => window.privateJack.update({ state: 'unavailable', canConfirm: false }));
+  await revokeJack.waitFor({ state: 'detached' });
+  assert.equal(await confirmJack.count(), 0);
+  assert.deepEqual(await desktop.evaluate(() => window.privateJack.calls.filter(operation => operation !== 'status')), ['test', 'confirm']);
+  console.log('Windows private jack settings: tested disconnect, reconnect, explicit confirmation and revocation PASS (mock IPC)');
+
   const linux = await context.newPage();
   await linux.goto(origin + '?linux');
   await linux.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await linux.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
   await linux.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
-  const linuxVoice = linux.locator('.hands-free-settings');
+  const linuxVoice = linux.getByRole('region', { name: 'Hands-free', exact: true });
+  assert.equal(await linux.getByRole('region', { name: 'Fone com fio (P2)', exact: true }).count(), 0);
   const linuxToggle = linuxVoice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true });
   await linuxVoice.getByText(/usa o microfone padrão enquanto a Aegis está em execução/).waitFor();
   await linuxToggle.waitFor();

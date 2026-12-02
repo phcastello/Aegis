@@ -50,14 +50,34 @@ janela quando **Lembretes falados** está ativado. Use o lançador para reabrir
 a janela ou **Configurações → Sobre → Encerrar a Aegis** para encerrar o
 processo.
 
-No Windows, o áudio noturno usa o identificador fixo de uma saída que o
-sistema reconhece como fone. No Fedora, este caminho está disponível para
+No Windows, o áudio noturno usa o identificador fixo da saída privada. A
+Aegis aceita fones reconhecidos pelo sistema e conexões P2 confirmadas pelo
+teste abaixo. No Fedora, este caminho está disponível para
 fones Bluetooth que o PipeWire e o WirePlumber expõem como destino próprio.
 A saída analógica compartilhada no Fedora e o Android usam o aviso visual à
 noite. O Android pode trocar o destino de áudio durante a fala.
 [Vinculação de áudio no Windows](https://learn.microsoft.com/en-us/windows/win32/coreaudio/getting-the-default-device-endpoint-for-stream-routing) ·
 [Vinculação no WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) ·
 [Roteamento no Android](https://developer.android.com/reference/android/media/AudioRouting#getPreferredDevice())
+
+No Windows, em **Áudio e voz**, você pode testar um fone P2 que o driver
+identifica como alto-falante. Use esse teste em uma porta dedicada ao fone.
+Durante o som de teste, tire o plugue diretamente da porta do computador e
+confira que o som para. Reconecte o mesmo fone e confirme o resultado. Em
+um cabo com extensor ou splitter, o Windows detecta o plugue da porta do
+computador. Se trocar o equipamento na outra ponta, revogue a confirmação
+antes de fazer a troca. A opção depende
+do driver informar uma única porta física de 3,5 mm para a saída selecionada,
+detectar o plugue e notificar a desconexão durante o teste.
+
+A confirmação vale para a conexão atual. Ela expira se o plugue sair
+ou se a Aegis perder a continuidade da sessão, por exemplo após suspensão
+ou reinício. O áudio usa o identificador da saída testada. A Aegis
+revalida o destino no disparo e interrompe a reprodução se perder a rota.
+Se o driver não confirmar a desconexão ou a mesma saída puder alimentar
+caixas, a entrega no horário de silêncio é visual.
+[Detecção do plugue no Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksjack-description2) ·
+[Notificações da saída de áudio](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immnotificationclient-ondevicestatechanged)
 
 O aviso chega pelo canal de conexão já aberto e dispara a consulta de
 atividade durante a janela do lembrete. Se a entrada já é recente, a
