@@ -4,6 +4,59 @@ use crate::node_notification::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+
+#[tauri::command]
+pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::native_notifications::android_call(&app, "canAnnounceReminder", "{}".into())
+            .await
+            .is_ok_and(|value| value == "true")
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let Some(window) = app.get_webview_window("main") else {
+            return false;
+        };
+        if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
+            if app
+                .run_on_main_thread(move || {
+                    if !send_focus.is_closed() {
+                        let _ = send_focus
+                            .send(crate::windows_notifications::focus_allows_announcement());
+                    }
+                })
+                .is_err()
+                || !matches!(
+                    tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
+                    Ok(Ok(true))
+                )
+            {
+                return false;
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::windows_notifications::can_announce_reminder(&app)
+            })
+            .await
+            .unwrap_or(false)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux_notifications::can_announce_reminder().await
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
 #[cfg(target_os = "android")]
 pub struct AndroidBridge(pub tauri::plugin::PluginHandle<tauri::Wry>);
 #[cfg(feature = "android-framework-fixture")]

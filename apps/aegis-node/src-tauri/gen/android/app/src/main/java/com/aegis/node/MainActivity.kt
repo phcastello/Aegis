@@ -1,6 +1,11 @@
 package com.aegis.node
 
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -12,6 +17,22 @@ class MainActivity : TauriActivity() {
   // A cleared WebView input focus does not mean the Activity is in background.
   // Query the current Activity/window state through the existing closed JNI bridge.
   fun readVisibility(payload:String):String = (readResumed && hasWindowFocus()).toString()
+  fun canAnnounceReminder(payload: String): String = runCatching {
+    if (!readResumed || !hasWindowFocus()) return "false"
+    val keyguard = getSystemService(KeyguardManager::class.java)
+    val power = getSystemService(PowerManager::class.java)
+    val notifications = getSystemService(NotificationManager::class.java)
+    val audio = getSystemService(AudioManager::class.java)
+    val channelAudible = Build.VERSION.SDK_INT < 26 ||
+      notifications.getNotificationChannel(NodeNativeNotifications.CHANNEL)?.let {
+        it.importance >= NotificationManager.IMPORTANCE_DEFAULT && it.sound != null
+      } == true
+    (power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked &&
+      NodeNativeNotifications.granted(this) && channelAudible &&
+      notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
+      audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+      !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+  }.getOrDefault(false).toString()
   private fun notifyReadVisibility() {
     currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-app-visibility'))",null) }
   }

@@ -55,6 +55,12 @@ pub(crate) fn route(
     match (domain, operation) {
         ("reminders", "list") => return Ok((Method::GET, reminder_list_path(payload)?)),
         ("reminders", "create") => return Ok((Method::POST, "/reminders".into())),
+        ("reminders", "claimSpoken")
+            if identifier.is_none()
+                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+        {
+            return Ok((Method::POST, "/reminders/spoken-claim".into()));
+        }
         ("reminders", "update") => {
             return Ok((Method::PATCH, format!("/reminders/{}", id(identifier)?)))
         }
@@ -163,6 +169,21 @@ pub(crate) fn route(
 mod tests {
     use reqwest::Method;
     use super::*;
+    #[test]
+    fn spoken_reminder_claim_uses_only_the_fixed_node_route() {
+        assert_eq!(
+            route("reminders", "claimSpoken", None, &mut json!({})).unwrap(),
+            (Method::POST, "/reminders/spoken-claim".into())
+        );
+        assert!(route("reminders", "claimSpoken", None, &mut json!({"nodeId":"other"})).is_err());
+        assert!(route(
+            "reminders",
+            "claimSpoken",
+            Some(uuid::Uuid::new_v4().to_string()),
+            &mut json!({})
+        )
+        .is_err());
+    }
     #[test]
     fn reminder_pages_preserve_the_legacy_route_and_encode_only_bounded_parameters() {
         assert_eq!(

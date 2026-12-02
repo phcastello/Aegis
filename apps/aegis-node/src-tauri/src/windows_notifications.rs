@@ -926,6 +926,69 @@ pub fn granted(app: &AppHandle) -> bool {
     .is_some_and(|s| s == NotificationSetting::Enabled)
 }
 
+pub fn focus_allows_announcement() -> bool {
+    use windows::{Foundation::Metadata::ApiInformation, UI::Shell::FocusSessionManager};
+
+    let Ok(_apartment) = Apartment::enter() else {
+        return false;
+    };
+    let active =
+        ApiInformation::IsTypePresent(&HSTRING::from("Windows.UI.Shell.FocusSessionManager"))
+            .and_then(|present| {
+                if present {
+                    FocusSessionManager::IsSupported()
+                } else {
+                    Ok(false)
+                }
+            })
+            .and_then(|supported| {
+                if supported {
+                    FocusSessionManager::GetDefault()?.IsFocusActive()
+                } else {
+                    Ok(false)
+                }
+            });
+    active.is_ok_and(|active| !active)
+}
+
+pub fn can_announce_reminder(app: &AppHandle) -> bool {
+    use windows::Win32::{
+        Media::Audio::{
+            eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        },
+        System::Com::{CoCreateInstance, CLSCTX_ALL},
+        UI::Shell::{SHQueryUserNotificationState, QUNS_ACCEPTS_NOTIFICATIONS},
+    };
+
+    if !unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|state| state == QUNS_ACCEPTS_NOTIFICATIONS)
+    {
+        return false;
+    }
+    let Ok(_apartment) = Apartment::enter() else {
+        return false;
+    };
+    let setting = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
+        app.config().identifier.as_str(),
+    ))
+    .and_then(|notifier| notifier.Setting());
+    if !setting.is_ok_and(|state| state == NotificationSetting::Enabled) {
+        return false;
+    }
+    let volume = unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
+            .and_then(|device| device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
+    };
+    volume.is_ok_and(|endpoint| unsafe {
+        endpoint.GetMute().is_ok_and(|muted| !muted.as_bool())
+            && endpoint
+                .GetMasterVolumeLevelScalar()
+                .is_ok_and(|level| level > 0.0)
+    })
+}
+
 pub fn enqueue_ui(
     app: &AppHandle,
     id: &str,

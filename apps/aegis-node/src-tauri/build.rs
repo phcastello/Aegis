@@ -97,6 +97,7 @@ fn main() {
             "node_settings_open",
             "node_hide_keyboard",
             "node_read_visibility",
+            "node_can_announce_reminder",
             "node_consume_reminder_open",
             "node_take_shared_attachments",
             "node_shared_attachment",

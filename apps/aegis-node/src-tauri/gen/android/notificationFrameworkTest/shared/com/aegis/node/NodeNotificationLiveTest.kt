@@ -87,6 +87,8 @@ class NodeNotificationLiveTest {
     try {
       scenario.onActivity { activity -> covering=android.app.Dialog(activity).apply{setContentView(android.widget.TextView(activity).apply{text="Read visibility fixture"});show()} }
       awaitVisibility(false)
+      assertFalse("An activity without window focus never announces a reminder",
+        invoke(webview, "node_can_announce_reminder").getBoolean("value"))
     } finally {
       scenario.onActivity { covering?.dismiss() }
     }

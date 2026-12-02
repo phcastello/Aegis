@@ -92,3 +92,6 @@ inclusive quando a janela estiver fechada.
 
 Notícias selecionadas e avisos excepcionais de clima usarão a mesma conversa
 quando entrarem na v0.10.0.
+
+[Lembretes falados](lembretes-falados.md) também usam a conversa **Aegis** e
+aceitam reconhecimento ou adiamento pela voz.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-can-announce-reminder"
+description = "Enables the node_can_announce_reminder command without any pre-configured scope."
+commands.allow = ["node_can_announce_reminder"]
+
+[[permission]]
+identifier = "deny-node-can-announce-reminder"
+description = "Denies the node_can_announce_reminder command without any pre-configured scope."
+commands.deny = ["node_can_announce_reminder"]

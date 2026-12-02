@@ -22,6 +22,50 @@ pub async fn available() -> bool {
     )
 }
 
+pub async fn can_announce_reminder() -> bool {
+    use gtk::gio::{prelude::SettingsExt, Settings, SettingsBackend, SettingsSchemaSource};
+
+    const BANNERS: &str = "show-banners";
+    // The GNOME banner preference is not a reliable privacy signal in other shells.
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("gnome"))
+    {
+        return false;
+    }
+    let banners_enabled = SettingsSchemaSource::default()
+        .and_then(|source| source.lookup("org.gnome.desktop.notifications", true))
+        .filter(|schema| schema.has_key(BANNERS))
+        .is_some_and(|schema| {
+            Settings::new_full(&schema, None::<&SettingsBackend>, None).boolean(BANNERS)
+        });
+    if !banners_enabled {
+        return false;
+    }
+
+    let mut query = tokio::process::Command::new("/usr/bin/wpctl");
+    query
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .env("LC_ALL", "C")
+        .kill_on_drop(true);
+    matches!(tokio::time::timeout(Duration::from_secs(1), query.output()).await,
+        Ok(Ok(output)) if output.status.success() && volume_is_audible(&output.stdout))
+}
+
+fn volume_is_audible(output: &[u8]) -> bool {
+    let Ok(output) = std::str::from_utf8(output) else {
+        return false;
+    };
+    let mut words = output.split_ascii_whitespace();
+    words.next() == Some("Volume:")
+        && words
+            .next()
+            .and_then(|word| word.parse::<f32>().ok())
+            .is_some_and(|level| level.is_finite() && level > 0.0)
+        && words.next().is_none()
+}
+
 pub async fn show(app: &AppHandle, command: &NotificationCommand) -> NotificationResult {
     let (title, body, destination) = match command.capability.as_str() {
         "notification.show" => {
@@ -93,5 +137,18 @@ mod tests {
             plain_body("A & B <a href='https://sample.test'>link</a>"),
             "A &amp; B &lt;a href='https://sample.test'&gt;link&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn unknown_muted_and_zero_volume_sinks_remain_silent() {
+        assert!(volume_is_audible(b"Volume: 0.42\n"));
+        for state in [
+            "Volume: 0.42 [MUTED]",
+            "Volume: 0.00",
+            "Volume: inf",
+            "Error",
+        ] {
+            assert!(!volume_is_audible(state.as_bytes()));
+        }
     }
 }

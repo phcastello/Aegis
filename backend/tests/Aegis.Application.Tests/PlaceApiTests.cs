@@ -10,6 +10,7 @@ using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Nodes;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Places;
+using Aegis.Infrastructure.Proactivity;
 using Aegis.Infrastructure.Reminders;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -72,6 +73,7 @@ public sealed class PlaceApiTests
             builder.Services.AddScoped<ReminderSeriesStore>(); builder.Services.AddScoped<IReminderSeriesStore>(p => p.GetRequiredService<ReminderSeriesStore>());
             builder.Services.AddScoped<ReminderSeriesService>(); builder.Services.AddScoped<ReminderActionService>();
             builder.Services.AddScoped<IReminderActionStore, ReminderActionStore>(); builder.Services.AddScoped<IReminderActionTokens, ReminderActionTokens>();
+            builder.Services.AddScoped<SpokenReminderClaims>(); builder.Services.AddScoped<ReminderInterventionStore>();
             var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.UseRateLimiter(); app.MapControllers(); await app.StartAsync();
             return new Host { App = app, Client = app.GetTestClient(), DbOptions = options, Clock = clock, Signals = signals };
         }
@@ -91,6 +93,77 @@ public sealed class PlaceApiTests
         Enumerable.Range(0, count).Select(i => new PlaceCircle(Guid.NewGuid(), 10 + (seed + i) * .000123456789, 20 + (seed + i) * .000987654321, 123.123456789 + i)).ToArray(), []);
     private static async Task<JsonElement> Read(HttpResponseMessage response, HttpStatusCode expected = HttpStatusCode.OK)
     { Assert.Equal(expected, response.StatusCode); return (await response.Content.ReadFromJsonAsync<JsonElement>()); }
+
+    [Fact]
+    public async Task SpokenReminderClaimsRequireEligibleNodeAndPublishOnlyOneFreshNotice()
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        await using var host = await Host.Create();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.PostAsync(path, null)).StatusCode);
+        var speaker = await host.Pair("android");
+        var other = await host.Pair("windows");
+        var silent = await host.Pair("linux");
+        var now = host.Clock.Now;
+        var due = new Reminder("Trocar o filtro [hoje](https://example.invalid)", now.AddSeconds(1), "UTC", null, now);
+        var overdue = new Reminder("Aviso já vencido", now.AddSeconds(-30), "UTC", null, now.AddMinutes(-1));
+        due.BeginTrigger(now.AddSeconds(1));
+        overdue.BeginTrigger(now.AddSeconds(-30));
+
+        await using (var db = host.Db())
+        {
+            db.Reminders.AddRange(due, overdue);
+            foreach (var node in new[] { speaker.Id, other.Id })
+            {
+                db.NodeCapabilities.Add(new(node, "audio.input", 1));
+                db.NodeCapabilities.Add(new(node, "audio.output", 1));
+            }
+            await db.SaveChangesAsync();
+            await new NodeRegistry(db, host.Clock).SetReceiveRemindersAsync(other.Id, other.Id, false);
+        }
+
+        host.Authenticate(speaker.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        host.Clock.Now = now.AddSeconds(2);
+        host.Authenticate(silent.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        host.Authenticate(other.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+
+        host.Authenticate(speaker.Credential);
+        var claim = await Read(await host.Client.PostAsync(path, null));
+        Assert.Equal(due.Id, claim.GetProperty("reminderId").GetGuid());
+        Assert.Equal(1, claim.GetProperty("revision").GetInt32());
+        Assert.Equal(1, claim.GetProperty("generation").GetInt32());
+        await using (var db = host.Db())
+        {
+            var conversation = await db.Conversations.SingleAsync();
+            Assert.True(conversation.IsPrimary);
+            Assert.Equal(conversation.Id, claim.GetProperty("conversationId").GetGuid());
+            var message = await db.ChatMessages.SingleAsync();
+            Assert.True(message.IsProactive);
+            Assert.Equal(message.Id, claim.GetProperty("messageId").GetGuid());
+            Assert.Equal(@"Lembrete: Trocar o filtro \[hoje\](https://example.invalid)", message.Content);
+            Assert.Empty(await db.Set<ReminderRecipient>().ToArrayAsync());
+            await new NodeRegistry(db, host.Clock).SetReceiveRemindersAsync(other.Id, other.Id, true);
+        }
+
+        host.Authenticate(other.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        host.Authenticate(speaker.Credential);
+        var snoozed = await Read(await host.Client.PostAsJsonAsync($"/api/nodes/reminders/{due.Id}/actions",
+            new ReminderActionRequest(Guid.NewGuid(), 1, 1, "snooze", 1)));
+        Assert.True(snoozed.GetProperty("applied").GetBoolean());
+        host.Clock.Now = host.Clock.Now.AddMinutes(1);
+        await using (var db = host.Db())
+        {
+            var occurrence = await db.Reminders.SingleAsync(r => r.Id == due.Id);
+            occurrence.BeginTrigger(host.Clock.Now);
+            await db.SaveChangesAsync();
+        }
+        var repeated = await Read(await host.Client.PostAsync(path, null));
+        Assert.Equal(2, repeated.GetProperty("generation").GetInt32());
+        Assert.NotEqual(claim.GetProperty("messageId").GetGuid(), repeated.GetProperty("messageId").GetGuid());
+    }
 
     [Fact]
     public async Task WithdrawalReceiptsRequireNativeAuthenticationAndOnlyCloseTheAuthenticatedRecipientsRequiredCopies()

@@ -1,0 +1,98 @@
+using System.Text;
+using System.Text.Json;
+using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Chat;
+using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
+using Microsoft.EntityFrameworkCore;
+
+namespace Aegis.Infrastructure.Reminders;
+
+public sealed record SpokenReminderClaim(Guid ReminderId, int Revision, int Generation, Guid ConversationId, Guid MessageId);
+
+public sealed class SpokenReminderClaims(AegisDbContext db, ReminderInterventionStore transactions, TimeProvider clock)
+{
+    private const string ClaimMetadataKey = "spokenReminder";
+    private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan AnnouncementSpacing = TimeSpan.FromMinutes(1);
+
+    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, CancellationToken ct)
+    {
+        // Most foreground checks have nothing due and do not contend for the proactivity lock.
+        if (!await Candidates(clock.GetUtcNow()).AnyAsync(ct)) return null;
+
+        return await transactions.Locked<SpokenReminderClaim?>(async () =>
+        {
+            if (!await db.Nodes.AsNoTracking().AnyAsync(n => n.Id == nodeId && n.Enabled && n.RevokedAt == null && n.ReceiveReminders &&
+                db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.input" && c.Version >= 1) &&
+                db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.output" && c.Version >= 1), ct))
+                return null;
+
+            var now = clock.GetUtcNow();
+            if (await HasRecentClaimAsync(now, ct)) return null;
+
+            var nextId = await Candidates(now).OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id)
+                .Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
+            if (nextId is not { } id) return null;
+
+            // Serialize against acknowledge, snooze and cancellation before publishing the notice.
+            var locked = db.Database.IsNpgsql()
+                ? (await db.Reminders.FromSqlInterpolated($"SELECT * FROM reminders WHERE \"Id\" = {id} FOR UPDATE SKIP LOCKED")
+                    .AsNoTracking().ToListAsync(ct)).SingleOrDefault()
+                : await db.Reminders.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
+
+            now = clock.GetUtcNow();
+            if (locked is null || !await Candidates(now).AnyAsync(r => r.Id == id, ct)) return null;
+
+            var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
+            var message = conversation.AddProactiveMessage("Lembrete: " + LiteralMarkdown(locked.Text), now);
+            message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
+            {
+                spokenReminder = new { reminderId = id, locked.Generation, nodeId }
+            }));
+            db.ChatMessages.Add(message);
+            // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.
+            return new(id, locked.Revision, locked.Generation, conversation.Id, message.Id);
+        }, ct);
+    }
+
+    private IQueryable<Reminder> Candidates(DateTimeOffset now)
+    {
+        var cutoff = now - Freshness;
+        return db.Reminders.AsNoTracking().Where(r => r.AcknowledgedAt == null && r.TriggeredAt != null &&
+            r.DueAtUtc > cutoff && r.DueAtUtc <= now && (r.DeliveryUntil == null || r.DeliveryUntil > now) &&
+            r.Status != ReminderStatus.Cancelled && r.Status != ReminderStatus.Paused);
+    }
+
+    private async Task<bool> HasRecentClaimAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var cutoff = now - AnnouncementSpacing;
+        var recent = db.ChatMessages.AsNoTracking().Where(m => m.IsProactive && m.CreatedAt > cutoff && m.MetadataJson != null &&
+            db.Conversations.Any(c => c.Id == m.ConversationId && c.IsPrimary));
+
+        // Spacing exceeds the eligibility window, so it also prevents duplicate claims for the same occurrence after a retry or restart.
+        if (db.Database.IsNpgsql())
+            return await recent.AnyAsync(m => EF.Functions.JsonExists(m.MetadataJson!, ClaimMetadataKey), ct);
+
+        var metadata = await recent.Select(m => m.MetadataJson!).ToArrayAsync(ct);
+        foreach (var json in metadata)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(ClaimMetadataKey, out _))
+                return true;
+        }
+        return false;
+    }
+
+    private static string LiteralMarkdown(string text)
+    {
+        var normalized = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var content = new StringBuilder(normalized.Length);
+        foreach (var character in normalized)
+        {
+            if (character is '\\' or '`' or '*' or '_' or '{' or '}' or '[' or ']' or '<' or '>') content.Append('\\');
+            content.Append(character);
+        }
+        return content.ToString();
+    }
+}

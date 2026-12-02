@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Aegis.Api.Nodes;
 using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
@@ -68,6 +69,13 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         try { return Ok(await actions.ApplyAsync(id, request, ct)); }
         catch (ReminderException e) { return BadRequest(new { code = e.Code, error = e.Message }); }
         catch (ArgumentException) { return BadRequest(new { code = "invalid_action" }); }
+    }
+
+    [HttpPost("spoken-claim")]
+    public async Task<IActionResult> SpokenClaim([FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), ct);
+        return claim is null ? NoContent() : Ok(claim);
     }
 }
 

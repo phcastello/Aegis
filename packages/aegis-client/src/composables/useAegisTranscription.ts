@@ -14,6 +14,10 @@ const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;code
 // positions receives a new measured level every 20 ms; do not stretch 19 bars.
 const WAVEFORM_SAMPLES = 64;
 const METER_INTERVAL_MS = VOICE_HISTORY_STEP_MS;
+const REPLY_START_WINDOW_MS = 5_000;
+const REPLY_MAX_MS = 12_000;
+const REPLY_TRAILING_SILENCE_MS = 850;
+const REPLY_MIN_RMS = 0.008;
 
 type CaptureSession = {
   valid: boolean;
@@ -33,6 +37,7 @@ type CaptureSession = {
   sawSignal: boolean;
   intent: TranscriptionIntent;
   releaseAudio: (() => Promise<void>) | null;
+  spokenReply: { audibleFrames: number; lastAudibleAt: number; started: boolean } | null;
 };
 
 export function useAegisTranscription(onTranscript: (text: string, intent: TranscriptionIntent) => void) {
@@ -137,12 +142,28 @@ export function useAegisTranscription(onTranscript: (text: string, intent: Trans
           let peak = 0;
           for (const sample of samples) { squares += sample * sample; peak = Math.max(peak, Math.abs(sample)); }
           if (peak > DIGITAL_ZERO_FLOOR) session.sawSignal = true;
-          inputLevel.value = Math.min(1, Math.sqrt(squares / samples.length) * 8);
+          const rms = Math.sqrt(squares / samples.length);
+          inputLevel.value = Math.min(1, rms * 8);
           inputLevels.value = [...inputLevels.value.slice(1), inputLevel.value];
           const muted = session.stream?.getAudioTracks().some(track => track.muted);
           inputStatus.value = muted ? 'A entrada está temporariamente sem dados. Verifique o dispositivo e o sistema.'
             : peak > DIGITAL_ZERO_FLOOR ? 'Sinal recebido do microfone.'
               : Date.now() - session.startedAt >= 2000 ? 'Sem sinal detectado. Confira a entrada em Configurações → Sobre → Microfone e as permissões do sistema.' : 'Aguardando sinal do microfone…';
+          if (session.spokenReply) {
+            const now = Date.now();
+            const reply = session.spokenReply;
+            reply.audibleFrames = !muted && rms >= REPLY_MIN_RMS ? reply.audibleFrames + 1 : 0;
+            if (reply.audibleFrames >= 2) reply.started = true;
+            if (reply.audibleFrames) reply.lastAudibleAt = now;
+            if (!reply.started && now - session.startedAt >= REPLY_START_WINDOW_MS) {
+              discard();
+              return;
+            }
+            if (reply.started && now - reply.lastAudibleAt >= REPLY_TRAILING_SILENCE_MS) {
+              stopRecording('send');
+              return;
+            }
+          }
         } else {
           inputLevel.value = 0;
           inputLevels.value = [...inputLevels.value.slice(1), 0];
@@ -157,7 +178,7 @@ export function useAegisTranscription(onTranscript: (text: string, intent: Trans
     }
   }
 
-  async function start(): Promise<void> {
+  async function start(spokenReply = false): Promise<void> {
     if (disposed || isBusy.value) return;
     if (!available.value) { state.value = 'unavailable'; return; }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -169,7 +190,8 @@ export function useAegisTranscription(onTranscript: (text: string, intent: Trans
     const session: CaptureSession = {
       valid: true, stream: null, recorder: null, chunks: [], startedAt: 0,
       durationTimer: null, meterTimer: null, stopTimer: null, controller: null,
-      context: null, source: null, analyser: null, removeTrackListeners: [], finishing: false, sawSignal: false, intent: 'review', releaseAudio: null
+      context: null, source: null, analyser: null, removeTrackListeners: [], finishing: false, sawSignal: false, intent: 'review', releaseAudio: null,
+      spokenReply: spokenReply ? { audibleFrames: 0, lastAudibleAt: 0, started: false } : null
     };
     current = session;
     state.value = 'requesting_permission';
@@ -218,9 +240,14 @@ export function useAegisTranscription(onTranscript: (text: string, intent: Trans
       monitor(session);
       session.durationTimer = window.setTimeout(() => {
         if (!owns(session) || state.value !== 'recording') return;
+        if (session.spokenReply) {
+          if (session.spokenReply.started) stopRecording('send');
+          else discard();
+          return;
+        }
         notice.value = `Limite de ${Math.ceil(maxRecordingMilliseconds.value / 1000)} segundos atingido.`;
         stopRecording();
-      }, maxRecordingMilliseconds.value);
+      }, spokenReply ? Math.min(REPLY_MAX_MS, maxRecordingMilliseconds.value) : maxRecordingMilliseconds.value);
     } catch (error) {
       if (!owns(session)) { invalidate(session); return; }
       const name = (error as DOMException).name;
@@ -234,6 +261,7 @@ export function useAegisTranscription(onTranscript: (text: string, intent: Trans
   function stopRecording(intent: TranscriptionIntent = 'review'): void {
     const session = current;
     if (!session || !owns(session) || state.value !== 'recording' || !session.recorder) return;
+    if (session.spokenReply && !session.spokenReply.started) { discard(); return; }
     session.intent = intent;
     clearTimer(session, 'durationTimer');
     clearTimer(session, 'meterTimer');

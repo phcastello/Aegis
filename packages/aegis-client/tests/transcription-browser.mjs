@@ -24,6 +24,7 @@ try {
     for (const platform of ['android', 'windows']) {
       if (process.env.TRANSCRIPTION_BROWSER_PLATFORM && process.env.TRANSCRIPTION_BROWSER_PLATFORM !== platform) continue;
       const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+      let spokenScenario = false;
       let uploads = 0, transcriptionText = 'Texto sintético', transcriptionFailure = false, sendFailure = false, transcriptionGate = null, deletionGate = null, deleted = false;
       const prompts = [], acceptedPrompts = [], speechRequests = [], documents = new Map();
       const conversationId = 'a788174a-fb06-4ce2-8356-ea170f33f6c3';
@@ -39,7 +40,7 @@ try {
         const path = new URL(route.request().url()).pathname;
         let body;
         if (path === '/api/health') body = { status: 'ok' };
-        else if (path === '/api/voice/status') body = { enabled: false, available: false };
+        else if (path === '/api/voice/status') body = { enabled: spokenScenario, available: spokenScenario };
         else if (path === '/api/voice/speech' && route.request().method() === 'POST') {
           speechRequests.push(route.request().postDataJSON());
           return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(24000, 16), headers: {
@@ -89,7 +90,16 @@ try {
         await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
       });
       await context.addInitScript(({ version, platform }) => {
-        localStorage.setItem('aegis.voice.autoSpeak', 'false');
+        const testSpoken = localStorage.getItem('test.spoken-reminders') === 'true';
+        localStorage.setItem('aegis.voice.autoSpeak', String(testSpoken));
+        localStorage.setItem('aegis.reminders.spoken', String(testSpoken));
+        window.syntheticReminder = { eligible: false, offer: null, actions: [], signal: false };
+        if (testSpoken) {
+          const query = navigator.permissions.query.bind(navigator.permissions);
+          navigator.permissions.query = descriptor => descriptor.name === 'microphone'
+            ? Promise.resolve({ state: 'granted' })
+            : query(descriptor);
+        }
         window.syntheticAudio = { silence: false, captures: [], constraints: [], decodes: [] };
         window.syntheticHandsFree = { enabled: false, diagnostic: false, assistantSelected: false, permissionGranted: false, modelReady: false, status: 'disabled', message: 'Escuta desligada.', calls: [], lease: null };
         const originalDecode = AudioContext.prototype.decodeAudioData;
@@ -112,7 +122,8 @@ try {
           window.syntheticAudio.constraints.push(constraints);
           const context = new AudioContext(); await context.resume();
           const oscillator = context.createOscillator(), gain = context.createGain(), destination = context.createMediaStreamDestination();
-          gain.gain.value = window.syntheticAudio.silence ? 0 : 0.005;
+          gain.gain.value = testSpoken ? (window.syntheticReminder.signal ? 0.08 : 0) : window.syntheticAudio.silence ? 0 : 0.005;
+          if (testSpoken) setTimeout(() => { gain.gain.value = 0; }, 450);
           oscillator.connect(gain); gain.connect(destination); oscillator.start();
           const track = destination.stream.getAudioTracks()[0], originalStop = track.stop.bind(track);
           track.stop = () => { originalStop(); oscillator.stop(); void context.close(); };
@@ -141,7 +152,20 @@ try {
           }
           if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
           if (command === 'check_backend') return { status: 'connected', message: null };
-          if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
+          if (command === 'node_status') return { state: testSpoken ? 'paired' : 'unpaired', node: null, error: null };
+          if (command === 'node_can_announce_reminder') return window.syntheticReminder.eligible;
+          if (command === 'node_reminders') {
+            const reminder = window.syntheticReminder;
+            if (args.operation === 'claimSpoken') {
+              const offer = reminder.offer;
+              reminder.offer = null;
+              return offer;
+            }
+            if (args.operation === 'action') {
+              reminder.actions.push(args);
+              return { applied: true };
+            }
+          }
           if (command === 'node_notification_settings') return { granted: true, pendingActions: 0, failedActions: 0, actionDiagnostics: [], actionDiagnosticsAvailable: true };
           if (command === 'node_transport_status') return { transportState: 'online' };
           if (command === 'node_consume_reminder_open') return { reminderId: null };
@@ -371,6 +395,57 @@ try {
           const calls = await page.evaluate(() => window.syntheticHandsFree.calls);
           assert.equal(calls.filter(call => call.operation === 'manualAcquire').length, calls.filter(call => call.operation === 'manualRelease').length);
         }
+        spokenScenario = true;
+        deleted = false;
+        await page.evaluate(() => localStorage.setItem('test.spoken-reminders', 'true'));
+        await page.reload();
+        await record.waitFor();
+        await page.locator('.composer textarea').click();
+
+        const announce = async (text, signal, generation) => {
+          transcriptionText = text;
+          const messageId = crypto.randomUUID();
+          const reminderId = crypto.randomUUID();
+          notices.push({ id: messageId, conversationId, role: 'assistant', content: 'Lembrete: buscar o livro.',
+            isProactive: true, proactiveSequence: notices.length + 1, createdAt: new Date().toISOString() });
+          await page.evaluate(({ notice, signal }) => {
+            window.syntheticReminder.offer = notice;
+            window.syntheticReminder.signal = signal;
+            window.syntheticReminder.eligible = true;
+          }, { notice: { reminderId, revision: 3, generation, conversationId, messageId }, signal });
+          return { reminderId, messageId };
+        };
+        const beforeSpokenPrompts = prompts.length;
+        const recognized = await announce('Ok.', true, 4);
+        await page.getByText('Lembrete reconhecido.', { exact: true }).waitFor();
+        let actions = await page.evaluate(() => window.syntheticReminder.actions);
+        assert.equal(actions[0].id, recognized.reminderId);
+        assert.equal(actions[0].payload.action, 'acknowledge');
+        assert.equal(actions[0].payload.generation, 4);
+        assert.equal(actions[0].payload.expectedRevision, 3);
+
+        const deferred = await announce('Me lembra daqui a quinze minutos.', true, 5);
+        await page.getByText('Lembrete adiado por 15 minutos.', { exact: true }).waitFor();
+        actions = await page.evaluate(() => window.syntheticReminder.actions);
+        assert.equal(actions[1].id, deferred.reminderId);
+        assert.equal(actions[1].payload.snoozeMinutes, 15);
+        assert.equal(prompts.length, beforeSpokenPrompts, 'voice actions update the occurrence directly');
+
+        const question = await announce('Qual era o livro?', true, 6);
+        await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'Qual era o livro?');
+        assert.equal(prompts.length, beforeSpokenPrompts, 'other transcriptions wait for review');
+        const related = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+        await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+        await related;
+        assert.equal(prompts.at(-1).replyToMessageId, question.messageId);
+
+        const beforeQuiet = uploads;
+        await announce('Esse texto não deve chegar ao servidor', false, 7);
+        const recording = page.getByRole('button', { name: 'Descartar gravação', exact: true });
+        await recording.waitFor({ state: 'visible' });
+        await recording.waitFor({ state: 'hidden' });
+        assert.equal(uploads, beforeQuiet, 'an unanswered announcement does not upload silence');
+        assert.equal(await page.evaluate(() => window.syntheticReminder.actions.length), 2);
         console.log(`native/${platform}: MediaRecorder/WebAudio, review, direct send, spoken notice reply, drafts and cleanup PASS`);
       } finally { await context.close(); }
     }

@@ -22,6 +22,8 @@ import { CHECK_INTERVAL, useUpdates } from './composables/useUpdates';
 import { checkUpdate } from './services/updates';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
+import { remindersApi } from './services/domains';
+import type { SpokenReminder, SpokenReminderAdapter } from '@aegis/client/services/spokenReminders';
 const RemindersPanel = defineAsyncComponent(() => import('./components/RemindersPanel.vue'));
 const PlacesPanel = defineAsyncComponent(() => import('./components/PlacesPanel.vue'));
 const props = defineProps<{ runtime: RuntimeInfo }>();
@@ -44,6 +46,22 @@ const actionSettings = ref<NotificationSettings | null>(null);
 const pendingActions = computed(() => actionSettings.value?.pendingActions ?? 0);
 const actionStatusUnavailable = computed(() => actionDiagnosticsUnavailable(actionSettings.value));
 const identity = ref<IdentityStatus | null>(null); const updates = useUpdates(() => checkUpdate(props.runtime));
+const spokenReminderPreference = 'aegis.reminders.spoken';
+const speakReminders = ref(localStorage.getItem(spokenReminderPreference) === 'true');
+function setSpeakReminders(enabled: boolean) {
+  localStorage.setItem(spokenReminderPreference, String(enabled));
+  speakReminders.value = enabled;
+  if (enabled) void chat.value?.prepareReminderAudio();
+}
+const spokenReminderAdapter: SpokenReminderAdapter = {
+  canAnnounce: () => invoke<boolean>('node_can_announce_reminder'),
+  claim: () => remindersApi<SpokenReminder | null>('claimSpoken'),
+  apply: (reminder, action, actionId) => remindersApi('action', {
+    ...action, actionId, expectedRevision: reminder.revision, generation: reminder.generation,
+  }, reminder.reminderId),
+};
+const spokenReminders = computed(() => speakReminders.value && section.value === null &&
+  identity.value?.state === 'paired' && props.runtime.platform !== 'unsupported' ? spokenReminderAdapter : undefined);
 const recoveryLinkError = ref<string | null>(null);
 async function openRecoveryPublication() {
   recoveryLinkError.value = null;
@@ -204,13 +222,22 @@ onMounted(() => { window.addEventListener('aegis-navigation-layer', syncNavigati
 onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNavigation); window.removeEventListener('aegis-conversation-changed', nativeConversationChanged); window.removeEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.removeEventListener('aegis-app-visibility', foreground); window.removeEventListener('online', conversationRecovery); disposed = true; clearTimeout(changeRetryTimer); stopReminderListener?.(); stopConversationListener?.(); desktopSyncListener?.(); desktopVoiceStreamListener?.(); document.removeEventListener('visibilitychange', foreground); window.removeEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.removeEventListener('aegis-back', nativeBack); window.removeEventListener('aegis-reminder-open', openReminder); window.removeEventListener('aegis-conversation-open', openConversation); if (foregroundTimer !== null) clearTimeout(foregroundTimer); void invoke('node_settings_open', { open: false }).catch(() => undefined); });
 </script>
 <template>
-  <ChatView ref="chat" use-primary-conversation :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" @activity-changed="activity = $event">
+  <ChatView ref="chat" use-primary-conversation :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" :spoken-reminders="spokenReminders" @activity-changed="activity = $event">
     <template v-if="desktopVoicePlatform" #native-voice-composer><DesktopVoiceStatus :platform="desktopVoicePlatform" @active-changed="nativeVoiceActive = $event" @conversation="followNativeVoiceConversation" /></template>
     <template #global-navigation><SettingsTrigger @click="navigate('devices')" /></template>
     <template #notice><div v-if="pendingActions || actionStatusUnavailable" class="native-node-notice" role="status"><template v-if="actionStatusUnavailable">Consulta das ações locais temporariamente indisponível. Não foi possível confirmar as pendências.<template v-if="pendingActions"> Última leitura: {{ pendingActionLabel(pendingActions) }}.</template></template><template v-else>{{ pendingActionLabel(pendingActions) }}. Adiamentos pendentes não têm horário offline garantido.</template><button @click="navigate('reminders')">Ver lembretes</button></div><div v-if="updates.visible.value && section !== 'updates'" class="native-node-notice" role="status"><span>{{ updates.update.value?.distributionKind === 'rollback' ? 'Atualização de recuperação da Aegis' : 'Atualização da Aegis' }}{{ updates.update.value ? ` ${updates.update.value.version}` : '' }}. Acompanhe em Atualizações.</span><button @click="navigate('updates')">Ver Atualizações</button></div><div v-if="identity && identity.state !== 'paired'" class="native-node-notice">{{ identity.state === 'disabled' ? 'Este dispositivo está desativado.' : identity.state === 'revoked' ? 'A identidade deixou de ser válida. Pareie este dispositivo novamente.' : 'Pareie este dispositivo para receber lembretes nativos.' }} <button @click="navigate('devices')">Abrir dispositivos</button></div></template>
   </ChatView>
   <SettingsShell ref="shell" :section="section" :dirty="dirty" @navigate="navigate" @close="close" @discard="dirty = false">
-    <template #native-audio><HandsFreeSettings v-if="runtime.platform !== 'unsupported' && section === 'audio'" :platform="runtime.platform" /></template>
+    <template #native-audio>
+      <template v-if="runtime.platform !== 'unsupported' && section === 'audio'">
+        <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
+          <h3 id="spoken-reminders-title">Lembretes falados</h3>
+          <label class="audio-preference"><input type="checkbox" :checked="speakReminders" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
+          <p class="settings-muted">Com a Aegis em primeiro plano, ela pode falar e escutar por alguns segundos depois do aviso se o microfone já tiver permissão. Diga “ok” ou “me lembra daqui a dez minutos”.</p>
+        </section>
+        <HandsFreeSettings :platform="runtime.platform" />
+      </template>
+    </template>
     <NodesPanel v-if="section === 'devices'" :platform="runtime.platform" @dirty="dirty = $event" />
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event" />

@@ -393,6 +393,7 @@ public static class DependencyInjection
             .Bind(configuration.GetSection("LocationContext")).Validate(o => o.IsValid(), "Invalid location context thresholds.").ValidateOnStart();
         services.AddScoped<IReminderStore>(p => p.GetRequiredService<ReminderStore>());
         services.AddScoped<ReminderProcessor>();
+        services.AddScoped<SpokenReminderClaims>();
         services.AddScoped<ILegacyReminderInteractionTokens, LegacyReminderInteractionTokens>();
         services.AddScoped<Aegis.Application.Chat.IConversationProactivity, Aegis.Infrastructure.Proactivity.ConversationProactivity>();
         services.AddScoped<Aegis.Infrastructure.Proactivity.ProactiveNotificationProcessor>();

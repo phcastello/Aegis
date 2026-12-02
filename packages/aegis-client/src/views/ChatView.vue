@@ -24,6 +24,7 @@ import { ConversationSyncQueue, mergeConversationMessages } from '../services/co
 import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS, type NativeVoiceToolStatus } from '../services/streamTextPresentation';
 import { dismissKeyboard, hasNavigationLayer, navigationLayer } from '../services/navigation';
 import { isMessageEndVisible } from '../services/proactiveVisibility';
+import { spokenReminderAction, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter } from '../services/spokenReminders';
 import FeedbackDialog from '../components/FeedbackDialog.vue';
 import {
   AegisApiError,
@@ -55,7 +56,7 @@ import type {
   SubmitMessageFeedbackRequest
 } from '../types/chat';
 
-const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean; usePrimaryConversation?: boolean }>();
+const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean; usePrimaryConversation?: boolean; spokenReminders?: SpokenReminderAdapter }>();
 const emit = defineEmits<{ activityChanged: [active: boolean] }>();
 
 const STORAGE_KEY = 'aegis.currentConversationId';
@@ -202,7 +203,13 @@ const voice = useAegisVoice();
 const transcription = useAegisTranscription(insertTranscriptIntoDraft);
 // Never hide the controls of a recording the user explicitly began.
 const nativeComposerActive = computed(() => Boolean(props.nativeVoiceActive && !transcription.isBusy.value));
-let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId: string | null } | null = null;
+let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId: string | null; spokenReminder?: boolean } | null = null;
+let spokenReply: { notice: SpokenReminder; adapter: SpokenReminderAdapter; until: number; retry?: { content: string; id: string } } | null = null;
+let spokenPolling: ReturnType<typeof setInterval> | undefined;
+let spokenPollBusy = false;
+let spokenPlaybackMessageId: string | null = null;
+const savingSpokenAction = ref(false);
+const spokenActionFeedback = ref<{ conversationId: string; text: string } | null>(null);
 let streamScrollFrame: number | null = null;
 let layoutObserver: ResizeObserver | null = null;
 let conversationLoad = 0;
@@ -319,7 +326,7 @@ function proactiveForeground(): void { void syncProactiveMessages(); void markVi
 watch(() => [conversationId.value, messages.value.length, isSidebarOpen.value, isRestoring.value], async () => { await nextTick(); observeProactiveMessages(); proactiveVisibilityChanged(); });
 
 const deletingSelectedConversation = computed(() => isDeletingConversation.value && deleteTarget.value?.id === conversationId.value);
-const canSend = computed(() => hasDraft(selected.value) && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && emailConnectionState.value !== 'pending');
+const canSend = computed(() => hasDraft(selected.value) && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
 const showErrorMessage = computed(() => !!errorMessage.value && ![
   emailConnectionState.value === 'failed' ? emailConnectionMessage.value : null,
   transcription.errorMessage.value,
@@ -331,6 +338,7 @@ const canStartRecording = computed(() =>
   !selectedHasActiveTurn.value &&
   !isRestoring.value &&
   !deletingSelectedConversation.value &&
+  !savingSpokenAction.value &&
   transcription.available.value &&
   (transcription.state.value === 'idle' || transcription.state.value === 'error'));
 const conversationLabel = computed(() => {
@@ -638,7 +646,7 @@ function insertTranscriptIntoDraft(transcript: string, intent: TranscriptionInte
   draft.value = `${before}${insertion}${after}`;
   session.owner.replyToMessageId = session.replyToMessageId;
 
-  if (intent === 'send') {
+  if (intent === 'send' && (!session.spokenReminder || currentSpokenAction(session.owner))) {
     // The same submit path owns acceptance, idempotency and recoverable drafts.
     void handleSubmit();
     return;
@@ -1430,6 +1438,11 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
 async function handleSubmit(): Promise<void> {
   if (!canSend.value) return;
   const owner = selected.value;
+  const reminderAction = currentSpokenAction(owner);
+  if (reminderAction && spokenReply) {
+    await submitSpokenAction(owner, spokenReply, reminderAction);
+    return;
+  }
   try { checkAttachmentLimits(owner.files); }
   catch (error) { owner.error = (error as Error).message; return; }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
@@ -1657,6 +1670,114 @@ async function replayMessage(message: LocalChatMessage): Promise<void> {
   if (played && !disposed && selected.value === owner) setNoticeReference(owner, messageId);
 }
 
+function currentSpokenAction(owner: ConversationContext): SpokenReminderAction | null {
+  const reply = spokenReply;
+  if (!reply || (Date.now() >= reply.until && reply.retry?.content !== owner.draft) ||
+      owner.files.length || owner.id !== reply.notice.conversationId ||
+      owner.replyToMessageId !== reply.notice.messageId) return null;
+  return spokenReminderAction(owner.draft);
+}
+
+async function submitSpokenAction(owner: ConversationContext, reply: NonNullable<typeof spokenReply>, action: SpokenReminderAction): Promise<void> {
+  const content = owner.draft;
+  const id = reply.retry?.content === content ? reply.retry.id : crypto.randomUUID();
+  reply.retry = { content, id };
+  savingSpokenAction.value = true;
+  owner.error = null;
+  try {
+    const result = await reply.adapter.apply(reply.notice, action, id);
+    if (owner.draft === content && owner.replyToMessageId === reply.notice.messageId) {
+      owner.draft = '';
+      owner.replyToMessageId = null;
+      if (selected.value === owner) resizeComposer();
+    }
+    if (spokenReply === reply) spokenReply = null;
+    const text = result.pending ? 'A resposta foi salva neste dispositivo e aguarda confirmação.'
+      : !result.applied ? 'O lembrete mudou. Confira o estado atual em Lembretes.'
+      : action.action === 'acknowledge' ? 'Lembrete reconhecido.'
+      : `Lembrete adiado por ${action.snoozeMinutes} ${action.snoozeMinutes === 1 ? 'minuto' : 'minutos'}.`;
+    spokenActionFeedback.value = { conversationId: reply.notice.conversationId, text };
+  } catch {
+    owner.error = 'Não foi possível registrar sua resposta ao lembrete. Tente enviar novamente.';
+  } finally {
+    savingSpokenAction.value = false;
+  }
+}
+
+function canStartSpokenReminder(adapter: SpokenReminderAdapter): boolean {
+  return props.spokenReminders === adapter && !disposed && navigator.onLine && document.visibilityState === 'visible' &&
+    !isRestoring.value && !hasNavigationLayer() && !document.querySelector('dialog[open]') &&
+    !hasDraft(selected.value) && !hasActiveTurn.value && !props.nativeVoiceActive && !nativeVoiceTurns.size &&
+    !transcription.isBusy.value && !savingSpokenAction.value && !voice.isBusy.value &&
+    activeSpeechPlaybackId === null && voice.voiceAvailable.value;
+}
+
+async function pollSpokenReminder(): Promise<void> {
+  const adapter = props.spokenReminders;
+  if (!adapter || spokenPollBusy || !canStartSpokenReminder(adapter)) return;
+  spokenPollBusy = true;
+  let playbackLimit: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!await adapter.canAnnounce() || !canStartSpokenReminder(adapter)) return;
+    const previous = selected.value;
+    const speechDeadline = performance.now() + 40_000;
+    const notice = await adapter.claim();
+    if (!notice || selected.value !== previous || !canStartSpokenReminder(adapter)) return;
+    const alreadyLoaded = previous.messages.some(message => message.serverId === notice.messageId && message.isProactive);
+    await openConversation(notice.conversationId, false, !alreadyLoaded);
+    const owner = selected.value;
+    if (owner.id !== notice.conversationId || !canStartSpokenReminder(adapter) ||
+        !owner.messages.some(message => message.serverId === notice.messageId && message.isProactive) ||
+        !await adapter.canAnnounce() || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
+    const remaining = speechDeadline - performance.now();
+    if (remaining < 5_000) return;
+    spokenActionFeedback.value = null;
+    spokenPlaybackMessageId = notice.messageId;
+    playbackLimit = setTimeout(stopSpokenReminder, remaining);
+    const played = await playSpeech(crypto.randomUUID(), notice.messageId);
+    clearTimeout(playbackLimit);
+    if (!played || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
+    setNoticeReference(owner, notice.messageId);
+    spokenReply = { notice, adapter, until: Date.now() + 45_000 };
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => null);
+    if (permission?.state !== 'granted' || !transcription.available.value || !await adapter.canAnnounce() || selected.value !== owner ||
+        owner.replyToMessageId !== notice.messageId || !canStartSpokenReminder(adapter)) return;
+    capture = { owner, text: owner.draft, start: 0, end: 0, replyToMessageId: notice.messageId, spokenReminder: true };
+    await transcription.start(true);
+  } catch {
+    // The existing visual notification covers an unavailable claim, audio or microphone.
+  } finally {
+    clearTimeout(playbackLimit);
+    spokenPlaybackMessageId = null;
+    spokenPollBusy = false;
+  }
+}
+
+function stopSpokenReminder(): void {
+  if (spokenPlaybackMessageId && activeSpeechMessageId.value === spokenPlaybackMessageId) stopPlayback();
+  if (capture?.spokenReminder) cancelRecording();
+}
+function spokenReminderVisibility(): void {
+  if (document.visibilityState === 'hidden') stopSpokenReminder();
+  else void pollSpokenReminder();
+}
+function spokenReminderNativeVisibility(): void {
+  const foreground = clientEnvironment().isForeground;
+  if (!foreground || (!spokenPlaybackMessageId && !capture?.spokenReminder)) return;
+  void foreground().then(visible => { if (!visible) stopSpokenReminder(); }, stopSpokenReminder);
+}
+function spokenReminderBlur(): void {
+  if (clientEnvironment().voiceMeterProfile !== 'mobile') stopSpokenReminder();
+}
+function configureSpokenReminderPolling(): void {
+  clearInterval(spokenPolling);
+  if (!props.spokenReminders) { stopSpokenReminder(); return; }
+  spokenPolling = setInterval(() => void pollSpokenReminder(), 5000);
+  void pollSpokenReminder();
+}
+watch(() => props.spokenReminders, configureSpokenReminderPolling);
+watch(() => props.nativeVoiceActive, active => { if (active) stopSpokenReminder(); });
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && transcription.isBusy.value) {
     event.preventDefault();
@@ -1868,8 +1989,12 @@ watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.
   if (target.load !== conversationLoad || target.id !== conversationId.value || focusNotificationMessage(target.messageId))
     pendingMessageFocus = null;
 }, { flush: 'post' });
-defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges });
+defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare });
 onMounted(() => {
+  document.addEventListener('visibilitychange', spokenReminderVisibility);
+  window.addEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.addEventListener('blur', spokenReminderBlur);
+  configureSpokenReminderPolling();
   document.addEventListener('visibilitychange', serverForeground);
   document.addEventListener('visibilitychange', flushPresentationOnHidden);
   window.addEventListener('focus', serverForeground);
@@ -1932,6 +2057,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearInterval(spokenPolling);
+  document.removeEventListener('visibilitychange', spokenReminderVisibility);
+  window.removeEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.removeEventListener('blur', spokenReminderBlur);
+  stopSpokenReminder();
   window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);
   document.removeEventListener('visibilitychange', flushPresentationOnHidden);
   for (const p of textPresentations.values()) clearTimeout(p.timer);
@@ -2106,6 +2236,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
+        <p v-if="spokenActionFeedback && spokenActionFeedback.conversationId === conversationId" class="composer-hint" role="status">{{ spokenActionFeedback.text }}</p>
         <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
           <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
             <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
