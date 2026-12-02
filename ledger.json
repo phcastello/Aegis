@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000008,
+  "highWaterMark": 10000009,
   "reservations": [
     {
       "schema": 2,
@@ -2728,6 +2728,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000008
+    },
+    {
+      "schema": 2,
+      "sha": "bb1cd824de97258f5bfd8edebd03d38358bda334",
+      "branch": "feat/v0.10.0-gmail-geral",
+      "number": 14,
+      "platform": "both",
+      "version": "0.10.0-unstable.14",
+      "kind": "normal",
+      "sourceCommit": "bb1cd824de97258f5bfd8edebd03d38358bda334",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "bb1cd824de97258f5bfd8edebd03d38358bda334",
+        "backend": "bb1cd824de97258f5bfd8edebd03d38358bda334",
+        "pwa": "44fa3e120b93354427c13752fee7a72c0057dcfe",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-02T10:42:14.919Z",
+      "repository": "phcastello/Aegis",
+      "runId": "46863782207",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000009
     }
   ],
   "recommended": {
