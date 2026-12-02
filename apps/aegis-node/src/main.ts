@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { createApp } from 'vue';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { configureClient } from '@aegis/client/services/clientEnvironment';
 import { diagnosticServices } from './services/runtime';
+import { openNativeLink } from './services/nativeLinks';
 import App from './App.vue';
 import { acquireNativeAudio, nativeSpeech } from './services/handsFree';
 import '@aegis/client/styles.css';
@@ -14,7 +14,7 @@ async function start(): Promise<void> {
   if (document.getElementById('app')?.getAttribute('data-aegis-webview-unsupported') === 'true') return;
   const runtime = await diagnosticServices.runtimeInfo();
   if (!runtime.backendUrl) throw new Error('URL do backend inválida. Verifique AEGIS_NODE_API_BASE_URL.');
-  configureClient({ apiBaseUrl: runtime.backendUrl, externalLinks: 'system', openExternalUrl: openUrl, processSessionId: runtime.processSessionId, dismissKeyboard: () => invoke<void>('node_hide_keyboard'),
+  configureClient({ apiBaseUrl: runtime.backendUrl, externalLinks: 'system', openExternalUrl: url => openNativeLink(url, runtime.platform), processSessionId: runtime.processSessionId, dismissKeyboard: () => invoke<void>('node_hide_keyboard'),
     voiceMeterProfile: runtime.platform === 'android' ? 'mobile' : 'desktop',
     isForeground: runtime.platform === 'android' ? () => invoke<boolean>('node_read_visibility') : undefined,
     takeSharedAttachments: runtime.platform === 'android' ? () => invoke('node_take_shared_attachments') : undefined,

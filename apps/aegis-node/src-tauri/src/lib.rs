@@ -407,6 +407,8 @@ pub fn run() {
             node_domains::node_geofences,
             node_domains::node_settings_open,
             node_domains::node_hide_keyboard,
+            #[cfg(target_os = "android")]
+            node_domains::node_open_gmail_thread,
             node_domains::node_read_visibility,
             native_notifications::node_can_announce_reminder,
             native_notifications::node_reminder_activity,

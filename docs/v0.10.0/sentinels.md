@@ -7,6 +7,10 @@ o pedido reaproveita o acompanhamento e seu histórico. É possível consultar,
 pausar e reativar pelo chat ou pela voz. A ativação e a retomada começam no
 estado atual da caixa. O intervalo padrão é de cinco minutos.
 
+No Android, ao tocar no link de um e-mail, a Aegis tenta abrir a conversa
+no app do Gmail. Se o Gmail não puder receber o link, o navegador abre o
+mesmo endereço. [Abertura de links no Android](https://developer.android.com/training/package-visibility/use-cases)
+
 Um pedido como “Fica de olho na resposta do estágio até sexta” cria um
 acompanhamento específico. Ele pode ter um horário de encerramento e também
 avisa na conversa **Aegis**. O histórico continua disponível depois que o prazo

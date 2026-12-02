@@ -1,0 +1,7 @@
+{
+  "identifier": "android-gmail-links",
+  "description": "Open Gmail threads in the Android Gmail app from the local main window.",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["allow-node-open-gmail-thread"]
+}

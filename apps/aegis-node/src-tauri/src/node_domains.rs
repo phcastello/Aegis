@@ -450,3 +450,25 @@ pub async fn node_hide_keyboard(app: AppHandle) -> Result<(), String> {
     let _ = app;
     Ok(())
 }
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn node_open_gmail_thread(app: AppHandle, thread_id: String) -> bool {
+    if thread_id.is_empty()
+        || thread_id.len() > 128
+        || !thread_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return false;
+    }
+
+    let Some(bridge) = app.try_state::<crate::native_notifications::AndroidBridge>() else {
+        return false;
+    };
+    let result: Result<Value, _> = bridge
+        .0
+        .run_mobile_plugin_async("openGmailThread", json!({ "threadId": thread_id }))
+        .await;
+    result.is_ok_and(|value| value.get("opened").and_then(Value::as_bool) == Some(true))
+}

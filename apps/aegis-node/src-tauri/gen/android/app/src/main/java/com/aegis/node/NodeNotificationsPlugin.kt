@@ -1,6 +1,7 @@
 package com.aegis.node
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -18,6 +19,30 @@ import app.tauri.plugin.JSObject
 
 @TauriPlugin(permissions=[Permission(strings=[Manifest.permission.RECORD_AUDIO],alias="handsFreeAudio"),Permission(strings=[Manifest.permission.POST_NOTIFICATIONS],alias="notifications"),Permission(strings=[Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION],alias="location"),Permission(strings=[Manifest.permission.ACCESS_COARSE_LOCATION],alias="approximateLocation"),Permission(strings=[Manifest.permission.ACCESS_BACKGROUND_LOCATION],alias="backgroundLocation")])
 class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
+ private val gmailThreadId = Regex("[A-Za-z0-9_-]{1,128}")
+
+ @Command fun openGmailThread(invoke: Invoke) {
+  val threadId = invoke.getArgs().optString("threadId")
+  if (!gmailThreadId.matches(threadId)) {
+   invoke.resolve(JSObject().put("opened", false))
+   return
+  }
+  activity.runOnUiThread {
+   // Gmail's app-to-app HTTPS handler uses DEFAULT without BROWSABLE.
+   val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com/mail/#all/$threadId"))
+    .setPackage("com.google.android.gm")
+   val opened = try {
+    activity.startActivity(intent)
+    true
+   } catch (_: ActivityNotFoundException) {
+    false
+   } catch (_: SecurityException) {
+    false
+   }
+   invoke.resolve(JSObject().put("opened", opened))
+  }
+ }
+
  @Command override fun requestPermissions(invoke:Invoke) {
   val prefs=NodeNativeNotifications.prefs(activity)
   if(Build.VERSION.SDK_INT<33 || getPermissionState("notifications")==PermissionState.GRANTED || prefs.getBoolean("asked",false)) { invoke.resolve(); return }
