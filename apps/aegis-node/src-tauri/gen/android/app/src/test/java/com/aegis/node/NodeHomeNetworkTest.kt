@@ -10,6 +10,18 @@ import java.time.Instant
 import java.time.ZoneId
 
 class NodeHomeNetworkTest {
+  @Test fun aVpnUsingWifiCanBeIdentified() {
+    assertTrue(hasHomeWifiRoute(internet = true, wifi = true, vpn = true) { error("Wi-Fi is already reported") })
+    assertTrue(hasHomeWifiRoute(internet = true, wifi = false, vpn = true) { true })
+  }
+
+  @Test fun mobileOnlyOrUnconfirmedRoutesCannotIdentifyHomeWifi() {
+    assertFalse(hasHomeWifiRoute(internet = true, wifi = false, vpn = true) { false })
+    assertFalse(hasHomeWifiRoute(internet = true, wifi = false, vpn = false) { error("This route is not a VPN") })
+    assertFalse(hasHomeWifiRoute(internet = false, wifi = true, vpn = false) { error("This route has no Internet") })
+    assertTrue(hasHomeWifiRoute(internet = true, wifi = true, vpn = false) { error("This route is directly on Wi-Fi") })
+  }
+
   @Test fun onlyKnownSsidAndAccessPointCanConfirmHome() {
     val livingRoom = checkNotNull(HomeWifiIdentity.read("\" rede privada \"", "A8:01:02:03:04:05"))
     val mesh = checkNotNull(HomeWifiIdentity.read(" rede privada ", "a8:01:02:03:04:06"))

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
@@ -76,6 +77,9 @@ internal class HomeWifiIdentity private constructor(ssid: String, bssid: String)
   }
 }
 
+internal fun hasHomeWifiRoute(internet: Boolean, wifi: Boolean, vpn: Boolean, underlyingWifi: () -> Boolean): Boolean =
+  internet && (wifi || vpn && underlyingWifi())
+
 internal object NodeHomeNetwork {
   const val MAX_OBSERVATION_AGE_MILLIS = 20_000L
   private const val MAX_ACCESS_POINTS = 16
@@ -124,7 +128,20 @@ internal object NodeHomeNetwork {
     else manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
   }
 
-  // Only the current Internet-providing Wi-Fi connection of this app can prove home.
+  @Suppress("DEPRECATION")
+  private fun usesWifi(manager: ConnectivityManager, network: Network): Boolean {
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return hasHomeWifiRoute(
+      capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+      capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+      capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+    ) {
+      // The default VPN can report its upstream here even if its transports omit Wi-Fi.
+      manager.activeNetworkInfo?.let { it.type == ConnectivityManager.TYPE_WIFI && it.isConnected } == true
+    }
+  }
+
+  // Only the current Internet-providing Wi-Fi connection of this app can prove home, including through a VPN.
   // The synchronous ConnectivityManager API redacts WifiInfo even with permission.
   // getConnectionInfo remains supported for compatibility and avoids waiting on a callback during audio checks.
   @Suppress("DEPRECATION")
@@ -133,12 +150,11 @@ internal object NodeHomeNetwork {
     val app = context.applicationContext
     val manager = app.getSystemService(ConnectivityManager::class.java)
     val network = manager.activeNetwork ?: return null
-    val capabilities = manager.getNetworkCapabilities(network) ?: return null
-    if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-      !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-      !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
+    if (!usesWifi(manager, network)) return null
     val wifi = app.getSystemService(WifiManager::class.java).connectionInfo ?: return null
-    if (wifi.supplicantState != SupplicantState.COMPLETED || manager.activeNetwork != network) return null
+    // A VPN keeps the same handle when switching from Wi-Fi to mobile data.
+    if (wifi.supplicantState != SupplicantState.COMPLETED ||
+      manager.activeNetwork != network || !usesWifi(manager, network)) return null
     HomeWifiIdentity.read(wifi.ssid, wifi.bssid)
   }.getOrNull()
 
@@ -160,6 +176,7 @@ internal object NodeHomeNetwork {
       .put("supported", true)
       .put("paired", scope != null)
       .put("configured", registered.isNotEmpty())
+      .put("wifiIdentified", active != null)
       .put("canSave", scope != null && active != null &&
         (registered.size < MAX_ACCESS_POINTS || active.key in registered))
       .put("preciseLocation", precise(context))

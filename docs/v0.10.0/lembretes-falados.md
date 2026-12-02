@@ -3,7 +3,8 @@
 ## Presença em casa
 
 Em **Configurações → Dispositivos**, selecione **Usar como meu celular** no
-Android que costuma acompanhar você. Em **Áudio e voz → Redes Wi-Fi de casa**,
+Android que costuma acompanhar você. O aparelho já selecionado aparece como
+**Meu celular para localização e Wi-Fi de casa**. Em **Áudio e voz → Redes Wi-Fi de casa**,
 use **Adicionar Wi-Fi atual** para registrar cada rede doméstica. Em uma
 rede mesh, repita em cada ponto de acesso. Você pode remover uma rede sem
 alterar as demais. Use **Ajustar silêncio** na rede para escolher o início e
@@ -13,6 +14,11 @@ padrão é **22:00–07:00**.
 O Android exige localização
 precisa para identificar esses pontos e permissão em segundo plano para
 verificá-los com a tela bloqueada.
+
+O cadastro e a confirmação funcionam com VPN quando o Android identifica
+que a conexão ativa passa pelo Wi-Fi. Aegis lê essa informação sob demanda
+e usa a rota de rede normal do aparelho.
+[Transportes de rede no Android](https://developer.android.com/develop/connectivity/network-ops/reading-network-state#network-capabilities-and-link-properties)
 
 Quando o celular recebe o lembrete, compara a rede atual com os pontos
 cadastrados e aplica o horário daquela rede. O servidor recebe o resultado

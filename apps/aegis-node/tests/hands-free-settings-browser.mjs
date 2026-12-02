@@ -36,6 +36,16 @@ try {
     const hasDesktopVoice = platform !== 'android';
     const voiceEventPrefix = `aegis-${platform}-voice`;
     const wakeNode = 'aef00000-0000-4000-8000-000000000001';
+    const homePhone = parameters.has('home-network')
+      ? { id: wakeNode, name: 'Celular de teste', enabled: true, platform: 'android', availability: 'online', appVersion: version, protocolVersion: 1 }
+      : null;
+    const homeNetwork = window.homeNetwork = {
+      sourceNodeId: homePhone?.id ?? null,
+      snapshot: {
+        supported: true, paired: !!homePhone, configured: false, canSave: false, wifiIdentified: false,
+        state: 'unknown', locationEnabled: true, preciseLocation: true, backgroundLocation: true, networks: [],
+      },
+    };
     let wakeSample = { nodeId: wakeNode, eventId: 'aef00000-0000-4000-8000-000000000002',
       activatedAt: '2026-11-27T19:10:00Z', disposition: 'activated', commandDisposition: 'ignored',
       hasPostAudio: true, humanLabel: null, commandLabel: null };
@@ -110,7 +120,20 @@ try {
         } finally { f.active--; }
       }
       if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
-      if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
+      if (command === 'node_status') return { state: homePhone ? 'paired' : 'unpaired', node: homePhone, error: null };
+      if (command === 'node_location') {
+        if (args.operation === 'settings') {
+          if (homeNetwork.failSettings) throw Error('Location settings unavailable');
+          return { sourceNodeId: homeNetwork.sourceNodeId, nodes: [], latest: null };
+        }
+        if (args.operation === 'saveHomeNetwork' && homeNetwork.snapshot.canSave) {
+          Object.assign(homeNetwork.snapshot, { configured: true, state: 'home', networks: [
+            { id: 'b'.repeat(64), name: 'Rede de teste', accessPointCount: 1, quietStartMinutes: 1320, quietEndMinutes: 420 },
+          ] });
+          return { ...homeNetwork.snapshot, saved: true };
+        }
+        if (args.operation === 'homeNetworkStatus') return { ...homeNetwork.snapshot };
+      }
       if (command === 'node_wake_dataset') {
         const request = args.request;
         if (request.operation === 'audio') return { wav: 'UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==' };
@@ -125,7 +148,8 @@ try {
       if (command === 'node_notification_settings') return { granted: true, pendingActions: 0, failedActions: 0, actionDiagnosticsAvailable: true, actionDiagnostics: [] };
       if (command === 'node_transport_status') return { transportState: 'offline' };
       if (command === 'node_consume_reminder_open') return { reminderId: null };
-      if (command === 'node_list') return [];
+      if (command === 'node_list') return homePhone ? [homePhone] : [];
+      if (command === 'node_places' && args.operation === 'list') return [];
       if (command === 'check_android_update' || command === 'check_linux_update') return null;
       if (command === 'check_backend') return { status: 'unavailable', message: null };
       if (command === 'node_settings_open' || command === 'node_hide_keyboard') return;
@@ -133,6 +157,45 @@ try {
       throw Error('Unsupported fixture operation');
     } };
   }, { version });
+  const homePage = await context.newPage();
+  await homePage.goto(origin + '?home-network');
+  await homePage.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
+  await homePage.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
+  const homeSettings = homePage.getByRole('dialog', { name: 'Configurações', exact: true });
+  const devicesTab = homeSettings.getByRole('button', { name: 'Dispositivos', exact: true });
+  const audioTab = homeSettings.getByRole('button', { name: 'Áudio e voz', exact: true });
+  const homeWifi = homeSettings.getByRole('region', { name: 'Redes Wi-Fi de casa', exact: true });
+  const addWifi = homeWifi.getByRole('button', { name: 'Adicionar Wi-Fi atual', exact: true });
+  const selectPhone = 'Usar como meu celular';
+  await devicesTab.click();
+  await homeSettings.getByText('Meu celular para localização e Wi-Fi de casa', { exact: true }).waitFor();
+  assert.equal(await homeSettings.getByRole('button', { name: selectPhone, exact: true }).count(), 0);
+  await audioTab.click();
+  await homeWifi.getByText('Este é o seu celular para localização e Wi-Fi de casa.', { exact: true }).waitFor();
+  assert.equal(await homeWifi.getByText(selectPhone, { exact: true }).count(), 0);
+  await homeWifi.getByText(/não conseguiu identificar o Wi-Fi atual/).waitFor();
+  assert.equal(await addWifi.isDisabled(), true);
+  await homePage.evaluate(() => {
+    Object.assign(window.homeNetwork.snapshot, { wifiIdentified: true, canSave: true });
+    window.dispatchEvent(new Event('aegis-app-visibility'));
+  });
+  await homeWifi.getByText(/Cadastre o Wi-Fi atual/).waitFor();
+  await addWifi.click();
+  await homeWifi.getByText('Wi-Fi de casa detectado neste celular.', { exact: true }).waitFor();
+  await homeWifi.getByText('Rede de teste', { exact: true }).waitFor();
+  await homePage.evaluate(() => { window.homeNetwork.sourceNodeId = null; });
+  await devicesTab.click();
+  await homeSettings.getByRole('button', { name: selectPhone, exact: true }).waitFor();
+  await audioTab.click();
+  await homeWifi.getByText(selectPhone, { exact: true }).waitFor();
+  await homePage.evaluate(() => { window.homeNetwork.failSettings = true; });
+  await devicesTab.click();
+  await audioTab.click();
+  await homeWifi.getByText('Wi-Fi de casa detectado neste celular.', { exact: true }).waitFor();
+  assert.equal(await homeWifi.getByText(selectPhone, { exact: true }).count(), 0);
+  assert.equal(await addWifi.isEnabled(), true, 'the local Wi-Fi settings do not depend on the reference-phone lookup');
+  console.log('Android home Wi-Fi: reference phone, unavailable Wi-Fi, first registration and failed selection lookup PASS (mock IPC)');
+  await homePage.close();
   const page = await context.newPage();
   page.on('pageerror', error => console.error(error.message));
   await page.goto(origin);
