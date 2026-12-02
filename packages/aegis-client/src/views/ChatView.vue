@@ -24,7 +24,7 @@ import { ConversationSyncQueue, mergeConversationMessages } from '../services/co
 import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS, type NativeVoiceToolStatus } from '../services/streamTextPresentation';
 import { dismissKeyboard, hasNavigationLayer, navigationLayer } from '../services/navigation';
 import { isMessageEndVisible } from '../services/proactiveVisibility';
-import { spokenReminderAction, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter } from '../services/spokenReminders';
+import { spokenReminderAction, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter, type SpokenReminderReadiness } from '../services/spokenReminders';
 import FeedbackDialog from '../components/FeedbackDialog.vue';
 import {
   AegisApiError,
@@ -208,6 +208,7 @@ let spokenReply: { notice: SpokenReminder; adapter: SpokenReminderAdapter; until
 let spokenRetry: ReturnType<typeof setTimeout> | undefined;
 let spokenOpportunityUntil = 0;
 let spokenOpportunityRevision = 0;
+let spokenActivity: { sample: SpokenReminderReadiness | null; privateOnly: boolean; sampledAt: number; reported: boolean } | null = null;
 let spokenPollBusy = false;
 let spokenPlaybackMessageId: string | null = null;
 let spokenPlaybackPrivate = false;
@@ -1720,8 +1721,14 @@ async function spokenReadiness(adapter: SpokenReminderAdapter, privateOnly: bool
   const readiness = await adapter.readiness(privateOnly);
   const maximumIdle = privateOnly ? 15_000 : 45_000;
   return readiness && Number.isSafeInteger(readiness.idleMilliseconds) &&
-    readiness.idleMilliseconds >= 0 && readiness.idleMilliseconds <= maximumIdle &&
+    readiness.idleMilliseconds >= 0 && readiness.idleMilliseconds <= 86_400_000 &&
+    typeof readiness.mediaPlaying === 'boolean' && (readiness.mediaPlaying || readiness.idleMilliseconds <= maximumIdle) &&
     typeof readiness.privateAudio === 'boolean' && (!privateOnly || readiness.privateAudio) ? readiness : null;
+}
+
+function endSpokenOpportunity(): void {
+  spokenOpportunityUntil = 0;
+  spokenActivity = null;
 }
 
 function retrySpokenReminder(): void {
@@ -1740,25 +1747,38 @@ async function pollSpokenReminder(): Promise<void> {
     const revision = spokenOpportunityRevision;
     const opportunity = await adapter.opportunity();
     if (!opportunity || typeof opportunity.requiresPrivateAudio !== 'boolean') {
-      if (revision === spokenOpportunityRevision) spokenOpportunityUntil = 0;
+      if (revision === spokenOpportunityRevision) endSpokenOpportunity();
       return;
     }
     if (spokenOpportunityUntil <= performance.now()) spokenOpportunityUntil = performance.now() + 12_000;
     if (!canStartSpokenReminder(adapter)) return;
-    const readiness = await spokenReadiness(adapter, opportunity.requiresPrivateAudio);
-    if (!readiness || !canStartSpokenReminder(adapter)) return;
+    if (!spokenActivity || spokenActivity.privateOnly !== opportunity.requiresPrivateAudio) {
+      const sample = await spokenReadiness(adapter, opportunity.requiresPrivateAudio);
+      if (!canStartSpokenReminder(adapter)) return;
+      spokenActivity = { sample, privateOnly: opportunity.requiresPrivateAudio, sampledAt: performance.now(), reported: false };
+    }
+    const activity = spokenActivity;
+    if (!activity.sample || performance.now() - activity.sampledAt >= 9_000) {
+      spokenActivity = null;
+      if (revision === spokenOpportunityRevision) endSpokenOpportunity();
+      return;
+    }
     const previous = selected.value;
     const speechDeadline = performance.now() + 40_000;
-    const notice = await adapter.claim(readiness);
+    const notice = await adapter.claim(activity.reported ? undefined : activity.sample);
+    activity.reported = true;
     if (!notice) return;
-    spokenOpportunityUntil = 0;
+    endSpokenOpportunity();
     if (typeof notice.requiresPrivateAudio !== 'boolean' || selected.value !== previous || !canStartSpokenReminder(adapter)) return;
     const alreadyLoaded = previous.messages.some(message => message.serverId === notice.messageId && message.isProactive);
     await openConversation(notice.conversationId, false, !alreadyLoaded);
     const owner = selected.value;
     if (owner.id !== notice.conversationId || !canStartSpokenReminder(adapter) ||
-        !owner.messages.some(message => message.serverId === notice.messageId && message.isProactive) ||
-        !await spokenReadiness(adapter, notice.requiresPrivateAudio) || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
+        !owner.messages.some(message => message.serverId === notice.messageId && message.isProactive)) return;
+    // The pinned native player checks again at its own entry point. The normal
+    // player needs a check here, in case playback stopped while we waited.
+    if (notice.requiresPrivateAudio ? !adapter.privateSpeech : !await spokenReadiness(adapter, false)) return;
+    if (selected.value !== owner || !canStartSpokenReminder(adapter)) return;
     const remaining = speechDeadline - performance.now();
     if (remaining < 5_000) return;
     spokenActionFeedback.value = null;
@@ -1803,7 +1823,7 @@ function stopSpokenReminder(): void {
 function spokenReminderVisibility(): void {
   if (document.visibilityState === 'hidden') {
     clearTimeout(spokenRetry);
-    spokenOpportunityUntil = 0;
+    endSpokenOpportunity();
     stopSpokenReminder();
   } else void pollSpokenReminder();
 }
@@ -1823,7 +1843,7 @@ function spokenReminderBlur(): void {
 }
 function configureSpokenReminders(): void {
   clearTimeout(spokenRetry);
-  spokenOpportunityUntil = 0;
+  endSpokenOpportunity();
   if (!props.spokenReminders) { stopSpokenReminder(); return; }
   void pollSpokenReminder();
 }

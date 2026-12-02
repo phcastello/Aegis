@@ -27,17 +27,18 @@ sem você, o sinal pode dar uma indicação incorreta.
 ## Escolha do dispositivo
 
 Habilite **Anunciar lembretes neste dispositivo** em cada aparelho que pode
-falar. A fala exige que o celular confirme o Wi-Fi de casa e que o
-dispositivo de destino tenha recebido entrada local recente. Durante o dia,
-a Aegis usa uma janela de 45 segundos e prefere o computador com interação
-mais recente. O celular pode falar após um toque ou tecla na Aegis em
-primeiro plano, se nenhum computador estiver apto. O futuro Node headless
-terá de receber evidência de que você está acordado antes de falar.
+falar. A fala exige que o celular confirme o Wi-Fi de casa. Em um
+computador com sessão local desbloqueada, entrada recente ou mídia
+tocando pode liberar o aviso. Isso inclui assistir a um vídeo sem mexer
+no mouse. A entrada recente tem preferência quando vários computadores
+estão aptos. Durante o dia, a janela da entrada é de 45 segundos e o
+celular pode falar após um toque ou tecla na Aegis em primeiro plano se
+nenhum computador estiver apto. O futuro Node headless terá de receber
+um sinal compatível com sua forma de uso.
 
-Durante o horário de silêncio da rede, a janela de atividade é de 15
-segundos. Só concorrem dispositivos capazes de tocar em uma saída
-privada reconhecida e manter o áudio nela durante a reprodução. Entre os
-aptos vence o que recebeu interação mais recente. Antes de entrar no
+Durante o horário de silêncio da rede, a janela de entrada é de 15
+segundos. A mídia ativa também conta e a saída deve ser um fone que
+possa manter a fala em uma rota privada. Antes de entrar no
 horário de silêncio, a Aegis já exige fone se a fala puder atravessar o
 limite. Se o destino privado
 indisponibilizar, o aviso visual continua no celular. A Aegis pode ficar atrás
@@ -53,17 +54,19 @@ noite. O Android pode trocar o destino de áudio durante a fala.
 [Roteamento no Android](https://developer.android.com/reference/android/media/AudioRouting#getPreferredDevice())
 
 O aviso chega pelo canal de conexão já aberto e dispara a consulta de
-atividade durante a janela do lembrete. No Windows, a Aegis lê o tempo
-desde a última entrada da sessão local desbloqueada. No Fedora GNOME,
-consulta a sessão, o bloqueio de tela e o tempo ocioso que o compositor
-já mantém. O Mutter pode reiniciar o contador quando termina uma inibição
-de ociosidade.
-O servidor recebe apenas a idade informada pelo sistema. Um vídeo pode
-continuar tocando com a pessoa longe do computador, então a reprodução
-sozinha deixa o aviso no visual.
+atividade durante a janela do lembrete. Se a entrada já é recente, a
+Aegis pode usar esse sinal e dispensar a consulta de mídia. Quando ela
+precisa consultar mídia, lê o estado de reprodução oferecido pelo
+Windows ou pelo MPRIS no Fedora GNOME. Um navegador ou player precisa
+expor o estado pelo sistema. O estado informa que a mídia está tocando,
+inclusive se ela continuar em reprodução enquanto você se afastar.
+O servidor recebe o resultado temporário, sem título, URL ou histórico.
+As tentativas da mesma eleição reaproveitam o resultado e o aparelho
+escolhido revalida antes de falar.
 [Atividade local no Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ·
 [Atividade da sessão GNOME](https://mutter.gnome.org/meta/method.IdleMonitor.get_idletime.html) ·
-[Reinício do contador no Mutter](https://github.com/GNOME/mutter/blob/48.0/src/backends/meta-idle-monitor.c#L202-L219)
+[Estado de reprodução no Windows](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionplaybackinfo.playbackstatus?view=winrt-26100) ·
+[Estado de reprodução via MPRIS](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html#Property:PlaybackStatus)
 
 Com o celular de referência apto a receber lembretes, a notificação visual
 vai para ele. Se a presença estiver fora de casa ou desconhecida, essa é a

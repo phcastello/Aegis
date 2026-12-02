@@ -41,12 +41,16 @@ pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
 pub struct ReminderReadiness {
     pub(crate) idle_milliseconds: u64,
     private_audio: bool,
+    #[serde(default)]
+    pub(crate) media_playing: bool,
     #[cfg(target_os = "linux")]
     #[serde(skip)]
     pub(crate) private_sink: Option<u64>,
 }
 
 pub(crate) const PRIVATE_RECENT_INPUT_MS: u64 = 15_000;
+#[cfg(any(windows, target_os = "linux"))]
+const REMINDER_ELECTION_SAMPLE_MS: u64 = 9_000;
 
 #[tauri::command]
 pub async fn node_reminder_readiness(
@@ -95,7 +99,18 @@ pub(crate) async fn desktop_reminder_readiness(
     } else {
         crate::desktop_activity::RECENT_INPUT_MS
     };
-    if idle_milliseconds > maximum {
+    // Query media only if recent input is missing or could age out while the
+    // same sample is still in use by the election.
+    let media_playing = if idle_milliseconds.saturating_add(REMINDER_ELECTION_SAMPLE_MS) > maximum {
+        #[cfg(windows)]
+        let playing = crate::windows_media::playing().await;
+        #[cfg(target_os = "linux")]
+        let playing = crate::linux_media::playing().await;
+        playing
+    } else {
+        false
+    };
+    if idle_milliseconds > maximum && !media_playing {
         return None;
     }
     #[cfg(windows)]
@@ -122,6 +137,7 @@ pub(crate) async fn desktop_reminder_readiness(
         .then_some(ReminderReadiness {
             idle_milliseconds,
             private_audio: private_only,
+            media_playing,
         })
     }
     #[cfg(target_os = "linux")]
@@ -140,6 +156,7 @@ pub(crate) async fn desktop_reminder_readiness(
         Some(ReminderReadiness {
             idle_milliseconds,
             private_audio: private_sink.is_some(),
+            media_playing,
             private_sink,
         })
     }

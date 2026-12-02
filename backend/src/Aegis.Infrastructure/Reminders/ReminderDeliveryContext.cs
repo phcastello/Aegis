@@ -8,16 +8,19 @@ namespace Aegis.Infrastructure.Reminders;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ReminderHomeObservation(Guid ReminderId, int Generation, string State, bool? RequiresPrivateAudio = null);
 
+public sealed record SpokenReminderActivity(int IdleMilliseconds, bool PrivateAudio, bool MediaPlaying = false);
+
 // Only the authenticated reference phone supplies home evidence, for one
 // presentation of one reminder. Neither Wi-Fi identifiers nor activity history are stored.
 public sealed class ReminderDeliveryContext(TimeProvider clock)
 {
     public const int MaximumIdleMilliseconds = 45_000;
+    public const int MaximumMediaIdleMilliseconds = 86_400_000;
     private const int NightIdleMilliseconds = 15_000;
     private static readonly TimeSpan HomeLifetime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan AvailabilityLifetime = TimeSpan.FromSeconds(9);
     private sealed record HomeReport(Guid NodeId, string State, bool RequiresPrivateAudio, long Received);
-    private sealed record CandidateReport(int IdleMilliseconds, bool PrivateAudio, long Received);
+    private sealed record CandidateReport(SpokenReminderActivity Activity, long Received);
     private readonly object gate = new();
     private readonly Dictionary<(Guid, int), HomeReport> observations = [];
     private readonly Dictionary<Guid, CandidateReport> availability = [];
@@ -71,13 +74,16 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
         }
     }
 
-    internal void ReportAvailable(Guid nodeId, int idleMilliseconds, bool privateAudio)
+    internal bool RegisterCandidateIfCurrent(Guid nodeId, SpokenReminderActivity? activity)
     {
         lock (gate)
         {
             var now = clock.GetTimestamp();
             ForgetExpired(now);
-            availability[nodeId] = new(idleMilliseconds, privateAudio, now);
+            if (CurrentHomePolicy() is null) return false;
+            if (activity is not null) availability[nodeId] = new(activity, now);
+            // Reusing a report while the election is open preserves its expiry.
+            return availability.ContainsKey(nodeId);
         }
     }
 
@@ -113,11 +119,20 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
             var requiresPrivateAudio = CurrentHomePolicy(referencePhone) != false;
             var maxIdle = requiresPrivateAudio ? NightIdleMilliseconds : MaximumIdleMilliseconds;
             // Only desktops can pin playback to a private output and stop it if the route changes.
-            var winner = eligible.Where(node => IsDesktop(node) || (!requiresPrivateAudio && node.Id == referencePhone))
-                .Select(node => (Node: node, Idle: LastInputAge(node.Id, now, requiresPrivateAudio)))
-                .Where(candidate => candidate.Idle <= maxIdle)
-                .OrderBy(candidate => !requiresPrivateAudio && !IsDesktop(candidate.Node))
-                .ThenBy(candidate => candidate.Idle)
+            var winner = eligible
+                .Where(node => (IsDesktop(node) || (!requiresPrivateAudio && node.Id == referencePhone)) &&
+                    availability.TryGetValue(node.Id, out var report) && (!requiresPrivateAudio || report.Activity.PrivateAudio))
+                .Select(node =>
+                {
+                    var report = availability[node.Id];
+                    var inputAge = report.Activity.IdleMilliseconds + clock.GetElapsedTime(report.Received, now).TotalMilliseconds;
+                    return (Node: node, InputAge: inputAge, Direct: inputAge <= maxIdle,
+                        Media: IsDesktop(node) && report.Activity.MediaPlaying);
+                })
+                .Where(candidate => candidate.Direct || candidate.Media)
+                .OrderBy(candidate => !IsDesktop(candidate.Node))
+                .ThenBy(candidate => !candidate.Direct)
+                .ThenBy(candidate => candidate.Direct ? candidate.InputAge : 0)
                 .ThenByDescending(candidate => candidate.Node.TargetPriority)
                 .ThenBy(candidate => candidate.Node.Id)
                 .Select(candidate => (Guid?)candidate.Node.Id)
@@ -142,11 +157,6 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
     }
 
     private static bool IsDesktop(AegisNode node) => node.Platform is NodePlatform.Windows or NodePlatform.Linux;
-
-    private double LastInputAge(Guid nodeId, long now, bool requiresPrivateAudio) =>
-        availability.TryGetValue(nodeId, out var report) && (!requiresPrivateAudio || report.PrivateAudio)
-            ? report.IdleMilliseconds + clock.GetElapsedTime(report.Received, now).TotalMilliseconds
-            : double.PositiveInfinity;
 
     private void ForgetExpired(long now)
     {

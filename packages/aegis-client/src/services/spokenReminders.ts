@@ -9,12 +9,12 @@ export interface SpokenReminder {
   requiresPrivateAudio: boolean;
 }
 
-export interface SpokenReminderReadiness { idleMilliseconds: number; privateAudio: boolean }
+export interface SpokenReminderReadiness { idleMilliseconds: number; privateAudio: boolean; mediaPlaying: boolean }
 export type SpokenReminderAction = { action: 'acknowledge' } | { action: 'snooze'; snoozeMinutes: number };
 export interface SpokenReminderAdapter {
   opportunity(): Promise<{ requiresPrivateAudio: boolean } | null>;
   readiness(privateOnly: boolean): Promise<SpokenReminderReadiness | null>;
-  claim(readiness: SpokenReminderReadiness): Promise<SpokenReminder | null>;
+  claim(readiness?: SpokenReminderReadiness): Promise<SpokenReminder | null>;
   privateSpeech?: ClientEnvironment['nativeSpeech'];
   apply(reminder: SpokenReminder, action: SpokenReminderAction, actionId: string): Promise<{ applied: boolean; pending?: boolean }>;
 }

@@ -82,17 +82,29 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,
         [FromServices] SpokenReminderClaims claims, CancellationToken ct)
     {
+        if (request is not { ValueKind: JsonValueKind.Object } body) return NoContent();
+        var nodeId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (body.TryGetProperty("useReportedActivity", out var retry))
+        {
+            if (retry.ValueKind != JsonValueKind.True || body.EnumerateObject().Count() != 1)
+                return BadRequest(new { code = "invalid_spoken_claim" });
+            var cachedClaim = await claims.ClaimAsync(nodeId, null, ct);
+            return cachedClaim is null ? NoContent() : Ok(cachedClaim);
+        }
+
         // Older clients cannot attest to current activity and the audio route.
-        if (request is not { ValueKind: JsonValueKind.Object } body ||
-            !body.TryGetProperty("idleMilliseconds", out var idle) ||
+        if (!body.TryGetProperty("idleMilliseconds", out var idle) ||
             !body.TryGetProperty("privateAudio", out var route) || idle.ValueKind == JsonValueKind.Null)
             return NoContent();
-        if (body.EnumerateObject().Count() != 2 || idle.ValueKind != JsonValueKind.Number ||
-            !idle.TryGetInt32(out var idleMilliseconds) || idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumIdleMilliseconds ||
-            route.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        var hasMedia = body.TryGetProperty("mediaPlaying", out var media);
+        var maximum = media.ValueKind == JsonValueKind.True
+            ? ReminderDeliveryContext.MaximumMediaIdleMilliseconds : ReminderDeliveryContext.MaximumIdleMilliseconds;
+        if (body.EnumerateObject().Count() != (hasMedia ? 3 : 2) || idle.ValueKind != JsonValueKind.Number ||
+            !idle.TryGetInt32(out var idleMilliseconds) || idleMilliseconds < 0 || idleMilliseconds > maximum ||
+            route.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            (hasMedia && media.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
             return BadRequest(new { code = "invalid_spoken_claim" });
-        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!),
-            idleMilliseconds, route.GetBoolean(), ct);
+        var claim = await claims.ClaimAsync(nodeId, new(idleMilliseconds, route.GetBoolean(), media.ValueKind == JsonValueKind.True), ct);
         return claim is null ? NoContent() : Ok(claim);
     }
 

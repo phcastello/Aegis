@@ -28,11 +28,19 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             context.Observe(nodeId, observation);
     }
 
-    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, int idleMilliseconds, bool privateAudio, CancellationToken ct)
+    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, SpokenReminderActivity? activity, CancellationToken ct)
     {
-        if (idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumIdleMilliseconds ||
-            context.GetSpokenOpportunity() is null) return null;
-        context.ReportAvailable(nodeId, idleMilliseconds, privateAudio);
+        if (context.GetSpokenOpportunity() is null) return null;
+        if (activity is not null)
+        {
+            var maximum = activity.MediaPlaying
+                ? ReminderDeliveryContext.MaximumMediaIdleMilliseconds : ReminderDeliveryContext.MaximumIdleMilliseconds;
+            if (activity.IdleMilliseconds < 0 || activity.IdleMilliseconds > maximum) return null;
+            if (activity.IdleMilliseconds > ReminderDeliveryContext.MaximumIdleMilliseconds &&
+                !await db.Nodes.AnyAsync(n => n.Id == nodeId &&
+                    (n.Platform == NodePlatform.Windows || n.Platform == NodePlatform.Linux), ct)) return null;
+        }
+        if (!context.RegisterCandidateIfCurrent(nodeId, activity)) return null;
 
         var reservation = await transactions.Locked<(SpokenReminderClaim Claim, Guid ReferencePhone)?>(async () =>
         {

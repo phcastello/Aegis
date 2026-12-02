@@ -94,7 +94,8 @@ try {
         localStorage.setItem('aegis.voice.autoSpeak', String(testSpoken));
         localStorage.setItem('aegis.reminders.spoken', String(testSpoken));
         window.syntheticReminder = { eligible: false, offer: null, actions: [], signal: false, idleMilliseconds: 200,
-          privateAudio: false, privateSpoken: [], opportunityChecks: 0, readinessChecks: 0 };
+          privateAudio: false, mediaPlaying: false, privateSpoken: [], opportunityChecks: 0, readinessChecks: 0,
+          claimAttempts: [], claimRetriesRemaining: 0 };
         const savedNetworks = new Map();
         window.currentSyntheticNetwork = 'Casa';
         const callbacks = new Map(), listeners = new Map();
@@ -190,7 +191,9 @@ try {
           if (command === 'node_reminder_readiness') {
             const reminder = window.syntheticReminder;
             reminder.readinessChecks++;
-            return reminder.eligible ? { idleMilliseconds: reminder.idleMilliseconds, privateAudio: reminder.privateAudio } : null;
+            return reminder.eligible
+              ? { idleMilliseconds: reminder.idleMilliseconds, privateAudio: reminder.privateAudio, mediaPlaying: reminder.mediaPlaying }
+              : null;
           }
           if (command === 'node_play_private_reminder') {
             window.syntheticReminder.privateSpoken.push(args.assistantMessageId);
@@ -204,8 +207,18 @@ try {
               return reminder.offer ? { requiresPrivateAudio: reminder.offer.requiresPrivateAudio } : null;
             }
             if (args.operation === 'claimSpoken') {
-              if (args.payload?.idleMilliseconds !== reminder.idleMilliseconds || args.payload?.privateAudio !== reminder.privateAudio)
+              const report = args.payload;
+              if (report?.useReportedActivity === true) {
+                if (!reminder.claimAttempts.length) throw Error('No prior activity report');
+              } else if (report?.idleMilliseconds !== reminder.idleMilliseconds || report?.privateAudio !== reminder.privateAudio ||
+                  report?.mediaPlaying !== reminder.mediaPlaying) {
                 throw Error('Invalid local activity signal');
+              }
+              reminder.claimAttempts.push(report);
+              if (reminder.claimRetriesRemaining > 0) {
+                reminder.claimRetriesRemaining--;
+                return null;
+              }
               const offer = reminder.offer;
               reminder.offer = null;
               return offer;
@@ -475,18 +488,20 @@ try {
         assert.deepEqual(await page.evaluate(() => [window.syntheticReminder.opportunityChecks, window.syntheticReminder.readinessChecks]),
           [idleChecks, 0], 'idle reminders avoid periodic network and native activity checks');
 
-        const announce = async (text, signal, generation, requiresPrivateAudio = false) => {
+        const announce = async (text, signal, generation, requiresPrivateAudio = false, delayAttempts = 0) => {
           transcriptionText = text;
           const messageId = crypto.randomUUID();
           const reminderId = crypto.randomUUID();
           notices.push({ id: messageId, conversationId, role: 'assistant', content: 'Lembrete: buscar o livro.',
             isProactive: true, proactiveSequence: notices.length + 1, createdAt: new Date().toISOString() });
-          await page.evaluate(({ notice, signal }) => {
+          await page.evaluate(({ notice, signal, delayAttempts }) => {
             window.syntheticReminder.offer = notice;
             window.syntheticReminder.signal = signal;
             window.syntheticReminder.eligible = true;
+            window.syntheticReminder.claimAttempts = [];
+            window.syntheticReminder.claimRetriesRemaining = delayAttempts;
             window.syntheticNativeEvent('aegis-reminder-opportunity');
-          }, { notice: { reminderId, revision: 3, generation, conversationId, messageId, requiresPrivateAudio }, signal });
+          }, { notice: { reminderId, revision: 3, generation, conversationId, messageId, requiresPrivateAudio }, signal, delayAttempts });
           return { reminderId, messageId };
         };
         const beforeSpokenPrompts = prompts.length;
@@ -522,25 +537,39 @@ try {
         assert.equal(await page.evaluate(() => window.syntheticReminder.actions.length), 2);
         if (platform === 'windows') {
           const previousCaptures = await page.evaluate(() => window.syntheticAudio.captures.length);
-          await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { value: () => false }));
+          await page.evaluate(() => {
+            Object.defineProperty(document, 'hasFocus', { value: () => false });
+            window.syntheticReminder.idleMilliseconds = 30 * 60_000;
+            window.syntheticReminder.mediaPlaying = true;
+          });
+          const checksBeforeMedia = await page.evaluate(() => window.syntheticReminder.readinessChecks);
           const backgroundSpeech = page.waitForRequest(request => request.method() === 'POST' &&
             new URL(request.url()).pathname === '/api/voice/speech');
-          const desktopNotice = await announce('Nunca capturar fora do chat.', true, 8);
+          const desktopNotice = await announce('Nunca capturar fora do chat.', true, 8, false, 2);
+          await page.waitForFunction(() => window.syntheticReminder.claimAttempts.length === 2);
+          assert.equal(await page.evaluate(() => window.syntheticReminder.readinessChecks), checksBeforeMedia + 1,
+            'waiting for the election reuses the activity report');
+          assert.deepEqual(await page.evaluate(() => window.syntheticReminder.claimAttempts.slice(0, 2)),
+            [{ idleMilliseconds: 1_800_000, privateAudio: false, mediaPlaying: true }, { useReportedActivity: true }]);
           assert.equal((await backgroundSpeech).postDataJSON()?.assistantMessageId, desktopNotice.messageId);
           await page.getByRole('button', { name: 'Interromper reprodução' }).waitFor({ state: 'hidden' });
           await page.waitForTimeout(250);
           assert.equal(await page.evaluate(() => window.syntheticAudio.captures.length), previousCaptures,
             'desktop plays while another app has focus without opening the microphone there');
-          const night = await announce('Lembrete noturno.', false, 9, true);
+          await announce('Mídia em alto-falante durante o silêncio.', false, 9, true);
           await page.waitForTimeout(250);
-          assert.ok(await page.evaluate(() => window.syntheticReminder.offer), 'a speaker cannot claim a night reminder');
+          assert.deepEqual(await page.evaluate(() => window.syntheticReminder.claimAttempts), [],
+            'media on a speaker cannot claim a night reminder');
           await page.evaluate(() => {
             window.syntheticReminder.privateAudio = true;
-            window.syntheticReminder.idleMilliseconds = 20_000;
+            window.syntheticReminder.mediaPlaying = false;
           });
-          await page.waitForTimeout(1900);
-          assert.ok(await page.evaluate(() => window.syntheticReminder.offer), 'old activity cannot claim a night reminder even with headphones');
-          await page.evaluate(() => { window.syntheticReminder.idleMilliseconds = 200; });
+          await announce('Reprodução pausada durante o silêncio.', false, 10, true);
+          await page.waitForTimeout(250);
+          assert.deepEqual(await page.evaluate(() => window.syntheticReminder.claimAttempts), [],
+            'paused media and old input cannot claim a night reminder even with headphones');
+          await page.evaluate(() => { window.syntheticReminder.mediaPlaying = true; });
+          const night = await announce('Mídia ativa em fones durante o silêncio.', false, 11, true);
           await page.waitForFunction(id => window.syntheticReminder.privateSpoken.includes(id), night.messageId);
           assert.ok(!speechRequests.some(request => request.assistantMessageId === night.messageId),
             'night playback uses only the native private output');

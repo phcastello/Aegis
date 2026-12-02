@@ -37,6 +37,10 @@ mod platform;
 mod updates;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_notifications;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_media;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_media;
 
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_updates;

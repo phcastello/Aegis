@@ -67,9 +67,13 @@ pub(crate) async fn play(
     let readiness = crate::native_notifications::desktop_reminder_readiness(&app, true)
         .await
         .ok_or("private_audio_unavailable")?;
-    // A slow route query or synthesis should not turn an expired awake signal into speech.
-    let awake_until =
-        checked_at + Duration::from_millis(PRIVATE_RECENT_INPUT_MS - readiness.idle_milliseconds);
+    // Playback evidence, like recent input, expires before a late first PCM frame.
+    let validity = if readiness.media_playing {
+        PRIVATE_RECENT_INPUT_MS
+    } else {
+        PRIVATE_RECENT_INPUT_MS.saturating_sub(readiness.idle_milliseconds)
+    };
+    let awake_until = checked_at + Duration::from_millis(validity);
     #[cfg(target_os = "linux")]
     let sink = readiness.private_sink.ok_or("private_audio_unavailable")?;
     #[cfg(windows)]
