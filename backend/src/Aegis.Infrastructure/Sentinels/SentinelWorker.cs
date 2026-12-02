@@ -47,8 +47,13 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelSourceState> Sources, SentinelDecision? Recheck);
     private sealed record Result(SentinelObservation Observation, SentinelAssessment Assessment,
         string? RecheckedObservationId = null, SentinelNotificationPreview? Preview = null);
-    private sealed record SourceResult(string Kind, SentinelSourceBatch? Batch, IReadOnlyList<Result> Results, string? Error);
-    private sealed record RecheckResult(Result? Result, string? Reason, bool Retry);
+    private sealed record SourceResult(string Kind, SentinelSourceBatch? Batch, IReadOnlyList<Result> Results, SourceFailure? Failure);
+    private sealed record SourceFailure(string Kind, string Code, SentinelSourceAuthentication? Authentication = null)
+    {
+        public string? ReconnectUrl => Authentication?.ReconnectUrl is
+            { IsAbsoluteUri: true, Scheme: "https" or "http", UserInfo: "" } url ? url.AbsoluteUri : null;
+    }
+    private sealed record RecheckResult(Result? Result, string? Reason, bool Retry, SourceFailure? Failure = null);
 
     public async Task<bool> ProcessNextAsync(CancellationToken ct)
     {
@@ -98,7 +103,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     private async Task<SourceResult> PollAsync(Claim claim, SentinelSourceState state, CancellationToken run, CancellationToken ct)
     {
         if (!sources.TryGetValue(state.Kind, out var source))
-            return new(state.Kind, null, [], "sentinel_source_missing");
+            return new(state.Kind, null, [], new(state.Kind, "sentinel_source_missing"));
         var assessed = new List<Result>();
         try
         {
@@ -133,9 +138,10 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             }
             return new(state.Kind, batch, assessed, null);
         }
-        catch (SentinelSourceException error) { return new(state.Kind, null, assessed, SafeCode(error.Code)); }
+        catch (SentinelSourceException error)
+        { return new(state.Kind, null, assessed, new(state.Kind, SafeCode(error.Code), error.Authentication)); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { return new(state.Kind, null, assessed, "sentinel_evaluation_unavailable"); }
+        catch { return new(state.Kind, null, assessed, new(state.Kind, "sentinel_evaluation_unavailable")); }
     }
 
     private async Task<RecheckResult> RecheckAsync(Claim claim, SentinelDecision previous, CancellationToken run, CancellationToken ct)
@@ -166,6 +172,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 Assessment = assessment, RecheckedObservationId = fresh.Id }, null, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (SentinelSourceException error) when (error.Authentication is not null)
+        { return new(null, "recheck_source_unavailable", true, new(previous.SourceKind, SafeCode(error.Code), error.Authentication)); }
         catch { return new(null, "recheck_source_unavailable", true); }
     }
 
@@ -241,27 +249,52 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                         await SaveDecisionAsync(sentinel, stored.SourceKind, fresh, newDecisions, now, ct);
                 }
             }
-            if (claim.Poll)
+            if (claim.Poll || recheck?.Failure is not null)
             {
-                var failure = polling.FirstOrDefault(x => x.Error is not null);
-                if (failure?.Error is { } code)
+                SourceFailure[] failures = recheck?.Failure is { } recheckFailure
+                    ? [recheckFailure] : polling.Select(x => x.Failure).OfType<SourceFailure>().ToArray();
+                var actionable = failures.Where(failure => failure.Authentication is not null).ToArray();
+                var notices = actionable.Length == 0 ? failures.Take(1) : actionable;
+                foreach (var failure in notices)
                 {
                     sentinel.NextRunAt = Min(sentinel.NextRunAt, now + Retry);
-                    if (sentinel.LastError is null)
-                    {
-                        var content = SentinelService.SourceProblem(failure.Kind, code);
-                        var message = await NotifyAsync(sentinel, content, SentinelNotificationPreview.FromSummary(content), now, ct);
-                        db.SentinelDecisions.Add(new() { Id = Guid.NewGuid(), SentinelId = claim.Id, SourceKind = failure.Kind,
-                            ObservationId = $"incident:{Guid.NewGuid():N}", ThreadKey = "sync", ObservedAt = now, DecidedAt = now,
-                            Outcome = "source_incident", Reason = code, MessageId = message });
-                    }
+                    var lastSyncedAt = claim.Sources.FirstOrDefault(source => source.Kind == failure.Kind)?.LastSyncedAt;
+                    await RecordSourceFailureAsync(sentinel, failure, lastSyncedAt, now, ct);
                 }
-                sentinel.LastError = failure?.Error;
+                sentinel.LastError = notices.FirstOrDefault()?.Code;
             }
             sentinel.LeaseToken = null;
             sentinel.LeaseUntil = null;
             return true;
         }, ct);
+
+    private async Task RecordSourceFailureAsync(Sentinel sentinel, SourceFailure failure, DateTimeOffset? lastSyncedAt,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        const string authenticationThread = "authentication";
+        var reconnectUrl = failure.ReconnectUrl;
+        if (sentinel.LastError is not null)
+        {
+            if (failure.Authentication is null) return;
+            var latest = await db.SentinelDecisions.AsNoTracking()
+                .Where(d => d.SentinelId == sentinel.Id && d.SourceKind == failure.Kind &&
+                    d.ThreadKey == authenticationThread && d.Outcome == "source_incident")
+                .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id)
+                .Select(d => new { d.DecidedAt, d.ReferenceUrl }).FirstOrDefaultAsync(ct);
+            if (latest is not null && (lastSyncedAt is null || latest.DecidedAt >= lastSyncedAt) &&
+                (reconnectUrl is null || latest.ReferenceUrl == reconnectUrl)) return;
+        }
+
+        var summary = SentinelService.SourceProblem(failure.Kind, failure.Code, failure.Authentication);
+        var content = reconnectUrl is null ? summary : $"{summary}\n\n[Reconectar](<{reconnectUrl}>)";
+        var message = await NotifyAsync(sentinel, content, SentinelNotificationPreview.FromSummary(summary), now, ct);
+        db.SentinelDecisions.Add(new()
+        {
+            Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = failure.Kind, ObservationId = $"incident:{Guid.NewGuid():N}",
+            ThreadKey = failure.Authentication is null ? "sync" : authenticationThread, ObservedAt = now, DecidedAt = now,
+            Outcome = "source_incident", Reason = failure.Code, MessageId = message, ReferenceUrl = reconnectUrl,
+        });
+    }
 
     private async Task<SentinelDecision> SaveDecisionAsync(Sentinel sentinel, string source, Result result,
         IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)

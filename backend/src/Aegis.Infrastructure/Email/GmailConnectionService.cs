@@ -37,19 +37,17 @@ public sealed class GmailConnectionService(
                 connection.CreatedAt);
     }
 
-    public Task<EmailAuthorizationResponse> CreateConnectLinkAsync(CancellationToken cancellationToken = default)
-    {
-        var configured = GetConfiguredOptions();
-        // Only this short entry URL crosses the model. The browser obtains a fresh protected state
-        // from the existing connect endpoint, including when it opens an older chat message.
-        var connectUrl = new Uri(new Uri(configured.RedirectUri!), "../connect?redirect=true");
-        return Task.FromResult(new EmailAuthorizationResponse(connectUrl.AbsoluteUri));
-    }
+    public Task<EmailAuthorizationResponse> CreateConnectLinkAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new EmailAuthorizationResponse(CreateConnectLink(options.Value).AbsoluteUri));
+
+    // This durable link issues fresh protected state when opened, including from older messages.
+    internal static Uri CreateConnectLink(GmailOptions options) =>
+        new(new Uri(GetConfiguredOptions(options).RedirectUri!), "../connect?redirect=true");
 
     public Task<EmailAuthorizationResponse> CreateAuthorizationUrlAsync(
         CancellationToken cancellationToken = default)
     {
-        var gmailOptions = GetConfiguredOptions();
+        var gmailOptions = GetConfiguredOptions(options.Value);
         var state = CreateProtectedState();
         var query = new Dictionary<string, string?>
         {
@@ -82,7 +80,7 @@ public sealed class GmailConnectionService(
         }
 
         ValidateProtectedState(state);
-        var gmailOptions = GetConfiguredOptions();
+        var gmailOptions = GetConfiguredOptions(options.Value);
         using var tokenResponse = await httpClient.PostAsync(
             "https://oauth2.googleapis.com/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
@@ -176,9 +174,8 @@ public sealed class GmailConnectionService(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    private GmailOptions GetConfiguredOptions()
+    private static GmailOptions GetConfiguredOptions(GmailOptions gmailOptions)
     {
-        var gmailOptions = options.Value;
         if (string.IsNullOrWhiteSpace(gmailOptions.ClientId) ||
             string.IsNullOrWhiteSpace(gmailOptions.ClientSecret) ||
             string.IsNullOrWhiteSpace(gmailOptions.RedirectUri))

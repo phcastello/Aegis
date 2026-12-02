@@ -231,6 +231,51 @@ public sealed class SentinelEngineTests
             await AssertDeliveryAsync(create, sentinel.Id, "after-confirmation", notice);
         });
 
+    [NodePostgresTests.PostgresFact]
+    public Task AnySourceCanAddAReconnectLinkToItsIncidentWithoutRepeatingIt() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource("tickets");
+            var evaluator = new SentinelEvaluator(new TestModel());
+            source.Enqueue(null, "baseline");
+            var sentinel = await CreateAsync(create, source, clock);
+
+            source.Failure = new("tickets_temporarily_unavailable");
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(3));
+            source.Failure = new("tickets_login_required", new("Tickets"));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(3));
+            source.Failure = new("tickets_login_required", new("Tickets", new Uri("javascript:alert(1)")));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(2, (await HistoryAsync(create, source, clock, sentinel.Id)).Count);
+
+            const string link = "https://tickets.example.test/authorize?redirect=true";
+            clock.Advance(TimeSpan.FromMinutes(3));
+            source.Failure = new("tickets_missing_permissions", new("Tickets", new Uri(link)));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(3));
+            source.Failure = new("tickets_login_required", new("Tickets", new Uri(link)));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            var history = await HistoryAsync(create, source, clock, sentinel.Id);
+            Assert.Equal(3, history.Count);
+            Assert.All(history, item => Assert.Equal("source_incident", item.Outcome));
+            var withLink = Assert.Single(history, item => item.ReferenceUrl == link);
+            var withoutLink = Assert.Single(history, item => item.Reason == "tickets_login_required");
+            await using var db = create();
+            var message = await db.ChatMessages.SingleAsync(item => item.Id == withLink.MessageId);
+            Assert.Contains($"[Reconectar](<{link}>)", message.Content);
+            var fallback = await db.ChatMessages.SingleAsync(item => item.Id == withoutLink.MessageId);
+            Assert.Contains("Reconecte a conta", fallback.Content);
+            Assert.DoesNotContain("[Reconectar]", fallback.Content);
+            Assert.Equal(3, await db.Set<ProactiveNotification>().CountAsync());
+        });
+
     private static SentinelService Service(AegisDbContext db, TestSource source, TestClock clock) =>
         new(db, new ReminderInterventionStore(db, clock), [source], clock);
 
@@ -240,7 +285,7 @@ public sealed class SentinelEngineTests
         var conversation = new Conversation("Avisos da faculdade");
         db.Conversations.Add(conversation);
         await db.SaveChangesAsync();
-        return await Service(db, source, clock).CreateAsync(conversation.Id, Objective, ["gmail"], 10, default);
+        return await Service(db, source, clock).CreateAsync(conversation.Id, Objective, [source.Kind], 10, default);
     }
 
     private static async Task<bool> RunAsync(Func<AegisDbContext> create, TestSource source, ISentinelEvaluator evaluator, TestClock clock)
@@ -300,13 +345,14 @@ public sealed class SentinelEngineTests
         public void Advance(TimeSpan duration) => now += duration;
     }
 
-    private sealed class TestSource : ISentinelSource
+    private sealed class TestSource(string kind = "gmail") : ISentinelSource
     {
         private readonly Queue<(string? Cursor, SentinelSourceBatch Batch)> batches = new();
-        public string Kind => "gmail";
+        public string Kind => kind;
         public List<string?> ReadCursors { get; } = [];
         public List<SentinelObservation> Rechecks { get; } = [];
         public SentinelObservation? Fresh { get; set; }
+        public SentinelSourceException? Failure { get; set; }
 
         public void Enqueue(string? from, string to, params SentinelObservation[] observations) =>
             batches.Enqueue((from, new(to, observations)));
@@ -314,6 +360,7 @@ public sealed class SentinelEngineTests
         public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct)
         {
             ReadCursors.Add(cursor);
+            if (Failure is not null) throw Failure;
             var expected = batches.Dequeue();
             Assert.Equal(expected.Cursor, cursor);
             return Task.FromResult(expected.Batch);

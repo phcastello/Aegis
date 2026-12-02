@@ -176,10 +176,34 @@ public sealed class GmailSentinelSourceTests
         threadStatus = HttpStatusCode.TooManyRequests;
         var error = await Assert.ThrowsAsync<SentinelSourceException>(() => source.RecheckAsync(original, default));
         Assert.Equal("gmail_unavailable", error.Code);
+        Assert.Null(error.Authentication);
         mailbox = "replacement@example.test";
         error = await Assert.ThrowsAsync<SentinelSourceException>(() => source.RecheckAsync(original, default));
         Assert.Equal("gmail_reauthorization_required", error.Code);
         Assert.True((await source.ReadAsync(cursor, null, default)).Rebaselined);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiredGmailAccessOffersTheConfiguredConnectEntryPoint(bool configured)
+    {
+        using var client = NewClient(_ => new(HttpStatusCode.Unauthorized));
+        var options = new GmailOptions();
+        if (configured)
+        {
+            options.ClientId = "fixture-client";
+            options.ClientSecret = "fixture-secret";
+            options.RedirectUri = "https://aegis.example.test/api/email/oauth/callback";
+        }
+        ISentinelSource source = new GmailService(client, Options.Create(options), new TestTokenProvider());
+
+        var error = await Assert.ThrowsAsync<SentinelSourceException>(() => source.ReadAsync(null, null, default));
+        Assert.Equal("gmail_reauthorization_required", error.Code);
+        Assert.NotNull(error.Authentication);
+        Assert.Equal("Gmail", error.Authentication.SourceName);
+        Assert.Equal(configured ? "https://aegis.example.test/api/email/connect?redirect=true" : null,
+            error.Authentication.ReconnectUrl?.AbsoluteUri);
     }
 
     private static ISentinelSource Source(HttpClient client) =>

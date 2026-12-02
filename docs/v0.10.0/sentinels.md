@@ -50,10 +50,12 @@ aviso aparece uma vez na conversa **Aegis**. O outro acompanhamento registra
 que o fato já foi comunicado. O mesmo critério vale se um deles só
 confirmar o fato numa rechecagem.
 
-Se o Gmail desconectar, a Aegis informa o incidente na mesma conversa. A reconexão
-reinicia a leitura do acompanhamento geral no estado atual da caixa e preserva
-a preferência de pausa. Fontes novas podem implementar o mesmo contrato de
-cursor, observações e rechecagem.
+Se uma fonte precisar de autorização, a Aegis informa o incidente na mesma
+conversa e inclui um link de reconexão quando o conector oferece um. No Gmail, o
+link usa a entrada OAuth que gera um estado novo quando é aberta no navegador.
+A reconexão reinicia a leitura do acompanhamento geral no estado atual da caixa
+e preserva a preferência de pausa. Fontes novas podem implementar o mesmo
+contrato de cursor, observações e rechecagem.
 
 ## Conversa contínua e notificações
 

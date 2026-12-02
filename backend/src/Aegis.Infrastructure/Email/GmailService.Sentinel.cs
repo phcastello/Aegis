@@ -57,7 +57,7 @@ public sealed partial class GmailService : ISentinelSource
             var profile = await ReadSentinelProfileAsync(accessToken, ct);
             var prefix = profile.Account + ":";
             if (!prior.ThreadKey.StartsWith(prefix, StringComparison.Ordinal))
-                throw new SentinelSourceException("gmail_reauthorization_required");
+                throw SentinelAccessError("gmail_reauthorization_required");
             var threadId = prior.ThreadKey[prefix.Length..];
             if (!ValidGmailId(threadId))
                 throw new SentinelSourceException("gmail_invalid_response");
@@ -193,15 +193,15 @@ public sealed partial class GmailService : ISentinelSource
         }
         catch (EmailNotConnectedException)
         {
-            throw new SentinelSourceException("gmail_not_connected");
+            throw SentinelAccessError("gmail_not_connected");
         }
         catch (GoogleScopeMissingException)
         {
-            throw new SentinelSourceException("gmail_reauthorization_required");
+            throw SentinelAccessError("gmail_reauthorization_required");
         }
         catch (EmailConnectionException error)
         {
-            throw new SentinelSourceException(error.Code switch
+            throw SentinelAccessError(error.Code switch
             {
                 "email_not_connected" or "not_connected" => "gmail_not_connected",
                 "temporary_failure" or "google_temporarily_unavailable" => "gmail_unavailable",
@@ -210,7 +210,7 @@ public sealed partial class GmailService : ISentinelSource
         }
         catch (EmailProviderException error)
         {
-            throw new SentinelSourceException(error.Code switch
+            throw SentinelAccessError(error.Code switch
             {
                 "email_scope_missing" or "email_authentication_failed" or "email_access_denied" => "gmail_reauthorization_required",
                 "email_api_disabled" => "gmail_api_disabled",
@@ -231,6 +231,17 @@ public sealed partial class GmailService : ISentinelSource
         {
             throw new SentinelSourceException("gmail_invalid_response");
         }
+    }
+
+    private SentinelSourceException SentinelAccessError(string code)
+    {
+        if (code is not ("gmail_not_connected" or "gmail_reauthorization_required"))
+            return new SentinelSourceException(code);
+
+        Uri? reconnectUrl = null;
+        try { reconnectUrl = GmailConnectionService.CreateConnectLink(options.Value); }
+        catch (EmailConnectionException) { }
+        return new SentinelSourceException(code, new("Gmail", reconnectUrl));
     }
 
     private static SentinelObservation MapSentinelObservation(string account, GmailMessageResponse message,

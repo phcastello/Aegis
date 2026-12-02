@@ -228,19 +228,23 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         foreach (var kind in kinds)
         {
             try { baselines[kind] = (await connectors[kind].ReadAsync(null, null, timeout.Token)).Cursor; }
-            catch (SentinelSourceException error) { throw new SentinelException(error.Code, SourceProblem(kind, error.Code)); }
+            catch (SentinelSourceException error)
+            { throw new SentinelException(error.Code, SourceProblem(kind, error.Code, error.Authentication)); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             { throw new SentinelException("sentinel_source_timeout", SourceProblem(kind, "timeout")); }
         }
         return baselines;
     }
 
-    internal static string SourceProblem(string kind, string code) => code switch
+    internal static string SourceProblem(string kind, string code, SentinelSourceAuthentication? authentication = null)
     {
-        "gmail_not_connected" or "gmail_reauthorization_required" => "O Sentinel precisa que você reconecte o Gmail na Aegis.",
-        "gmail_api_disabled" => "O Gmail está indisponível para este Sentinel. Confira o acesso à API do Gmail.",
-        _ => $"O Sentinel está temporariamente sem acesso a {(kind == "gmail" ? "Gmail" : "uma das fontes")}.",
-    };
+        if (authentication is not null)
+            return $"O Sentinel perdeu o acesso à fonte {authentication.SourceName}. Reconecte a conta para retomar o acompanhamento.";
+
+        return code == "gmail_api_disabled"
+            ? "O Gmail está indisponível para este Sentinel. Confira o acesso à API do Gmail."
+            : $"O Sentinel está temporariamente sem acesso a {(kind == "gmail" ? "Gmail" : "uma das fontes")}.";
+    }
 
     private string[] ValidateSources(IReadOnlyList<string> sources)
     {

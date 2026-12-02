@@ -5,9 +5,13 @@ public sealed class SentinelException(string code, string message) : Exception(m
     public string Code { get; } = code;
 }
 
-public sealed class SentinelSourceException(string code) : Exception(code)
+// Supply a stable connector entry point. Notices persist in the conversation.
+public sealed record SentinelSourceAuthentication(string SourceName, Uri? ReconnectUrl = null);
+
+public sealed class SentinelSourceException(string code, SentinelSourceAuthentication? authentication = null) : Exception(code)
 {
     public string Code { get; } = code;
+    public SentinelSourceAuthentication? Authentication { get; } = authentication;
 }
 
 public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOffset ObservedAt,
