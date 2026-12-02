@@ -93,6 +93,16 @@ pub(crate) async fn desktop_reminder_readiness(
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
         return None;
     }
+    desktop_reminder_readiness_in_background(app, private_only).await
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_readiness_in_background(
+    app: &AppHandle,
+    private_only: bool,
+) -> Option<ReminderReadiness> {
+    #[cfg(target_os = "linux")]
+    let _ = app;
     let idle_milliseconds = crate::desktop_activity::idle_age_ms().await?;
     let maximum = if private_only {
         PRIVATE_RECENT_INPUT_MS

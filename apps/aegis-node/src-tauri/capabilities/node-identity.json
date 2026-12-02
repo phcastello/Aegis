@@ -42,6 +42,7 @@
     "allow-node-reminder-readiness",
     "allow-node-play-private-reminder",
     "allow-node-cancel-private-reminder",
+    "allow-node-spoken-reminders-preference",
     "allow-node-consume-reminder-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

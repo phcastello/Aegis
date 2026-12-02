@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-spoken-reminders-preference"
+description = "Enables the node_spoken_reminders_preference command without any pre-configured scope."
+commands.allow = ["node_spoken_reminders_preference"]
+
+[[permission]]
+identifier = "deny-node-spoken-reminders-preference"
+description = "Denies the node_spoken_reminders_preference command without any pre-configured scope."
+commands.deny = ["node_spoken_reminders_preference"]

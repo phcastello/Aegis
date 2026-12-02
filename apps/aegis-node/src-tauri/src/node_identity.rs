@@ -1194,18 +1194,56 @@ impl<V: Vault> Identity<V, HttpApi> {
             .transport_credential()
             .map_err(|e| (e, false))?
             .ok_or(("Pareie este dispositivo para continuar.".into(), false))?;
+        self.call_domain_with_credential(method, &path, payload, &credential)
+            .await
+    }
+
+    async fn call_domain_with_credential(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        payload: serde_json::Value,
+        credential: &str,
+    ) -> Result<serde_json::Value, (String, bool)> {
         let body = if method == reqwest::Method::GET || method == reqwest::Method::DELETE {
             None
         } else {
             Some(payload)
         };
         self.api
-            .call(method, &path, Some(&credential), body)
+            .call(method, path, Some(credential), body)
             .await
             .map_err(|e| {
                 let network = e.code == "network_unavailable";
                 (self.operation_error(e), network)
             })
+    }
+
+    // Pin native reminder claims to the identity that received the opportunity.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn scoped_reminder_call(
+        &self,
+        binding: [u8; 32],
+        method: reqwest::Method,
+        path: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let record = self.load()?;
+        let credential = record
+            .credential
+            .filter(|credential| {
+                !record.revoked
+                    && record.pending.is_none()
+                    && record
+                        .node
+                        .as_ref()
+                        .is_some_and(|node| node.enabled && node.revoked_at.is_none())
+                    && crate::desktop_spoken_reminders::credential_binding(credential) == binding
+            })
+            .ok_or_else(|| "O dispositivo do lembrete mudou.".to_owned())?;
+        self.call_domain_with_credential(method, path, payload, &credential)
+            .await
+            .map_err(|(message, _)| message)
     }
     pub(crate) async fn domain_call(
         &self,

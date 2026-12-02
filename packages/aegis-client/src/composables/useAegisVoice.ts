@@ -37,11 +37,11 @@ export function useAegisVoice() {
     }
   }
 
-  async function speak(turnId: string, assistantMessageId: string, manual = false, privateSpeech?: ClientEnvironment['nativeSpeech']): Promise<boolean> {
+  async function speak(turnId: string, assistantMessageId: string, manual = false): Promise<boolean> {
     const stopping = stop();
     const request = playbackRequest;
     await stopping;
-    if (request !== playbackRequest || (!privateSpeech && !(await prepare())) || request !== playbackRequest) return false;
+    if (request !== playbackRequest || !(await prepare()) || request !== playbackRequest) return false;
     if (!manual && !autoSpeak.value) return false;
     let lease: () => Promise<void>;
     try { lease = await acquireAudio('playback'); }
@@ -52,7 +52,7 @@ export function useAegisVoice() {
     const generation = player.begin();
     activeTurnId = turnId;
     activeSpeechRequestId = speechRequestId;
-    const native = privateSpeech ?? clientEnvironment().nativeSpeech;
+    const native = clientEnvironment().nativeSpeech;
     activeNativeSpeech = native;
     const speechController = new AbortController();
     controller = speechController;
@@ -82,15 +82,10 @@ export function useAegisVoice() {
       }
     } catch (error) {
       if (ownsSpeech()) {
-        if (privateSpeech) {
-          player.stop();
-          voiceMessage.value = null;
-        } else {
-          player.fail();
-          voiceAvailable.value = false;
-          voiceMessage.value = error instanceof TypeError ? 'Serviço de voz indisponível.'
-            : error instanceof Error ? error.message : 'Não consegui reproduzir a voz.';
-        }
+        player.fail();
+        voiceAvailable.value = false;
+        voiceMessage.value = error instanceof TypeError ? 'Serviço de voz indisponível.'
+          : error instanceof Error ? error.message : 'Não consegui reproduzir a voz.';
       }
     } finally {
       if (releaseAudio === lease) releaseAudio = null;

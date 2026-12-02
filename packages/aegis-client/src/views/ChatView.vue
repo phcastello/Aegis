@@ -16,7 +16,7 @@ import ConversationInfo from '../components/ConversationInfo.vue';
 import ConversationMenu from '../components/ConversationMenu.vue';
 import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
-import { clientEnvironment, type ClientEnvironment } from '../services/clientEnvironment';
+import { clientEnvironment } from '../services/clientEnvironment';
 import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
@@ -24,7 +24,7 @@ import { ConversationSyncQueue, mergeConversationMessages } from '../services/co
 import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS, type NativeVoiceToolStatus } from '../services/streamTextPresentation';
 import { dismissKeyboard, hasNavigationLayer, navigationLayer } from '../services/navigation';
 import { isMessageEndVisible } from '../services/proactiveVisibility';
-import { spokenReminderAction, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter, type SpokenReminderReadiness } from '../services/spokenReminders';
+import { spokenReminderAction, type NativeSpokenReminder, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter, type SpokenReminderReadiness } from '../services/spokenReminders';
 import FeedbackDialog from '../components/FeedbackDialog.vue';
 import {
   AegisApiError,
@@ -208,10 +208,12 @@ let spokenReply: { notice: SpokenReminder; adapter: SpokenReminderAdapter; until
 let spokenRetry: ReturnType<typeof setTimeout> | undefined;
 let spokenOpportunityUntil = 0;
 let spokenOpportunityRevision = 0;
-let spokenActivity: { sample: SpokenReminderReadiness | null; privateOnly: boolean; sampledAt: number; reported: boolean } | null = null;
+let spokenActivity: { sample: SpokenReminderReadiness | null; sampledAt: number; reported: boolean } | null = null;
 let spokenPollBusy = false;
 let spokenPlaybackMessageId: string | null = null;
-let spokenPlaybackPrivate = false;
+let pendingNativeSpokenReminder: NativeSpokenReminder | null = null;
+let nativeSpokenReminderLoading = false;
+const SPOKEN_REPLY_WINDOW_MS = 45_000;
 const savingSpokenAction = ref(false);
 const spokenActionFeedback = ref<{ conversationId: string; text: string } | null>(null);
 let streamScrollFrame: number | null = null;
@@ -1629,12 +1631,12 @@ function stopPlayback(): void {
   void voice.stop();
 }
 
-async function playSpeech(turnId: string, assistantMessageId: string, privateSpeech?: ClientEnvironment['nativeSpeech']): Promise<boolean> {
+async function playSpeech(turnId: string, assistantMessageId: string): Promise<boolean> {
   const playbackId = crypto.randomUUID();
   activeSpeechPlaybackId = playbackId;
   activeSpeechOwner = selected.value;
   activeSpeechMessageId.value = assistantMessageId;
-  const played = await voice.speak(turnId, assistantMessageId, true, privateSpeech);
+  const played = await voice.speak(turnId, assistantMessageId, true);
   if (activeSpeechPlaybackId !== playbackId) return false;
   activeSpeechPlaybackId = null;
   activeSpeechOwner = null;
@@ -1676,7 +1678,8 @@ async function replayMessage(message: LocalChatMessage): Promise<void> {
 
 function currentSpokenAction(owner: ConversationContext): SpokenReminderAction | null {
   const reply = spokenReply;
-  if (!reply || (Date.now() >= reply.until && reply.retry?.content !== owner.draft) ||
+  if (!reply || props.spokenReminders !== reply.adapter ||
+      (Date.now() >= reply.until && reply.retry?.content !== owner.draft) ||
       owner.files.length || owner.id !== reply.notice.conversationId ||
       owner.replyToMessageId !== reply.notice.messageId) return null;
   return spokenReminderAction(owner.draft);
@@ -1716,15 +1719,72 @@ function canStartSpokenReminder(adapter: SpokenReminderAdapter): boolean {
     activeSpeechPlaybackId === null && voice.voiceAvailable.value;
 }
 
-async function spokenReadiness(adapter: SpokenReminderAdapter, privateOnly: boolean) {
-  if (privateOnly && !adapter.privateSpeech) return null;
-  const readiness = await adapter.readiness(privateOnly);
-  const maximumIdle = privateOnly ? 15_000 : 45_000;
+async function mobileSpokenReadiness(adapter: SpokenReminderAdapter) {
+  const readiness = await adapter.readiness(false);
   return readiness && Number.isSafeInteger(readiness.idleMilliseconds) &&
-    readiness.idleMilliseconds >= 0 && readiness.idleMilliseconds <= 86_400_000 &&
-    typeof readiness.mediaPlaying === 'boolean' && (readiness.mediaPlaying || readiness.idleMilliseconds <= maximumIdle) &&
-    typeof readiness.privateAudio === 'boolean' && (!privateOnly || readiness.privateAudio) ? readiness : null;
+    readiness.idleMilliseconds >= 0 && readiness.idleMilliseconds <= 45_000 &&
+    typeof readiness.mediaPlaying === 'boolean' && typeof readiness.privateAudio === 'boolean' ? readiness : null;
 }
+
+async function armSpokenReply(owner: ConversationContext, notice: SpokenReminder,
+    adapter: SpokenReminderAdapter, until: number, captureNow: boolean): Promise<void> {
+  if (Date.now() >= until) return;
+  setNoticeReference(owner, notice.messageId);
+  if (owner.replyToMessageId !== notice.messageId) return;
+  spokenReply = { notice, adapter, until };
+  if (!captureNow) return;
+  const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => null);
+  if (permission?.state !== 'granted' || !transcription.available.value) return;
+  const staysAvailable = adapter.nativeDelivery ? document.hasFocus() : Boolean(await mobileSpokenReadiness(adapter));
+  if (!staysAvailable || selected.value !== owner || owner.replyToMessageId !== notice.messageId ||
+      !canStartSpokenReminder(adapter) || Date.now() >= until) return;
+  capture = { owner, text: owner.draft, start: 0, end: 0, replyToMessageId: notice.messageId, spokenReminder: true };
+  await transcription.start(true);
+}
+
+function canAttachNativeSpokenReminder(adapter: SpokenReminderAdapter): boolean {
+  return adapter.nativeDelivery === true && props.spokenReminders === adapter && !disposed && document.hasFocus() &&
+    document.visibilityState === 'visible' && !isRestoring.value && !hasNavigationLayer() && !document.querySelector('dialog[open]') &&
+    !hasDraft(selected.value) && !hasActiveTurn.value && !props.nativeVoiceActive && !transcription.isBusy.value && !savingSpokenAction.value;
+}
+
+async function attachNativeSpokenReminder(captureNow = false): Promise<void> {
+  const notice = pendingNativeSpokenReminder;
+  const adapter = props.spokenReminders;
+  if (!notice || nativeSpokenReminderLoading) return;
+  const until = notice.spokenAt + SPOKEN_REPLY_WINDOW_MS;
+  if (Date.now() >= until) { pendingNativeSpokenReminder = null; return; }
+  if (!adapter || !canAttachNativeSpokenReminder(adapter) || (!captureNow && conversationId.value !== notice.conversationId)) return;
+
+  nativeSpokenReminderLoading = true;
+  try {
+    const hasNotice = (owner: ConversationContext) => owner.messages.some(message =>
+      message.serverId === notice.messageId && message.isProactive && message.role === 'assistant');
+    const known = hasNotice(selected.value);
+    await openConversation(notice.conversationId, false, !known);
+    if (pendingNativeSpokenReminder !== notice || conversationId.value !== notice.conversationId ||
+        !canAttachNativeSpokenReminder(adapter) || !hasNotice(selected.value)) return;
+    pendingNativeSpokenReminder = null;
+    await armSpokenReply(selected.value, notice, adapter, until, captureNow);
+  } finally {
+    nativeSpokenReminderLoading = false;
+  }
+}
+
+function acceptNativeSpokenReminder(notice: NativeSpokenReminder): void {
+  if (!notice || !Number.isSafeInteger(notice.spokenAt) || notice.spokenAt > Date.now() + 5_000 ||
+      Date.now() - notice.spokenAt >= SPOKEN_REPLY_WINDOW_MS) return;
+  if (pendingNativeSpokenReminder && pendingNativeSpokenReminder.spokenAt >= notice.spokenAt) return;
+  pendingNativeSpokenReminder = notice;
+  // A hidden or unfocused window keeps the reply available for deliberate opening.
+  const canReplyImmediately = notice.focusedAtCompletion && Date.now() - notice.spokenAt <= 2_000;
+  void attachNativeSpokenReminder(canReplyImmediately);
+}
+
+function attachNativeSpokenReminderOnFocus(): void {
+  void attachNativeSpokenReminder();
+}
+watch(() => [props.spokenReminders, conversationId.value, isRestoring.value], attachNativeSpokenReminderOnFocus);
 
 function endSpokenOpportunity(): void {
   spokenOpportunityUntil = 0;
@@ -1733,29 +1793,30 @@ function endSpokenOpportunity(): void {
 
 function retrySpokenReminder(): void {
   clearTimeout(spokenRetry);
-  if (props.spokenReminders && !disposed && document.visibilityState === 'visible' && performance.now() < spokenOpportunityUntil)
+  if (props.spokenReminders && !props.spokenReminders.nativeDelivery && !disposed &&
+      document.visibilityState === 'visible' && performance.now() < spokenOpportunityUntil)
     spokenRetry = setTimeout(() => void pollSpokenReminder(), 1800);
 }
 
 async function pollSpokenReminder(): Promise<void> {
   const adapter = props.spokenReminders;
-  if (!adapter || spokenPollBusy) return;
+  if (!adapter || adapter.nativeDelivery || spokenPollBusy) return;
   if (!canStartSpokenReminder(adapter)) { retrySpokenReminder(); return; }
   spokenPollBusy = true;
   let playbackLimit: ReturnType<typeof setTimeout> | undefined;
   try {
     const revision = spokenOpportunityRevision;
     const opportunity = await adapter.opportunity();
-    if (!opportunity || typeof opportunity.requiresPrivateAudio !== 'boolean') {
+    if (!opportunity || opportunity.requiresPrivateAudio !== false) {
       if (revision === spokenOpportunityRevision) endSpokenOpportunity();
       return;
     }
     if (spokenOpportunityUntil <= performance.now()) spokenOpportunityUntil = performance.now() + 12_000;
     if (!canStartSpokenReminder(adapter)) return;
-    if (!spokenActivity || spokenActivity.privateOnly !== opportunity.requiresPrivateAudio) {
-      const sample = await spokenReadiness(adapter, opportunity.requiresPrivateAudio);
+    if (!spokenActivity) {
+      const sample = await mobileSpokenReadiness(adapter);
       if (!canStartSpokenReminder(adapter)) return;
-      spokenActivity = { sample, privateOnly: opportunity.requiresPrivateAudio, sampledAt: performance.now(), reported: false };
+      spokenActivity = { sample, sampledAt: performance.now(), reported: false };
     }
     const activity = spokenActivity;
     if (!activity.sample || performance.now() - activity.sampledAt >= 9_000) {
@@ -1769,48 +1830,35 @@ async function pollSpokenReminder(): Promise<void> {
     activity.reported = true;
     if (!notice) return;
     endSpokenOpportunity();
-    if (typeof notice.requiresPrivateAudio !== 'boolean' || selected.value !== previous || !canStartSpokenReminder(adapter)) return;
+    if (notice.requiresPrivateAudio !== false || selected.value !== previous || !canStartSpokenReminder(adapter)) return;
     const alreadyLoaded = previous.messages.some(message => message.serverId === notice.messageId && message.isProactive);
     await openConversation(notice.conversationId, false, !alreadyLoaded);
     const owner = selected.value;
     if (owner.id !== notice.conversationId || !canStartSpokenReminder(adapter) ||
         !owner.messages.some(message => message.serverId === notice.messageId && message.isProactive)) return;
-    // The pinned native player checks again at its own entry point. The normal
-    // player needs a check here, in case playback stopped while we waited.
-    if (notice.requiresPrivateAudio ? !adapter.privateSpeech : !await spokenReadiness(adapter, false)) return;
+    if (!await mobileSpokenReadiness(adapter)) return;
     if (selected.value !== owner || !canStartSpokenReminder(adapter)) return;
     const remaining = speechDeadline - performance.now();
     if (remaining < 5_000) return;
     spokenActionFeedback.value = null;
     spokenPlaybackMessageId = notice.messageId;
-    spokenPlaybackPrivate = notice.requiresPrivateAudio;
     playbackLimit = setTimeout(stopSpokenReminder, remaining);
-    const played = await playSpeech(crypto.randomUUID(), notice.messageId, notice.requiresPrivateAudio ? adapter.privateSpeech : undefined);
+    const played = await playSpeech(crypto.randomUUID(), notice.messageId);
     clearTimeout(playbackLimit);
     if (!played || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
-    setNoticeReference(owner, notice.messageId);
-    spokenReply = { notice, adapter, until: Date.now() + 45_000 };
-    if (clientEnvironment().voiceMeterProfile !== 'mobile' && !document.hasFocus()) return;
-    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => null);
-    if (permission?.state !== 'granted' || !transcription.available.value ||
-        !await spokenReadiness(adapter, notice.requiresPrivateAudio) || selected.value !== owner ||
-        (clientEnvironment().voiceMeterProfile !== 'mobile' && !document.hasFocus()) ||
-        owner.replyToMessageId !== notice.messageId || !canStartSpokenReminder(adapter)) return;
-    capture = { owner, text: owner.draft, start: 0, end: 0, replyToMessageId: notice.messageId, spokenReminder: true };
-    await transcription.start(true);
+    await armSpokenReply(owner, notice, adapter, Date.now() + SPOKEN_REPLY_WINDOW_MS, true);
   } catch {
     // The existing visual notification covers an unavailable claim, audio or microphone.
   } finally {
     clearTimeout(playbackLimit);
     spokenPlaybackMessageId = null;
-    spokenPlaybackPrivate = false;
     spokenPollBusy = false;
     retrySpokenReminder();
   }
 }
 
 function reminderOpportunityReceived(): void {
-  if (!props.spokenReminders || disposed) return;
+  if (!props.spokenReminders || props.spokenReminders.nativeDelivery || disposed) return;
   spokenOpportunityRevision++;
   spokenOpportunityUntil = performance.now() + 12_000;
   void pollSpokenReminder();
@@ -1825,7 +1873,10 @@ function spokenReminderVisibility(): void {
     clearTimeout(spokenRetry);
     endSpokenOpportunity();
     stopSpokenReminder();
-  } else void pollSpokenReminder();
+  } else {
+    void pollSpokenReminder();
+    attachNativeSpokenReminderOnFocus();
+  }
 }
 function spokenReminderNativeVisibility(): void {
   const foreground = clientEnvironment().isForeground;
@@ -1833,13 +1884,7 @@ function spokenReminderNativeVisibility(): void {
   void foreground().then(visible => { if (!visible) stopSpokenReminder(); }, stopSpokenReminder);
 }
 function spokenReminderBlur(): void {
-  if (clientEnvironment().voiceMeterProfile === 'mobile') return;
-  if (capture?.spokenReminder) cancelRecording();
-  const adapter = props.spokenReminders;
-  const playback = spokenPlaybackMessageId;
-  if (!adapter || !playback) return;
-  const stopIfCurrent = () => { if (spokenPlaybackMessageId === playback) stopSpokenReminder(); };
-  void spokenReadiness(adapter, spokenPlaybackPrivate).then(eligible => { if (!eligible) stopIfCurrent(); }, stopIfCurrent);
+  if (clientEnvironment().voiceMeterProfile !== 'mobile' && capture?.spokenReminder) cancelRecording();
 }
 function configureSpokenReminders(): void {
   clearTimeout(spokenRetry);
@@ -2061,10 +2106,11 @@ watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.
   if (target.load !== conversationLoad || target.id !== conversationId.value || focusNotificationMessage(target.messageId))
     pendingMessageFocus = null;
 }, { flush: 'post' });
-defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare, reminderOpportunityReceived });
+defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare, reminderOpportunityReceived, acceptNativeSpokenReminder });
 onMounted(() => {
   document.addEventListener('visibilitychange', spokenReminderVisibility);
   window.addEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.addEventListener('focus', attachNativeSpokenReminderOnFocus);
   window.addEventListener('blur', spokenReminderBlur);
   configureSpokenReminders();
   document.addEventListener('visibilitychange', serverForeground);
@@ -2135,6 +2181,7 @@ onBeforeUnmount(() => {
   clearTimeout(spokenRetry);
   document.removeEventListener('visibilitychange', spokenReminderVisibility);
   window.removeEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.removeEventListener('focus', attachNativeSpokenReminderOnFocus);
   window.removeEventListener('blur', spokenReminderBlur);
   stopSpokenReminder();
   window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);

@@ -13,6 +13,8 @@ mod linux_notifications;
 mod desktop_activity;
 #[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
 mod desktop_private_speech;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_spoken_reminders;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_updates;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
@@ -318,6 +320,17 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            #[cfg(target_os = "linux")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main"
+                    && window
+                        .try_state::<node_commands::NodeRuntime>()
+                        .is_some_and(|runtime| runtime.spoken_reminders.enabled())
+                    && window.hide().is_ok()
+                {
+                    api.prevent_close();
+                }
+            }
             #[cfg(target_os = "android")]
             if matches!(
                 event,
@@ -392,6 +405,8 @@ pub fn run() {
             native_notifications::node_reminder_readiness,
             native_notifications::node_play_private_reminder,
             native_notifications::node_cancel_private_reminder,
+            #[cfg(any(windows, target_os = "linux"))]
+            desktop_spoken_reminders::node_spoken_reminders_preference,
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
             node_domains::node_shared_attachment,

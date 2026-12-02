@@ -446,6 +446,11 @@ impl Backend {
         hash.update(self.credential.as_bytes());
         hash.finalize().into()
     }
+    pub(crate) fn matches_credential(&self, expected: &[u8; 32]) -> bool {
+        use sha2::{Digest, Sha256};
+        let actual: [u8; 32] = Sha256::digest(self.credential.as_bytes()).into();
+        &actual == expected
+    }
     fn current(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Err("cancelled");

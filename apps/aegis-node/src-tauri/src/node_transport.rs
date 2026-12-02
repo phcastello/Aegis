@@ -76,7 +76,7 @@ pub(crate) struct TransportConfig {
     pub disabled_retry: Duration,
     pub notifications: Option<Arc<crate::node_notification::NotificationExecutor>>,
     pub conversation_sync: Option<Arc<dyn Fn(ConversationSyncEvent) + Send + Sync>>,
-    pub reminder_opportunity: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub reminder_opportunity: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 impl TransportConfig {
     pub fn new(origin: &str, version: &str, allow_http: bool) -> Result<Self, &'static str> {
@@ -578,7 +578,7 @@ async fn session(
                                         return retry(status, "command", "protocol_error");
                                     }
                                     if let Some(publish) = &config.reminder_opportunity {
-                                        publish();
+                                        publish(secret);
                                     }
                                     continue;
                                 }
@@ -1013,7 +1013,10 @@ mod tests {
         options.conversation_sync = Some(Arc::new(move |event| captured.lock().unwrap().push(event)));
         let opportunities = Arc::new(AtomicUsize::new(0));
         let received = opportunities.clone();
-        options.reminder_opportunity = Some(Arc::new(move || { received.fetch_add(1, Ordering::SeqCst); }));
+        options.reminder_opportunity = Some(Arc::new(move |credential| {
+            assert_eq!(credential, "test-secret-never-public");
+            received.fetch_add(1, Ordering::SeqCst);
+        }));
         let manager = NodeTransportManager::default();
         manager.start(Source::paired(), options);
         until(|| events.lock().unwrap().len() >= 3).await;

@@ -1,5 +1,6 @@
-//! Reminder-only PCM playback bound to a verified headset for its entire lifetime.
+//! Native reminder playback with a fixed headset route during quiet hours.
 use crate::{
+    desktop_activity::RECENT_INPUT_MS,
     native_notifications::PRIVATE_RECENT_INPUT_MS,
     windows_voice_backend::{Backend, Result, TurnAudio},
 };
@@ -7,7 +8,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -15,12 +16,12 @@ const MAX_SPEECH_SECONDS: u64 = 40;
 static ACTIVE: Mutex<Option<(Uuid, CancellationToken)>> = Mutex::new(None);
 static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 
-struct PrivateSpeech {
+struct ReminderSpeech {
     id: Uuid,
     cancel: CancellationToken,
 }
 
-impl PrivateSpeech {
+impl ReminderSpeech {
     fn reserve(id: Uuid) -> Result<Self> {
         let mut active = ACTIVE.lock().map_err(|_| "audio_unavailable")?;
         if active.is_some() {
@@ -32,7 +33,7 @@ impl PrivateSpeech {
     }
 }
 
-impl Drop for PrivateSpeech {
+impl Drop for ReminderSpeech {
     fn drop(&mut self) {
         self.cancel.cancel();
         if let Ok(mut active) = ACTIVE.lock() {
@@ -40,6 +41,39 @@ impl Drop for PrivateSpeech {
                 *active = None;
             }
         }
+    }
+}
+
+struct AudioLease {
+    app: AppHandle,
+    id: Uuid,
+}
+
+impl AudioLease {
+    fn operate(app: &AppHandle, operation: &str, id: Uuid) -> Result<serde_json::Value> {
+        #[cfg(windows)]
+        let control = app.try_state::<crate::windows_hands_free::WindowsHandsFree>();
+        #[cfg(target_os = "linux")]
+        let control = app.try_state::<crate::linux_hands_free::LinuxHandsFree>();
+        control
+            .ok_or("audio_unavailable")?
+            .operate(operation, None, None, Some(id.to_string()))
+    }
+
+    fn acquire(app: &AppHandle, id: Uuid) -> Result<Self> {
+        if Self::operate(app, "manualAcquire", id)?["acquired"].as_bool() != Some(true) {
+            return Err("audio_in_use");
+        }
+        Ok(Self {
+            app: app.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for AudioLease {
+    fn drop(&mut self) {
+        let _ = Self::operate(&self.app, "manualRelease", self.id);
     }
 }
 
@@ -59,30 +93,91 @@ pub(crate) async fn play(
     assistant_message_id: Uuid,
     speech_request_id: Uuid,
 ) -> Result<()> {
+    // The WebView's original private playback IPC already acquires the lease.
+    play_inner(
+        app,
+        turn_id,
+        assistant_message_id,
+        speech_request_id,
+        true,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn play_reminder(
+    app: AppHandle,
+    turn_id: Uuid,
+    assistant_message_id: Uuid,
+    speech_request_id: Uuid,
+    private_only: bool,
+    expected_credential: [u8; 32],
+) -> Result<()> {
+    play_inner(
+        app,
+        turn_id,
+        assistant_message_id,
+        speech_request_id,
+        private_only,
+        Some(expected_credential),
+    )
+    .await
+}
+
+async fn play_inner(
+    app: AppHandle,
+    turn_id: Uuid,
+    assistant_message_id: Uuid,
+    speech_request_id: Uuid,
+    private_only: bool,
+    expected_credential: Option<[u8; 32]>,
+) -> Result<()> {
     if turn_id.is_nil() || assistant_message_id.is_nil() || speech_request_id.is_nil() {
         return Err("invalid_request");
     }
-    let request = PrivateSpeech::reserve(speech_request_id)?;
+    let request = ReminderSpeech::reserve(speech_request_id)?;
+    let native_delivery = expected_credential.is_some();
     let checked_at = Instant::now();
-    let readiness = crate::native_notifications::desktop_reminder_readiness(&app, true)
-        .await
-        .ok_or("private_audio_unavailable")?;
-    // Playback evidence, like recent input, expires before a late first PCM frame.
-    let validity = if readiness.media_playing {
-        PRIVATE_RECENT_INPUT_MS
+    let unavailable = if private_only {
+        "private_audio_unavailable"
     } else {
-        PRIVATE_RECENT_INPUT_MS.saturating_sub(readiness.idle_milliseconds)
+        "speaker_unavailable"
     };
+    let readiness = if native_delivery {
+        crate::native_notifications::desktop_reminder_readiness_in_background(&app, private_only)
+            .await
+    } else {
+        crate::native_notifications::desktop_reminder_readiness(&app, private_only).await
+    }
+    .ok_or(unavailable)?;
+    let validity = activity_validity_ms(
+        private_only,
+        readiness.idle_milliseconds,
+        readiness.media_playing,
+    );
     let awake_until = checked_at + Duration::from_millis(validity);
     #[cfg(target_os = "linux")]
-    let sink = readiness.private_sink.ok_or("private_audio_unavailable")?;
+    let sink = readiness.private_sink;
     #[cfg(windows)]
     let _ = readiness;
     if request.cancel.is_cancelled() {
         return Err("cancelled");
     }
     let cancel = request.cancel.clone();
+    // Dropping the caller or timing out stops playback. The worker retains its
+    // reservation and audio lease until the output and its buffers are gone.
+    let _cancel_on_return = cancel.clone().drop_guard();
     let worker = tauri::async_runtime::spawn_blocking(move || {
+        let _request = request;
+        let _lease = native_delivery
+            .then(|| AudioLease::acquire(&app, speech_request_id))
+            .transpose()?;
+        if cancel.is_cancelled() {
+            return Err("cancelled");
+        }
+        if Instant::now() >= awake_until {
+            return Err("awake_signal_expired");
+        }
         let client = CLIENT
             .get_or_init(|| {
                 reqwest::Client::builder()
@@ -94,21 +189,46 @@ pub(crate) async fn play(
             .as_ref()
             .ok_or("backend_unavailable")?;
         let mut backend = Backend::open(&app, client, &cancel)?;
+        if expected_credential
+            .as_ref()
+            .is_some_and(|scope| !backend.matches_credential(scope))
+        {
+            return Err("pairing_required");
+        }
         #[cfg(windows)]
-        return windows_output::with_output(|output| {
+        if private_only {
+            return windows_output::with_output(|output| {
+                play_message(
+                    &mut backend,
+                    output,
+                    turn_id,
+                    assistant_message_id,
+                    speech_request_id,
+                    &cancel,
+                    awake_until,
+                )
+            });
+        }
+        #[cfg(windows)]
+        {
+            let mut output = crate::windows_voice_audio::Output::open()?;
             play_message(
                 &mut backend,
-                output,
+                &mut output,
                 turn_id,
                 assistant_message_id,
                 speech_request_id,
                 &cancel,
                 awake_until,
             )
-        });
+        }
         #[cfg(target_os = "linux")]
         {
-            let mut output = crate::linux_voice_audio::Output::open_private(sink)?;
+            let mut output = if private_only {
+                crate::linux_voice_audio::Output::open_private(sink.ok_or(unavailable)?)?
+            } else {
+                crate::linux_voice_audio::Output::open()?
+            };
             play_message(
                 &mut backend,
                 &mut output,
@@ -125,6 +245,48 @@ pub(crate) async fn play(
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("audio_unavailable"),
         Err(_) => Err("playback_timeout"),
+    }
+}
+
+fn activity_validity_ms(private_only: bool, idle_ms: u64, media_playing: bool) -> u64 {
+    // Playback evidence, like recent input, expires before a late first PCM frame.
+    if media_playing {
+        return PRIVATE_RECENT_INPUT_MS;
+    }
+    let activity_window = if private_only {
+        PRIVATE_RECENT_INPUT_MS
+    } else {
+        RECENT_INPUT_MS
+    };
+    activity_window.saturating_sub(idle_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminder_is_exclusive_and_cancellation_targets_its_own_id() {
+        let id = Uuid::new_v4();
+        let unexpected = Uuid::new_v4();
+        let speech = ReminderSpeech::reserve(id).unwrap();
+        assert!(ReminderSpeech::reserve(unexpected).is_err());
+        assert!(!cancel(unexpected));
+        assert!(!speech.cancel.is_cancelled());
+        assert!(cancel(id));
+        assert!(speech.cancel.is_cancelled());
+        assert!(ReminderSpeech::reserve(unexpected).is_err());
+        drop(speech);
+        assert!(ReminderSpeech::reserve(unexpected).is_ok());
+    }
+
+    #[test]
+    fn first_audio_requires_current_input_or_playback_evidence() {
+        assert_eq!(activity_validity_ms(false, 30_000, false), 15_000);
+        assert_eq!(activity_validity_ms(true, 10_000, false), 5_000);
+        assert_eq!(activity_validity_ms(true, 1_800_000, false), 0);
+        assert_eq!(activity_validity_ms(false, 1_800_000, true), 15_000);
+        assert_eq!(activity_validity_ms(true, 1_800_000, true), 15_000);
     }
 }
 

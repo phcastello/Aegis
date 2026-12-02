@@ -41,8 +41,14 @@ segundos. A mídia ativa também conta e a saída deve ser um fone que
 possa manter a fala em uma rota privada. Antes de entrar no
 horário de silêncio, a Aegis já exige fone se a fala puder atravessar o
 limite. Se o destino privado
-indisponibilizar, o aviso visual continua no celular. A Aegis pode ficar atrás
-de outro app no computador, desde que sua janela continue aberta.
+indisponibilizar, o aviso visual continua no celular.
+
+No Windows e no Fedora, o Node recebe, verifica e reproduz o lembrete
+enquanto o processo estiver rodando, inclusive com a janela minimizada ou
+fechada pelo X. No Windows, a Aegis fica na bandeja. No Fedora, o X oculta a
+janela quando **Lembretes falados** está ativado. Use o lançador para reabrir
+a janela ou **Configurações → Sobre → Encerrar a Aegis** para encerrar o
+processo.
 
 No Windows, o áudio noturno usa o identificador fixo de uma saída que o
 sistema reconhece como fone. No Fedora, este caminho está disponível para
@@ -57,8 +63,9 @@ O aviso chega pelo canal de conexão já aberto e dispara a consulta de
 atividade durante a janela do lembrete. Se a entrada já é recente, a
 Aegis pode usar esse sinal e dispensar a consulta de mídia. Quando ela
 precisa consultar mídia, lê o estado de reprodução oferecido pelo
-Windows ou pelo MPRIS no Fedora GNOME. Um navegador ou player precisa
-expor o estado pelo sistema. O estado informa que a mídia está tocando,
+Windows ou pelo MPRIS no Fedora GNOME. Streaming e arquivos locais podem
+contar quando o navegador ou player informa que está reproduzindo nos
+controles de mídia do sistema. O estado informa que a mídia está tocando,
 inclusive se ela continuar em reprodução enquanto você se afastar.
 O servidor recebe o resultado temporário, sem título, URL ou histórico.
 As tentativas da mesma eleição reaproveitam o resultado e o aparelho
@@ -66,7 +73,8 @@ escolhido revalida antes de falar.
 [Atividade local no Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ·
 [Atividade da sessão GNOME](https://mutter.gnome.org/meta/method.IdleMonitor.get_idletime.html) ·
 [Estado de reprodução no Windows](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionplaybackinfo.playbackstatus?view=winrt-26100) ·
-[Estado de reprodução via MPRIS](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html#Property:PlaybackStatus)
+[Estado de reprodução via MPRIS](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html#Property:PlaybackStatus) ·
+[Controles de mídia do Firefox](https://support.mozilla.org/en-US/kb/control-audio-or-video-playback-your-keyboard)
 
 Com o celular de referência apto a receber lembretes, a notificação visual
 vai para ele. Se a presença estiver fora de casa ou desconhecida, essa é a
@@ -81,6 +89,11 @@ usam a revisão e a geração da ocorrência para preservar a série e evitar
 alterações concorrentes. Outras falas ficam no campo de mensagem para revisão
 e saem como resposta ao lembrete ouvido. Se a autorização do microfone não
 puder ser confirmada, use o microfone normal da conversa.
+
+No computador, se você ouvir o aviso com a janela oculta ou em outro
+aplicativo, o microfone fica fechado. Ao abrir a conversa **Aegis** em até
+45 segundos, você pode responder ao aviso na própria conversa, por texto
+ou pelo microfone normal. Chamar a Aegis normalmente abre uma nova conversa.
 
 A resposta imediata segue o anúncio que acabou de tocar, como em anúncios da
 Siri. No Android a elegibilidade considera a política de interrupções, o
