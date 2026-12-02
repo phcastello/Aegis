@@ -1,27 +1,27 @@
 {
-  "version": "0.10.0-unstable.11",
-  "notes": "Aegis 0.10.0-unstable.11",
-  "pub_date": "2026-12-02T05:53:18.189Z",
+  "version": "0.10.0-unstable.12",
+  "notes": "Aegis 0.10.0-unstable.12",
+  "pub_date": "2026-12-02T07:00:19.933Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.11/Aegis-Windows-x86_64-Setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcXluN1kwbXdMVmc0VEFFL3FBQzdMZlJvamJXYTZFS0pmaGFvbVZxR3NYSllZOWtEZ0hDbCswVzExSEpkMFRkWTN0NEVrbTlTOXNnS3hZZlF0MmtuUlE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTkxNTkzCWZpbGU6QWVnaXMtV2luZG93cy14ODZfNjQtU2V0dXAuZXhlCXZlcnNpb246MC4xMC4wLXVuc3RhYmxlLjExCmdnQnplYzR6T2wveitvOHpyU0lpMklxZGpnVDBZbzhFRnY4WCtaTWtQQjZWMGNqaEpsYlJodlNRdDZ3OERneEJ1cmxDc2xtTWVDbmJ4NHAvYUIxTkNBPT0K",
-      "sha256": "8b164240c74f8f00ff3c47e4ec38f12c1e573566466764102c3c356ae1e6bbad"
+      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.12/Aegis-Windows-x86_64-Setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcTBNd3JiT0VFNVl4MTlkdGdJczQxN1orR0lwUGQrZjlWdkRnVWwyTWoyUWV6Vk41ZGx5VzBlNURucW5VRWhYWmp2S3M0Z2YyNytMa3FoQmJLUm1NdUFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTk1NDUxCWZpbGU6QWVnaXMtV2luZG93cy14ODZfNjQtU2V0dXAuZXhlCXZlcnNpb246MC4xMC4wLXVuc3RhYmxlLjEyCkYyakxtZlRWQTRiWFRyRjRaSVNQKzlLQTBiMUNEay95d0phTEFUOTlaQ1VnL0hvRENmV3FnaUxvWUc4Y0FDK0orWmxWWkFvMXpPTnpNMzYvUzZOY0FBPT0K",
+      "sha256": "4202b3efe848df3738ecebc3fdb79441107e89077394805300a6b91a6da7997b"
     }
   },
   "android": {
     "aarch64": {
-      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.11/Aegis-Android-arm64.apk",
-      "versionCode": 10000006,
-      "sha256": "7d253ee09de61ee4d09df66ea5f65e080f8150e49fbf38ce37267847510ae062"
+      "url": "https://github.com/phcastello/Aegis/releases/download/node-v0.10.0-unstable.12/Aegis-Android-arm64.apk",
+      "versionCode": 10000007,
+      "sha256": "6f0710f17164a45a9276eb182462c4cc45773a2645f68246c2f10506419e4531"
     }
   },
   "schema": 2,
-  "versionCode": 10000006,
+  "versionCode": 10000007,
   "kind": "normal",
-  "sourceCommit": "d15f4c21644a4f85e0c0ee0fbaeb735017407066",
+  "sourceCommit": "d4da346cd675a1744692853a10985a5ccb5d5ee8",
   "sourceVersion": "0.10.0",
-  "publishedAt": "2026-12-02T05:53:18.189Z",
+  "publishedAt": "2026-12-02T07:00:19.933Z",
   "compatibility": {
     "api": 1,
     "nodeData": 1
