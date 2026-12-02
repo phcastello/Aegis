@@ -6,10 +6,11 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Aegis.Infrastructure.Voice;
 
-public sealed class AegisSpeechClient(
+public sealed partial class AegisSpeechClient(
     HttpClient httpClient,
     IOptions<AegisTtsOptions> options,
     ILogger<AegisSpeechClient> logger,
@@ -39,7 +40,7 @@ public sealed class AegisSpeechClient(
         var payload = new
         {
             request_id = request.NativeRequestId,
-            text = request.Text,
+            text = SteamPronunciation().Replace(request.Text, match => match.Groups["brand"].Success ? "Stím" : match.Value),
             priority = Math.Clamp(settings.DefaultPriority, 0, 100),
             interrupt_policy = "enqueue",
             stream = true,
@@ -182,6 +183,14 @@ public sealed class AegisSpeechClient(
 
     private static string? Header(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+
+    // Keep the spelling used in chat and storage. Only the synthesizer receives the alias.
+    // Match links and code first so Steam inside them is preserved.
+    [GeneratedRegex("""
+        \`[^\`]*\` | (?: \b[a-z][a-z0-9+.-]*:// | \bmailto: | \bwww\. ) [^\s<>]+
+        | (?<brand> (?<![\w@#/\\.+:=\x60-]) Steam (?![\w@#/\\+=\x60-]|[.:]\w) )
+        """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex SteamPronunciation();
 
     private static void ApplyToken(HttpRequestMessage message, AegisTtsOptions settings)
     {

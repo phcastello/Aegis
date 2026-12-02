@@ -106,6 +106,11 @@ Na fala, a Aegis vai direto ao texto do aviso. Quando cria um lembrete na
 conversa, já formula uma frase breve, como “Pega o livro antes de sair”.
 Se você ditar um texto específico, ela usa esse texto.
 
+O backend ajusta a pronúncia de **Steam** para soar como “stím” no áudio.
+A conversa e os lembretes guardam a grafia original. O alias entra no
+pedido de síntese já existente, sem uma etapa adicional de geração.
+[Pronúncia de Steam](https://dictionary.cambridge.org/pronunciation/english/steam)
+
 Se o microfone já está autorizado e a Aegis está em primeiro plano, ela abre
 uma janela curta para resposta depois que o áudio termina. “Ok” reconhece a ocorrência. “Adiar” usa dez
 minutos e “me lembra daqui a quinze minutos” usa a duração informada. As ações
