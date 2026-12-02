@@ -1739,8 +1739,10 @@ async function pollSpokenReminder(): Promise<void> {
     if (!played || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
     setNoticeReference(owner, notice.messageId);
     spokenReply = { notice, adapter, until: Date.now() + 45_000 };
+    if (clientEnvironment().voiceMeterProfile !== 'mobile' && !document.hasFocus()) return;
     const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => null);
     if (permission?.state !== 'granted' || !transcription.available.value || !await adapter.canAnnounce() || selected.value !== owner ||
+        (clientEnvironment().voiceMeterProfile !== 'mobile' && !document.hasFocus()) ||
         owner.replyToMessageId !== notice.messageId || !canStartSpokenReminder(adapter)) return;
     capture = { owner, text: owner.draft, start: 0, end: 0, replyToMessageId: notice.messageId, spokenReminder: true };
     await transcription.start(true);
@@ -1767,7 +1769,13 @@ function spokenReminderNativeVisibility(): void {
   void foreground().then(visible => { if (!visible) stopSpokenReminder(); }, stopSpokenReminder);
 }
 function spokenReminderBlur(): void {
-  if (clientEnvironment().voiceMeterProfile !== 'mobile') stopSpokenReminder();
+  if (clientEnvironment().voiceMeterProfile === 'mobile') return;
+  if (capture?.spokenReminder) cancelRecording();
+  const adapter = props.spokenReminders;
+  const playback = spokenPlaybackMessageId;
+  if (!adapter || !playback) return;
+  const stopIfCurrent = () => { if (spokenPlaybackMessageId === playback) stopSpokenReminder(); };
+  void adapter.canAnnounce().then(eligible => { if (!eligible) stopIfCurrent(); }, stopIfCurrent);
 }
 function configureSpokenReminderPolling(): void {
   clearInterval(spokenPolling);

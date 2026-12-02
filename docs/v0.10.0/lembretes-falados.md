@@ -1,19 +1,45 @@
 # Lembretes falados
 
-Em **Configurações → Áudio e voz**, habilite **Anunciar lembretes neste
-dispositivo**. A Aegis usa um dispositivo pareado que recebe lembretes, com o
-app em primeiro plano e a saída de áudio audível. Ela
-espera o encerramento de outras interações de voz e preserva rascunhos.
+## Presença em casa
 
-O primeiro dispositivo elegível que recebe a ocorrência anuncia e registra a
-mensagem na conversa **Aegis**. O servidor registra essa escolha antes da
-reprodução. Outras ocorrências muito próximas e falhas de reprodução ficam
-cobertas pela entrega visual já existente. Os lembretes continuam chegando
-pelas notificações nativas quando todos os dispositivos estão silenciosos,
-bloqueados ou com o app em segundo plano.
+Em **Configurações → Dispositivos**, selecione **Usar como meu celular** no
+Android que costuma acompanhar você. Em **Áudio e voz → Wi-Fi de casa**,
+cadastre o ponto atual enquanto estiver em casa. Em uma rede mesh, cadastre
+cada ponto enquanto estiver conectado a ele. O Android exige localização
+precisa para identificar esses pontos e permissão em segundo plano para
+verificá-los com a tela bloqueada.
 
-Se o microfone já está autorizado, a Aegis abre uma janela curta para resposta
-depois que o áudio termina. “Ok” reconhece a ocorrência. “Adiar” usa dez
+Quando o celular recebe o lembrete, compara a rede atual com os pontos
+cadastrados. O servidor recebe apenas o resultado associado à ocorrência.
+O celular guarda apenas as identificações derivadas dos pontos cadastrados.
+A evidência expira em segundos
+e o celular conectado é usado como indício de presença. Se ficar em casa
+sem você, o sinal pode dar uma indicação incorreta.
+[Informações do Wi-Fi no Android](https://developer.android.com/reference/android/net/wifi/WifiInfo) ·
+[Conexão e presença no Home Assistant](https://www.home-assistant.io/integrations/person/)
+
+## Escolha do dispositivo
+
+Habilite **Anunciar lembretes neste dispositivo** em cada aparelho que pode
+falar. Com presença doméstica confirmada, a Aegis prefere o computador
+elegível usado mais recentemente e usa a prioridade configurada para
+desempatar. O computador precisa estar desbloqueado e ter recebido entrada
+local recente. A janela da Aegis pode ficar atrás de outro aplicativo e deve
+continuar aberta. A bandeja e a janela minimizada ficam no fluxo visual.
+Quando nenhum computador está apto, o celular de referência pode falar se
+estiver com a Aegis em primeiro plano. O futuro Node headless doméstico fica
+previsto para assumir quando nenhum computador estiver em uso.
+[Atividade local no Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ·
+[Atividade da sessão GNOME](https://github.com/GNOME/mutter/blob/main/data/dbus-interfaces/org.gnome.Mutter.IdleMonitor.xml)
+
+Com o celular de referência apto a receber lembretes, a notificação visual
+vai para ele. Se a presença estiver fora de casa ou desconhecida, essa é a
+entrega. A reserva de fala é única e fica registrada na conversa **Aegis**
+antes de tocar. Lembretes que vencem próximos uns dos outros e falhas na
+reprodução continuam cobertos pela entrega visual.
+
+Se o microfone já está autorizado e a Aegis está em primeiro plano, ela abre
+uma janela curta para resposta depois que o áudio termina. “Ok” reconhece a ocorrência. “Adiar” usa dez
 minutos e “me lembra daqui a quinze minutos” usa a duração informada. As ações
 usam a revisão e a geração da ocorrência para preservar a série e evitar
 alterações concorrentes. Outras falas ficam no campo de mensagem para revisão

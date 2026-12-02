@@ -57,7 +57,10 @@ pub(crate) fn route(
         ("reminders", "create") => return Ok((Method::POST, "/reminders".into())),
         ("reminders", "claimSpoken")
             if identifier.is_none()
-                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+                && payload.as_object().is_some_and(|fields| fields.len() == 1)
+                && payload.get("idleMilliseconds").is_some_and(|idle| {
+                    idle.is_null() || idle.as_u64().is_some_and(|milliseconds| milliseconds <= 45_000)
+                }) =>
         {
             return Ok((Method::POST, "/reminders/spoken-claim".into()));
         }
@@ -172,15 +175,19 @@ mod tests {
     #[test]
     fn spoken_reminder_claim_uses_only_the_fixed_node_route() {
         assert_eq!(
-            route("reminders", "claimSpoken", None, &mut json!({})).unwrap(),
+            route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":null})).unwrap(),
             (Method::POST, "/reminders/spoken-claim".into())
         );
-        assert!(route("reminders", "claimSpoken", None, &mut json!({"nodeId":"other"})).is_err());
+        assert!(route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":500})).is_ok());
+        for mut payload in [json!({}), json!({"idleMilliseconds":-1}), json!({"idleMilliseconds":100_000}),
+            json!({"idleMilliseconds":null,"nodeId":"other"})] {
+            assert!(route("reminders", "claimSpoken", None, &mut payload).is_err());
+        }
         assert!(route(
             "reminders",
             "claimSpoken",
             Some(uuid::Uuid::new_v4().to_string()),
-            &mut json!({})
+            &mut json!({"idleMilliseconds":null})
         )
         .is_err());
     }

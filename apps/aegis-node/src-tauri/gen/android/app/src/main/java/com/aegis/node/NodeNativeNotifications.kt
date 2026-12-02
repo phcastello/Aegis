@@ -89,7 +89,13 @@ object NodeNativeNotifications {
         requireNotNull(NodeConversationNotificationDestination.parse(input.getString("conversationId"), messageId))
       } else null
       if(reminder==null && conversation==null) require(input.keys().asSequence().toSet()==setOf("title","body"))
-      show(context,command.getString("commandId"),command.getString("expiresAt"),input.getString("title"),input.getString("body"),reminder,clock,conversation)
+      val result = show(context,command.getString("commandId"),command.getString("expiresAt"),input.getString("title"),input.getString("body"),reminder,clock,conversation)
+      // All native deliveries share this renderer. Queue auxiliary home evidence after the visual post.
+      if (reminder != null && result.status in setOf("success", "duplicate", "permission_denied")) runCatching {
+        val scope = expectedScope ?: NodeNativeSession.read(context)?.nodeId
+        if (scope != null) NodeHomeNetwork.enqueue(context, scope, reminder)
+      }
+      result
     }
   } catch (error: NotificationPhaseFailure) { NodeNotificationResult("failed", error.diagnostic) }
     catch (error: Exception) { notificationLog("payload_parse", error); NodeNotificationResult("failed", NotificationDiagnostic.PAYLOAD_PARSE) }

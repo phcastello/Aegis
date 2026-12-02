@@ -32,6 +32,7 @@
 -keepnames class com.aegis.node.NodeSyncWorker
 -keepnames class com.aegis.node.NodeWakeDatasetWorker
 -keepnames class com.aegis.node.NodeLocationWorker
+-keepnames class com.aegis.node.NodeHomeObservationWorker
 -keepnames class com.aegis.node.NodeGeoConfirmWorker
 -keepnames class com.aegis.node.NodeGeofenceRestoreWorker
 -keepnames class com.aegis.node.NodeGeofenceReportWorker

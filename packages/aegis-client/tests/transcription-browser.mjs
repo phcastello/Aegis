@@ -94,6 +94,7 @@ try {
         localStorage.setItem('aegis.voice.autoSpeak', String(testSpoken));
         localStorage.setItem('aegis.reminders.spoken', String(testSpoken));
         window.syntheticReminder = { eligible: false, offer: null, actions: [], signal: false };
+        let homePointSaved = false;
         if (testSpoken) {
           const query = navigator.permissions.query.bind(navigator.permissions);
           navigator.permissions.query = descriptor => descriptor.name === 'microphone'
@@ -153,10 +154,19 @@ try {
           if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
           if (command === 'check_backend') return { status: 'connected', message: null };
           if (command === 'node_status') return { state: testSpoken ? 'paired' : 'unpaired', node: null, error: null };
+          if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'clearHomeNetwork'].includes(args.operation)) {
+            if (args.operation === 'saveHomeNetwork') homePointSaved = true;
+            if (args.operation === 'clearHomeNetwork') homePointSaved = false;
+            return { supported: true, paired: true, configured: homePointSaved, canSave: true, preciseLocation: true,
+              backgroundLocation: true, locationEnabled: true, state: homePointSaved ? 'home' : 'unknown',
+              accessPointCount: Number(homePointSaved), saved: homePointSaved, cleared: !homePointSaved };
+          }
           if (command === 'node_can_announce_reminder') return window.syntheticReminder.eligible;
+          if (command === 'node_reminder_activity') return 200;
           if (command === 'node_reminders') {
             const reminder = window.syntheticReminder;
             if (args.operation === 'claimSpoken') {
+              if (args.payload?.idleMilliseconds !== (platform === 'android' ? null : 200)) throw Error('Invalid local activity signal');
               const offer = reminder.offer;
               reminder.offer = null;
               return offer;
@@ -229,6 +239,11 @@ try {
         const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
         await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
         if (platform === 'android') {
+          const homeNetwork = settings.getByRole('region', { name: 'Wi-Fi de casa' });
+          await homeNetwork.getByRole('button', { name: 'Cadastrar Wi-Fi atual' }).click();
+          await homeNetwork.getByRole('status').filter({ hasText: 'Wi-Fi de casa detectado neste celular.' }).waitFor();
+          await homeNetwork.getByRole('button', { name: 'Esquecer Wi-Fi de casa' }).click();
+          await homeNetwork.getByRole('status').filter({ hasText: 'O celular ainda não confirmou o Wi-Fi de casa.' }).waitFor();
           await settings.getByRole('heading', { name: 'Hands-free', exact: true }).waitFor();
           await settings.getByRole('button', { name: 'Permitir microfone', exact: true }).click();
           await settings.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).click();
@@ -446,6 +461,18 @@ try {
         await recording.waitFor({ state: 'hidden' });
         assert.equal(uploads, beforeQuiet, 'an unanswered announcement does not upload silence');
         assert.equal(await page.evaluate(() => window.syntheticReminder.actions.length), 2);
+        if (platform === 'windows') {
+          const previousCaptures = await page.evaluate(() => window.syntheticAudio.captures.length);
+          await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { value: () => false }));
+          const backgroundSpeech = page.waitForRequest(request => request.method() === 'POST' &&
+            new URL(request.url()).pathname === '/api/voice/speech');
+          const desktopNotice = await announce('Nunca capturar fora do chat.', true, 8);
+          assert.equal((await backgroundSpeech).postDataJSON()?.assistantMessageId, desktopNotice.messageId);
+          await page.getByRole('button', { name: 'Interromper reprodução' }).waitFor({ state: 'hidden' });
+          await page.waitForTimeout(250);
+          assert.equal(await page.evaluate(() => window.syntheticAudio.captures.length), previousCaptures,
+            'desktop plays while another app has focus without opening the microphone there');
+        }
         console.log(`native/${platform}: MediaRecorder/WebAudio, review, direct send, spoken notice reply, drafts and cleanup PASS`);
       } finally { await context.close(); }
     }

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Aegis.Api.Nodes;
 using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
@@ -6,6 +7,7 @@ using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Reminders;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 namespace Aegis.Api.Controllers;
 
@@ -72,10 +74,31 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     }
 
     [HttpPost("spoken-claim")]
-    public async Task<IActionResult> SpokenClaim([FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,
+        [FromServices] SpokenReminderClaims claims, CancellationToken ct)
     {
-        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), ct);
+        // Older clients send no context. Keep their existing visual delivery.
+        if (request is not { ValueKind: JsonValueKind.Object } body || !body.TryGetProperty("idleMilliseconds", out var idle))
+            return NoContent();
+        if (body.EnumerateObject().Count() != 1) return BadRequest(new { code = "invalid_spoken_claim" });
+        int? idleMilliseconds = null;
+        if (idle.ValueKind != JsonValueKind.Null)
+        {
+            if (idle.ValueKind != JsonValueKind.Number || !idle.TryGetInt32(out var milliseconds) ||
+                milliseconds is < 0 or > ReminderDeliveryContext.MaximumDesktopIdleMilliseconds)
+                return BadRequest(new { code = "invalid_spoken_claim" });
+            idleMilliseconds = milliseconds;
+        }
+        var claim = await claims.ClaimAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), idleMilliseconds, ct);
         return claim is null ? NoContent() : Ok(claim);
+    }
+
+    [HttpPost("home-observation")]
+    public async Task<IActionResult> ObserveHome(ReminderHomeObservation request, [FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        try { await claims.ObserveHomeAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request, ct); }
+        catch (ArgumentException) { return BadRequest(new { code = "invalid_home_observation" }); }
+        return NoContent();
     }
 }
 

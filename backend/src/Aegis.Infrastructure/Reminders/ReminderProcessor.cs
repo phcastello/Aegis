@@ -33,10 +33,16 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
         var generation = occurrence.Generation;
         var inventory = registry is null ? Array.Empty<NodeView>() : (await registry.ListForDeliveryAsync(ct)).ToArray();
         var persisted = await db.Set<ReminderRecipient>().AsNoTracking().Where(p => p.ReminderId == id && p.Generation == generation).ToArrayAsync(ct);
-        var candidates = inventory.Where(n => n.Enabled && n.RevokedAt is null && n.ReceiveReminders &&
-            n.Capabilities.Any(c => c.Name is NotificationContract.Capability or ReminderNotificationContract.NotifyCapability && c.Version >= 1) &&
+        var notificationNodes = inventory.Where(n => n.Enabled && n.RevokedAt is null && n.ReceiveReminders &&
+            n.Capabilities.Any(c => c.Name is NotificationContract.Capability or ReminderNotificationContract.NotifyCapability && c.Version >= 1)).ToArray();
+        var referencePhone = registry is null ? null : await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct);
+        // Use the owner's phone for the visual copy while its current home observation
+        // determines whether another device may speak. An unconfigured or opted-out
+        // phone leaves the existing visual routing policy in place.
+        var personalPhone = notificationNodes.Any(n => n.Id == referencePhone) ? referencePhone : null;
+        var candidates = notificationNodes.Where(n => (personalPhone is null || n.Id == personalPhone) &&
             !(n.Id == occurrence.ObserverNodeId && occurrence.ObserverPostedAt is not null)).Select(n => n.Id).ToArray();
-        if (occurrence.DeliveryPolicy == "bestAvailable" || registry is null)
+        if (personalPhone is null && (occurrence.DeliveryPolicy == "bestAvailable" || registry is null))
         {
             var pinned = persisted.FirstOrDefault(p => p.Status == "pending" && p.Ambiguous);
             Guid? resolved = pinned?.NodeId;
@@ -64,6 +70,8 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
                     db.Set<ReminderRecipient>().Add(recovered); current.Add(recovered);
                 }
             }
+            if (personalPhone is not null)
+                foreach (var old in current.Where(p => p.NodeId != personalPhone && p.Status == "pending")) old.Stop(clock.GetUtcNow());
             if (r.DeliveryPolicy == "bestAvailable" && current.Any(p => p.Status == "accepted")) return true;
             foreach (var nodeId in candidates)
                 if (!current.Any(p => p.NodeId == nodeId)) { var next = new ReminderRecipient(id, generation, nodeId, clock.GetUtcNow()); db.Set<ReminderRecipient>().Add(next); current.Add(next); }

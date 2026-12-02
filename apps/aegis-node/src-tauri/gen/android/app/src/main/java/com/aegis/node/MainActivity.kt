@@ -31,7 +31,8 @@ class MainActivity : TauriActivity() {
       NodeNativeNotifications.granted(this) && channelAudible &&
       notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
       audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
-      !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+      !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 &&
+      NodeHomeNetwork.canSpeak(this))
   }.getOrDefault(false).toString()
   private fun notifyReadVisibility() {
     currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-app-visibility'))",null) }

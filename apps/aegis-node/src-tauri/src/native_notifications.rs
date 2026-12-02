@@ -6,6 +6,18 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 #[tauri::command]
+pub async fn node_reminder_activity() -> Option<u64> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_activity::idle_age_ms().await
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
 pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
     #[cfg(target_os = "android")]
     {
@@ -18,7 +30,12 @@ pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
         let Some(window) = app.get_webview_window("main") else {
             return false;
         };
-        if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
+        if !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(true)
+            || !crate::desktop_activity::idle_age_ms()
+                .await
+                .is_some_and(|age| age <= crate::desktop_activity::RECENT_INPUT_MS)
+        {
             return false;
         }
         #[cfg(windows)]

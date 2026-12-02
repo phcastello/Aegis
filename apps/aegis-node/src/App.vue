@@ -17,6 +17,7 @@ import { nodeServices, notificationServices, transportServices, type IdentitySta
 import NodesPanel from './components/NodesPanel.vue';
 import DiagnosticsPanel from './components/DiagnosticsPanel.vue';
 import HandsFreeSettings from './components/HandsFreeSettings.vue';
+import HomeNetworkSettings from './components/HomeNetworkSettings.vue';
 import DesktopVoiceStatus from './components/DesktopVoiceStatus.vue';
 import { CHECK_INTERVAL, useUpdates } from './composables/useUpdates';
 import { checkUpdate } from './services/updates';
@@ -55,7 +56,12 @@ function setSpeakReminders(enabled: boolean) {
 }
 const spokenReminderAdapter: SpokenReminderAdapter = {
   canAnnounce: () => invoke<boolean>('node_can_announce_reminder'),
-  claim: () => remindersApi<SpokenReminder | null>('claimSpoken'),
+  claim: async () => {
+    if (props.runtime.platform === 'android') return remindersApi<SpokenReminder | null>('claimSpoken', { idleMilliseconds: null });
+    const idleMilliseconds = await invoke<number | null>('node_reminder_activity');
+    if (idleMilliseconds === null || !Number.isSafeInteger(idleMilliseconds) || idleMilliseconds < 0 || idleMilliseconds > 45_000) return null;
+    return remindersApi<SpokenReminder | null>('claimSpoken', { idleMilliseconds });
+  },
   apply: (reminder, action, actionId) => remindersApi('action', {
     ...action, actionId, expectedRevision: reminder.revision, generation: reminder.generation,
   }, reminder.reminderId),
@@ -233,7 +239,9 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
         <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
           <h3 id="spoken-reminders-title">Lembretes falados</h3>
           <label class="audio-preference"><input type="checkbox" :checked="speakReminders" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
-          <p class="settings-muted">Com a Aegis em primeiro plano, ela pode falar e escutar por alguns segundos depois do aviso se o microfone já tiver permissão. Diga “ok” ou “me lembra daqui a dez minutos”.</p>
+          <p class="settings-muted">A Aegis só fala quando o celular de referência confirma o Wi-Fi de casa. Ela prefere o computador em uso e usa o celular se ele estiver aberto e disponível.</p>
+          <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
+          <HomeNetworkSettings v-if="runtime.platform === 'android'" />
         </section>
         <HandsFreeSettings :platform="runtime.platform" />
       </template>

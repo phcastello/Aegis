@@ -41,6 +41,15 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  @Command fun currentLocation(invoke:Invoke) {
   NodeGeofences.background { try{invoke.resolve(JSObject(NodeLocation.current(activity).toString()))}catch(_:Exception){invoke.reject("Não foi possível obter uma localização recente.")} }
  }
+ @Command fun homeNetworkStatus(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::status) }
+ @Command fun saveHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::save) }
+ @Command fun clearHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::clear) }
+ private fun homeNetwork(invoke:Invoke, operation:(android.content.Context)->org.json.JSONObject) {
+  NodeGeofences.background {
+   try { invoke.resolve(JSObject(operation(activity.applicationContext).toString())) }
+   catch(_:Exception) { invoke.reject("Não foi possível verificar o Wi-Fi de casa.") }
+  }
+ }
  @Command fun syncGeofences(invoke:Invoke) {
   NodeGeofences.background {try{invoke.resolve(JSObject(NodeGeofences.sync(activity).toString()))}catch(_:Exception){invoke.reject("Sincronização pendente. Verifique a conexão e as permissões.")} }
  }

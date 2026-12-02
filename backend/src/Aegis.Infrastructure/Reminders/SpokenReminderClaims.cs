@@ -10,28 +10,45 @@ namespace Aegis.Infrastructure.Reminders;
 
 public sealed record SpokenReminderClaim(Guid ReminderId, int Revision, int Generation, Guid ConversationId, Guid MessageId);
 
-public sealed class SpokenReminderClaims(AegisDbContext db, ReminderInterventionStore transactions, TimeProvider clock)
+public sealed class SpokenReminderClaims(AegisDbContext db, ReminderInterventionStore transactions, TimeProvider clock,
+    ReminderDeliveryContext context)
 {
     private const string ClaimMetadataKey = "spokenReminder";
     private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan ElectionWindow = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan AnnouncementSpacing = TimeSpan.FromMinutes(1);
 
-    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, CancellationToken ct)
+    public async Task ObserveHomeAsync(Guid nodeId, ReminderHomeObservation observation, CancellationToken ct)
     {
+        if (observation.ReminderId == Guid.Empty || observation.Generation < 1 || observation.State is not ("home" or "away" or "unknown"))
+            throw new ArgumentException("Observação de presença inválida.");
+        if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) != nodeId) return;
+        if (await Candidates(clock.GetUtcNow()).AnyAsync(r => r.Id == observation.ReminderId && r.Generation == observation.Generation, ct))
+            context.Observe(nodeId, observation);
+    }
+
+    public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, int? idleMilliseconds, CancellationToken ct)
+    {
+        if (idleMilliseconds is < 0 or > ReminderDeliveryContext.MaximumDesktopIdleMilliseconds) return null;
         // Most foreground checks have nothing due and do not contend for the proactivity lock.
         if (!await Candidates(clock.GetUtcNow()).AnyAsync(ct)) return null;
+        context.ReportAvailable(nodeId, idleMilliseconds);
 
         return await transactions.Locked<SpokenReminderClaim?>(async () =>
         {
-            if (!await db.Nodes.AsNoTracking().AnyAsync(n => n.Id == nodeId && n.Enabled && n.RevokedAt == null && n.ReceiveReminders &&
+            if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) is not { } referencePhone) return null;
+            var atHome = context.HomeReminders(referencePhone);
+            if (atHome.Length == 0) return null;
+            var available = context.AvailableNodes();
+            var eligible = await db.Nodes.AsNoTracking().Where(n => available.Contains(n.Id) && n.Enabled && n.RevokedAt == null && n.ReceiveReminders &&
                 db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.input" && c.Version >= 1) &&
-                db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.output" && c.Version >= 1), ct))
-                return null;
+                db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.output" && c.Version >= 1)).ToListAsync(ct);
 
             var now = clock.GetUtcNow();
             if (await HasRecentClaimAsync(now, ct)) return null;
 
-            var nextId = await Candidates(now).OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id)
+            var nextId = await Candidates(now).Where(r => atHome.Contains(r.Id) && r.TriggeredAt <= now - ElectionWindow)
+                .OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id)
                 .Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
             if (nextId is not { } id) return null;
 
@@ -42,7 +59,9 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
                 : await db.Reminders.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
 
             now = clock.GetUtcNow();
-            if (locked is null || !await Candidates(now).AnyAsync(r => r.Id == id, ct)) return null;
+            if (locked is null || locked.TriggeredAt > now - ElectionWindow ||
+                !await Candidates(now).AnyAsync(r => r.Id == id, ct) ||
+                context.Winner(id, locked.Generation, referencePhone, eligible) != nodeId) return null;
 
             var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
             var message = conversation.AddProactiveMessage("Lembrete: " + LiteralMarkdown(locked.Text), now);

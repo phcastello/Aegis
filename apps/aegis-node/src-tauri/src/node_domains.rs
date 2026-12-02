@@ -154,6 +154,30 @@ pub async fn node_location(
 ) -> Result<Value, String> {
     if matches!(
         operation.as_str(),
+        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork"
+    ) {
+        if id.is_some() || payload.is_some() {
+            return Err("Dados de Wi-Fi inválidos.".into());
+        }
+        #[cfg(target_os = "android")]
+        {
+            let method = match operation.as_str() {
+                "saveHomeNetwork" => "saveHomeNetwork",
+                "clearHomeNetwork" => "clearHomeNetwork",
+                _ => "homeNetworkStatus",
+            };
+            return app
+                .state::<crate::native_notifications::AndroidBridge>()
+                .0
+                .run_mobile_plugin_async(method, ())
+                .await
+                .map_err(|_| "Não foi possível verificar o Wi-Fi de casa.".into());
+        }
+        #[cfg(not(target_os = "android"))]
+        return Ok(json!({"supported":false}));
+    }
+    if matches!(
+        operation.as_str(),
         "permissions" | "requestPermission" | "current"
     ) {
         #[cfg(target_os = "android")]

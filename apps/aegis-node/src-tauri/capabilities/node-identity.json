@@ -38,6 +38,7 @@
     "allow-node-hide-keyboard",
     "allow-node-read-visibility",
     "allow-node-can-announce-reminder",
+    "allow-node-reminder-activity",
     "allow-node-consume-reminder-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

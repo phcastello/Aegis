@@ -30,6 +30,8 @@ public sealed class PlaceApiTests
     {
         public DateTimeOffset Now = DateTimeOffset.Parse("2026-10-15T12:00:00Z");
         public override DateTimeOffset GetUtcNow() => Now;
+        public override long GetTimestamp() => Now.UtcTicks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     }
     private sealed class Signals : INodeDomainSignals
     {
@@ -73,7 +75,7 @@ public sealed class PlaceApiTests
             builder.Services.AddScoped<ReminderSeriesStore>(); builder.Services.AddScoped<IReminderSeriesStore>(p => p.GetRequiredService<ReminderSeriesStore>());
             builder.Services.AddScoped<ReminderSeriesService>(); builder.Services.AddScoped<ReminderActionService>();
             builder.Services.AddScoped<IReminderActionStore, ReminderActionStore>(); builder.Services.AddScoped<IReminderActionTokens, ReminderActionTokens>();
-            builder.Services.AddScoped<SpokenReminderClaims>(); builder.Services.AddScoped<ReminderInterventionStore>();
+            builder.Services.AddSingleton<ReminderDeliveryContext>(); builder.Services.AddScoped<SpokenReminderClaims>(); builder.Services.AddScoped<ReminderInterventionStore>();
             var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.UseRateLimiter(); app.MapControllers(); await app.StartAsync();
             return new Host { App = app, Client = app.GetTestClient(), DbOptions = options, Clock = clock, Signals = signals };
         }
@@ -98,8 +100,11 @@ public sealed class PlaceApiTests
     public async Task SpokenReminderClaimsRequireEligibleNodeAndPublishOnlyOneFreshNotice()
     {
         const string path = "/api/nodes/reminders/spoken-claim";
+        const string observation = "/api/nodes/reminders/home-observation";
         await using var host = await Host.Create();
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.PostAsJsonAsync(observation,
+            new ReminderHomeObservation(Guid.NewGuid(), 1, "home"))).StatusCode);
         var speaker = await host.Pair("android");
         var other = await host.Pair("windows");
         var silent = await host.Pair("linux");
@@ -111,6 +116,8 @@ public sealed class PlaceApiTests
 
         await using (var db = host.Db())
         {
+            var source = new NodeLocationProfile(speaker.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
             db.Reminders.AddRange(due, overdue);
             foreach (var node in new[] { speaker.Id, other.Id })
             {
@@ -123,14 +130,20 @@ public sealed class PlaceApiTests
 
         host.Authenticate(speaker.Credential);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { })).StatusCode);
         host.Clock.Now = now.AddSeconds(2);
+        var phonePayload = new { idleMilliseconds = (int?)null };
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, phonePayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, phonePayload)).StatusCode);
+        host.Clock.Now = now.AddSeconds(8);
         host.Authenticate(silent.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
         host.Authenticate(other.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
 
         host.Authenticate(speaker.Credential);
-        var claim = await Read(await host.Client.PostAsync(path, null));
+        var claim = await Read(await host.Client.PostAsJsonAsync(path, phonePayload));
         Assert.Equal(due.Id, claim.GetProperty("reminderId").GetGuid());
         Assert.Equal(1, claim.GetProperty("revision").GetInt32());
         Assert.Equal(1, claim.GetProperty("generation").GetInt32());
@@ -148,7 +161,7 @@ public sealed class PlaceApiTests
         }
 
         host.Authenticate(other.Credential);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync(path, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 10 })).StatusCode);
         host.Authenticate(speaker.Credential);
         var snoozed = await Read(await host.Client.PostAsJsonAsync($"/api/nodes/reminders/{due.Id}/actions",
             new ReminderActionRequest(Guid.NewGuid(), 1, 1, "snooze", 1)));
@@ -160,9 +173,97 @@ public sealed class PlaceApiTests
             occurrence.BeginTrigger(host.Clock.Now);
             await db.SaveChangesAsync();
         }
-        var repeated = await Read(await host.Client.PostAsync(path, null));
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home"))).StatusCode);
+        host.Clock.Now = host.Clock.Now.AddSeconds(6);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, phonePayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 2, "home"))).StatusCode);
+        var repeated = await Read(await host.Client.PostAsJsonAsync(path, phonePayload));
         Assert.Equal(2, repeated.GetProperty("generation").GetInt32());
         Assert.NotEqual(claim.GetProperty("messageId").GetGuid(), repeated.GetProperty("messageId").GetGuid());
+    }
+
+    [Theory]
+    [InlineData("away")]
+    [InlineData("unknown")]
+    [InlineData("absent")]
+    [InlineData("stale")]
+    [InlineData("conflicting")]
+    [InlineData("other_phone")]
+    public async Task SpokenReminderRequiresAnUnambiguousFreshHomeObservationFromTheReferencePhone(string evidence)
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        const string observation = "/api/nodes/reminders/home-observation";
+        await using var host = await Host.Create();
+        var phone = await host.Pair();
+        var otherPhone = await host.Pair();
+        var desktop = await host.Pair("windows");
+        var now = host.Clock.Now;
+        var reminder = new Reminder("Synthetic private reminder", now, "UTC", null, now.AddMinutes(-1));
+        reminder.BeginTrigger(now);
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            foreach (var node in new[] { phone.Id, otherPhone.Id, desktop.Id })
+                db.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(node, "audio.input", 1), new NodeCapabilitySnapshot(node, "audio.output", 1));
+            db.Reminders.Add(reminder);
+            await db.SaveChangesAsync();
+        }
+        host.Authenticate(evidence == "other_phone" ? otherPhone.Credential : phone.Credential);
+        if (evidence != "absent")
+        {
+            var initial = evidence is "away" or "unknown" ? evidence : "home";
+            Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(reminder.Id, 1, initial))).StatusCode);
+            if (evidence == "conflicting")
+                Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(reminder.Id, 1, "away"))).StatusCode);
+        }
+        host.Clock.Now = now.AddSeconds(evidence == "stale" ? 13 : 6);
+        host.Authenticate(desktop.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = 20 })).StatusCode);
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = (int?)null })).StatusCode);
+        await using var read = host.Db();
+        Assert.Empty(await read.ChatMessages.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(500, 5_000, 20)]
+    [InlineData(500, 500, -20)]
+    public async Task SpokenReminderPrefersTheActiveDesktopThenUsesItsPriorityToBreakATie(int windowsIdle, int linuxIdle, int linuxPriority)
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        await using var host = await Host.Create();
+        var phone = await host.Pair();
+        var windows = await host.Pair("windows");
+        var linux = await host.Pair("linux");
+        var now = host.Clock.Now;
+        var reminder = new Reminder("Synthetic reminder for the desktop", now, "UTC", null, now.AddMinutes(-1));
+        reminder.BeginTrigger(now);
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            foreach (var node in new[] { phone.Id, windows.Id, linux.Id })
+                db.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(node, "audio.input", 1), new NodeCapabilitySnapshot(node, "audio.output", 1));
+            (await db.Nodes.SingleAsync(node => node.Id == linux.Id)).SetTargetPriority(linuxPriority, now);
+            db.Reminders.Add(reminder);
+            await db.SaveChangesAsync();
+        }
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("/api/nodes/reminders/home-observation",
+            new ReminderHomeObservation(reminder.Id, 1, "home"))).StatusCode);
+        host.Authenticate(linux.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = linuxIdle })).StatusCode);
+        host.Authenticate(windows.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = windowsIdle })).StatusCode);
+
+        host.Clock.Now = now.AddSeconds(6);
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = (int?)null })).StatusCode);
+        host.Authenticate(windows.Credential);
+        Assert.Equal(reminder.Id, (await Read(await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = windowsIdle + 6_000 }))).GetProperty("reminderId").GetGuid());
+        host.Authenticate(linux.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { idleMilliseconds = linuxIdle })).StatusCode);
     }
 
     [Fact]
