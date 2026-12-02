@@ -251,7 +251,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
         <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
           <h3 id="spoken-reminders-title">Lembretes falados</h3>
           <label class="audio-preference"><input type="checkbox" :checked="speakReminders" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
-          <p class="settings-muted">A Aegis só fala em casa e com uso recente do dispositivo. À noite, ela exige uso mais recente e áudio em fones reconhecidos.</p>
+          <p class="settings-muted">A Aegis só fala em casa e com uso recente do dispositivo. No horário de silêncio do Wi-Fi, ela exige uso mais recente e áudio em fones reconhecidos.</p>
           <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
           <HomeNetworkSettings v-if="runtime.platform === 'android'" />
         </section>

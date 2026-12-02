@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { locationApi } from '../services/domains';
+
+interface HomeNetwork {
+  id: string;
+  name: string | null;
+  accessPointCount: number;
+  quietStartMinutes: number;
+  quietEndMinutes: number;
+}
 
 interface HomeNetworkStatus {
   supported: boolean;
@@ -11,7 +19,7 @@ interface HomeNetworkStatus {
   backgroundLocation: boolean;
   locationEnabled: boolean;
   state: 'home' | 'away' | 'unknown';
-  networks: { id: string; name: string | null; accessPointCount: number }[];
+  networks: HomeNetwork[];
   saved?: boolean;
   removed?: boolean;
 }
@@ -19,11 +27,57 @@ interface HomeNetworkStatus {
 const state = ref<HomeNetworkStatus | null>(null);
 const busy = ref(false);
 const feedback = ref('');
+const quietHours = ref<{ networkId: string; start: string; end: string } | null>(null);
 const stateText = {
   home: 'Wi-Fi de casa detectado neste celular.',
   away: 'O Wi-Fi atual não está cadastrado como casa.',
   unknown: 'O celular ainda não confirmou o Wi-Fi de casa.',
 };
+
+function timeLabel(minutes: number): string {
+  const hours = String(Math.floor(minutes / 60)).padStart(2, '0');
+  const remainder = String(minutes % 60).padStart(2, '0');
+  return `${hours}:${remainder}`;
+}
+
+function timeMinutes(value: string): number | null {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+const quietHoursValid = computed(() => {
+  if (!quietHours.value) return false;
+  const start = timeMinutes(quietHours.value.start);
+  const end = timeMinutes(quietHours.value.end);
+  return start !== null && end !== null && start !== end;
+});
+
+function editQuietHours(network: HomeNetwork) {
+  feedback.value = '';
+  quietHours.value = { networkId: network.id, start: timeLabel(network.quietStartMinutes), end: timeLabel(network.quietEndMinutes) };
+}
+
+async function saveQuietHours() {
+  if (busy.value || !quietHours.value) return;
+  const { networkId, start, end } = quietHours.value;
+  const quietStartMinutes = timeMinutes(start);
+  const quietEndMinutes = timeMinutes(end);
+  if (quietStartMinutes === null || quietEndMinutes === null || quietStartMinutes === quietEndMinutes) return;
+  busy.value = true;
+  feedback.value = '';
+  try {
+    const result = await locationApi<HomeNetworkStatus>('setHomeQuietHours', { networkId, quietStartMinutes, quietEndMinutes });
+    if (result.saved) {
+      state.value = result;
+      quietHours.value = null;
+    } else feedback.value = 'Não foi possível salvar o horário de silêncio desta rede.';
+  } catch {
+    feedback.value = 'Não foi possível salvar o horário de silêncio desta rede.';
+  } finally {
+    busy.value = false;
+  }
+}
 
 async function update(operation: 'homeNetworkStatus' | 'saveHomeNetwork' | 'removeHomeNetwork' | 'precise' | 'background' = 'homeNetworkStatus', networkId?: string) {
   if (busy.value) return;
@@ -66,10 +120,27 @@ onBeforeUnmount(() => {
     <p v-if="state && !state.paired" role="status">Pareie este celular para cadastrar o Wi-Fi de casa.</p>
     <template v-else-if="state?.supported">
       <p role="status">{{ stateText[state.state] }}</p>
-      <ul v-if="state.networks?.length">
-        <li v-for="network in state.networks" :key="network.id" class="settings-card-header">
-          <div><strong>{{ network.name || 'Rede cadastrada anteriormente' }}</strong><br><small>{{ network.accessPointCount }} {{ network.accessPointCount === 1 ? 'ponto de acesso' : 'pontos de acesso' }}</small></div>
-          <button type="button" :disabled="busy" :aria-label="`Remover ${network.name || 'rede cadastrada anteriormente'}`" @click="update('removeHomeNetwork', network.id)">Remover</button>
+      <ul v-if="state.networks?.length" class="home-network-list" role="list">
+        <li v-for="network in state.networks" :key="network.id">
+          <div class="settings-card-header">
+            <div>
+              <strong>{{ network.name || 'Rede cadastrada anteriormente' }}</strong>
+              <div><small>{{ network.accessPointCount }} {{ network.accessPointCount === 1 ? 'ponto de acesso' : 'pontos de acesso' }} · Silêncio das {{ timeLabel(network.quietStartMinutes) }} às {{ timeLabel(network.quietEndMinutes) }}</small></div>
+            </div>
+            <div v-if="quietHours?.networkId !== network.id" class="settings-actions">
+              <button type="button" :disabled="busy || !!quietHours" :aria-label="`Ajustar silêncio de ${network.name || 'rede cadastrada anteriormente'}`" @click="editQuietHours(network)">Ajustar silêncio</button>
+              <button type="button" :disabled="busy || !!quietHours" :aria-label="`Remover ${network.name || 'rede cadastrada anteriormente'}`" @click="update('removeHomeNetwork', network.id)">Remover</button>
+            </div>
+          </div>
+          <form v-if="quietHours?.networkId === network.id" class="settings-form" @submit.prevent="saveQuietHours">
+            <label>Início do silêncio <input v-model="quietHours.start" type="time" required></label>
+            <label>Fim do silêncio <input v-model="quietHours.end" type="time" required></label>
+            <p class="settings-muted">Os horários seguem o relógio do celular. Use horários diferentes, por exemplo, 00:00 a 08:00.</p>
+            <div class="settings-actions">
+              <button type="submit" :disabled="busy || !quietHoursValid">Salvar horário</button>
+              <button type="button" :disabled="busy" @click="quietHours = null; feedback = ''">Cancelar</button>
+            </div>
+          </form>
         </li>
       </ul>
       <p v-if="!state.locationEnabled" class="settings-muted">Ative a localização no Android para que a Aegis possa identificar o Wi-Fi.</p>
@@ -77,9 +148,14 @@ onBeforeUnmount(() => {
       <div class="settings-actions">
         <button v-if="!state.preciseLocation" type="button" :disabled="busy" @click="update('precise')">Permitir localização precisa</button>
         <button v-else-if="!state.backgroundLocation" type="button" :disabled="busy" @click="update('background')">Permitir em segundo plano</button>
-        <button type="button" :disabled="busy || !state.canSave" @click="update('saveHomeNetwork')">Adicionar Wi-Fi atual</button>
+        <button type="button" :disabled="busy || !!quietHours || !state.canSave" @click="update('saveHomeNetwork')">Adicionar Wi-Fi atual</button>
       </div>
     </template>
     <p v-if="feedback" class="settings-error" role="status">{{ feedback }}</p>
   </section>
 </template>
+
+<style scoped>
+.home-network-list { display: grid; gap: 12px; list-style: none; padding: 0; }
+.home-network-list > li { border-block-start: 1px solid var(--line); padding-block-start: 12px; }
+</style>

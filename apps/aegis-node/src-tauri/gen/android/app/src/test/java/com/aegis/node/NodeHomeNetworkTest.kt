@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
 
 class NodeHomeNetworkTest {
   @Test fun onlyKnownSsidAndAccessPointCanConfirmHome() {
@@ -43,5 +46,35 @@ class NodeHomeNetworkTest {
     val remaining = all.filterNot { it.startsWith("${first.networkId}:") }.toSet()
     assertEquals("away", extender.presence(remaining))
     assertEquals("home", second.presence(remaining))
+  }
+
+  @Test fun houseSchedulesCanDifferAndQuietAudioStartsBeforePlaybackCouldCrossTheBoundary() {
+    val zone = ZoneId.of("America/Sao_Paulo")
+    val lateHome = HomeQuietHours(0, 8 * 60)
+    val otherHome = HomeQuietHours.Default
+    val evening = Instant.parse("2026-12-03T01:30:00Z")
+    assertFalse(lateHome.requiresPrivateAudio(evening, zone))
+    assertTrue(otherHome.requiresPrivateAudio(evening, zone))
+    assertFalse(lateHome.requiresPrivateAudio(Instant.parse("2026-12-03T02:58:59Z"), zone))
+    assertTrue(lateHome.requiresPrivateAudio(Instant.parse("2026-12-03T02:59:00Z"), zone))
+    assertTrue(lateHome.requiresPrivateAudio(Instant.parse("2026-12-03T10:59:59Z"), zone))
+    assertFalse(lateHome.requiresPrivateAudio(Instant.parse("2026-12-03T11:00:00Z"), zone))
+  }
+
+  @Test fun reversedHoursCoverOvernightAndLocalClockTransitionsPreserveQuietAudio() {
+    val zone = ZoneId.of("America/New_York")
+    val repeatedHour = HomeQuietHours(60, 120)
+    assertTrue(repeatedHour.requiresPrivateAudio(Instant.parse("2026-11-01T05:30:00Z"), zone))
+    assertTrue(repeatedHour.requiresPrivateAudio(Instant.parse("2026-11-01T06:30:00Z"), zone))
+    assertFalse(repeatedHour.requiresPrivateAudio(Instant.parse("2026-11-01T07:00:00Z"), zone))
+    val skippedHour = HomeQuietHours(120, 180)
+    assertFalse(skippedHour.requiresPrivateAudio(Instant.parse("2026-03-08T06:59:45Z"), zone))
+    assertTrue(HomeQuietHours.Default.requiresPrivateAudio(Instant.parse("2026-03-08T06:59:45Z"), zone))
+  }
+
+  @Test fun invalidOrIdenticalQuietBoundariesCannotBeSaved() {
+    for ((start, end) in listOf(0 to 0, -1 to 30, 60 to 1440)) {
+      assertTrue(runCatching { HomeQuietHours(start, end) }.isFailure)
+    }
   }
 }

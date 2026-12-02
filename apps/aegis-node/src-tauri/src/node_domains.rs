@@ -154,21 +154,36 @@ pub async fn node_location(
 ) -> Result<Value, String> {
     if matches!(
         operation.as_str(),
-        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork" | "removeHomeNetwork"
+        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork" | "removeHomeNetwork" | "setHomeQuietHours"
     ) {
-        let remove = operation == "removeHomeNetwork";
         let payload = payload.unwrap_or(Value::Null);
-        let valid_removal = payload.as_object().is_some_and(|args| {
-            args.len() == 1
-                && args
-                    .get("networkId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|key| {
-                        key.len() == 64
-                            && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                    })
-        });
-        if id.is_some() || (remove && !valid_removal) || (!remove && !payload.is_null()) {
+        let valid_id = payload
+            .get("networkId")
+            .and_then(Value::as_str)
+            .is_some_and(|key| {
+                key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            });
+        let field_count = payload.as_object().map(serde_json::Map::len);
+        let valid = match operation.as_str() {
+            "removeHomeNetwork" => valid_id && field_count == Some(1),
+            "setHomeQuietHours" => {
+                let minutes = |key| {
+                    payload
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .filter(|value| *value < 1440)
+                };
+                matches!(
+                    (minutes("quietStartMinutes"), minutes("quietEndMinutes")),
+                    (Some(start), Some(end)) if start != end && valid_id && field_count == Some(3)
+                )
+            }
+            _ => payload.is_null(),
+        };
+        if id.is_some() || !valid {
             return Err("Dados de Wi-Fi inválidos.".into());
         }
         #[cfg(target_os = "android")]
@@ -177,6 +192,7 @@ pub async fn node_location(
                 "saveHomeNetwork" => "saveHomeNetwork",
                 "clearHomeNetwork" => "clearHomeNetwork",
                 "removeHomeNetwork" => "removeHomeNetwork",
+                "setHomeQuietHours" => "setHomeQuietHours",
                 _ => "homeNetworkStatus",
             };
             return app

@@ -173,13 +173,19 @@ try {
           if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
           if (command === 'check_backend') return { status: 'connected', message: null };
           if (command === 'node_status') return { state: testSpoken ? 'paired' : 'unpaired', node: null, error: null };
-          if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'removeHomeNetwork'].includes(args.operation)) {
+          if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'removeHomeNetwork', 'setHomeQuietHours'].includes(args.operation)) {
             const current = window.currentSyntheticNetwork;
-            if (args.operation === 'saveHomeNetwork') savedNetworks.set(current, { id: current, name: current, accessPointCount: 1 });
+            if (args.operation === 'saveHomeNetwork' && !savedNetworks.has(current))
+              savedNetworks.set(current, { id: current, name: current, accessPointCount: 1, quietStartMinutes: 1320, quietEndMinutes: 420 });
+            if (args.operation === 'setHomeQuietHours') {
+              const { networkId, quietStartMinutes, quietEndMinutes } = args.payload;
+              if (!savedNetworks.has(networkId)) throw Error('Unknown home Wi-Fi');
+              Object.assign(savedNetworks.get(networkId), { quietStartMinutes, quietEndMinutes });
+            }
             const removed = args.operation === 'removeHomeNetwork' && savedNetworks.delete(args.payload.networkId);
             return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, preciseLocation: true,
               backgroundLocation: true, locationEnabled: true, state: savedNetworks.has(current) ? 'home' : 'unknown',
-              networks: [...savedNetworks.values()], saved: savedNetworks.has(current), removed };
+              networks: [...savedNetworks.values()], saved: args.operation === 'setHomeQuietHours' || savedNetworks.has(current), removed };
           }
           if (command === 'node_reminder_readiness') {
             const reminder = window.syntheticReminder;
@@ -278,6 +284,16 @@ try {
           await page.evaluate(() => { window.currentSyntheticNetwork = 'Casa Visitantes'; });
           await homeNetwork.getByRole('button', { name: 'Adicionar Wi-Fi atual' }).click();
           await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).waitFor();
+          const homeRow = homeNetwork.getByRole('listitem').filter({ has: page.getByText('Casa', { exact: true }) });
+          const guestRow = homeNetwork.getByRole('listitem').filter({ has: page.getByText('Casa Visitantes', { exact: true }) });
+          await homeRow.getByRole('button', { name: 'Ajustar silêncio de Casa', exact: true }).click();
+          await homeRow.getByLabel('Início do silêncio').fill('00:00');
+          await homeRow.getByLabel('Fim do silêncio').fill('00:00');
+          assert.equal(await homeRow.getByRole('button', { name: 'Salvar horário' }).isDisabled(), true);
+          await homeRow.getByLabel('Fim do silêncio').fill('08:00');
+          await homeRow.getByRole('button', { name: 'Salvar horário' }).click();
+          await homeRow.getByText('Silêncio das 00:00 às 08:00', { exact: false }).waitFor();
+          await guestRow.getByText('Silêncio das 22:00 às 07:00', { exact: false }).waitFor();
           await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).click();
           await homeNetwork.getByRole('button', { name: 'Remover Casa', exact: true }).waitFor();
           await homeNetwork.getByRole('status').filter({ hasText: 'O celular ainda não confirmou o Wi-Fi de casa.' }).waitFor();

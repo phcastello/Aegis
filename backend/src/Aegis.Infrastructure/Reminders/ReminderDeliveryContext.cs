@@ -2,25 +2,21 @@ using System.Text.Json.Serialization;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Reminders;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record ReminderHomeObservation(Guid ReminderId, int Generation, string State);
+public sealed record ReminderHomeObservation(Guid ReminderId, int Generation, string State, bool? RequiresPrivateAudio = null);
 
 // Only the authenticated reference phone supplies home evidence, for one
 // presentation of one reminder. Neither Wi-Fi identifiers nor activity history are stored.
-public sealed class ReminderDeliveryContext(TimeProvider clock, IOptions<ReminderOptions>? options = null)
+public sealed class ReminderDeliveryContext(TimeProvider clock)
 {
     public const int MaximumIdleMilliseconds = 45_000;
     private const int NightIdleMilliseconds = 15_000;
     private static readonly TimeSpan HomeLifetime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan AvailabilityLifetime = TimeSpan.FromSeconds(9);
-    private static readonly TimeSpan MaximumPlaybackWindow = TimeSpan.FromSeconds(45);
-    private readonly TimeZoneInfo? homeTimeZone = TimeZoneInfo.TryFindSystemTimeZoneById(
-        (options?.Value ?? new ReminderOptions()).SpokenHomeTimeZoneId, out var zone) ? zone : null;
-    private sealed record HomeReport(Guid NodeId, string State, long Received);
+    private sealed record HomeReport(Guid NodeId, string State, bool RequiresPrivateAudio, long Received);
     private sealed record CandidateReport(int IdleMilliseconds, bool PrivateAudio, long Received);
     private readonly object gate = new();
     private readonly Dictionary<(Guid, int), HomeReport> observations = [];
@@ -41,39 +37,37 @@ public sealed class ReminderDeliveryContext(TimeProvider clock, IOptions<Reminde
             ForgetExpired(now);
             var key = (observation.ReminderId, observation.Generation);
             var state = observation.State;
-            // When current observations disagree, retain silence for this window.
-            if (observations.TryGetValue(key, out var previous) && previous.NodeId == reporter && previous.State != state)
-                state = "unknown";
-            observations[key] = new(reporter, state, now);
+            // Missing policy is private-only. A retry cannot relax an observation still in force.
+            var requiresPrivateAudio = observation.RequiresPrivateAudio != false;
+            if (observations.TryGetValue(key, out var previous) && previous.NodeId == reporter)
+            {
+                if (previous.State != state) state = "unknown";
+                requiresPrivateAudio |= previous.RequiresPrivateAudio;
+            }
+            observations[key] = new(reporter, state, requiresPrivateAudio, now);
             return state == "home";
         }
     }
 
-    public bool HasSpokenOpportunity()
+    public bool? GetSpokenOpportunity()
     {
         lock (gate)
         {
             ForgetExpired(clock.GetTimestamp());
-            return observations.Values.Any(report => report.State == "home");
+            return CurrentHomePolicy();
         }
     }
 
-    public bool RequiresPrivateAudio()
-    {
-        if (homeTimeZone is null) return true;
-        var now = clock.GetUtcNow();
-        // Apply the quieter route before an announcement can run into the night.
-        return IsNight(TimeZoneInfo.ConvertTime(now, homeTimeZone)) ||
-            IsNight(TimeZoneInfo.ConvertTime(now + MaximumPlaybackWindow, homeTimeZone));
-    }
-
-    private static bool IsNight(DateTimeOffset localTime) => localTime.Hour >= 22 || localTime.Hour < 7;
-
-    internal void CompleteSpokenOpportunity(Guid reminderId, int generation)
+    internal bool? CompleteSpokenOpportunity(Guid reminderId, int generation, Guid referencePhone)
     {
         lock (gate)
         {
-            observations.Remove((reminderId, generation));
+            ForgetExpired(clock.GetTimestamp());
+            var key = (reminderId, generation);
+            if (!HasMatchingHome(key, referencePhone)) return null;
+            var requiresPrivateAudio = CurrentHomePolicy(referencePhone);
+            observations.Remove(key);
+            return requiresPrivateAudio;
         }
     }
 
@@ -106,20 +100,20 @@ public sealed class ReminderDeliveryContext(TimeProvider clock, IOptions<Reminde
         }
     }
 
-    internal Guid? Winner(Guid reminderId, int generation, Guid referencePhone,
-        IReadOnlyList<AegisNode> eligible, bool requiresPrivateAudio)
+    internal (Guid NodeId, bool RequiresPrivateAudio)? Winner(Guid reminderId, int generation, Guid referencePhone,
+        IReadOnlyList<AegisNode> eligible)
     {
         lock (gate)
         {
             var now = clock.GetTimestamp();
             ForgetExpired(now);
-            if (!observations.TryGetValue((reminderId, generation), out var home) ||
-                home.NodeId != referencePhone || home.State != "home")
-                return null;
+            if (!HasMatchingHome((reminderId, generation), referencePhone)) return null;
 
+            // Match the occurrence, and keep the stricter rule while the phone reports overlapping opportunities.
+            var requiresPrivateAudio = CurrentHomePolicy(referencePhone) != false;
             var maxIdle = requiresPrivateAudio ? NightIdleMilliseconds : MaximumIdleMilliseconds;
             // Only desktops can pin playback to a private output and stop it if the route changes.
-            return eligible.Where(node => IsDesktop(node) || (!requiresPrivateAudio && node.Id == referencePhone))
+            var winner = eligible.Where(node => IsDesktop(node) || (!requiresPrivateAudio && node.Id == referencePhone))
                 .Select(node => (Node: node, Idle: LastInputAge(node.Id, now, requiresPrivateAudio)))
                 .Where(candidate => candidate.Idle <= maxIdle)
                 .OrderBy(candidate => !requiresPrivateAudio && !IsDesktop(candidate.Node))
@@ -128,7 +122,23 @@ public sealed class ReminderDeliveryContext(TimeProvider clock, IOptions<Reminde
                 .ThenBy(candidate => candidate.Node.Id)
                 .Select(candidate => (Guid?)candidate.Node.Id)
                 .FirstOrDefault();
+            return winner is { } nodeId ? (nodeId, requiresPrivateAudio) : null;
         }
+    }
+
+    private bool HasMatchingHome((Guid, int) key, Guid referencePhone) =>
+        observations.TryGetValue(key, out var home) && home.NodeId == referencePhone && home.State == "home";
+
+    private bool? CurrentHomePolicy(Guid? referencePhone = null)
+    {
+        bool? requiresPrivateAudio = null;
+        foreach (var report in observations.Values)
+        {
+            if (report.State != "home" || referencePhone is { } phone && report.NodeId != phone) continue;
+            if (report.RequiresPrivateAudio) return true;
+            requiresPrivateAudio = false;
+        }
+        return requiresPrivateAudio;
     }
 
     private static bool IsDesktop(AegisNode node) => node.Platform is NodePlatform.Windows or NodePlatform.Linux;

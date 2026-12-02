@@ -47,6 +47,13 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  @Command fun removeHomeNetwork(invoke:Invoke) {
   homeNetwork(invoke) { context -> NodeHomeNetwork.remove(context, invoke.getArgs().getString("networkId")) }
  }
+ @Command fun setHomeQuietHours(invoke:Invoke) {
+  homeNetwork(invoke) { context ->
+   val args = invoke.getArgs()
+   val hours = HomeQuietHours(args.getInt("quietStartMinutes"), args.getInt("quietEndMinutes"))
+   NodeHomeNetwork.setQuietHours(context, args.getString("networkId"), hours)
+  }
+ }
  private fun homeNetwork(invoke:Invoke, operation:(android.content.Context)->org.json.JSONObject) {
   NodeGeofences.background {
    try { invoke.resolve(JSObject(operation(activity.applicationContext).toString())) }

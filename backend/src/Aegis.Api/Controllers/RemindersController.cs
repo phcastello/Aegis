@@ -76,7 +76,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
 
     [HttpGet("spoken-opportunity")]
     public IActionResult SpokenOpportunity([FromServices] ReminderDeliveryContext context) =>
-        context.HasSpokenOpportunity() ? Ok(new { requiresPrivateAudio = context.RequiresPrivateAudio() }) : NoContent();
+        context.GetSpokenOpportunity() is { } requiresPrivateAudio ? Ok(new { requiresPrivateAudio }) : NoContent();
 
     [HttpPost("spoken-claim")]
     public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,

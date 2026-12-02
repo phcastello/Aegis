@@ -6,13 +6,18 @@ Em **Configurações → Dispositivos**, selecione **Usar como meu celular** no
 Android que costuma acompanhar você. Em **Áudio e voz → Redes Wi-Fi de casa**,
 use **Adicionar Wi-Fi atual** para registrar cada rede doméstica. Em uma
 rede mesh, repita em cada ponto de acesso. Você pode remover uma rede sem
-alterar as demais. O Android exige localização
+alterar as demais. Use **Ajustar silêncio** na rede para escolher o início e
+o fim no relógio local do Android, por exemplo **00:00–08:00**. A faixa
+configurada vale para todos os pontos cadastrados com o mesmo SSID. O
+padrão é **22:00–07:00**.
+O Android exige localização
 precisa para identificar esses pontos e permissão em segundo plano para
 verificá-los com a tela bloqueada.
 
 Quando o celular recebe o lembrete, compara a rede atual com os pontos
-cadastrados. O servidor recebe apenas o resultado associado à ocorrência.
-O celular guarda os nomes e as identificações derivadas dos pontos cadastrados.
+cadastrados e aplica o horário daquela rede. O servidor recebe o resultado
+associado à ocorrência e se a fala exige fone. O celular guarda os horários,
+os nomes e as identificações derivadas dos pontos cadastrados.
 A evidência expira em segundos
 e o celular conectado é usado como indício de presença. Se ficar em casa
 sem você, o sinal pode dar uma indicação incorreta.
@@ -29,10 +34,12 @@ mais recente. O celular pode falar após um toque ou tecla na Aegis em
 primeiro plano, se nenhum computador estiver apto. O futuro Node headless
 terá de receber evidência de que você está acordado antes de falar.
 
-Das 22h às 7h, no fuso de casa (São Paulo por padrão), a janela de atividade
-é de 15 segundos. Só concorrem dispositivos capazes de tocar em uma saída
+Durante o horário de silêncio da rede, a janela de atividade é de 15
+segundos. Só concorrem dispositivos capazes de tocar em uma saída
 privada reconhecida e manter o áudio nela durante a reprodução. Entre os
-aptos vence o que recebeu interação mais recente. Se o destino privado
+aptos vence o que recebeu interação mais recente. Antes de entrar no
+horário de silêncio, a Aegis já exige fone se a fala puder atravessar o
+limite. Se o destino privado
 indisponibilizar, o aviso visual continua no celular. A Aegis pode ficar atrás
 de outro app no computador, desde que sua janela continue aberta.
 
@@ -49,10 +56,14 @@ O aviso chega pelo canal de conexão já aberto e dispara a consulta de
 atividade durante a janela do lembrete. No Windows, a Aegis lê o tempo
 desde a última entrada da sessão local desbloqueada. No Fedora GNOME,
 consulta a sessão, o bloqueio de tela e o tempo ocioso que o compositor
-já mantém. O servidor recebe a idade da interação. O conteúdo das teclas e
-do mouse fica fora da consulta.
+já mantém. O Mutter pode reiniciar o contador quando termina uma inibição
+de ociosidade.
+O servidor recebe apenas a idade informada pelo sistema. Um vídeo pode
+continuar tocando com a pessoa longe do computador, então a reprodução
+sozinha deixa o aviso no visual.
 [Atividade local no Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ·
-[Atividade da sessão GNOME](https://github.com/GNOME/mutter/blob/main/data/dbus-interfaces/org.gnome.Mutter.IdleMonitor.xml)
+[Atividade da sessão GNOME](https://mutter.gnome.org/meta/method.IdleMonitor.get_idletime.html) ·
+[Reinício do contador no Mutter](https://github.com/GNOME/mutter/blob/48.0/src/backends/meta-idle-monitor.c#L202-L219)
 
 Com o celular de referência apto a receber lembretes, a notificação visual
 vai para ele. Se a presença estiver fora de casa ou desconhecida, essa é a

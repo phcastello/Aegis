@@ -295,7 +295,7 @@ public sealed class ReminderCompletionPostgresTests
             clock.Advance(TimeSpan.FromSeconds(3));
             var context = new ReminderDeliveryContext(clock);
             var seeded = new SpokenReminderClaims(setup, new ReminderInterventionStore(setup, clock), clock, context);
-            await seeded.ObserveHomeAsync(android, new(firstDue.Id, 1, "home"), default);
+            await seeded.ObserveHomeAsync(android, new(firstDue.Id, 1, "home", false), default);
             Assert.Null(await seeded.ClaimAsync(desktop, 10, true, default));
             clock.Advance(TimeSpan.FromSeconds(6));
 
