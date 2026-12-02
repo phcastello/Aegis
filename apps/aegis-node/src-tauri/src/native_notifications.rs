@@ -109,9 +109,22 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
     } else {
         crate::desktop_activity::RECENT_INPUT_MS
     };
-    // Query media only if recent input is missing or could age out while the
-    // same sample is still in use by the election.
-    let media_playing = if idle_milliseconds.saturating_add(REMINDER_ELECTION_SAMPLE_MS) > maximum {
+    #[cfg(windows)]
+    let requires_media = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::windows_notifications::reminder_output_requires_media(&app, private_only)
+        })
+        .await
+        .ok()??
+    };
+    #[cfg(target_os = "linux")]
+    let requires_media = false;
+    // Reuse recent input unless it may age out during the election or the
+    // Windows Shell requires independent media evidence.
+    let media_playing = if requires_media
+        || idle_milliseconds.saturating_add(REMINDER_ELECTION_SAMPLE_MS) > maximum
+    {
         #[cfg(windows)]
         let playing = crate::windows_media::playing().await;
         #[cfg(target_os = "linux")]
@@ -120,7 +133,7 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
     } else {
         false
     };
-    if idle_milliseconds > maximum && !media_playing {
+    if (requires_media || idle_milliseconds > maximum) && !media_playing {
         return None;
     }
     #[cfg(windows)]
@@ -138,13 +151,7 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
         ) {
             return None;
         }
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::windows_notifications::can_announce_reminder(&app, private_only)
-        })
-        .await
-        .ok()?
-        .then_some(ReminderReadiness {
+        Some(ReminderReadiness {
             idle_milliseconds,
             private_audio: private_only,
             media_playing,

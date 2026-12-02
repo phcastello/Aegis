@@ -15,6 +15,10 @@ use windows::{
     Foundation::{DateTime, IReference, PropertyValue},
     Win32::System::Com::CoIncrementMTAUsage,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+    Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_ACCEPTS_NOTIFICATIONS,
+        QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    },
     UI::Notifications::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
@@ -951,46 +955,52 @@ pub fn focus_allows_announcement() -> bool {
     active.is_ok_and(|active| !active)
 }
 
-pub fn can_announce_reminder(app: &AppHandle, private_only: bool) -> bool {
+fn shell_requires_playing_media(state: QUERY_USER_NOTIFICATION_STATE) -> Option<bool> {
+    match state {
+        QUNS_ACCEPTS_NOTIFICATIONS => Some(false),
+        // The Shell can mark full-screen viewing as busy. An independent
+        // playing-media sample is required before treating that as activity.
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN => Some(true),
+        _ => None,
+    }
+}
+
+pub fn reminder_output_requires_media(app: &AppHandle, private_only: bool) -> Option<bool> {
     use windows::Win32::{
         Media::Audio::{
             eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
             MMDeviceEnumerator,
         },
         System::Com::{CoCreateInstance, CLSCTX_ALL},
-        UI::Shell::{SHQueryUserNotificationState, QUNS_ACCEPTS_NOTIFICATIONS},
     };
 
-    if !unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| state == QUNS_ACCEPTS_NOTIFICATIONS)
-    {
-        return false;
-    }
-    let Ok(_apartment) = Apartment::enter() else {
-        return false;
-    };
+    let requires_media =
+        shell_requires_playing_media(unsafe { SHQueryUserNotificationState() }.ok()?)?;
+    let _apartment = Apartment::enter().ok()?;
     let setting = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
         app.config().identifier.as_str(),
     ))
     .and_then(|notifier| notifier.Setting());
     if !setting.is_ok_and(|state| state == NotificationSetting::Enabled) {
-        return false;
+        return None;
     }
     let device = unsafe {
         CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
     };
-    let Ok(device) = device else { return false };
+    let device = device.ok()?;
     if private_only && !crate::desktop_private_speech::private_windows_device(&device) {
-        return false;
+        return None;
     }
     let volume = unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) };
-    volume.is_ok_and(|endpoint| unsafe {
-        endpoint.GetMute().is_ok_and(|muted| !muted.as_bool())
-            && endpoint
-                .GetMasterVolumeLevelScalar()
-                .is_ok_and(|level| level > 0.0)
-    })
+    volume
+        .is_ok_and(|endpoint| unsafe {
+            endpoint.GetMute().is_ok_and(|muted| !muted.as_bool())
+                && endpoint
+                    .GetMasterVolumeLevelScalar()
+                    .is_ok_and(|level| level > 0.0)
+        })
+        .then_some(requires_media)
 }
 
 pub fn enqueue_ui(
@@ -1083,6 +1093,26 @@ pub fn request_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_windows_shell_requires_current_media_for_spoken_reminders() {
+        use windows::Win32::UI::Shell::{
+            QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+        };
+
+        assert_eq!(
+            shell_requires_playing_media(QUNS_ACCEPTS_NOTIFICATIONS),
+            Some(false)
+        );
+        assert_eq!(shell_requires_playing_media(QUNS_BUSY), Some(true));
+        assert_eq!(
+            shell_requires_playing_media(QUNS_RUNNING_D3D_FULL_SCREEN),
+            Some(true)
+        );
+        for state in [QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME] {
+            assert_eq!(shell_requires_playing_media(state), None);
+        }
+    }
 
     #[test]
     fn toast_activation_preserves_the_exact_message_and_accepts_legacy_uris() {

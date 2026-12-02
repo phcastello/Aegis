@@ -130,14 +130,21 @@ No computador, se você ouvir o aviso com a janela oculta ou em outro
 aplicativo, o microfone fica fechado. Ao abrir a conversa **Aegis** em até
 45 segundos, você pode responder ao aviso na própria conversa, por texto
 ou pelo microfone normal. Chamar a Aegis normalmente abre uma nova conversa.
+No Windows, o anúncio reserva o áudio e suspende a escuta do wakeword
+durante a reprodução. A escuta da resposta só começa depois do aviso.
+O cancelamento de eco nas conversas por voz usa o áudio da própria Aegis
+como referência. [Cancelamento de eco no Windows](../v0.8.0/windows-barge-in-signal.md)
 
 A resposta imediata segue o anúncio que acabou de tocar, como em anúncios da
 Siri. No Android a elegibilidade considera a política de interrupções, o
 canal das notificações, o bloqueio e o volume. No Fedora, a verificação usa o
 estado de notificações do GNOME e o volume do WirePlumber. No Windows, usa
 o estado de notificações do Shell, a saída padrão e as sessões de Foco nas
-versões compatíveis. O modo Não incomodar ativado fora de uma sessão de Foco
-tem cobertura parcial. [Resposta a anúncios da Siri](https://support.apple.com/en-ie/102536) ·
+versões compatíveis. Se o Shell indicar tela cheia ou ocupado, a fala exige
+mídia em reprodução nos controles do Windows. Foco ativo e o estado explícito
+de apresentação continuam impedindo a fala. O modo Não incomodar ativado
+fora de uma sessão de Foco tem cobertura parcial.
+[Resposta a anúncios da Siri](https://support.apple.com/en-ie/102536) ·
 [Filtros de interrupção do Android](https://developer.android.com/reference/android/app/NotificationManager#getCurrentInterruptionFilter()) ·
 [Notificações do GNOME](https://help.gnome.org/gnome-help/shell-notifications.html.en) ·
 [Estado de notificações do Windows](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shqueryusernotificationstate) ·
