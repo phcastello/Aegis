@@ -61,14 +61,12 @@ public sealed partial class CalendarTests
         var expected = original.DeepClone().AsObject();
         expected["description"] = note;
         await f.Observe();
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", description = note }), await f.Context())).Success);
+        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", description = note }), await f.Context("Altere a anotação do evento."))).Success);
         var action = Assert.Single(f.Db.PendingCalendarActions);
         Assert.Equal("description", Assert.Single(Payload(action).Fields).Key);
         Assert.Equal(note, Payload(action).Fields["description"]!.GetValue<string>());
         Assert.Contains(note.Length == 0 ? "anotação removida" : note, action.HumanSummary);
-        Assert.Equal("Anotação anterior.", original["description"]!.GetValue<string>());
-        Assert.Equal(0, f.Google.Mutations);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
+        Assert.Equal(1, f.Google.Mutations);
         Assert.True(JsonNode.DeepEquals(expected, f.Google.Events["event1"]));
         var final = await f.Calendar.GetEventAsync("primary", "event1");
         Assert.Equal(note, final.Description);
@@ -86,12 +84,13 @@ public sealed partial class CalendarTests
         var existing = JsonDocument.Parse(result.Content).RootElement.GetProperty("calendarEvent").GetProperty("description").GetString();
         // The model supplies the complete desired note after reading, not an append command at execution.
         var combined = existing + " Preciso levar documento também.";
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", description = combined }), await f.Context())).Success);
+        var request = Args(new { eventId = "event1", description = combined });
+        var context = await f.Context("Acrescente o lembrete de levar o documento na anotação do evento.");
+        f.Google.ThrowAfterMutation = true;
+        Assert.True((await f.Update.ExecuteAsync(request, context)).Success);
         var pending = Assert.Single(f.Db.PendingCalendarActions);
         Assert.Equal(combined, Payload(pending).Fields["description"]!.GetValue<string>());
-        f.Google.ThrowAfterMutation = true;
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
-        Assert.False((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
+        Assert.True((await f.Update.ExecuteAsync(request, context)).Success);
         Assert.Equal(1, f.Google.Mutations);
         Assert.Equal(combined, f.Google.Events["event1"]["description"]!.GetValue<string>());
     }
@@ -104,11 +103,10 @@ public sealed partial class CalendarTests
         f.Google.AddEvent()["description"] = note;
         await f.Observe();
         Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T16:00:00-03:00",
-            end = "2026-10-10T17:00:00-03:00" }), await f.Context())).Success);
+            end = "2026-10-10T17:00:00-03:00" }), await f.Context("Mude o evento para 16h."))).Success);
         var action = Assert.Single(f.Db.PendingCalendarActions);
         Assert.False(Payload(action).Fields.ContainsKey("description"));
         Assert.DoesNotContain("anotação", action.HumanSummary);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
         Assert.Equal(note, f.Google.Events["event1"]["description"]!.GetValue<string>());
     }
 
@@ -119,7 +117,7 @@ public sealed partial class CalendarTests
         var item = f.Google.AddEvent();
         item["description"] = "Levar exames.";
         await f.Observe();
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", description = "Levar exames. Levar documento." }), await f.Context())).Success);
+        Assert.True((await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", description = "Levar exames. Levar documento." }), await f.Context())).Success);
         item["description"] = "Anotação atualizada no Google.";
         item["etag"] = "\"v2\"";
         var result = await f.Confirm.ExecuteAsync(Empty, await f.Context());

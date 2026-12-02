@@ -657,15 +657,17 @@ public sealed class ChatService(
         var calendarActions = await TurnLatencyProfile.MeasureAsync("context.pending_calendar", () => dbContext.GetUnresolvedPendingCalendarActionsAsync(conversationId, cancellationToken));
         foreach (var calendar in calendarActions.Where(action => action.IsOpen() || action.MayHaveAppliedChanges).Take(10))
         {
-            var directCreation = System.Text.Json.JsonSerializer.Deserialize<Aegis.Application.Calendar.CalendarActionPayload>(calendar.PayloadJson,
-                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))?.CreationRequest is not null;
+            var payload = System.Text.Json.JsonSerializer.Deserialize<Aegis.Application.Calendar.CalendarActionPayload>(calendar.PayloadJson,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            var guidance = payload switch
+            {
+                { CreationRequest: not null } => "Criação solicitada diretamente. Só retome quando o usuário pedir expressamente. Use calendar_create_event com os mesmos dados para verificar o registro e preservar o ID.",
+                { MutationRequest: not null } => "Alteração ou exclusão solicitada diretamente. Só retome quando o usuário pedir expressamente. Use a ferramenta original com os mesmos eventos e alterações para verificar o resultado anterior.",
+                _ when calendar.IsOpen() => "Proposta aguardando confirmação: execute calendar_confirm_pending_action somente se a mensagem atual aceitar especificamente esta proposta anterior; nunca execute por menção casual ou mudança de assunto. Desistência: calendar_cancel_pending_action; correção: calendar_amend_pending_action.",
+                _ => "A proposta expirou, mas possíveis efeitos permanecem; consulte a agenda. Cancelar a tentativa não reverte alterações."
+            };
             states.Add($"Ação Calendar: {calendar.HumanSummary}; válida até {calendar.ExpiresAt:O}. " +
-                (calendar.MayHaveAppliedChanges ? "Uma tentativa anterior pode ter alterado a agenda; não afirme sucesso nem ausência de efeitos. " : "") +
-                (directCreation
-                    ? "Criação solicitada diretamente. Não é proposta aguardando autorização. Só retome esta criação se o usuário pedir sua continuação/retry; calendar_create_event com os mesmos dados verifica o registro e preserva o ID. Nunca execute ao mudar de assunto."
-                    : calendar.IsOpen()
-                        ? "Proposta aguardando confirmação: execute calendar_confirm_pending_action somente se a mensagem atual aceitar especificamente esta proposta anterior; nunca execute por menção casual ou mudança de assunto. Desistência: calendar_cancel_pending_action; correção: calendar_amend_pending_action."
-                        : "A proposta expirou, mas possíveis efeitos permanecem; consulte a agenda. Cancelar a tentativa não reverte alterações."));
+                (calendar.MayHaveAppliedChanges ? "Uma tentativa anterior pode ter alterado a agenda; não afirme sucesso nem ausência de efeitos. " : "") + guidance);
         }
         if (email is not null && calendarActions.Any(action => action.IsOpen() || action.MayHaveAppliedChanges))
             states.Add("Há ações pendentes em Gmail e Calendar. Cada tool atua somente na sua integração.");

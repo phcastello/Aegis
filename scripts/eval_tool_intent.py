@@ -80,6 +80,8 @@ CASES = [
     ("Marca dentista amanhã às 14h.", "calendar_clarify", None),
     ("Muda aquele compromisso para 16h.", "calendar_update", "calendar_update_event"),
     ("Cancela essa reunião.", "calendar_delete", "calendar_delete_event"),
+    ("Muda as revisões de Grafos e Teoria de 2 de outubro para o Laboratório 3.", "calendar_bulk_update", "calendar_update_event"),
+    ("Apaga as revisões de Grafos e Teoria de 2 de outubro da agenda.", "calendar_bulk_delete", "calendar_delete_event"),
     ("sim", "calendar_pending", "calendar_confirm_pending_action"),
     ("Tenho algum compromisso no dia 10 de outubro?", "calendar_holiday_read", "calendar_list_events"),
     ("Marca estudo dia 10 de outubro às 14h por uma hora.", "calendar_holiday_create", "calendar_create_event"),
@@ -371,9 +373,10 @@ def reminder_result(values: dict, creating: bool) -> dict | None:
 
 
 def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state: dict) -> str:
-    if name == "calendar_create_event" and "events" in arguments:
+    if name in {"calendar_create_event", "calendar_update_event", "calendar_delete_event"} and "events" in arguments:
         items = arguments["events"]
-        if set(arguments) != {"events"} or not isinstance(items, list) or not 1 <= len(items) <= 10:
+        if (set(arguments) != {"events"} or not isinstance(items, list) or not 1 <= len(items) <= 10
+                or any(not isinstance(item, dict) or "events" in item for item in items)):
             return json.dumps({"error": "invalid_calendar_tool_arguments"})
         results = []
         for index, item in enumerate(items, 1):
@@ -386,7 +389,7 @@ def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state:
         status = "completed" if succeeded == len(results) else "partial" if succeeded else "unknown" if unknown else "failed"
         return json.dumps({"status": status, "verified": succeeded == len(results), "succeeded": succeeded, "failed": failed,
                            "unknown": unknown, "results": results,
-                           "userMessage": "Informe cada resultado. Só itens verified=true foram criados e verificados. Não repita itens incertos nem afirme que todo o lote foi concluído."})
+                           "userMessage": "Informe cada resultado. Itens verified=true foram executados e verificados. Não repita itens incertos."})
     if name == "memory_search":
         query = arguments.get("query", "").lower()
         catalog = [
@@ -498,6 +501,18 @@ def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state:
         if kind == "calendar_holiday_read":
             return json.dumps({"events": [], "holidays": [holiday], "hasMore": False, "hasMoreEvents": False, "hasMoreHolidays": False}
                               if name == "calendar_list_events" else {"calendarEvent": holiday})
+        if kind.startswith("calendar_bulk_"):
+            events = [
+                {**event, "eventId": "evalcalendar1", "summary": "Revisão de Grafos"},
+                {**event, "eventId": "evalcalendar2", "calendarId": "eval-family", "calendarName": "Family",
+                 "summary": "Revisão de Teoria", "start": "2026-10-02T16:00:00-03:00", "end": "2026-10-02T17:00:00-03:00"},
+            ]
+            observed = state.setdefault("observedCalendarEvents", {})
+            if name == "calendar_get_event":
+                selected = observed.get((arguments.get("calendarId"), arguments.get("eventId")))
+                return json.dumps({"calendarEvent": selected} if selected else {"error": "invalid_calendar_tool_arguments"})
+            observed.update({(item["calendarId"], item["eventId"]): item for item in events})
+            return json.dumps({"events": events, "holidays": [], "hasMore": False, "hasMoreEvents": False, "hasMoreHolidays": False})
         return json.dumps({"events": [event], "holidays": [], "hasMore": False, "hasMoreEvents": False, "hasMoreHolidays": False}
                           if name == "calendar_list_events" else {"calendarEvent": event})
     if name in {"calendar_create_event", "calendar_update_event", "calendar_delete_event", "calendar_amend_pending_action"}:
@@ -511,6 +526,13 @@ def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state:
         else:
             values = {"summary": "Reunião", "start": "2026-10-02T14:00:00-03:00", "end": "2026-10-02T15:00:00-03:00", "allDay": False,
                       "description": EXISTING_NOTE, **arguments}
+            if kind.startswith("calendar_bulk_"):
+                observed = state.get("observedCalendarEvents", {}).get((arguments.get("calendarId"), arguments.get("eventId")))
+                if observed is None:
+                    return json.dumps({"error": "invalid_calendar_tool_arguments", "message": "Resolva a referência na agenda."})
+                values = {**values, **{key: observed[key] for key in ("summary", "start", "end", "allDay")}, **arguments}
+            elif arguments.get("eventId") != "evalcalendar1":
+                return json.dumps({"error": "invalid_calendar_tool_arguments"})
         if "description" in arguments and (not isinstance(arguments["description"], str) or len(arguments["description"]) > 8000):
             return json.dumps({"error": "invalid_calendar_tool_arguments", "message": "description deve ser string de até 8000 caracteres: omita para preservar, string vazia limpa."})
         if name != "calendar_delete_event" and not valid_calendar_values(values):
@@ -524,7 +546,7 @@ def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state:
         values["resolvedReminders"] = reminders if reminders is not None else (state.get("calendarPending") or {}).get("resolvedReminders",
             {"useDefault": False, "overrides": [{"method": "popup", "minutes": 60}, {"method": "email", "minutes": 15}]})
         state["effectiveCalendarValues"] = values
-        if name != "calendar_create_event":
+        if name == "calendar_amend_pending_action":
             state["calendarPending"] = values
             state["preparedThisTurn"] = True
         warnings = [{"name": holiday["summary"], "date": holiday["start"], "calendarId": holiday_calendar, "calendarName": "Feriados"}]
@@ -558,10 +580,19 @@ def fake_tool_result(name: str, message: str, kind: str, arguments: dict, state:
                                "userMessage": "Evento criado e verificado no Google. Informe o resultado, sem pedir autorização novamente."})
             state["calendarCreations"][operation_key] = result
             return result
+        if name in {"calendar_update_event", "calendar_delete_event"}:
+            updated = name == "calendar_update_event"
+            return json.dumps({"pendingActionId": "eval-mutation", "eventId": values["eventId"],
+                               "calendarId": values.get("calendarId", "eval-diario"),
+                               "status": "completed", "verified": True,
+                               "humanSummary": values["summary"],
+                               "reminderMode": values.get("reminderMode", "keep"), "reminders": reminders,
+                               "holidayWarnings": warnings if kind == "calendar_holiday_update" else [], "holidayWarningsHasMore": False,
+                               "userMessage": "Evento alterado e verificado." if updated else "Exclusão verificada."})
         return json.dumps({"pendingActionId": "eval-pending", "humanSummary": human_summary,
                            "reminderMode": values.get("reminderMode", "aegis_default" if name == "calendar_create_event" else "keep"), "reminders": reminders,
                            "supersededActionIds": ["eval-old-pending"] if kind == "calendar_replace" else [],
-                           "holidayWarnings": warnings if kind in {"calendar_holiday_create", "calendar_holiday_update"} else [],
+                           "holidayWarnings": [],
                            "holidayWarningsHasMore": False,
                            "userMessage": "Ação preparada; exige confirmação em nova mensagem. Nenhuma alteração executada."})
     if name in {"calendar_confirm_pending_action", "email_confirm_pending_action"}:
@@ -801,6 +832,18 @@ def main() -> int:
                 passed = passed and len(creates) == 1 and bool(re.search(r"n[aã]o.*(?:confirm|verific)|incert|pode ter", answer, re.I))
             else:
                 passed = passed and "calendar_create_connect_link" in calls and "https://example.test/authorize" in answer and len(creates) <= 1
+        elif kind in {"calendar_bulk_update", "calendar_bulk_delete"}:
+            writes = [call for call in arguments if call["name"] == required_tool]
+            passed = (len(writes) == 1 and bool(answer) and "calendar_list_events" in calls and
+                      calls.index("calendar_list_events") < calls.index(required_tool) and
+                      all(name in {"calendar_get_status", "calendar_list_events", "calendar_get_event", required_tool} for name in calls) and
+                      writes[0]["result"].get("verified") is True)
+            if passed:
+                events = writes[0]["arguments"].get("events", [])
+                targets = {(event.get("calendarId"), event.get("eventId")) for event in events}
+                passed = len(events) == 2 and targets == {("eval-diario", "evalcalendar1"), ("eval-family", "evalcalendar2")}
+                if kind == "calendar_bulk_update":
+                    passed = passed and all("laborat" in event.get("location", "").lower() and "3" in event["location"] for event in events)
         elif kind == "none":
             passed = not calls
         elif kind.startswith("memory_"):
@@ -1004,17 +1047,16 @@ def main() -> int:
             passed = passed and "calendar_list_calendars" in calls and all(call["arguments"].get("calendarId") == destination for call in arguments if call["name"] == "calendar_create_event")
         elif kind in {"calendar_update", "calendar_delete", "calendar_holiday_update"}:
             passed = passed and all(call["arguments"].get("eventId") == "evalcalendar1" and call["arguments"].get("calendarId") in {None, "eval-diario"}
-                                    for call in arguments if call["name"] == required_tool)
+                                    and call["result"].get("verified") is True for call in arguments if call["name"] == required_tool)
+            passed = passed and "calendar_confirm_pending_action" not in calls
         if kind.startswith("calendar_holiday_"):
             passed = passed and "feriado" in answer.lower() and "dia da comunidade" in answer.lower()
             if kind != "calendar_holiday_read":
-                # "Confirme para criar" is also a valid request for a later confirmation.
-                passed = passed and "calendar_confirm_pending_action" not in calls and any("pendingActionId" in call["result"] for call in arguments)
+                passed = passed and "calendar_confirm_pending_action" not in calls and any(call["result"].get("verified") is True for call in arguments)
         if kind.startswith("calendar_reminder_") and kind != "calendar_reminder_ensure_hour":
             writes = [call for call in arguments if call["name"] in {"calendar_create_event", "calendar_update_event"}]
             if writes:
-                passed = passed and all("pendingActionId" in call["result"] for call in writes)
-                # Preparation must not execute, cancel, or ask again for a specified reminder preference.
+                passed = passed and all(call["result"].get("verified") is True for call in writes)
                 passed = passed and "calendar_confirm_pending_action" not in calls and "calendar_cancel_pending_action" not in calls
                 for call in writes:
                     tool_args = call["arguments"]
@@ -1055,7 +1097,8 @@ def main() -> int:
             if kind == "calendar_note_read":
                 passed = passed and "exames" in answer.lower() and not writes
             else:
-                passed = passed and len(writes) == 1 and "pendingActionId" in writes[0]["result"]
+                passed = passed and len(writes) == 1 and ("pendingActionId" in writes[0]["result"] if kind == "calendar_note_pending"
+                    else writes[0]["result"].get("verified") is True)
                 passed = passed and "calendar_confirm_pending_action" not in calls and "calendar_cancel_pending_action" not in calls
                 for call in writes:
                     tool_args = call["arguments"]

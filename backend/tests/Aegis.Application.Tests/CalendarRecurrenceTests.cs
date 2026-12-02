@@ -227,7 +227,7 @@ public sealed partial class CalendarTests
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Novo título" }), await f.Context())).Success);
+        Assert.True((await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", summary = "Novo título" }), await f.Context())).Success);
         var amend = await new CalendarAmendPendingActionTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(
             Args(new { recurrence = new { frequency = "weekly" } }), await f.Context());
         Assert.False(amend.Success);

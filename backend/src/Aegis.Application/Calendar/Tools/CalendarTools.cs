@@ -240,7 +240,7 @@ public sealed class CalendarCreateEventTool(IAegisDbContext db, ICalendarService
     ILogger<CalendarCreateEventTool>? logger = null) : CalendarToolBase
 {
     public override string Name => "calendar_create_event";
-    public override string Description => "Cria e verifica imediatamente evento único, recorrente ou lote de até dez eventos no Google Calendar, somente após pedido explícito do usuário, sem confirmação adicional, com título, início e fim concretos da PRIMEIRA ocorrência; sua duração vale para a série. Para 'toda segunda, quarta e sexta', use recurrence={frequency:weekly,daysOfWeek:[monday,wednesday,friday]}; quinzenal usa weekly + interval=2; mensal e anual repetem a data da primeira ocorrência. count ou until (data inclusiva YYYY-MM-DD) são opcionais e exclusivos; sem ambos, a série não tem término. Omitir recurrence cria evento único. Mencionar uma rotina, como 'tenho aula toda terça e quinta', não autoriza criação. Para vários eventos diferentes explicitamente pedidos, prefira events=[{summary,start,end,allDay,...},...] em uma chamada (máximo dez), com os dados completos de cada evento. Não combine events com campos singulares; informe sucessos, falhas e resultados incertos separadamente, sem repetir criações incertas. Se faltar duração sem delegação, pergunte somente a duração. Sob delegação explícita, escolha valor razoável e informe-o no resultado. Pedido apenas para lembrar em um horário, sem compromisso/agenda, pertence às tools Reminder; elas não criam séries Calendar. Usa primary por padrão. O nome simples da atividade já serve como summary: 'cria uma reunião' pode usar 'Reunião', sem pedir título elaborado. description é anotação opcional: só envie quando solicitada. Sem preferência de lembretes, omita reminderMode/reminders para usar a policy Aegis; pedidos explícitos podem usar custom, none ou calendar_default. Outro calendário somente quando o usuário indicar o destino; resolva calendarId. Se o usuário delegou título, horário ou duração, escolha valores razoáveis e apresente-os; esclareça ausências essenciais sem delegação. Não peça nova autorização após receber os dados essenciais. Esta ferramenta valida, registra, executa e verifica o resultado; só afirme criação se verified=true. Retry de uma mesma criação usa o registro e ID estáveis; resultado incerto exige verificação; não repita automaticamente a criação nesta interação. Informe a pendência e só retome se o usuário pedir retry. Para corrigir um evento já criado, use calendar_update_event com confirmação posterior. holidayWarnings para série cobrem somente a primeira ocorrência; feriados não bloqueiam. Sem convidados ou Meet.";
+    public override string Description => "Cria e verifica imediatamente evento único, recorrente ou lote de até dez eventos no Google Calendar, somente após pedido explícito do usuário, sem confirmação adicional, com título, início e fim concretos da PRIMEIRA ocorrência; sua duração vale para a série. Para 'toda segunda, quarta e sexta', use recurrence={frequency:weekly,daysOfWeek:[monday,wednesday,friday]}; quinzenal usa weekly + interval=2; mensal e anual repetem a data da primeira ocorrência. count ou until (data inclusiva YYYY-MM-DD) são opcionais e exclusivos; sem ambos, a série não tem término. Omitir recurrence cria evento único. Mencionar uma rotina, como 'tenho aula toda terça e quinta', não autoriza criação. Para vários eventos diferentes explicitamente pedidos, prefira events=[{summary,start,end,allDay,...},...] em uma chamada (máximo dez), com os dados completos de cada evento. Não combine events com campos singulares; informe sucessos, falhas e resultados incertos separadamente, sem repetir criações incertas. Se faltar duração sem delegação, pergunte somente a duração. Sob delegação explícita, escolha valor razoável e informe-o no resultado. Pedido apenas para lembrar em um horário, sem compromisso/agenda, pertence às tools Reminder; elas não criam séries Calendar. Usa primary por padrão. O nome simples da atividade já serve como summary: 'cria uma reunião' pode usar 'Reunião', sem pedir título elaborado. description é anotação opcional: só envie quando solicitada. Sem preferência de lembretes, omita reminderMode/reminders para usar a policy Aegis; pedidos explícitos podem usar custom, none ou calendar_default. Outro calendário somente quando o usuário indicar o destino; resolva calendarId. Se o usuário delegou título, horário ou duração, escolha valores razoáveis e apresente-os; esclareça ausências essenciais sem delegação. Não peça nova autorização após receber os dados essenciais. Esta ferramenta valida, registra, executa e verifica o resultado; só afirme criação se verified=true. Retry de uma mesma criação usa o registro e ID estáveis; resultado incerto exige verificação; não repita automaticamente a criação nesta interação. Informe a pendência e só retome se o usuário pedir retry. Para corrigir um evento já criado, use calendar_update_event após pedido explícito de alteração. holidayWarnings para série cobrem somente a primeira ocorrência; feriados não bloqueiam. Sem convidados ou Meet.";
     private readonly string? batchFingerprint;
     private CalendarCreateEventTool(IAegisDbContext db, ICalendarService calendar, CalendarToolContextService toolContext,
         ILogger<CalendarCreateEventTool>? logger, string batchFingerprint) : this(db, calendar, toolContext, logger)
@@ -307,8 +307,8 @@ public sealed class CalendarCreateEventTool(IAegisDbContext db, ICalendarService
         }
         if (SingleSchema.GetProperty("required").EnumerateArray().Any(p => !arguments.TryGetProperty(p.GetString()!, out var value) || value.ValueKind == JsonValueKind.Null))
             return Error("invalid_calendar_tool_arguments", "Faltam título, início, fim ou allDay. Pergunte somente o dado essencial ausente.");
-        // The model evaluates explicit creation intent; the backend checks persisted ownership and
-        // keeps request identity separate from the human-confirmation requirement of update/delete.
+        // The model evaluates explicit intent; the backend checks the persisted user message
+        // and records the specific operation for verification and recovery.
         if (!await PendingActionGuard.HasValidUserMessageAsync(db, context, cancellationToken: cancellationToken))
             return Error("invalid_calendar_tool_arguments", "A mensagem atual precisa pertencer a esta conversa.");
         var calendarId = OptionalCalendarId(arguments) ?? "primary";
@@ -379,22 +379,6 @@ public sealed class CalendarCreateEventTool(IAegisDbContext db, ICalendarService
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 }
 
-public sealed class CalendarUpdateEventTool(IAegisDbContext db, ICalendarService calendar, CalendarToolContextService toolContext) : CalendarPrepareActionTool(db, calendar, toolContext)
-{
-    public override string Name => "calendar_update_event";
-    protected override string ActionType => CalendarActionTypes.Update;
-    public override string Description => "Prepara alteração de evento já existente no Google e observado no calendário de origem (calendarId + eventId), com confirmação posterior. Pode alterar apenas description: omita para preservar, envie o texto completo para definir/substituir ou string vazia para remover. Para acrescentar, leia a anotação atual e preserve seu conteúdo. Mudança de horário/título não deve gerar nem alterar anotação. Alertas relativos a evento identificado continuam Calendar, inclusive “me lembra uma semana antes também”; antecedência é configuração do evento, não um novo instante Reminder. Também altera só lembretes: reminderMode custom (lista completa, máximo cinco, popup/email, 0–40320 minutos), aegis_default, calendar_default ou none. Omitido/keep preserva reminders, inclusive ao mudar entre timed e all-day. Só altere reminders se o usuário pediu. Para adicionar um lembrete aos existentes, leia-os antes; não substitua silenciosamente os demais. Para uma proposta ainda não executada use calendar_amend_pending_action. Campos omitidos são preservados. Para mover o horário mantendo a duração, leia os dados atuais e forneça início e fim novos. Sob delegação explícita de um detalhe, escolha um valor razoável e apresente-o; sem delegação, esclareça dados essenciais ausentes. Ao mudar datas/horário, considere holidayWarnings antes da confirmação; feriados não bloqueiam. Substitui propostas sem efeitos externos; não altera séries recorrentes completas.";
-    public override JsonElement ParametersSchema { get; } = MutationSchema(false);
-}
-
-public sealed class CalendarDeleteEventTool(IAegisDbContext db, ICalendarService calendar, CalendarToolContextService toolContext) : CalendarPrepareActionTool(db, calendar, toolContext)
-{
-    public override string Name => "calendar_delete_event";
-    protected override string ActionType => CalendarActionTypes.Delete;
-    public override string Description => "Prepara exclusão de evento observado no calendário de origem (calendarId + eventId); exige confirmação em turno posterior. Não exclui agora. Para desistir de uma ação preparada use calendar_cancel_pending_action.";
-    public override JsonElement ParametersSchema { get; } = EventReferenceSchema;
-}
-
 public sealed class CalendarAmendPendingActionTool(IAegisDbContext db, ICalendarService calendar, CalendarToolContextService toolContext) : CalendarToolBase
 {
     public override string Name => "calendar_amend_pending_action";
@@ -405,7 +389,7 @@ public sealed class CalendarAmendPendingActionTool(IAegisDbContext db, ICalendar
     {
         if (!arguments.EnumerateObject().Any()) return Error("invalid_calendar_tool_arguments", "Informe pelo menos um campo da proposta a alterar.");
         var previous = (await db.GetUnresolvedPendingCalendarActionsAsync(context.ConversationId, cancellationToken))
-            .FirstOrDefault(a => a.IsOpen() && CalendarCreateEventTool.Payload(a).CreationRequest is null);
+            .FirstOrDefault(a => a.IsOpen() && CalendarConfirmPendingActionTool.IsLegacyProposal(a));
         if (previous is null) return Error("no_pending_calendar_action", "Não há proposta Calendar pendente válida nesta conversa.");
         if (previous.MayHaveAppliedChanges) return Error("calendar_action_outcome_unknown", "Esta ação pode ter alterado a agenda. Verifique o estado externo antes de preparar outra proposta.");
         if (previous.ActionType == CalendarActionTypes.Delete) return Error("invalid_calendar_tool_arguments", "Uma proposta de exclusão não possui campos editáveis. Prepare a nova ação desejada para substituí-la.");
@@ -461,7 +445,7 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
     {
         RequireEmpty(arguments);
         var action = (await db.GetUnresolvedPendingCalendarActionsAsync(context.ConversationId, cancellationToken))
-            .FirstOrDefault(a => a.IsOpen() && CalendarCreateEventTool.Payload(a).CreationRequest is null);
+            .FirstOrDefault(a => a.IsOpen() && IsLegacyProposal(a));
         if (action is null) return Error("no_pending_calendar_action", "Não há ação Calendar pendente válida nesta conversa.");
         if (action.ConversationId != context.ConversationId || !action.IsOpen() ||
             !await PendingActionGuard.HasValidUserMessageAsync(db, context, action.CreatedAt, cancellationToken))
@@ -469,19 +453,30 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
         return await ExecutePreparedAsync(db, calendar, toolContext, action, context, logger, Name, cancellationToken);
     }
 
+    internal static bool IsLegacyProposal(PendingCalendarAction action) =>
+        CalendarCreateEventTool.Payload(action) is { CreationRequest: null, MutationRequest: null };
+
     internal static async Task<AegisToolResult> ExecutePreparedAsync(IAegisDbContext db, ICalendarService calendar,
         CalendarToolContextService toolContext, PendingCalendarAction action, ToolExecutionContext context,
         ILogger logger, string sourceTool, CancellationToken cancellationToken)
     {
         var payload = JsonSerializer.Deserialize<CalendarActionPayload>(action.PayloadJson, JsonOptions)!;
         var immediateCreation = payload.CreationRequest is not null && action.ActionType == CalendarActionTypes.Create;
+        var immediateMutation = payload.MutationRequest is not null && action.ActionType is (CalendarActionTypes.Update or CalendarActionTypes.Delete);
+        var directRequestMessageId = immediateCreation ? payload.CreationRequest?.UserMessageId :
+            payload.MutationRequest?.LastAttemptMessageId ?? payload.MutationRequest?.UserMessageId;
         var confirmedAt = DateTimeOffset.UtcNow;
         var previousPossibleEffects = action.MayHaveAppliedChanges;
         var requestMayHaveBeenSent = false;
         try
         {
             // Persist uncertainty before external execution, including process interruption after send.
-            action.RecordPossibleExternalEffects();
+            if (immediateMutation && action.ExecutedAt is null && directRequestMessageId != context.UserMessageId)
+            {
+                payload = payload with { MutationRequest = payload.MutationRequest! with { LastAttemptMessageId = context.UserMessageId } };
+                action.RecordPossibleExternalEffects(JsonSerializer.Serialize(payload, JsonOptions));
+            }
+            else action.RecordPossibleExternalEffects();
             await db.SaveChangesAsync(cancellationToken);
             CalendarMutationException? failure = null;
             var alreadyVerified = false;
@@ -495,7 +490,7 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
                     await db.SaveChangesAsync(cancellationToken);
                     return Unknown(action, e as CalendarException);
                 }
-                if (!alreadyVerified && (action.ExecutedAt is not null || immediateCreation && payload.CreationRequest!.UserMessageId == context.UserMessageId))
+                if (!alreadyVerified && (action.ExecutedAt is not null || directRequestMessageId == context.UserMessageId))
                     return Unknown(action);
             }
             try
@@ -509,9 +504,12 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
             if (failure is { RequestWasSent: false })
             {
                 if (!previousPossibleEffects) action.ClearPossibleExternalEffects();
+                if (immediateMutation && !previousPossibleEffects) action.Cancel();
                 db.AddCalendarActionAudit(new(action.Id, context.ConversationId, action.ActionType, action.EventId,
                     context.UserMessageId, false, failure.Code, action.CalendarId));
                 await db.SaveChangesAsync(cancellationToken);
+                if (immediateMutation)
+                    return previousPossibleEffects ? Unknown(action, failure) : Error(failure.Code, failure.Message);
                 return Error(failure.Code, failure.Message + " A ação continua aberta; efeitos anteriores não foram revertidos.");
             }
             bool verified;
@@ -522,7 +520,7 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
             if (verified)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!immediateCreation) action.Confirm(confirmedAt);
+                if (!immediateCreation && !immediateMutation) action.Confirm(confirmedAt);
                 action.MarkExecuted();
                 db.AddCalendarActionAudit(new(action.Id, context.ConversationId, action.ActionType, action.EventId,
                     context.UserMessageId, true, failure is null ? null : "Estado confirmado após falha da requisição.", action.CalendarId));
@@ -584,7 +582,7 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
             ? cause.Code : "calendar_action_outcome_unknown";
         return new(false, JsonSerializer.Serialize(new { error = code, status = "unknown", verified = false,
             pendingActionId = action.Id, action.CalendarId, action.EventId, action.HumanSummary,
-            message = "A agenda pode ter sido alterada, mas o resultado não foi confirmado. Verifique o evento antes de repetir a mesma criação; não afirme sucesso nem ausência de alterações.",
+            message = "A agenda pode ter sido alterada, mas o resultado não foi confirmado. Verifique o evento antes de repetir a mesma ação; não afirme sucesso nem ausência de alterações.",
             authorizationMessage = code == "calendar_action_outcome_unknown" ? null : cause?.Message }, JsonOptions), code);
     }
 }

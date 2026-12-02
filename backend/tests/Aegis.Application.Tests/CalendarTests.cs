@@ -185,22 +185,22 @@ public sealed partial class CalendarTests
         f.Db.AddToolContextEntry(new(f.ConversationId, CalendarToolContextService.Scope, CalendarToolContextService.EntryType, expiredKey, "{}", "calendar_list_events", DateTimeOffset.UtcNow.AddMinutes(-1)));
         await f.Db.SaveChangesAsync();
         Assert.False((await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), ctx)).Success);
-        Assert.False((await new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(Args(new { eventId = "event1" }), ctx)).Success);
+        Assert.False((await f.Delete.ExecuteAsync(Args(new { eventId = "event1" }), ctx)).Success);
         Assert.False(await f.ToolContext.WasObservedAsync(Guid.NewGuid(), "primary", "event1"));
-        Assert.Equal(0, f.Google.Mutations);
+        Assert.Equal(1, f.Google.Mutations);
     }
 
     [Theory]
     [InlineData(CalendarActionTypes.Create)]
     [InlineData(CalendarActionTypes.Update)]
     [InlineData(CalendarActionTypes.Delete)]
-    public async Task LegacyProposalsAndExistingEventMutationsRequireLaterTurn(string type)
+    public async Task LegacyProposalsRequireLaterTurnForAllMutationTypes(string type)
     {
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
         var ctx = await f.Context("sim");
-        var tool = type switch { CalendarActionTypes.Create => (IAegisTool)f.LegacyCreate, CalendarActionTypes.Update => f.Update, _ => new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext) };
+        var tool = type switch { CalendarActionTypes.Create => (IAegisTool)f.LegacyCreate, CalendarActionTypes.Update => f.LegacyUpdate, _ => f.LegacyDelete };
         var args = type == CalendarActionTypes.Create ? Args(new { summary = "Dentista", start = Start, end = End, allDay = false }) :
             type == CalendarActionTypes.Update ? Args(new { eventId = "event1", summary = "Changed" }) : Args(new { eventId = "event1" });
         Assert.True((await tool.ExecuteAsync(args, ctx)).Success);
@@ -315,9 +315,8 @@ public sealed partial class CalendarTests
         original["conferenceData"] = JsonNode.Parse("""{"conferenceId":"kept"}""");
         original["extendedProperties"] = JsonNode.Parse("""{"private":{"custom":"kept"}}""");
         await f.Observe();
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T16:00:00-03:00", end = "2026-10-10T17:00:00-03:00" }), await f.Context())).Success);
         var getBefore = f.Google.Gets;
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context("confirmo"))).Success);
+        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T16:00:00-03:00", end = "2026-10-10T17:00:00-03:00" }), await f.Context("Mude o evento para 16h."))).Success);
         var updated = f.Google.Events["event1"];
         Assert.Equal("kept", updated["conferenceData"]!["conferenceId"]!.ToString());
         Assert.Equal("accepted", updated["attendees"]![0]!["responseStatus"]!.ToString());
@@ -335,7 +334,7 @@ public sealed partial class CalendarTests
         using var f = new Fixture();
         var original = f.Google.AddEvent();
         await f.Observe();
-        await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context());
+        await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context());
         original["etag"] = "\"v2\"";
         original["summary"] = "Someone else's edit";
         Assert.Equal("calendar_event_changed", (await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).ErrorCode);
@@ -349,9 +348,8 @@ public sealed partial class CalendarTests
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
-        await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context());
         f.Google.IgnorePut = true;
-        Assert.Equal("calendar_action_outcome_unknown", (await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).ErrorCode);
+        Assert.Equal("calendar_action_outcome_unknown", (await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context("Mude o nome do evento para Changed."))).ErrorCode);
         Assert.Null(f.Db.PendingCalendarActions.Single().ExecutedAt);
     }
 
@@ -361,9 +359,8 @@ public sealed partial class CalendarTests
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
-        await new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(Args(new { eventId = "event1" }), await f.Context());
         f.Google.ThrowAfterMutation = true;
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).Success);
+        Assert.True((await f.Delete.ExecuteAsync(Args(new { eventId = "event1" }), await f.Context("Apague o evento."))).Success);
         var action = f.Db.PendingCalendarActions.Single();
         var payload = JsonSerializer.Deserialize<CalendarActionPayload>(action.PayloadJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         await f.Calendar.ExecuteAsync(CalendarActionTypes.Delete, "primary", action.EventId, payload);
@@ -406,18 +403,18 @@ public sealed partial class CalendarTests
 
 
     [Fact]
-    public async Task UpdateAndDeleteRetriesRecoverAfterLostVerification()
+    public async Task LegacyUpdateAndDeleteRetriesRecoverAfterLostVerification()
     {
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
-        await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context());
+        await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", summary = "Changed" }), await f.Context());
         f.Google.FailGetsAfterMutation = true;
         Assert.Equal("calendar_action_outcome_unknown", (await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).ErrorCode);
         f.Google.FailGetsAfterMutation = false;
         Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).Success);
         Assert.Equal(1, f.Google.Mutations);
-        await new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(Args(new { eventId = "event1" }), await f.Context());
+        await f.LegacyDelete.ExecuteAsync(Args(new { eventId = "event1" }), await f.Context());
         f.Google.MutationCountBeforeFailedGets = 1;
         f.Google.FailGetsAfterMutation = true;
         Assert.Equal("calendar_action_outcome_unknown", (await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).ErrorCode);
@@ -698,7 +695,7 @@ public sealed partial class CalendarTests
         f.Google.AddEvent("readonly-event", "readonly");
         await new CalendarListCalendarsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
         await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
-        IAegisTool tool = type == CalendarActionTypes.Create ? f.Create : type == CalendarActionTypes.Update ? f.Update : new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext);
+        IAegisTool tool = type == CalendarActionTypes.Create ? f.Create : type == CalendarActionTypes.Update ? f.Update : f.Delete;
         var args = type == CalendarActionTypes.Create ? Args(new { calendarId = "readonly", summary = "A", start = Start, end = End, allDay = false })
             : type == CalendarActionTypes.Update ? Args(new { eventId = "readonly-event", summary = "A" }) : Args(new { eventId = "readonly-event" });
         Assert.Equal("calendar_write_access_denied", (await tool.ExecuteAsync(args, await f.Context())).ErrorCode);
@@ -726,11 +723,10 @@ public sealed partial class CalendarTests
         f.Google.AddCalendar("diario", "Diario");
         f.Google.AddEvent("kenshiro", "diario");
         await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
-        IAegisTool tool = type == CalendarActionTypes.Update ? f.Update : new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext);
+        IAegisTool tool = type == CalendarActionTypes.Update ? f.Update : f.Delete;
         var args = type == CalendarActionTypes.Update ? Args(new { eventId = "kenshiro", start = "2026-10-10T09:00:00-03:00", end = "2026-10-10T10:00:00-03:00" }) : Args(new { eventId = "kenshiro" });
         Assert.True((await tool.ExecuteAsync(args, await f.Context(type == CalendarActionTypes.Update ? "Muda o aniversário do Kenshiro para 9h" : "Cancela o aniversário"))).Success);
         Assert.Equal("diario", f.Db.PendingCalendarActions.Single().CalendarId);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).Success);
         Assert.Equal("diario", Assert.Single(f.Google.MutationCalendars));
         Assert.Equal("diario", f.Db.CalendarActionAudits.Single().CalendarId);
         Assert.Empty(f.Google.Events);
@@ -759,7 +755,7 @@ public sealed partial class CalendarTests
         Assert.False((await f.Update.ExecuteAsync(Args(new { calendarId = "invented", eventId = "same", summary = "A" }), ctx)).Success);
         Assert.False((await get.ExecuteAsync(Args(new { calendarId = "diario", eventId = "invented" }), ctx)).Success);
         Assert.False((await f.LegacyCreate.ExecuteAsync(Args(new { calendarId = "invented", summary = "A", start = Start, end = End, allDay = false }), ctx)).Success);
-        Assert.Equal(0, f.Google.Mutations);
+        Assert.Equal(1, f.Google.Mutations);
     }
 
     [Fact]
@@ -836,8 +832,11 @@ public sealed partial class CalendarTests
         Assert.True(await f.ToolContext.WasObservedAsync(f.ConversationId, calendarId!, action.EventId));
         var get = await new CalendarGetEventTool(f.Calendar, f.ToolContext).ExecuteAsync(Args(new { calendarId, eventId = action.EventId }), await f.Context());
         Assert.True(get.Success);
-        Assert.True((await f.Update.ExecuteAsync(Args(new { calendarId, eventId = action.EventId, summary = "Dentista novo" }), await f.Context())).Success);
-        Assert.Equal(calendarId, (await f.Db.GetLatestOpenPendingCalendarActionAsync(f.ConversationId))!.CalendarId);
+        var result = await f.Update.ExecuteAsync(Args(new { calendarId, eventId = action.EventId, summary = "Dentista novo" }),
+            await f.Context("Renomeie o evento para Dentista novo."));
+        Assert.True(result.Success);
+        Assert.Equal(calendarId, JsonDocument.Parse(result.Content).RootElement.GetProperty("calendarId").GetString());
+        Assert.Equal(calendarId, Assert.Single(f.Db.PendingCalendarActions, item => item.ActionType == CalendarActionTypes.Update).CalendarId);
     }
 
     [Theory]
@@ -995,9 +994,8 @@ public sealed partial class CalendarTests
         var warning = Assert.Single(JsonDocument.Parse(result.Content).RootElement.GetProperty("holidayWarnings").EnumerateArray());
         Assert.Equal("2026-10-12", warning.GetProperty("date").GetString());
         Assert.Equal("diario", Assert.Single(f.Db.PendingCalendarActions).CalendarId);
-        Assert.Equal(0, f.Google.Mutations);
+        Assert.Equal(1, f.Google.Mutations);
         Assert.Equal(calendarId, Assert.Single(f.Google.ListRequests).CalendarId);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context("sim"))).Success);
         Assert.Equal("diario", Assert.Single(f.Google.MutationCalendars));
         Assert.Equal("2026-10-12T09:00:00.0000000-03:00", f.Google.EventsFor("diario")["appointment"]["start"]!["dateTime"]!.ToString());
     }
@@ -1150,7 +1148,7 @@ public sealed partial class CalendarTests
         f.Google.AddCalendar("diario", "Diario");
         f.Google.AddEvent("event1", "diario");
         await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-12T09:00:00-03:00", end = "2026-10-12T10:00:00-03:00" }), await f.Context())).Success);
+        Assert.True((await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-12T09:00:00-03:00", end = "2026-10-12T10:00:00-03:00" }), await f.Context())).Success);
         var first = Assert.Single(f.Db.PendingCalendarActions);
         var amended = await new CalendarAmendPendingActionTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(Args(new { summary = "Consulta" }), await f.Context("Muda o nome para Consulta"));
         Assert.True(amended.Success);
@@ -1172,7 +1170,7 @@ public sealed partial class CalendarTests
         using var f = new Fixture();
         f.Google.AddEvent();
         await f.Observe();
-        await new CalendarDeleteEventTool(f.Db, f.Calendar, f.ToolContext).ExecuteAsync(Args(new { eventId = "event1" }), await f.Context());
+        await f.LegacyDelete.ExecuteAsync(Args(new { eventId = "event1" }), await f.Context());
         var old = Assert.Single(f.Db.PendingCalendarActions);
         var latest = await f.PrepareCreate();
         Assert.Equal(latest.Id, old.SupersededById);
@@ -1316,6 +1314,15 @@ public sealed partial class CalendarTests
         public override JsonElement ParametersSchema { get; } = MutationSchema(true);
     }
 
+    private sealed class LegacyCalendarChangeTool(AegisDbContext db, ICalendarService calendar, CalendarToolContextService toolContext, string actionType)
+        : CalendarPrepareActionTool(db, calendar, toolContext)
+    {
+        public override string Name => "legacy_calendar_" + actionType;
+        protected override string ActionType => actionType;
+        public override string Description => "Legacy preparation fixture.";
+        public override JsonElement ParametersSchema { get; } = actionType == CalendarActionTypes.Delete ? EventReferenceSchema : MutationSchema(false);
+    }
+
     private sealed class Fixture : IDisposable
     {
         public AegisDbContext Db { get; } = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -1330,6 +1337,9 @@ public sealed partial class CalendarTests
         public CalendarCreateEventTool Create { get; }
         public LegacyCalendarCreateTool LegacyCreate { get; }
         public CalendarUpdateEventTool Update { get; }
+        public CalendarDeleteEventTool Delete { get; }
+        public LegacyCalendarChangeTool LegacyUpdate { get; }
+        public LegacyCalendarChangeTool LegacyDelete { get; }
         public CalendarConfirmPendingActionTool Confirm { get; }
         public Guid ConversationId { get; }
         public Fixture(string scopes = GoogleScopes.Combined, bool expired = false, GoogleCalendarOptions? calendarOptions = null)
@@ -1351,6 +1361,9 @@ public sealed partial class CalendarTests
             Create = new(Db, Calendar, ToolContext);
             LegacyCreate = new(Db, Calendar, ToolContext);
             Update = new(Db, Calendar, ToolContext);
+            Delete = new(Db, Calendar, ToolContext);
+            LegacyUpdate = new(Db, Calendar, ToolContext, CalendarActionTypes.Update);
+            LegacyDelete = new(Db, Calendar, ToolContext, CalendarActionTypes.Delete);
             Confirm = new(Db, Calendar, ToolContext, NullLogger<CalendarConfirmPendingActionTool>.Instance);
         }
         public async Task<ToolExecutionContext> Context(string content = "prepare")

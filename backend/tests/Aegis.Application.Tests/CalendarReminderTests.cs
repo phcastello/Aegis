@@ -98,11 +98,10 @@ public sealed partial class CalendarTests
         var before = item["reminders"]!.DeepClone();
         await f.Observe();
         Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", summary = "Consulta",
-            start = "2026-10-11T16:00:00-03:00", end = "2026-10-11T17:00:00-03:00", description = "Mudou", location = "Centro" }), await f.Context())).Success);
+            start = "2026-10-11T16:00:00-03:00", end = "2026-10-11T17:00:00-03:00", description = "Mudou", location = "Centro" }), await f.Context("Atualize os dados da consulta."))).Success);
         var pending = Assert.Single(f.Db.PendingCalendarActions);
         Assert.Equal("keep", Payload(pending).ReminderMode);
         Assert.False(Payload(pending).Fields.ContainsKey("reminders"));
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
         var final = f.Google.Events["event1"];
         Assert.True(JsonNode.DeepEquals(before, final["reminders"]));
         Assert.Equal("preserve", final["extendedProperties"]!["private"]!["source"]!.ToString());
@@ -125,9 +124,8 @@ public sealed partial class CalendarTests
         var before = item["reminders"]!.DeepClone();
         await f.Observe();
         var result = await f.Update.ExecuteAsync(Args(new { eventId = "event1", allDay = toAllDay,
-            start = toAllDay ? "2026-10-10" : Start, end = toAllDay ? "2026-10-10" : End }), await f.Context());
+            start = toAllDay ? "2026-10-10" : Start, end = toAllDay ? "2026-10-10" : End }), await f.Context("Altere a duração do evento."));
         Assert.True(result.Success);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
         Assert.True(JsonNode.DeepEquals(before, f.Google.Events["event1"]["reminders"]));
     }
 
@@ -137,7 +135,7 @@ public sealed partial class CalendarTests
     [InlineData("aegis_default", true)]
     [InlineData("calendar_default", false)]
     [InlineData("none", false)]
-    public async Task ReminderOnlyUpdateWorksInOriginCalendarAndRequiresConfirmation(string mode, bool allDay)
+    public async Task DirectReminderOnlyUpdateWorksInOriginCalendar(string mode, bool allDay)
     {
         using var f = new Fixture();
         f.Google.AddCalendar("diario", "Diario");
@@ -151,14 +149,13 @@ public sealed partial class CalendarTests
         await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
         var args = new Dictionary<string, object?> { ["eventId"] = "diario-event", ["reminderMode"] = mode };
         if (mode == "custom") args["reminders"] = new[] { new CalendarReminderData("popup", 4320), new CalendarReminderData("popup", 0) };
-        var context = await f.Context();
+        var context = await f.Context("Mude os lembretes do evento.");
         Assert.True((await f.Update.ExecuteAsync(Args(args), context)).Success);
         var action = Assert.Single(f.Db.PendingCalendarActions);
         Assert.Equal("diario", action.CalendarId);
         Assert.Single(Payload(action).Fields);
-        Assert.Equal(0, f.Google.Mutations);
-        Assert.False((await f.Confirm.ExecuteAsync(Empty, context)).Success);
-        Assert.True((await f.Confirm.ExecuteAsync(Empty, await f.Context())).Success);
+        Assert.Equal(1, f.Google.Mutations);
+        Assert.Null(action.ConfirmedAt);
         var reminders = f.Google.SecondaryEvents["diario"]["diario-event"]["reminders"]!;
         if (mode == "calendar_default") Assert.True(reminders["useDefault"]!.GetValue<bool>());
         else Assert.Equal(mode == "none" ? [] : mode == "custom" ? new[] { 4320, 0 } : allDay ? [3480, 600, 240] : [4320, 1440, 240, 60, 0],
@@ -257,7 +254,7 @@ public sealed partial class CalendarTests
         Assert.Equal([3480, 600, 240], ReminderMinutes(Payload(allDay).Fields));
         f.Google.AddEvent();
         await f.Observe();
-        Assert.True((await f.Update.ExecuteAsync(Args(new { eventId = "event1", reminderMode = "none" }), await f.Context())).Success);
+        Assert.True((await f.LegacyUpdate.ExecuteAsync(Args(new { eventId = "event1", reminderMode = "none" }), await f.Context())).Success);
         Assert.True((await amend.ExecuteAsync(Args(new { summary = "Outro nome" }), await f.Context())).Success);
         var action = (await f.Db.GetLatestOpenPendingCalendarActionAsync(f.ConversationId))!;
         Assert.Equal("none", Payload(action).ReminderMode);
