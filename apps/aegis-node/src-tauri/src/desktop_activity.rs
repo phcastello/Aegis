@@ -2,7 +2,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 pub const RECENT_INPUT_MS: u64 = 45_000;
-const MAX_REPORT_AGE_MS: u64 = 86_400_000;
+pub(crate) const MAX_REPORT_AGE_MS: u64 = 86_400_000;
 static QUERY: Semaphore = Semaphore::const_new(1);
 
 pub async fn idle_age_ms() -> Option<u64> {

@@ -71,7 +71,7 @@ pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReminderReadiness {
     pub(crate) idle_milliseconds: u64,
-    private_audio: bool,
+    pub(crate) private_audio: bool,
     #[serde(default)]
     pub(crate) media_playing: bool,
     #[cfg(target_os = "linux")]
@@ -118,41 +118,46 @@ pub async fn node_reminder_readiness(
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) async fn desktop_reminder_readiness(
     app: &AppHandle,
-    private_only: bool,
+    quiet_hours: bool,
 ) -> Option<ReminderReadiness> {
     let window = app.get_webview_window("main")?;
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
         return None;
     }
-    desktop_reminder_readiness_in_background(app, private_only).await
+    desktop_reminder_readiness_in_background(app, quiet_hours)
+        .await
+        .filter(|state| state.private_audio)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) async fn desktop_reminder_readiness_in_background(
     app: &AppHandle,
-    private_only: bool,
+    quiet_hours: bool,
 ) -> Option<ReminderReadiness> {
     #[cfg(target_os = "linux")]
     let _ = app;
     let idle_milliseconds = crate::desktop_activity::idle_age_ms().await?;
-    let maximum = if private_only {
+    let input_sampled_at = std::time::Instant::now();
+    let maximum = if quiet_hours {
         PRIVATE_RECENT_INPUT_MS
     } else {
         crate::desktop_activity::RECENT_INPUT_MS
     };
     #[cfg(windows)]
-    let requires_media = {
+    let private_route = {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::windows_notifications::reminder_output_requires_media(&app, private_only)
+            crate::windows_notifications::reminder_output_requires_media(&app)
         })
         .await
-        .ok()??
+        .ok()
+        .flatten()
     };
+    #[cfg(windows)]
+    let requires_media = private_route == Some(true);
     #[cfg(target_os = "linux")]
     let requires_media = false;
-    // Reuse recent input unless it may age out during the election or the
-    // Windows Shell requires independent media evidence.
+    // A blocked or shared output still reports presence, so another device won't speak in its place.
     let media_playing = if requires_media
         || idle_milliseconds.saturating_add(REMINDER_ELECTION_SAMPLE_MS) > maximum
     {
@@ -164,50 +169,54 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
     } else {
         false
     };
-    if (requires_media || idle_milliseconds > maximum) && !media_playing {
+    if idle_milliseconds > maximum && !media_playing {
         return None;
     }
     #[cfg(windows)]
-    {
-        let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
-            if !send_focus.is_closed() {
-                let _ = send_focus.send(crate::windows_notifications::focus_allows_announcement());
-            }
-        })
-        .ok()?;
-        if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
-            Ok(Ok(true))
-        ) {
-            return None;
-        }
-        Some(ReminderReadiness {
-            idle_milliseconds,
-            private_audio: private_only,
-            media_playing,
-        })
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let private_sink = if private_only {
-            if !crate::linux_notifications::announcements_allowed() {
-                return None;
-            }
-            Some(crate::linux_notifications::private_sink_serial().await?)
+    let mut sample = {
+        let private_audio = if private_route.is_some() && (!requires_media || media_playing) {
+            let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
+            let dispatched = app
+                .run_on_main_thread(move || {
+                    if !send_focus.is_closed() {
+                        let _ = send_focus
+                            .send(crate::windows_notifications::focus_allows_announcement());
+                    }
+                })
+                .is_ok();
+            dispatched
+                && matches!(
+                    tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
+                    Ok(Ok(true))
+                )
         } else {
-            if !crate::linux_notifications::can_announce_reminder().await {
-                return None;
-            }
+            false
+        };
+        ReminderReadiness {
+            idle_milliseconds,
+            private_audio,
+            media_playing,
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let mut sample = {
+        let private_sink = if crate::linux_notifications::announcements_allowed() {
+            crate::linux_notifications::private_sink_serial().await
+        } else {
             None
         };
-        Some(ReminderReadiness {
+        ReminderReadiness {
             idle_milliseconds,
             private_audio: private_sink.is_some(),
             media_playing,
             private_sink,
-        })
-    }
+        }
+    };
+    // Media, route and DND probes can take time. Preserve the original input instant across devices.
+    sample.idle_milliseconds = idle_milliseconds
+        .saturating_add(input_sampled_at.elapsed().as_millis() as u64)
+        .min(crate::desktop_activity::MAX_REPORT_AGE_MS);
+    (sample.idle_milliseconds <= maximum || sample.media_playing).then_some(sample)
 }
 
 #[tauri::command]

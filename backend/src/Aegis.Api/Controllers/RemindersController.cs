@@ -75,8 +75,13 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     }
 
     [HttpGet("spoken-opportunity")]
-    public IActionResult SpokenOpportunity([FromServices] ReminderDeliveryContext context) =>
-        context.GetSpokenOpportunity() is { } requiresPrivateAudio ? Ok(new { requiresPrivateAudio }) : NoContent();
+    public IActionResult SpokenOpportunity([FromServices] ReminderDeliveryContext context)
+    {
+        if (context.GetSpokenOpportunity() is not { } quietHours) return NoContent();
+        var desktop = User.FindFirstValue(NodeAuthenticationHandler.PlatformClaim) is "windows" or "linux";
+        // Older desktops already know how to probe and pin a private route when this field is true.
+        return Ok(new { requiresPrivateAudio = desktop || quietHours, quietHours });
+    }
 
     [HttpPost("spoken-claim")]
     public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,

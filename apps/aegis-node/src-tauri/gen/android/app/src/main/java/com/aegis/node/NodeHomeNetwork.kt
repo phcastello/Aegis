@@ -283,8 +283,22 @@ internal object NodeHomeNetwork {
         if (active != null && state == "home") put("requiresPrivateAudio", needsPrivateAudio(context, scope, active.networkId))
       }
     }
-    NodeNativeSession.call(context, "POST", "/api/nodes/reminders/home-observation", payload,
+    fun send() = NodeNativeSession.call(context, "POST", "/api/nodes/reminders/home-observation", payload,
       expectedScope = scope, connectTimeoutMillis = 3_000, readTimeoutMillis = 4_000)
+    if (payload.getString("state") == "home") {
+      val interactive = NodeReminderSpeech.sessionInUse(context)
+      payload.put("phoneInteractive", interactive)
+      if (interactive) MainActivity.recentInputAge()?.let { payload.put("phoneInputAgeMilliseconds", it) }
+    }
+    try {
+      send()
+    } catch (error: NodeNativeSession.HttpFailure) {
+      // Servers from before the presence extension reject unknown JSON properties.
+      if (error.status != 400 || !payload.has("phoneInteractive")) throw error
+      payload.remove("phoneInteractive")
+      payload.remove("phoneInputAgeMilliseconds")
+      send()
+    }
   }
 }
 

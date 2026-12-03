@@ -288,9 +288,9 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
         <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
           <h3 id="spoken-reminders-title">Lembretes falados</h3>
           <label class="audio-preference"><input type="checkbox" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
-          <p class="settings-muted">Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
-          <p v-if="desktopVoicePlatform" class="settings-muted">Os lembretes falados funcionam enquanto a Aegis estiver em execução, mesmo com a janela fechada.</p>
-          <p v-else class="settings-muted">Fora do horário de silêncio, o celular desbloqueado pode falar enquanto você usa outro aplicativo em casa. Um computador em que você acabou de mexer tem preferência.</p>
+          <p class="settings-muted">Em casa, a Aegis tenta identificar qual aparelho você está usando. Se a escolha ficar incerta, o aviso aparece na notificação.</p>
+          <p v-if="desktopVoicePlatform" class="settings-muted">O computador precisa de um fone para falar. A Aegis considera o uso do teclado, do mouse e a reprodução de mídia, mesmo com a janela fechada.</p>
+          <p v-else class="settings-muted">Fora do horário de silêncio, o celular pode falar enquanto você usa outro aplicativo em casa. A tela precisa estar ligada e desbloqueada.</p>
           <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
           <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
           <HomeNetworkSettings v-if="runtime.platform === 'android'" />

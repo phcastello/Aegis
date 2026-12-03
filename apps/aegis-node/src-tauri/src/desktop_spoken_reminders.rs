@@ -183,6 +183,7 @@ impl DesktopSpokenReminders {
 #[serde(rename_all = "camelCase")]
 struct Opportunity {
     requires_private_audio: bool,
+    quiet_hours: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -194,6 +195,8 @@ struct SpokenReminder {
     conversation_id: Uuid,
     message_id: Uuid,
     requires_private_audio: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quiet_hours: Option<bool>,
 }
 
 impl SpokenReminder {
@@ -229,7 +232,7 @@ impl Election {
             Uuid::new_v4(),
             notice.message_id,
             self.id,
-            notice.requires_private_audio,
+            notice.quiet_hours.unwrap_or(notice.requires_private_audio),
             self.binding,
         )
         .await
@@ -267,11 +270,12 @@ impl Election {
                 .scoped_reminder_call(self.binding, Method::GET, OPPORTUNITY, Value::Null)
                 .await
                 .ok()?;
-            let Opportunity {
-                requires_private_audio,
-            } = serde_json::from_value(opportunity).ok()?;
+            let opportunity: Opportunity = serde_json::from_value(opportunity).ok()?;
+            let quiet_hours = opportunity
+                .quiet_hours
+                .unwrap_or(opportunity.requires_private_audio);
             let (payload, sampled_at) = match reported {
-                Some((private_only, at)) if private_only == requires_private_audio => {
+                Some((sampled_quiet, at)) if sampled_quiet == quiet_hours => {
                     if at.elapsed() >= SAMPLE_LIFETIME {
                         return None;
                     }
@@ -280,7 +284,7 @@ impl Election {
                 _ => {
                     let readiness = native_notifications::desktop_reminder_readiness_in_background(
                         app,
-                        requires_private_audio,
+                        quiet_hours,
                     )
                     .await?;
                     (serde_json::to_value(readiness).ok()?, Instant::now())
@@ -297,7 +301,7 @@ impl Election {
             if sampled_at.elapsed().saturating_add(RETRY_INTERVAL) >= SAMPLE_LIFETIME {
                 return None;
             }
-            reported = Some((requires_private_audio, sampled_at));
+            reported = Some((quiet_hours, sampled_at));
             tokio::time::sleep(RETRY_INTERVAL).await;
         }
     }

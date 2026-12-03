@@ -38,11 +38,7 @@ internal object NodeReminderSpeech {
 
     fun ready(context: Context): Boolean = runCatching {
         if (!prefs(context).getBoolean(ENABLED, false)) return false
-        val keyguard = context.getSystemService(KeyguardManager::class.java)
-        val power = context.getSystemService(PowerManager::class.java)
-        val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        if (!activeSession(power.isInteractive, display?.state == Display.STATE_ON, keyguard.isKeyguardLocked, keyguard.isDeviceLocked))
-            return false
+        if (!sessionInUse(context)) return false
         val notifications = context.getSystemService(NotificationManager::class.java)
         val audio = context.getSystemService(AudioManager::class.java)
         val channelAudible = Build.VERSION.SDK_INT < 26 || notifications.getNotificationChannel(NodeNativeNotifications.CHANNEL)
@@ -54,10 +50,17 @@ internal object NodeReminderSpeech {
             NodeHomeNetwork.canSpeak(context)
     }.getOrDefault(false)
 
+    fun sessionInUse(context: Context): Boolean = runCatching {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
+        val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        activeSession(power.isInteractive, display?.state == Display.STATE_ON, keyguard.isKeyguardLocked, keyguard.isDeviceLocked)
+    }.getOrDefault(false)
+
     internal fun activeSession(interactive: Boolean, displayOn: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean) =
         interactive && displayOn && !keyguardLocked && !deviceLocked
 
-    // The positive observation is current at sampling. The server ages it and ranks eligible desktops first.
+    // The separate home observation describes the screen and any dated input. This payload requests playback.
     fun activity(): JSONObject = JSONObject().put("idleMilliseconds", 0).put("privateAudio", false)
 
     fun startIfEligible(context: Context, scope: String) {

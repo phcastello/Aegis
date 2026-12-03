@@ -22,10 +22,6 @@ pub async fn available() -> bool {
     )
 }
 
-pub async fn can_announce_reminder() -> bool {
-    announcements_allowed() && audible_sink("@DEFAULT_AUDIO_SINK@").await
-}
-
 pub(crate) fn announcements_allowed() -> bool {
     use gtk::gio::{prelude::SettingsExt, Settings, SettingsBackend, SettingsSchemaSource};
 

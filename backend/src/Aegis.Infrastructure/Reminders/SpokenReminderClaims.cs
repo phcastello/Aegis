@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Aegis.Infrastructure.Reminders;
 
 public sealed record SpokenReminderClaim(Guid ReminderId, int Revision, int Generation, Guid ConversationId, Guid MessageId,
-    bool RequiresPrivateAudio);
+    bool RequiresPrivateAudio, bool QuietHours = true);
 
 public sealed class SpokenReminderClaims(AegisDbContext db, ReminderInterventionStore transactions, TimeProvider clock,
     ReminderDeliveryContext context)
@@ -22,7 +22,9 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
 
     public async Task<bool> ObserveHomeAsync(Guid nodeId, ReminderHomeObservation observation, CancellationToken ct)
     {
-        if (observation.ReminderId == Guid.Empty || observation.Generation < 1 || observation.State is not ("home" or "away" or "unknown"))
+        if (observation.ReminderId == Guid.Empty || observation.Generation < 1 || observation.State is not ("home" or "away" or "unknown") ||
+            observation.PhoneInputAgeMilliseconds is < 0 or > ReminderDeliveryContext.MaximumIdleMilliseconds ||
+            (observation.PhoneInputAgeMilliseconds.HasValue && observation.PhoneInteractive != true))
             throw new ArgumentException("Observação de presença inválida.");
         if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) != nodeId) return false;
         return await Candidates(clock.GetUtcNow()).AnyAsync(r => r.Id == observation.ReminderId && r.Generation == observation.Generation, ct) &&
@@ -81,14 +83,14 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             }));
             db.ChatMessages.Add(message);
             // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.
-            return (new(id, locked.Revision, locked.Generation, conversation.Id, message.Id, winner.Value.RequiresPrivateAudio), referencePhone);
+            return (new(id, locked.Revision, locked.Generation, conversation.Id, message.Id, winner.Value.RequiresPrivateAudio, winner.Value.QuietHours), referencePhone);
         }, ct);
         if (reservation is not { } completed) return null;
         var claim = completed.Claim;
         var requiresPrivateAudio = context.CompleteSpokenOpportunity(claim.ReminderId, claim.Generation, completed.ReferencePhone);
         // The home report can expire or become stricter while the reservation commits.
         return requiresPrivateAudio is { } currentPolicy
-            ? claim with { RequiresPrivateAudio = claim.RequiresPrivateAudio || currentPolicy }
+            ? claim with { RequiresPrivateAudio = claim.RequiresPrivateAudio || currentPolicy, QuietHours = claim.QuietHours || currentPolicy }
             : null;
     }
 

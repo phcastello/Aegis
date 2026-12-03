@@ -965,7 +965,7 @@ fn shell_requires_playing_media(state: QUERY_USER_NOTIFICATION_STATE) -> Option<
     }
 }
 
-pub fn reminder_output_requires_media(app: &AppHandle, private_only: bool) -> Option<bool> {
+pub fn reminder_output_requires_media(app: &AppHandle) -> Option<bool> {
     use windows::Win32::{
         Media::Audio::{
             eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
@@ -989,7 +989,7 @@ pub fn reminder_output_requires_media(app: &AppHandle, private_only: bool) -> Op
             .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
     };
     let device = device.ok()?;
-    if private_only && !crate::desktop_private_speech::private_windows_device(&device) {
+    if !crate::desktop_private_speech::private_windows_device(&device) {
         return None;
     }
     let volume = unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) };

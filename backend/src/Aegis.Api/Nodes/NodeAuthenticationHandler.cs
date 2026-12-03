@@ -10,6 +10,7 @@ public sealed class NodeAuthenticationHandler(IOptionsMonitor<AuthenticationSche
     UrlEncoder encoder, INodeRegistry nodes) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "AegisNode";
+    public const string PlatformClaim = "aegis_node_platform";
     public const string TargetPriorityClaim = "aegis_node_target_priority";
     // Per-request duration only, never a credential or identity. The voice claim
     // controller selectively exposes it after a successful authenticated claim.
@@ -30,6 +31,7 @@ public sealed class NodeAuthenticationHandler(IOptionsMonitor<AuthenticationSche
         if (!authentication.Authenticated) { failure = authentication.Error!; return AuthenticateResult.Fail("Node authentication rejected."); }
         if (measureVoice) Context.Items[VoiceAuthenticationTimingKey] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         var claims = new[] { new Claim(ClaimTypes.NameIdentifier, authentication.Node!.Id.ToString()),
+            new Claim(PlatformClaim, authentication.Node.Platform),
             new Claim(TargetPriorityClaim, authentication.Node.TargetPriority.ToString(System.Globalization.CultureInfo.InvariantCulture)) };
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName)), SchemeName));
     }

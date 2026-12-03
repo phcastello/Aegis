@@ -23,7 +23,7 @@ essa informação sob demanda e usa a rota de rede normal do aparelho.
 
 Quando o celular recebe o lembrete, compara a rede atual com os pontos
 cadastrados e aplica o horário daquela rede. O servidor recebe o resultado
-associado à ocorrência e se a fala exige fone. O celular guarda os horários,
+associado à ocorrência, o horário de silêncio e os sinais de uso do celular. O celular guarda os horários,
 os nomes e as identificações derivadas dos pontos cadastrados.
 A evidência expira em segundos
 e o celular conectado é usado como indício de presença. Se ficar em casa
@@ -33,23 +33,33 @@ sem você, o sinal pode dar uma indicação incorreta.
 
 ## Escolha do dispositivo
 
-Habilite **Anunciar lembretes neste dispositivo** em cada aparelho que pode
-falar. A fala exige que o celular confirme o Wi-Fi de casa. Em um
-computador com sessão local desbloqueada, entrada recente ou mídia
-tocando pode liberar o aviso. Isso inclui assistir a um vídeo sem mexer
-no mouse. A entrada recente tem preferência quando vários computadores
-estão aptos. Durante o dia, um computador com entrada nos últimos
-45 segundos tem preferência. Se o único sinal no computador for mídia
-tocando, o celular de referência tem prioridade enquanto você usa um
-aplicativo nele. Quando o celular está bloqueado, a mídia continua contando
-para o computador falar. Ao receber o lembrete,
-a Aegis confere se a tela principal está acesa, se a sessão está interativa
-e desbloqueada e se a rede permite o alto-falante naquele horário.
-Essa consulta acontece durante o aviso. Um celular deixado desbloqueado com
-a tela acesa também pode cumprir esses critérios. A tela de bloqueio e a
-tela ambiente continuam recebendo a notificação visual.
+Habilite **Anunciar lembretes neste dispositivo** nos aparelhos que podem
+falar. Ao confirmar o Wi-Fi de casa, o celular informa se a tela está
+acesa, interativa e desbloqueada. Se você está na própria Aegis e interagiu
+nos últimos 45 segundos, o Android também informa há quanto tempo. Em
+outros aplicativos, o sinal disponível é a sessão desbloqueada com a
+tela ligada, que também pode ocorrer se você deixar o celular sobre a mesa.
+A consulta acontece quando chega um lembrete.
+[Interação na Activity do Android](https://developer.android.com/reference/android/app/Activity#onUserInteraction()) ·
 [Bloqueio de sessão no Android](https://developer.android.com/reference/android/app/KeyguardManager#isDeviceLocked()) ·
 [Estados da tela no Android](https://developer.android.com/reference/android/view/Display#STATE_ON)
+
+A Aegis aguarda pelo menos cinco segundos após a primeira confirmação de
+casa para reunir os sinais dos aparelhos. Quando as duas interações têm
+horários conhecidos, vale a mais recente. Eventos em aparelhos distintos
+com até um segundo de diferença são ambíguos e deixam o aviso visual.
+Quando o celular está em uso em outro app, um clique antigo no computador
+ou um vídeo deixado tocando permite que o celular fale. Uma entrada no
+computador até cinco segundos antes da observação da tela, ou mais recente,
+indica uso atual. Com o celular bloqueado, um único computador reproduzindo
+vídeo também pode indicar onde você está. Dois computadores apenas
+reproduzindo mídia deixam a localização incerta.
+
+Depois de identificar o aparelho, a Aegis verifica a saída de áudio.
+No computador ela sempre precisa de um fone reconhecido ou confirmado.
+No celular ela pode usar o alto-falante em casa, fora do horário de
+silêncio. Se o aparelho identificado não puder falar, você recebe a
+notificação visual. A seleção vale para aquela ocorrência.
 
 No Android, a preferência **Anunciar lembretes neste dispositivo** vale
 também em segundo plano. Ao abrir o aplicativo após a atualização, a Aegis
@@ -59,12 +69,10 @@ Se o sistema impedir a reprodução ou se o celular estiver em Não Perturbe,
 o lembrete continua disponível na notificação.
 [Foco de áudio no Android](https://developer.android.com/media/optimize/audio-focus)
 
-Durante o horário de silêncio da rede, a janela de entrada é de 15
-segundos. A mídia ativa também conta e a saída deve ser um fone que
-possa manter a fala em uma rota privada. Antes de entrar no
-horário de silêncio, a Aegis já exige fone se a fala puder atravessar o
-limite. Se o destino privado
-indisponibilizar, o aviso visual continua no celular.
+O computador considera entradas nos últimos 45 segundos de dia e 15
+segundos durante o silêncio da rede. A mídia ativa também pode indicar uso.
+O celular preserva o silêncio quando a fala pode atravessar o horário de
+início da faixa.
 
 No Windows e no Fedora, o Node recebe, verifica e reproduz o lembrete
 enquanto o processo estiver rodando, inclusive com a janela minimizada ou
@@ -73,12 +81,13 @@ janela quando **Lembretes falados** está ativado. Use o lançador para reabrir
 a janela ou **Configurações → Sobre → Encerrar a Aegis** para encerrar o
 processo.
 
-No Windows, o áudio noturno usa o identificador fixo da saída privada. A
+No Windows, o lembrete usa o identificador fixo da saída privada. A
 Aegis aceita fones reconhecidos pelo sistema e conexões P2 confirmadas pelo
 teste abaixo. No Fedora, este caminho está disponível para
 fones Bluetooth que o PipeWire e o WirePlumber expõem como destino próprio.
-A saída analógica compartilhada no Fedora e o Android usam o aviso visual à
-noite. O Android pode trocar o destino de áudio durante a fala.
+A saída analógica compartilhada no Fedora permite apenas o aviso visual.
+O Android pode trocar a saída durante a fala e usa apenas a notificação
+no horário de silêncio.
 [Vinculação de áudio no Windows](https://learn.microsoft.com/en-us/windows/win32/coreaudio/getting-the-default-device-endpoint-for-stream-routing) ·
 [Vinculação no WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) ·
 [Roteamento no Android](https://developer.android.com/reference/android/media/AudioRouting#getPreferredDevice())
@@ -98,7 +107,7 @@ ou se a Aegis perder a continuidade da sessão, por exemplo após suspensão
 ou reinício. O áudio usa o identificador da saída testada. A Aegis
 revalida o destino no disparo e interrompe a reprodução se perder a rota.
 Se o driver não confirmar a desconexão ou a mesma saída puder alimentar
-caixas, a entrega no horário de silêncio é visual.
+caixas, o computador conserva a entrega visual.
 [Detecção do plugue no Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksjack-description2) ·
 [Notificações da saída de áudio](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immnotificationclient-ondevicestatechanged)
 
@@ -125,17 +134,21 @@ entrega. A reserva de fala é única e fica registrada na conversa **Aegis**
 antes de tocar. Lembretes que vencem próximos uns dos outros e falhas na
 reprodução continuam cobertos pela entrega visual. Para diagnosticar a
 escolha depois, a reserva registra se ela se deveu a uma entrada recente
-no computador, à sessão interativa do celular ou à reprodução de mídia no
-computador.
+no computador ou na Aegis do celular, à sessão interativa do celular ou à
+reprodução de mídia no computador.
 
 Na fala, a Aegis vai direto ao texto do aviso. Quando cria um lembrete na
 conversa, já formula uma frase breve, como “Pega o livro antes de sair”.
 Se você ditar um texto específico, ela usa esse texto.
 
-O backend ajusta a pronúncia de **Steam** para soar como “stím” no áudio.
-A conversa e os lembretes guardam a grafia original. O alias entra no
-pedido de síntese já existente, sem uma etapa adicional de geração.
-[Pronúncia de Steam](https://dictionary.cambridge.org/pronunciation/english/steam)
+Antes de enviar texto ao F5, o backend escreve como ler identificadores
+curtos e siglas conhecidas de tecnologia em português brasileiro. Por exemplo,
+`HC1` vira “agá cê número um”. Na voz atual, “cê um” pode soar como “cem”.
+Em `HC-02`, a leitura é “agá cê zero dois”. Palavras como
+*hardware*, *software* e *Steam* têm grafias de pronúncia próprias para a voz.
+O histórico, os links e o código conservam o texto original. A mesma regra
+atende conversas, notícias e lembretes em um único pedido de síntese.
+[Pronúncia de hardware](https://dictionary.cambridge.org/pronunciation/english/hardware) · [Pronúncia de software](https://dictionary.cambridge.org/pronunciation/english/software) · [Pronúncia de Steam](https://dictionary.cambridge.org/pronunciation/english/steam)
 
 Nos lembretes e nas conversas, o backend escreve os preços por extenso no
 texto enviado ao F5 para que a voz leia tanto a moeda quanto a fração em

@@ -20,7 +20,16 @@ class MainActivity : TauriActivity() {
   fun spokenReminderPreference(payload: String): String =
     NodeReminderSpeech.preference(this, org.json.JSONObject(payload)).toString()
 
+  @Volatile private var lastInput: Long? = null
+  override fun onUserInteraction() {
+    super.onUserInteraction()
+    lastInput = android.os.SystemClock.elapsedRealtime()
+  }
+
   companion object {
+    internal fun recentInputAge(): Long? = instance.get()?.takeIf { it.readResumed && it.readFocused }?.lastInput?.let {
+      (android.os.SystemClock.elapsedRealtime() - it).takeIf { age -> age in 0L..45_000L }
+    }
     @Volatile private var instance = java.lang.ref.WeakReference<MainActivity>(null)
     internal fun reminderWindowFocused() = instance.get()?.let { it.readResumed && it.readFocused } == true
     internal fun reminderSpoken(scope: String, claim: org.json.JSONObject, startedFocused: Boolean) {

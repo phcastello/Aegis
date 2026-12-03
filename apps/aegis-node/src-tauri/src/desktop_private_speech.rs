@@ -1,4 +1,4 @@
-//! Native reminder playback with a fixed headset route during quiet hours.
+//! Native reminder playback with a fixed headset route.
 use crate::{
     desktop_activity::RECENT_INPUT_MS,
     native_notifications::PRIVATE_RECENT_INPUT_MS,
@@ -112,7 +112,7 @@ pub(crate) async fn play_reminder(
     turn_id: Uuid,
     assistant_message_id: Uuid,
     speech_request_id: Uuid,
-    private_only: bool,
+    quiet_hours: bool,
     expected_credential: [u8; 32],
 ) -> Result<()> {
     play_inner(
@@ -120,7 +120,7 @@ pub(crate) async fn play_reminder(
         turn_id,
         assistant_message_id,
         speech_request_id,
-        private_only,
+        quiet_hours,
         Some(expected_credential),
     )
     .await
@@ -149,7 +149,7 @@ async fn play_inner(
     turn_id: Uuid,
     assistant_message_id: Uuid,
     speech_request_id: Uuid,
-    private_only: bool,
+    quiet_hours: bool,
     expected_credential: Option<[u8; 32]>,
 ) -> Result<()> {
     if turn_id.is_nil() || assistant_message_id.is_nil() || speech_request_id.is_nil() {
@@ -158,20 +158,17 @@ async fn play_inner(
     let request = ReminderSpeech::reserve(speech_request_id)?;
     let native_delivery = expected_credential.is_some();
     let checked_at = Instant::now();
-    let unavailable = if private_only {
-        "private_audio_unavailable"
-    } else {
-        "speaker_unavailable"
-    };
+    let unavailable = "private_audio_unavailable";
     let readiness = if native_delivery {
-        crate::native_notifications::desktop_reminder_readiness_in_background(&app, private_only)
+        crate::native_notifications::desktop_reminder_readiness_in_background(&app, quiet_hours)
             .await
     } else {
-        crate::native_notifications::desktop_reminder_readiness(&app, private_only).await
+        crate::native_notifications::desktop_reminder_readiness(&app, quiet_hours).await
     }
+    .filter(|sample| sample.private_audio)
     .ok_or(unavailable)?;
     let validity = activity_validity_ms(
-        private_only,
+        quiet_hours,
         readiness.idle_milliseconds,
         readiness.media_playing,
     );
@@ -216,8 +213,8 @@ async fn play_inner(
             return Err("pairing_required");
         }
         #[cfg(windows)]
-        if private_only {
-            return windows_output::with_output(|output| {
+        {
+            windows_output::with_output(|output| {
                 play_message(
                     &mut backend,
                     output,
@@ -227,28 +224,12 @@ async fn play_inner(
                     &cancel,
                     awake_until,
                 )
-            });
-        }
-        #[cfg(windows)]
-        {
-            let mut output = crate::windows_voice_audio::Output::open()?;
-            play_message(
-                &mut backend,
-                &mut output,
-                turn_id,
-                assistant_message_id,
-                speech_request_id,
-                &cancel,
-                awake_until,
-            )
+            })
         }
         #[cfg(target_os = "linux")]
         {
-            let mut output = if private_only {
-                crate::linux_voice_audio::Output::open_private(sink.ok_or(unavailable)?)?
-            } else {
-                crate::linux_voice_audio::Output::open()?
-            };
+            let mut output =
+                crate::linux_voice_audio::Output::open_private(sink.ok_or(unavailable)?)?;
             play_message(
                 &mut backend,
                 &mut output,
@@ -268,12 +249,12 @@ async fn play_inner(
     }
 }
 
-fn activity_validity_ms(private_only: bool, idle_ms: u64, media_playing: bool) -> u64 {
+fn activity_validity_ms(quiet_hours: bool, idle_ms: u64, media_playing: bool) -> u64 {
     // Playback evidence, like recent input, expires before a late first PCM frame.
     if media_playing {
         return PRIVATE_RECENT_INPUT_MS;
     }
-    let activity_window = if private_only {
+    let activity_window = if quiet_hours {
         PRIVATE_RECENT_INPUT_MS
     } else {
         RECENT_INPUT_MS
