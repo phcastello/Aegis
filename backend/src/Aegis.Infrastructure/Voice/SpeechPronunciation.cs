@@ -89,7 +89,8 @@ internal static class SpeechPronunciation
             var letters = string.Join(" ", prefix.Select(c => LetterNames[c - 'A']));
             var version = match.Groups["version"];
             if (!version.Success) return letters;
-            // With this F5 voice, final "cê um" can merge and sound like "cem" (HC1 → H100).
+            // Feed the selected HC1 reading to the voice within the surrounding sentence.
+            if (prefix == "HC" && version.Value == "1") return "aga cê um";
             var separator = prefix.EndsWith('C') && version.Value == "1" ? " número " : " ";
             return letters + separator + string.Join(" ponto ", version.Value.Split('.').Select(ReadModelNumber));
         }

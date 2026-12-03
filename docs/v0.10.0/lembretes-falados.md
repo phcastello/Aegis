@@ -143,7 +143,7 @@ Se você ditar um texto específico, ela usa esse texto.
 
 Antes de enviar texto ao F5, o backend escreve como ler identificadores
 curtos e siglas conhecidas de tecnologia em português brasileiro. Por exemplo,
-`HC1` vira “agá cê número um”. Na voz atual, “cê um” pode soar como “cem”.
+`HC1` vira “aga cê um”, com a sigla sintetizada junto com o restante da frase.
 Em `HC-02`, a leitura é “agá cê zero dois”. Palavras como
 *hardware*, *software* e *Steam* têm grafias de pronúncia próprias para a voz.
 O histórico, os links e o código conservam o texto original. A mesma regra
