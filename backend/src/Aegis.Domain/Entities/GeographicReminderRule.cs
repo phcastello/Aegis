@@ -6,11 +6,12 @@ public sealed class GeographicReminderRule : AuditableEntity
 {
     private GeographicReminderRule() { }
     public GeographicReminderRule(string text, IReadOnlyList<Guid> placeIds, Guid observerNodeId, string transition, bool repeat,
-        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, Guid? conversationId = null)
+        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, Guid? conversationId = null, string? spokenFrame = null)
     {
         InitializeAudit(now); SyncStartedAt = now; SourceConversationId = conversationId;
-        Change(text, placeIds, observerNodeId, transition, repeat, startsAt, endsAt, timeZoneId, now, false);
+        Change(text, placeIds, observerNodeId, transition, repeat, startsAt, endsAt, timeZoneId, now, false, spokenFrame);
     }
+    public string? SpokenFrame { get; private set; }
     public string Text { get; private set; } = "";
     public string PlaceIdsJson { get; private set; } = "[]";
     public IReadOnlyList<Guid> PlaceIds => JsonSerializer.Deserialize<Guid[]>(PlaceIdsJson)!;
@@ -35,7 +36,7 @@ public sealed class GeographicReminderRule : AuditableEntity
     public long LastEventSequence { get; private set; }
     public DateTimeOffset? LastEventAt { get; private set; }
     public void Change(string text, IReadOnlyList<Guid> placeIds, Guid observerNodeId, string transition, bool repeat,
-        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, bool increment = true)
+        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, bool increment = true, string? spokenFrame = null)
     {
         Reminder.ValidateText(text);
         if (placeIds is null || placeIds.Count is < 1 or > 20 || placeIds.Any(id => id == Guid.Empty) || placeIds.Distinct().Count() != placeIds.Count ||
@@ -43,6 +44,8 @@ public sealed class GeographicReminderRule : AuditableEntity
             throw new ArgumentException("Lugar, observador, transição ou validade inválida.");
         if (timeZoneId != "UTC" && !TimeZoneInfo.TryConvertIanaIdToWindowsId(timeZoneId, out _)) throw new ArgumentException("Use um timezone IANA.");
         _ = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        var frame = Reminder.ValidateSpokenFrame(spokenFrame);
+        if (spokenFrame is not null || Text != text.Trim()) SpokenFrame = frame;
         Text = text.Trim(); PlaceIdsJson = JsonSerializer.Serialize(placeIds.Order()); ObserverNodeId = observerNodeId;
         Transition = transition; Repeat = repeat; StartsAt = startsAt?.ToUniversalTime(); EndsAt = endsAt?.ToUniversalTime(); TimeZoneId = timeZoneId;
         if (increment) { Revision++; BeginSync(now); }

@@ -79,7 +79,12 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Text), now);
             message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
             {
-                spokenReminder = new { reminderId = id, locked.Generation, nodeId, selectionReason = winner.Value.SelectionReason }
+                spokenReminder = new
+                {
+                    reminderId = id, locked.Generation, nodeId, selectionReason = winner.Value.SelectionReason,
+                    speechText = locked.SpokenFrame is null ? null : SpokenReminderMessage.Compose(locked),
+                    unframedText = locked.SpokenFrame is null ? locked.Text : null
+                }
             }));
             db.ChatMessages.Add(message);
             // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.

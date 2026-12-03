@@ -6,6 +6,8 @@ using Aegis.Infrastructure.Nodes;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
 using Aegis.Infrastructure.Reminders;
+using Aegis.Infrastructure.Models;
+using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
 using Xunit;
@@ -312,7 +314,17 @@ public sealed class ReminderCompletionPostgresTests
             Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, context).ClaimAsync(desktop, null, default));
             var restartedWithoutHome = new ReminderDeliveryContext(clock);
             Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, restartedWithoutHome).ClaimAsync(desktop, null, default));
-            Assert.Equal(winner.MessageId, (await restarted.ChatMessages.SingleAsync()).Id);
+            var notice = await restarted.ChatMessages.SingleAsync();
+            Assert.Equal(winner.MessageId, notice.Id);
+            var stale = await second.ChatMessages.SingleAsync();
+            using var http = new HttpClient();
+            var offline = Options.Create(new OpenAIOptions());
+            // Both requests observed the pending copy. The second must return the durable winner.
+            Assert.Equal(firstDue.Text, await new ReminderSpeechResolver(http, offline, restarted).ResolveAsync(notice, firstDue.Text, default));
+            Assert.Equal(firstDue.Text, await new ReminderSpeechResolver(http, offline, second).ResolveAsync(stale, "concorrente", default));
+            await using var replay = Db(schema);
+            using var metadata = System.Text.Json.JsonDocument.Parse((await replay.ChatMessages.SingleAsync()).MetadataJson!);
+            Assert.Equal(firstDue.Text, metadata.RootElement.GetProperty("spokenReminder").GetProperty("speechText").GetString());
             Assert.Empty(await restarted.Set<ReminderRecipient>().ToArrayAsync());
         }
         finally { await setup.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }

@@ -23,6 +23,7 @@ public static class PlaceModelConfiguration
             e.HasIndex(p => p.IsUserSource).IsUnique().HasFilter("\"IsUserSource\" = TRUE");
         });
         model.Entity<GeographicReminderRule>(e => {
+            e.Property(r => r.SpokenFrame).HasMaxLength(160);
             e.ToTable("geographic_reminder_rules"); e.HasKey(r => r.Id); e.Ignore(r => r.PlaceIds);
             e.Property(r => r.PlaceIdsJson).HasColumnType("jsonb"); e.Property(r => r.Text).HasMaxLength(600);
             e.Property(r => r.Transition).HasMaxLength(8); e.Property(r => r.Status).HasMaxLength(16); e.Property(r => r.SyncStatus).HasMaxLength(32);

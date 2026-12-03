@@ -8,16 +8,16 @@ public interface IReminderSeriesStore
     Task AddAsync(ReminderSeries series, CancellationToken ct);
     Task<IReadOnlyList<ReminderSeries>> ListAsync(CancellationToken ct);
     Task<ReminderSeriesPage> PageAsync(int offset, CancellationToken ct);
-    Task<ReminderSeries> ChangeAsync(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct);
+    Task<ReminderSeries> ChangeAsync(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, string? spokenFrame = null);
     Task RememberAsync(Guid conversationId, IReadOnlyList<ReminderSeries> series, DateTimeOffset now, CancellationToken ct);
     Task<bool> WasObservedAsync(Guid conversationId, Guid seriesId, DateTimeOffset now, CancellationToken ct);
 }
 public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderStore reminders, TimeProvider clock)
 {
-    public async Task<ReminderSeries> CreateAsync(Guid? conversationId, string text, string timeZoneId, ReminderRecurrenceRule rule, string deliveryPolicy, CancellationToken ct)
+    public async Task<ReminderSeries> CreateAsync(Guid? conversationId, string text, string timeZoneId, ReminderRecurrenceRule rule, string deliveryPolicy, CancellationToken ct, string? spokenFrame = null)
     {
         if (!await reminders.HasNotificationNodeAsync(ct)) throw new ReminderException("notifications_unavailable", "Pareie e habilite um dispositivo para receber lembretes.");
-        var series = new ReminderSeries(text, timeZoneId, rule, conversationId, clock.GetUtcNow(), deliveryPolicy);
+        var series = new ReminderSeries(text, timeZoneId, rule, conversationId, clock.GetUtcNow(), deliveryPolicy, spokenFrame);
         if (series.Next(clock.GetUtcNow()) is null) throw new ArgumentException("A regra não possui ocorrências futuras.");
         await store.AddAsync(series, ct);
         if (conversationId is { } cid) await store.RememberAsync(cid, [series], clock.GetUtcNow(), ct);
@@ -30,11 +30,11 @@ public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderS
         if (conversationId is { } cid) await store.RememberAsync(cid, page.Series, clock.GetUtcNow(), ct);
         return page;
     }
-    public async Task<ReminderSeries> ChangeAsync(Guid? conversationId, Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct)
+    public async Task<ReminderSeries> ChangeAsync(Guid? conversationId, Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, string? spokenFrame = null)
     {
         if (conversationId is { } cid && !await store.WasObservedAsync(cid, id, clock.GetUtcNow(), ct))
             throw new ReminderException("invalid_tool_arguments", "Referência de série não observada; consulte reminder_series_list e esclareça alvos ambíguos.");
-        var item = await store.ChangeAsync(id, revision, operation, text, rule, policy, ct);
+        var item = await store.ChangeAsync(id, revision, operation, text, rule, policy, ct, spokenFrame);
         if (conversationId is { } cid2) await store.RememberAsync(cid2, [item], clock.GetUtcNow(), ct);
         return item;
     }

@@ -9,14 +9,14 @@ namespace Aegis.Application.Reminders;
 public sealed class ReminderService(IReminderStore store, TimeProvider clock, AegisMetrics metrics)
 {
     public Task<string?> GetContextAsync(Guid conversationId, CancellationToken ct) => store.GetContextAsync(conversationId, clock.GetUtcNow(), ct);
-    public async Task<Reminder> CreateAsync(Guid conversationId, string text, string dueAt, CancellationToken ct, string? timeZoneId = null, string deliveryPolicy = "allEligible")
+    public async Task<Reminder> CreateAsync(Guid conversationId, string text, string dueAt, CancellationToken ct, string? timeZoneId = null, string deliveryPolicy = "allEligible", string? spokenFrame = null)
     {
         Reminder.ValidatePolicy(deliveryPolicy);
         var due = ParseInstant(dueAt);
         var zone = ValidateTimeZone(timeZoneId ?? RuntimeContextProvider.ReferenceTimeZoneId);
         if (!await store.HasNotificationNodeAsync(ct))
             throw new ReminderException("notifications_unavailable", "Nenhum Node ativo tem notification.show@1. Pareie e habilite notificações em um Node da Aegis e peça o lembrete novamente; ele ainda não foi criado.");
-        var reminder = new Reminder(text, due, zone, conversationId, clock.GetUtcNow());
+        var reminder = new Reminder(text, due, zone, conversationId, clock.GetUtcNow(), spokenFrame);
         reminder.SetDeliveryPolicy(deliveryPolicy);
         await store.AddAsync(reminder, ct);
         metrics.RemindersCreated.Add(1);
@@ -32,7 +32,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         await store.RememberAsync(conversationId, reminders.Take(limit).ToArray(), "reminder_list", clock.GetUtcNow(), ct);
         return reminders;
     }
-    public async Task<Reminder> ChangeAsync(Guid conversationId, Guid id, string? text, string? dueAt, bool cancel, CancellationToken ct, string? timeZoneId = null)
+    public async Task<Reminder> ChangeAsync(Guid conversationId, Guid id, string? text, string? dueAt, bool cancel, CancellationToken ct, string? timeZoneId = null, string? spokenFrame = null)
     {
         if (!await store.WasObservedAsync(conversationId, id, clock.GetUtcNow(), ct))
             throw new ReminderException("invalid_tool_arguments", "Referência não observada ou expirada. Consulte reminder_list; se houver múltiplos alvos possíveis, pergunte qual deles.");
@@ -43,7 +43,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         var result = await store.LockedAsync(id, reminder =>
         {
             if (cancel) { changed = reminder.Status != ReminderStatus.Cancelled; reminder.Cancel(clock.GetUtcNow()); }
-            else reminder.Update(text, due, clock.GetUtcNow(), zone);
+            else reminder.Update(text, due, clock.GetUtcNow(), zone, spokenFrame);
             return Task.FromResult(reminder);
         }, ct);
         if (changed) { if (cancel) metrics.RemindersCancelled.Add(1); else metrics.RemindersUpdated.Add(1); }

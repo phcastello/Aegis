@@ -15,8 +15,8 @@ namespace Aegis.Api.Controllers;
 [ApiController, Route("api/nodes/reminders"), Authorize(Policy = "NodeManagement"), ServiceFilter(typeof(NodeApiFilter)), RequestSizeLimit(8192)]
 public sealed class RemindersController(AegisDbContext db, ReminderStore store, ReminderActionService actions, TimeProvider clock, IReminderSeriesStore seriesStore) : ControllerBase
 {
-    public sealed record CreateRequest(string Text, string DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible");
-    public sealed record UpdateRequest(int ExpectedRevision, string? Text = null, string? DueAt = null, string? TimeZoneId = null);
+    public sealed record CreateRequest(string Text, string DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible", string? SpokenFrame = null);
+    public sealed record UpdateRequest(int ExpectedRevision, string? Text = null, string? DueAt = null, string? TimeZoneId = null, string? SpokenFrame = null);
     [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0, [FromQuery] int seriesOffset = 0, [FromQuery] Guid? focusId = null)
     {
         if (offset is < 0 or > 1_000_000 || seriesOffset is < 0 or > 1_000_000 || focusId == Guid.Empty) return BadRequest(new { code = "invalid_page", error = "Página ou referência inválida." });
@@ -44,7 +44,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         {
             if (!await store.HasNotificationNodeAsync(ct)) return Conflict(new { code = "notifications_unavailable", error = "Habilite um dispositivo para receber lembretes." });
             var zone = TimeZoneInfo.FindSystemTimeZoneById(request.TimeZoneId);
-            var reminder = new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow()); reminder.SetDeliveryPolicy(request.DeliveryPolicy);
+            var reminder = new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow(), request.SpokenFrame); reminder.SetDeliveryPolicy(request.DeliveryPolicy);
             await store.AddAsync(reminder, ct); return Ok(ReminderService.View(reminder));
         }
         catch (Exception e) when (e is ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException) { return BadRequest(new { code = "invalid_reminder", error = "Confira texto, horário, fuso e política do lembrete." }); }
@@ -54,7 +54,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         try { return Ok(ReminderService.View(await store.LockedAsync(id, r => {
             if (r.Revision != request.ExpectedRevision) throw new InvalidOperationException("revision_conflict");
             if (request.TimeZoneId is not null) TimeZoneInfo.FindSystemTimeZoneById(request.TimeZoneId);
-            r.Update(request.Text, request.DueAt is null ? null : ReminderService.ParseInstant(request.DueAt), clock.GetUtcNow(), request.TimeZoneId); return Task.FromResult(r);
+            r.Update(request.Text, request.DueAt is null ? null : ReminderService.ParseInstant(request.DueAt), clock.GetUtcNow(), request.TimeZoneId, request.SpokenFrame); return Task.FromResult(r);
         }, ct))); }
         catch (InvalidOperationException) { return Conflict(new { code = "revision_conflict", error = "O lembrete mudou. Atualize a tela." }); }
         catch (ReminderException) { return NotFound(); }
@@ -130,16 +130,16 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
 [ApiController, Route("api/nodes/reminder-series"), Authorize(Policy = "NodeManagement"), ServiceFilter(typeof(NodeApiFilter)), RequestSizeLimit(8192)]
 public sealed class ReminderSeriesController(ReminderSeriesService series) : ControllerBase
 {
-    public sealed record CreateRequest(string Text, string TimeZoneId, ReminderRecurrenceRule Rule, string DeliveryPolicy = "allEligible");
-    public sealed record ChangeRequest(int ExpectedRevision, string? Text = null, ReminderRecurrenceRule? Rule = null, string? DeliveryPolicy = null);
+    public sealed record CreateRequest(string Text, string TimeZoneId, ReminderRecurrenceRule Rule, string DeliveryPolicy = "allEligible", string? SpokenFrame = null);
+    public sealed record ChangeRequest(int ExpectedRevision, string? Text = null, ReminderRecurrenceRule? Rule = null, string? DeliveryPolicy = null, string? SpokenFrame = null);
     public sealed record RevisionRequest(int ExpectedRevision);
     [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0)
     {
         if (offset is < 0 or > 1_000_000) return BadRequest(new { code = "invalid_page", error = "Página inválida." });
         return Ok(ReminderSeriesService.PageView(await series.PageAsync(null, offset, ct)));
     }
-    [HttpPost] public Task<IActionResult> Create(CreateRequest r, CancellationToken ct) => Safely(async () => ReminderSeriesService.View(await series.CreateAsync(null, r.Text, r.TimeZoneId, r.Rule, r.DeliveryPolicy, ct)));
-    [HttpPatch("{id:guid}")] public Task<IActionResult> Update(Guid id, ChangeRequest r, CancellationToken ct) => Change(id, r.ExpectedRevision, "update", r.Text, r.Rule, r.DeliveryPolicy, ct);
+    [HttpPost] public Task<IActionResult> Create(CreateRequest r, CancellationToken ct) => Safely(async () => ReminderSeriesService.View(await series.CreateAsync(null, r.Text, r.TimeZoneId, r.Rule, r.DeliveryPolicy, ct, r.SpokenFrame)));
+    [HttpPatch("{id:guid}")] public Task<IActionResult> Update(Guid id, ChangeRequest r, CancellationToken ct) => Change(id, r.ExpectedRevision, "update", r.Text, r.Rule, r.DeliveryPolicy, ct, r.SpokenFrame);
     [HttpPost("{id:guid}/pause")] public Task<IActionResult> Pause(Guid id, RevisionRequest r, CancellationToken ct) => Change(id, r.ExpectedRevision, "pause", null, null, null, ct);
     [HttpPost("{id:guid}/resume")] public Task<IActionResult> Resume(Guid id, RevisionRequest r, CancellationToken ct) => Change(id, r.ExpectedRevision, "resume", null, null, null, ct);
     [HttpPost("{id:guid}/skip")] public Task<IActionResult> Skip(Guid id, RevisionRequest r, CancellationToken ct) => Change(id, r.ExpectedRevision, "skip", null, null, null, ct);
@@ -148,7 +148,7 @@ public sealed class ReminderSeriesController(ReminderSeriesService series) : Con
         // Mutations always require the revision displayed by the client.
         return await Change(id, expectedRevision, "cancel", null, null, null, ct);
     }
-    private Task<IActionResult> Change(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct) => Safely(async () => ReminderSeriesService.View(await series.ChangeAsync(null, id, revision, operation, text, rule, policy, ct)));
+    private Task<IActionResult> Change(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, string? spokenFrame = null) => Safely(async () => ReminderSeriesService.View(await series.ChangeAsync(null, id, revision, operation, text, rule, policy, ct, spokenFrame)));
     private async Task<IActionResult> Safely(Func<Task<object>> operation)
     {
         try { return Ok(await operation()); }

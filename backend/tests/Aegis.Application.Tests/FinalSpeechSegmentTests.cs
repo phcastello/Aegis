@@ -18,6 +18,10 @@ using Aegis.Application.Voice;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Models;
+using Aegis.Infrastructure.Reminders;
+using Microsoft.Extensions.Options;
+using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -216,6 +220,59 @@ public sealed class FinalSpeechSegmentTests
         Assert.Equal(conversation.Id, reply?.ConversationId);
         Assert.Contains(Assert.Single(fixture.Model.Requests).Request.InputItems!, item =>
             item.GetProperty("role").GetString() == "user" && item.GetProperty("content").ToString().Contains("avisoRespondido"));
+    }
+
+    [Theory]
+    [InlineData("Tem um recado. {texto}", "Tem um recado. Sala B (bloco dois).")]
+    [InlineData("Resposta sem o texto", "Sala B (bloco dois).")]
+    [InlineData(null, "Sala B (bloco dois).")]
+    [InlineData("test_provider_timeout", "Sala B (bloco dois).")]
+    public async Task AnUnframedReminderIsComposedOnlyAtPlaybackAndKeepsItsWordsOnReplay(string? frame, string expected)
+    {
+        using var fixture = new Fixture();
+        const string original = "Sala B (bloco dois).";
+        var conversation = new Conversation("Aegis");
+        var message = conversation.AddProactiveMessage("Lembrete: " + original, DateTimeOffset.UtcNow);
+        message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
+        {
+            spokenReminder = new { reminderId = Guid.NewGuid(), unframedText = original }
+        }));
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        using var handler = new FrameHandler(frame);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://test.invalid/") };
+        var resolver = new ReminderSpeechResolver(http, Options.Create(new OpenAIOptions { ApiKey = "test" }), fixture.Db);
+        var voice = new VoiceService(fixture.Db, fixture.Registry, fixture.Speech, new VoiceStatusCache(fixture.Speech), resolver);
+        for (var i = 0; i < 2; i++)
+        {
+            await using var audio = await voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
+            Assert.Equal(expected, fixture.Speech.Requests[^1].Text);
+        }
+        Assert.Equal(1, handler.Requests);
+        using var payload = JsonDocument.Parse(handler.Payload!);
+        Assert.False(payload.RootElement.GetProperty("store").GetBoolean());
+        Assert.False(payload.RootElement.TryGetProperty("tools", out _));
+        using var input = JsonDocument.Parse(payload.RootElement.GetProperty("input").GetString()!);
+        Assert.Equal(original, Assert.Single(input.RootElement.EnumerateObject()).Value.GetString());
+        Assert.Equal("Lembrete: " + original, message.Content);
+        using var frozen = JsonDocument.Parse(message.MetadataJson!);
+        Assert.Equal(expected, frozen.RootElement.GetProperty("spokenReminder").GetProperty("speechText").GetString());
+    }
+
+    private sealed class FrameHandler(string? frame) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+        public string? Payload { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests++;
+            Payload = await request.Content!.ReadAsStringAsync(ct);
+            if (frame == "test_provider_timeout") await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return frame is null
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    { Content = JsonContent.Create(new { status = "completed", output_text = frame }) };
+        }
     }
 
     [Theory]

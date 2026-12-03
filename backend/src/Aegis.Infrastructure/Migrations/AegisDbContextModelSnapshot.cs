@@ -502,6 +502,10 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<Guid?>("SourceConversationId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("SpokenFrame")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
                     b.Property<DateTimeOffset?>("StartsAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1831,6 +1835,10 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<Guid?>("SourceEventId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("SpokenFrame")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -2170,6 +2178,10 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.Property<Guid?>("SourceConversationId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("SpokenFrame")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
 
                     b.Property<string>("Status")
                         .IsRequired()

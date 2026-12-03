@@ -219,8 +219,8 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
                 if (request.ExpectedRevision != rule.Revision) throw new NodeException("revision_conflict", "O lembrete mudou. Recarregue antes de salvar.", 409);
                 if (rule.Status is "cancelled" or "completed") throw new NodeException("rule_finished", "Esta regra já foi encerrada.", 409);
                 if (rule.ObserverNodeId != request.ObserverNodeId) throw new NodeException("observer_change_requires_new_rule", "Cancele a regra e crie outra no novo celular para evitar cópias offline.", 409);
-                rule.Change(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now);
-            } else { rule = new(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, conversationId); Rules.Add(rule); }
+                rule.Change(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, spokenFrame: request.SpokenFrame);
+            } else { rule = new(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, conversationId, request.SpokenFrame); Rules.Add(rule); }
             await RequireRuleCapacity(rule, places, ct);
             return View(rule);
         }, ct);
@@ -305,7 +305,7 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
         var result = !accepted ? "superseded" : request.OccurredAt.AddMinutes(5) <= Now ? "expired" : "accepted";
         Events.Add(new(request.EventId, request.OccurrenceId, request.RuleId, actor, request.RuleRevision, request.Sequence, request.OccurredAt, request.PostedAt, result, Now));
         if (accepted) {
-            var reminder = Reminder.CreateGeographic(request.OccurrenceId, request.EventId, actor, rule.Text, request.OccurredAt, rule.TimeZoneId, Now, rule.DeliveryPolicy, request.PostedAt);
+            var reminder = Reminder.CreateGeographic(request.OccurrenceId, request.EventId, actor, rule.Text, request.OccurredAt, rule.TimeZoneId, Now, rule.DeliveryPolicy, request.PostedAt, rule.SpokenFrame);
             db.Reminders.Add(reminder);
             if (request.PostedAt is { } posted) db.Set<ReminderRecipient>().Add(ReminderRecipient.LocalPosted(reminder.Id, reminder.Generation, actor, posted));
         }

@@ -289,7 +289,7 @@ public sealed class PlaceApiTests
         var other = await host.Pair("windows");
         var silent = await host.Pair("linux");
         var now = host.Clock.Now;
-        var due = new Reminder("Trocar o filtro [hoje](https://example.invalid)", now.AddSeconds(1), "UTC", null, now);
+        var due = new Reminder("Trocar o filtro [hoje](https://example.invalid)", now.AddSeconds(1), "UTC", null, now, "Antes de sair, olha esta anotação. {texto}");
         var overdue = new Reminder("Aviso já vencido", now.AddSeconds(-30), "UTC", null, now.AddMinutes(-1));
         due.BeginTrigger(now.AddSeconds(1));
         overdue.BeginTrigger(now.AddSeconds(-30));
@@ -342,6 +342,9 @@ public sealed class PlaceApiTests
             Assert.True(message.IsProactive);
             Assert.Equal(message.Id, claim.GetProperty("messageId").GetGuid());
             Assert.Equal(@"Lembrete: Trocar o filtro \[hoje\](https://example.invalid)", message.Content);
+            using var metadata = JsonDocument.Parse(message.MetadataJson!);
+            Assert.Equal("Antes de sair, olha esta anotação. " + due.Text,
+                metadata.RootElement.GetProperty("spokenReminder").GetProperty("speechText").GetString());
             Assert.Empty(await db.Set<ReminderRecipient>().ToArrayAsync());
             await new NodeRegistry(db, host.Clock).SetReceiveRemindersAsync(other.Id, other.Id, true);
         }

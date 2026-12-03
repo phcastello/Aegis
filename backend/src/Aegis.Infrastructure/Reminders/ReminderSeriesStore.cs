@@ -32,7 +32,7 @@ public sealed class ReminderSeriesStore(AegisDbContext db, TimeProvider clock) :
         var existing = db.ChangeTracker.Entries<ReminderSeries>().FirstOrDefault(e => e.Entity.Id == id); if (existing is not null) existing.State = EntityState.Detached;
         db.Attach(item); return item;
     }
-    public async Task<ReminderSeries> ChangeAsync(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct)
+    public async Task<ReminderSeries> ChangeAsync(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, string? spokenFrame = null)
     {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
         var series = await LoadLocked(id, ct); series.CheckRevision(revision); var now = clock.GetUtcNow();
@@ -49,7 +49,7 @@ public sealed class ReminderSeriesStore(AegisDbContext db, TimeProvider clock) :
         {
             if (operation == "update")
             {
-                series.Change(revision, text, rule, policy, now);
+                series.Change(revision, text, rule, policy, now, spokenFrame);
                 // An individual override is a persisted occurrence snapshot. A
                 // series edit replaces defaults without rewriting that snapshot.
                 foreach (var occurrence in future.Where(r => !r.IsException && r.Generation == 1)) occurrence.CancelFutureForSeries(now);

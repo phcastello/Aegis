@@ -383,6 +383,11 @@ public static class DependencyInjection
         services.AddScoped<MemoryGraphRebuild>();
         services.AddHostedService<MemoryGraphProjectionWorker>();
         services.AddScoped<ReminderStore>();
+        services.AddHttpClient<IReminderSpeechResolver, ReminderSpeechResolver>((provider, client) =>
+        {
+            var options = provider.GetRequiredService<IOptions<OpenAIOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
+        });
         services.AddScoped<ReminderSeriesStore>();
         services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
         services.AddScoped<IReminderActionStore, ReminderActionStore>();

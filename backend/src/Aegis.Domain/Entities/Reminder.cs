@@ -9,12 +9,13 @@ public enum ReminderStatus { Scheduled, Processing, Triggered, Cancelled, Failed
 public sealed class Reminder : AuditableEntity
 {
     private Reminder() { }
-    public Reminder(string text, DateTimeOffset dueAt, string timeZoneId, Guid? sourceConversationId, DateTimeOffset now)
+    public Reminder(string text, DateTimeOffset dueAt, string timeZoneId, Guid? sourceConversationId, DateTimeOffset now, string? spokenFrame = null)
     {
         ValidateText(text);
         if (dueAt <= now) throw new ArgumentException("O horário do lembrete precisa estar no futuro.");
         InitializeAudit(now);
         Text = text.Trim();
+        SpokenFrame = ValidateSpokenFrame(spokenFrame);
         DueAtUtc = dueAt.ToUniversalTime();
         TimeZoneId = timeZoneId;
         SourceConversationId = sourceConversationId;
@@ -31,6 +32,7 @@ public sealed class Reminder : AuditableEntity
     public Guid? SourceEventId { get; private set; }
     public Guid? ObserverNodeId { get; private set; }
     public DateTimeOffset? ObserverPostedAt { get; private set; }
+    public string? SpokenFrame { get; private set; }
     public string Text { get; private set; } = "";
     public DateTimeOffset DueAtUtc { get; private set; }
     public string TimeZoneId { get; private set; } = "";
@@ -45,14 +47,21 @@ public sealed class Reminder : AuditableEntity
     public DateTimeOffset? LeaseExpiresAt { get; private set; }
     public Guid? LeaseId { get; private set; }
 
-    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null)
+    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null, string? spokenFrame = null)
     {
         RequireFuture(now);
         if (text is null && dueAt is null) throw new ArgumentException("Informe texto ou horário para alterar.");
+        if (spokenFrame is not null && text is null) throw new ArgumentException("Informe o texto ao editar sua fala.");
+        var frame = ValidateSpokenFrame(spokenFrame);
         if (text is not null) ValidateText(text);
         if (dueAt is not null && dueAt <= now) throw new ArgumentException("O horário precisa estar no futuro.");
         if (timeZoneId is not null) TimeZoneId = timeZoneId;
-        if (text is not null) Text = text.Trim();
+        if (text is not null)
+        {
+            var updated = text.Trim();
+            if (frame is not null || updated != Text) SpokenFrame = frame;
+            Text = updated;
+        }
         if (dueAt is not null) { NextAttemptAt = DueAtUtc = dueAt.Value.ToUniversalTime(); DeliveryUntil = DueAtUtc.AddMinutes(10); }
         IsException = SeriesId is not null; Revision++;
         Touch(now);
@@ -125,21 +134,34 @@ public sealed class Reminder : AuditableEntity
         if (TriggeredAt is null) throw new ArgumentException("O lembrete ainda não disparou.");
         if (OpenedAt is null) { OpenedAt = now; Touch(now); }
     }
+    public const string SpeechPlaceholder = "{texto}";
+
+    public static string? ValidateSpokenFrame(string? value)
+    {
+        if (value is null) return null;
+        var frame = value.Trim();
+        var slot = frame.IndexOf(SpeechPlaceholder, StringComparison.Ordinal);
+        if (frame.Length > 160 || slot < 0 || frame.Any(char.IsControl) ||
+            frame.Remove(slot, SpeechPlaceholder.Length).IndexOfAny(['{', '}']) >= 0)
+            throw new ArgumentException("A fala precisa conter {texto} uma vez, em até 160 caracteres.");
+        return frame;
+    }
+
     public static void ValidatePolicy(string policy) { if (policy is not ("allEligible" or "bestAvailable")) throw new ArgumentException("Política de entrega inválida."); }
     public void SetDeliveryPolicy(string policy) { ValidatePolicy(policy); DeliveryPolicy = policy; }
     public static Reminder ForSeries(ReminderSeries series, RecurrenceInstant item, DateTimeOffset now)
     {
         var reminder = new Reminder(series.Text, item.DueAt, series.TimeZoneId, series.SourceConversationId,
-            item.DueAt <= now ? item.DueAt.AddTicks(-1) : now);
+            item.DueAt <= now ? item.DueAt.AddTicks(-1) : now, series.SpokenFrame);
         reminder.CreatedAt = reminder.UpdatedAt = now;
         reminder.SeriesId = series.Id; reminder.OccurrenceKey = $"r{series.Revision}:{item.LocalKey}"; reminder.DeliveryPolicy = series.DeliveryPolicy;
         return reminder;
     }
     public static Reminder CreateGeographic(Guid occurrenceId, Guid eventId, Guid observerNodeId, string text,
-        DateTimeOffset occurredAt, string timeZoneId, DateTimeOffset now, string deliveryPolicy = "allEligible", DateTimeOffset? observerPostedAt = null)
+        DateTimeOffset occurredAt, string timeZoneId, DateTimeOffset now, string deliveryPolicy = "allEligible", DateTimeOffset? observerPostedAt = null, string? spokenFrame = null)
     {
         if (occurrenceId == Guid.Empty || eventId == Guid.Empty || observerNodeId == Guid.Empty) throw new ArgumentException("Evento inválido.");
-        var reminder = new Reminder(text, occurredAt, timeZoneId, null, occurredAt.AddTicks(-1));
+        var reminder = new Reminder(text, occurredAt, timeZoneId, null, occurredAt.AddTicks(-1), spokenFrame);
         reminder.CreatedAt = reminder.UpdatedAt = now;
         reminder.Id = occurrenceId; reminder.SourceEventId = eventId; reminder.ObserverNodeId = observerNodeId;
         reminder.ObserverPostedAt = observerPostedAt; reminder.TriggeredAt = occurredAt; reminder.DeliveryUntil = occurredAt.AddMinutes(5); reminder.SetDeliveryPolicy(deliveryPolicy); return reminder;

@@ -7,6 +7,7 @@ public static class ReminderCompletionModelConfiguration
     public static void ConfigureReminderCompletion(this ModelBuilder model)
     {
         model.Entity<Reminder>(e => {
+            e.Property(x => x.SpokenFrame).HasMaxLength(160);
             e.Property(x => x.Revision).HasDefaultValue(1); e.Property(x => x.Generation).HasDefaultValue(1);
             e.Property(x => x.DeliveryPolicy).HasMaxLength(20).HasDefaultValue("allEligible");
             e.Property(x => x.OccurrenceKey).HasMaxLength(40);
@@ -15,6 +16,7 @@ public static class ReminderCompletionModelConfiguration
             e.HasOne<ReminderSeries>().WithMany().HasForeignKey(x => x.SeriesId).OnDelete(DeleteBehavior.Restrict);
         });
         model.Entity<ReminderSeries>(e => {
+            e.Property(x => x.SpokenFrame).HasMaxLength(160);
             e.ToTable("reminder_series"); e.HasKey(x => x.Id);
             e.Property(x => x.Text).HasMaxLength(600); e.Property(x => x.TimeZoneId).HasMaxLength(100);
             e.Property(x => x.RuleJson).HasMaxLength(2000); e.Property(x => x.Status).HasMaxLength(20);

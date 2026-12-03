@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Aegis.Application.Nodes;
+using Aegis.Application.Reminders;
 using Aegis.Application.Tools;
 
 namespace Aegis.Application.Places;
@@ -75,8 +76,8 @@ public sealed class GeographicReminderCreateTool(IPlaceService places) : PlaceTo
 {
     public override string Name => "geographic_reminder_create";
     public override string Description => "Cria lembrete interno de entrada/saída após pedido explícito. reference é nome/apelido do lugar no pedido (ex.casa ou Faculdade): backend resolve deterministicamente usando celular escolhido e fixa PlaceIds; modelo não escolhe IDs/coordenadas. allCandidates=true somente pedido explícito 'qualquer uma das minhas casas'. Se resolução continuar incerta, retorne candidatos e esclareça antes de criar. Texto contém tarefa; 'sair de casa, passar na padaria' monitora só casa. repeat=false para única vez; true somente 'toda vez'. startsAt/endsAt RFC3339 com offset para 'chegar amanhã'. Regra criada estando dentro/fora espera condição inicial oposta e transição real; não dispara imediatamente. Resultado pending_sync confirma a criação, sem confirmar instalação no celular. Confirme brevemente a criação e o nome do lugar resolvido; o sistema acompanha a ativação. Não repita advertências genéricas nem peça ao usuário que confira cada sincronização. Comunique um problema concreto quando diagnosticado, sem prometer instalação ou prazo não confirmados.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":600},"reference":{"type":"string","minLength":1,"maxLength":100},"allCandidates":{"type":"boolean"},"transition":{"type":"string","enum":["enter","exit"]},"repeat":{"type":"boolean"},"startsAt":{"type":["string","null"]},"endsAt":{"type":["string","null"]},"timeZoneId":{"type":"string"}},"required":["text","reference","transition"],"additionalProperties":false}""");
-    private sealed record Request(string Text, string Reference, string Transition, bool AllCandidates = false, bool Repeat = false, DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo");
+    public override JsonElement ParametersSchema { get; } = SpokenReminderMessage.ToolSchema("""{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":600},"reference":{"type":"string","minLength":1,"maxLength":100},"allCandidates":{"type":"boolean"},"transition":{"type":"string","enum":["enter","exit"]},"repeat":{"type":"boolean"},"startsAt":{"type":["string","null"]},"endsAt":{"type":["string","null"]},"timeZoneId":{"type":"string"}},"required":["text","reference","transition"],"additionalProperties":false}""");
+    private sealed record Request(string Text, string Reference, string Transition, bool AllCandidates = false, bool Repeat = false, DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo", string? SpokenFrame = null);
     protected override async Task<AegisToolResult> Run(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
         var request = arguments.Deserialize<Request>(Json)!;
@@ -85,7 +86,7 @@ public sealed class GeographicReminderCreateTool(IPlaceService places) : PlaceTo
             resolution.ObservationReason, resolution.RefreshStatus, candidates = resolution.Candidates.Select(Summary), created = false }, Json), "place_clarification_required");
         var placeIds = resolution.PlaceId is { } selected ? new[] { selected } : resolution.Candidates.Select(p => p.Id).ToArray();
         var source = (await Places.SettingsAsync(ct)).SourceNodeId ?? throw new NodeException("location_source_required", "Escolha o celular pessoal em Dispositivos antes de criar um lembrete por lugar.");
-        var rule = await Places.SaveRuleAsync(null, new(request.Text, placeIds, source, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId), context.ConversationId, ct);
+        var rule = await Places.SaveRuleAsync(null, new(request.Text, placeIds, source, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, SpokenFrame: request.SpokenFrame), context.ConversationId, ct);
         await Places.RememberAsync(context.ConversationId, "geographic_reminder", [rule.Id], ct);
         return Ok(new { rule, places = resolution.Candidates.Where(p => placeIds.Contains(p.Id)).Select(Summary), created = true });
     }
@@ -104,14 +105,14 @@ public sealed class GeographicReminderChangeTool(IPlaceService places) : PlaceTo
 {
     public override string Name => "geographic_reminder_change";
     public override string Description => "Edita texto/validade de lembrete por lugar ou pausa/retoma/cancela regra observada. Use ruleId/revisão retornados por geographic_reminder_list/create. Cancelamento offline fica pendente até sincronização ou expiração da definição local (máximo7dias); nunca prometa revogação instantânea. operation update preserva campos omitidos; não muda lugar/observador silenciosamente. Se alvo for ambíguo esclareça.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"ruleId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1},"operation":{"type":"string","enum":["update","pause","resume","cancel"]},"text":{"type":"string","minLength":1,"maxLength":600},"startsAt":{"type":"string"},"endsAt":{"type":"string"}},"required":["ruleId","expectedRevision","operation"],"additionalProperties":false}""");
-    private sealed record Request(Guid RuleId, int ExpectedRevision, string Operation, string? Text = null, DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null);
+    public override JsonElement ParametersSchema { get; } = SpokenReminderMessage.ToolSchema("""{"type":"object","properties":{"ruleId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1},"operation":{"type":"string","enum":["update","pause","resume","cancel"]},"text":{"type":"string","minLength":1,"maxLength":600},"startsAt":{"type":"string"},"endsAt":{"type":"string"}},"required":["ruleId","expectedRevision","operation"],"additionalProperties":false}""");
+    private sealed record Request(Guid RuleId, int ExpectedRevision, string Operation, string? Text = null, DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string? SpokenFrame = null);
     protected override async Task<AegisToolResult> Run(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
         var request = arguments.Deserialize<Request>(Json)!; await Places.RequireObservedAsync(context.ConversationId, "geographic_reminder", [request.RuleId], ct);
         if (request.Operation != "update") return Ok(await Places.ActOnRuleAsync(request.RuleId, request.ExpectedRevision, request.Operation, ct));
         var old = (await Places.RulesAsync(ct)).SingleOrDefault(r => r.Id == request.RuleId) ?? throw new NodeException("geofence_not_found", "Lembrete não encontrado.");
         return Ok(await Places.SaveRuleAsync(old.Id, new(request.Text ?? old.Text, old.PlaceIds, old.ObserverNodeId, old.Transition, old.Repeat,
-            request.StartsAt ?? old.StartsAt, request.EndsAt ?? old.EndsAt, old.TimeZoneId, request.ExpectedRevision), ct: ct));
+            request.StartsAt ?? old.StartsAt, request.EndsAt ?? old.EndsAt, old.TimeZoneId, request.ExpectedRevision, request.SpokenFrame), ct: ct));
     }
 }

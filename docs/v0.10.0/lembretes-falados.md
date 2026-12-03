@@ -137,9 +137,20 @@ escolha depois, a reserva registra se ela se deveu a uma entrada recente
 no computador ou na Aegis do celular, à sessão interativa do celular ou à
 reprodução de mídia no computador.
 
-Na fala, a Aegis vai direto ao texto do aviso. Quando cria um lembrete na
-conversa, já formula uma frase breve, como “Pega o livro antes de sair”.
-Se você ditar um texto específico, ela usa esse texto.
+Ao falar, a Aegis situa o lembrete antes de entregar o recado. A abertura
+deve soar como parte da conversa e pode aproveitar a própria tarefa.
+Para uma prova, por exemplo, “Passando pra te lembrar de revisar sistemas
+distribuídos pra recuperação” já traz o motivo da fala e a ação. A escolha
+das palavras pode variar entre lembretes. Se você ditar o recado, ela
+preserva as palavras que você pediu. Se você pedir para ouvir apenas o
+trecho ditado, a fala começa nele. [Princípios de conversa e variação do Google](https://developers.google.com/assistant/conversation-design/learn-about-conversation)
+
+Nos lembretes criados pela conversa, a Aegis prepara a abertura junto com
+o texto da tarefa. Para um lembrete antigo ou criado pela API sem essa
+informação, ela tenta compor a abertura ao receber o primeiro pedido de voz.
+Se essa tentativa falhar ou passar de três segundos, o recado original
+segue para a síntese. Ao ouvir a mesma mensagem outra vez, a redação já
+escolhida é reutilizada.
 
 Antes de enviar texto ao F5, o backend escreve como ler identificadores
 curtos e siglas conhecidas de tecnologia em português brasileiro. Por exemplo,

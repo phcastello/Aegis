@@ -37,6 +37,67 @@ public sealed class ReminderTests
     }
 
     [Fact]
+    public async Task ToolFreezesTheSpokenFrameWithoutChangingThePushAndInvalidatesItOnEdit()
+    {
+        using var f = new Fixture();
+        f.AddNode();
+        await f.Db.SaveChangesAsync();
+        const string text = "estudar para a prova de recuperação de sistemas distribuídos";
+        var input = JsonSerializer.SerializeToElement(new { text, dueAt = f.Due, spokenFrame = "Tá na hora de {texto}." });
+        var create = new ReminderCreateTool(f.Service);
+        var context = new ToolExecutionContext(f.Conversation, Guid.NewGuid(), "Me lembra de estudar pra recuperação");
+        Assert.True((await create.ExecuteAsync(input, context)).Success);
+        var reminder = await f.Db.Reminders.SingleAsync();
+        Assert.Equal(text, reminder.Text);
+        Assert.Equal("Tá na hora de " + text + ".", SpokenReminderMessage.Compose(reminder));
+
+        var moved = await f.Service.ChangeAsync(f.Conversation, reminder.Id, null, f.Due, false, default);
+        Assert.Equal("Tá na hora de {texto}.", moved.SpokenFrame);
+        var same = await f.Service.ChangeAsync(f.Conversation, reminder.Id, text, f.Due, false, default);
+        Assert.Equal(moved.SpokenFrame, same.SpokenFrame);
+        var edited = await f.Service.ChangeAsync(f.Conversation, reminder.Id, "levar o livro", null, false, default);
+        Assert.Null(edited.SpokenFrame);
+        Assert.Equal("levar o livro", SpokenReminderMessage.Compose(edited));
+        f.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.True(await f.Processor.ProcessNextAsync());
+        Assert.Equal("levar o livro", Assert.Single(f.Native.Commands).Command.Input.Body);
+    }
+
+    [Fact]
+    public void SeriesAndGeographicOccurrencesRetainTheirSpokenFrameAndDictatedText()
+    {
+        var now = DateTimeOffset.Parse("2026-12-03T12:00:00Z");
+        const string text = "Sala B (bloco 2).";
+        var series = new ReminderSeries(text, "UTC", new() { StartDate = "2026-12-04" }, null, now,
+            spokenFrame: "Anotei um recado. {texto}.");
+        var occurrence = Reminder.ForSeries(series, series.Next(now)!, now);
+        Assert.Equal("Anotei um recado. " + text, SpokenReminderMessage.Compose(occurrence));
+        Assert.Equal(text, occurrence.Text);
+        var node = Guid.NewGuid();
+        var place = Guid.NewGuid();
+        var rule = new GeographicReminderRule(text, [place], node, "enter", false, null, null, "UTC", now, spokenFrame: "{texto}");
+        var geo = Reminder.CreateGeographic(Guid.NewGuid(), Guid.NewGuid(), node, rule.Text, now, "UTC", now, spokenFrame: rule.SpokenFrame);
+        Assert.Equal(text, SpokenReminderMessage.Compose(geo));
+        rule.Change(text, [place], node, "enter", false, null, null, "UTC", now);
+        Assert.Equal("{texto}", rule.SpokenFrame);
+        rule.Change("outro recado", [place], node, "enter", false, null, null, "UTC", now);
+        Assert.Null(rule.SpokenFrame);
+    }
+
+    [Theory]
+    [InlineData("Sem espaço reservado")]
+    [InlineData("{texto} {texto}")]
+    [InlineData("{texto} {outra}")]
+    public void FrameCannotDropOrDuplicateTheOriginal(string frame) =>
+        Assert.Throws<ArgumentException>(() => Reminder.ValidateSpokenFrame(frame));
+
+    [Theory]
+    [InlineData("Levar a carteira antes de sair.", "Lembre-se de levar a carteira antes de sair: {texto}", "Lembre-se de Levar a carteira antes de sair.")]
+    [InlineData("ler", "Quando for reler, {texto}", "Quando for reler, ler")]
+    public void SpokenLeadKeepsOnlyTheDictatedCopyOfAnEchoedTask(string task, string frame, string expected) =>
+        Assert.Equal(expected, SpokenReminderMessage.Compose(task, frame));
+
+    [Fact]
     public async Task CreationRequiresNotificationNodeEvenWithLegacySubscription()
     {
         using var f = new Fixture();

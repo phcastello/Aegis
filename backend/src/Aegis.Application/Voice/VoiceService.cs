@@ -10,7 +10,8 @@ public sealed class VoiceService(
     IAegisDbContext dbContext,
     IActiveTurnRegistry turnRegistry,
     IAegisSpeechClient speechClient,
-    VoiceStatusCache statusCache) : IVoiceService
+    VoiceStatusCache statusCache,
+    IReminderSpeechResolver? reminderSpeech = null) : IVoiceService
 {
     public async Task<ActiveTurn> RegisterTurnAsync(Guid turnId, Guid conversationId, CancellationToken cancellationToken = default)
     {
@@ -101,9 +102,16 @@ public sealed class VoiceService(
 
         try
         {
+            var notice = SpokenReminderMessage.Read(message);
+            var text = notice?.Text ?? new SpeechTextFilter().Append(SentinelNoticeSpeech.Read(message) ?? message.Content);
+            if (notice is { NeedsFrame: true } && reminderSpeech is not null)
+            {
+                using var acquisition = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, turn.Cancellation.Token);
+                text = await reminderSpeech.ResolveAsync(message, text, acquisition.Token);
+            }
             var upstream = await speechClient.StreamSpeechAsync(
                 new SpeechRequest(turn.TurnId, request.SpeechRequestId, nativeRequestId,
-                    new SpeechTextFilter().Append(SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message)),
+                    text,
                     message.ConversationId),
                 turn.Cancellation.Token);
             if (!turnRegistry.TrySetStreamingAudio(turn.TurnId, request.SpeechRequestId))

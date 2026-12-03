@@ -14,7 +14,7 @@ public sealed record LocationObservationView(Guid NodeId, double Latitude, doubl
 public sealed record LocationSettingsView(Guid? SourceNodeId, IReadOnlyList<LocationProfileView> Nodes, LocationObservationView? Latest);
 public sealed record LocationObservationWrite(double Latitude, double Longitude, double AccuracyMeters, DateTimeOffset CapturedAt, string Source, Guid? RequestId = null);
 public sealed record GeographicRuleWrite(string Text, IReadOnlyList<Guid> PlaceIds, Guid ObserverNodeId, string Transition, bool Repeat = false,
-    DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo", int? ExpectedRevision = null);
+    DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo", int? ExpectedRevision = null, string? SpokenFrame = null);
 public sealed record GeographicRuleView(Guid Id, string Text, IReadOnlyList<Guid> PlaceIds, Guid ObserverNodeId, int Revision, string Transition,
     bool Repeat, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt, string TimeZoneId, string DeliveryPolicy, string Status,
     string SyncStatus, DateTimeOffset LeaseUntil, DateTimeOffset? SyncedAt, string? ErrorCode);
