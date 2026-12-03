@@ -1,4 +1,7 @@
-use crate::{native_notifications, node_commands::NodeRuntime};
+use crate::{
+    native_notifications::{self, SpokenReminderPreference},
+    node_commands::NodeRuntime,
+};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,12 +26,6 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(1_800);
 
 pub(crate) fn credential_binding(credential: &str) -> [u8; 32] {
     Sha256::digest(credential.as_bytes()).into()
-}
-
-#[derive(Serialize)]
-pub(crate) struct Preference {
-    enabled: bool,
-    configured: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -95,7 +92,10 @@ impl DesktopSpokenReminders {
         }
     }
 
-    pub(crate) fn preference(&self, update: Option<bool>) -> Result<Preference, &'static str> {
+    pub(crate) fn preference(
+        &self,
+        update: Option<bool>,
+    ) -> Result<SpokenReminderPreference, &'static str> {
         let mut state = self
             .state
             .lock()
@@ -110,7 +110,7 @@ impl DesktopSpokenReminders {
                 }
             }
         }
-        Ok(Preference {
+        Ok(SpokenReminderPreference {
             enabled: state.preference == Some(true),
             configured: state.preference.is_some(),
         })
@@ -177,14 +177,6 @@ impl DesktopSpokenReminders {
             state.finish(election.id);
         });
     }
-}
-
-#[tauri::command]
-pub fn node_spoken_reminders_preference(
-    runtime: tauri::State<'_, NodeRuntime>,
-    enabled: Option<bool>,
-) -> Result<Preference, &'static str> {
-    runtime.spoken_reminders.preference(enabled)
 }
 
 #[derive(Deserialize)]

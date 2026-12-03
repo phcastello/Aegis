@@ -189,8 +189,8 @@ try {
               Object.assign(savedNetworks.get(networkId), { quietStartMinutes, quietEndMinutes });
             }
             const removed = args.operation === 'removeHomeNetwork' && savedNetworks.delete(args.payload.networkId);
-            return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, preciseLocation: true,
-              backgroundLocation: true, locationEnabled: true, state: savedNetworks.has(current) ? 'home' : 'unknown',
+            return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, wifiIdentified: true, preciseLocation: true,
+              backgroundLocation: true, locationEnabled: true, state: savedNetworks.has(current) ? 'home' : savedNetworks.size ? 'away' : 'unknown',
               networks: [...savedNetworks.values()], saved: args.operation === 'setHomeQuietHours' || savedNetworks.has(current), removed };
           }
           if (command === 'node_reminder_readiness') {
@@ -305,7 +305,7 @@ try {
           await guestRow.getByText('Silêncio das 22:00 às 07:00', { exact: false }).waitFor();
           await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).click();
           await homeNetwork.getByRole('button', { name: 'Remover Casa', exact: true }).waitFor();
-          await homeNetwork.getByRole('status').filter({ hasText: 'O celular ainda não confirmou o Wi-Fi de casa.' }).waitFor();
+          await homeNetwork.getByRole('status').filter({ hasText: 'O Wi-Fi atual não está cadastrado como casa.' }).waitFor();
           await settings.getByRole('heading', { name: 'Hands-free', exact: true }).waitFor();
           await settings.getByRole('button', { name: 'Permitir microfone', exact: true }).click();
           await settings.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).click();
@@ -478,12 +478,8 @@ try {
         await page.reload();
         await record.waitFor();
         await page.locator('.composer textarea').click();
-        if (platform === 'android') {
-          await page.waitForFunction(() => window.syntheticReminder.opportunityChecks > 0);
-        } else {
-          await page.waitForFunction(() => window.syntheticReminder.preference.enabled &&
-            localStorage.getItem('aegis.reminders.spoken') === null);
-        }
+        await page.waitForFunction(() => window.syntheticReminder.preference.enabled &&
+          localStorage.getItem('aegis.reminders.spoken') === null);
         const idleChecks = await page.evaluate(() => window.syntheticReminder.opportunityChecks);
         await page.waitForTimeout(5250);
         assert.deepEqual(await page.evaluate(() => [window.syntheticReminder.opportunityChecks, window.syntheticReminder.readinessChecks]),
@@ -497,15 +493,12 @@ try {
             isProactive: true, proactiveSequence: notices.length + 1, createdAt: new Date().toISOString() });
           await page.evaluate(({ notice, signal, platform }) => {
             window.syntheticReminder.signal = signal;
+            const completed = { ...notice, spokenAt: Date.now(), focusedAtCompletion: document.hasFocus() };
             if (platform === 'windows') {
-              window.syntheticNativeEvent('aegis-desktop-reminder-spoken', {
-                ...notice, spokenAt: Date.now(), focusedAtCompletion: document.hasFocus()
-              });
-              return;
+              window.syntheticNativeEvent('aegis-desktop-reminder-spoken', completed);
+            } else {
+              window.dispatchEvent(new CustomEvent('aegis-android-reminder-spoken', { detail: completed }));
             }
-            window.syntheticReminder.offer = notice;
-            window.syntheticReminder.eligible = true;
-            window.syntheticNativeEvent('aegis-reminder-opportunity');
           }, { notice: { reminderId, revision: 3, generation, conversationId, messageId, requiresPrivateAudio: false }, signal, platform });
           return { reminderId, messageId };
         };
@@ -540,15 +533,15 @@ try {
         await recording.waitFor({ state: 'hidden' });
         assert.equal(uploads, beforeQuiet, 'an unanswered announcement does not upload silence');
         assert.equal(await page.evaluate(() => window.syntheticReminder.actions.length), 2);
-        if (platform === 'windows') {
+        {
           await page.getByRole('button', { name: 'Nova conversa', exact: true }).click();
           const previousCaptures = await page.evaluate(() => window.syntheticAudio.captures.length);
           await page.evaluate(() => {
             window.syntheticFocused = false;
             Object.defineProperty(document, 'hasFocus', { value: () => window.syntheticFocused });
           });
-          const content = 'Lembrete falado na bandeja.';
-          const desktopNotice = await announce('Nunca capturar fora do chat.', true, 8, content);
+          const content = 'Lembrete falado com a Aegis em segundo plano.';
+          const hiddenNotice = await announce('Nunca capturar fora do chat.', true, 8, content);
           await page.evaluate(() => {
             window.syntheticFocused = true;
             window.dispatchEvent(new Event('focus'));
@@ -556,18 +549,18 @@ try {
           assert.equal(await page.getByText(content, { exact: true }).count(), 0, 'opening the window does not select a different chat');
           await page.getByRole('button', { name: 'Voz sintética', exact: true }).click();
           await page.getByText(content, { exact: true }).waitFor();
-          const desktopReply = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+          const reply = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
           await page.locator('.composer textarea').fill('Qual é o próximo passo?');
           await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
-          await desktopReply;
-          assert.equal(prompts.at(-1).replyToMessageId, desktopNotice.messageId);
+          await reply;
+          assert.equal(prompts.at(-1).replyToMessageId, hiddenNotice.messageId);
           assert.equal(await page.evaluate(() => window.syntheticAudio.captures.length), previousCaptures,
             'hearing without focus does not enable automatic capture in the background or when returning');
-          assert.ok(!speechRequests.some(request => request.assistantMessageId === desktopNotice.messageId),
-            'the desktop WebView does not replay the reminder already delivered by the Node');
+          assert.ok(!speechRequests.some(request => request.assistantMessageId === hiddenNotice.messageId),
+            'the WebView does not replay the reminder already delivered by the Node');
           assert.deepEqual(await page.evaluate(() => [window.syntheticReminder.opportunityChecks,
             window.syntheticReminder.readinessChecks, window.syntheticReminder.claimAttempts]), [0, 0, []],
-          'the desktop WebView leaves the delivery decision entirely to the native Node');
+          'the WebView leaves the delivery decision entirely to the native Node');
         }
         console.log(`native/${platform}: MediaRecorder/WebAudio, review, direct send, spoken notice reply, drafts and cleanup PASS`);
       } finally { await context.close(); }

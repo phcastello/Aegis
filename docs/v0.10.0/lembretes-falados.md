@@ -38,10 +38,24 @@ falar. A fala exige que o celular confirme o Wi-Fi de casa. Em um
 computador com sessão local desbloqueada, entrada recente ou mídia
 tocando pode liberar o aviso. Isso inclui assistir a um vídeo sem mexer
 no mouse. A entrada recente tem preferência quando vários computadores
-estão aptos. Durante o dia, a janela da entrada é de 45 segundos e o
-celular pode falar após um toque ou tecla na Aegis em primeiro plano se
-nenhum computador estiver apto. O futuro Node headless terá de receber
-um sinal compatível com sua forma de uso.
+estão aptos. Durante o dia, o computador considera entradas dos últimos
+45 segundos. Se nenhum computador estiver apto, o celular de referência
+pode falar enquanto você usa qualquer aplicativo. Ao receber o lembrete,
+a Aegis confere se a tela principal está acesa, se a sessão está interativa
+e desbloqueada e se a rede permite o alto-falante naquele horário.
+Essa consulta acontece durante o aviso. Um celular deixado desbloqueado com
+a tela acesa também pode cumprir esses critérios. A tela de bloqueio e a
+tela ambiente continuam recebendo a notificação visual.
+[Bloqueio de sessão no Android](https://developer.android.com/reference/android/app/KeyguardManager#isDeviceLocked()) ·
+[Estados da tela no Android](https://developer.android.com/reference/android/view/Display#STATE_ON)
+
+No Android, a preferência **Anunciar lembretes neste dispositivo** vale
+também em segundo plano. Ao abrir o aplicativo após a atualização, a Aegis
+aproveita a escolha já salva. Para falar durante o uso de outro aplicativo,
+ela inicia um serviço temporário de reprodução e pede foco de áudio.
+Se o sistema impedir a reprodução ou se o celular estiver em Não Perturbe,
+o lembrete continua disponível na notificação.
+[Foco de áudio no Android](https://developer.android.com/media/optimize/audio-focus)
 
 Durante o horário de silêncio da rede, a janela de entrada é de 15
 segundos. A mídia ativa também conta e a saída deve ser um fone que

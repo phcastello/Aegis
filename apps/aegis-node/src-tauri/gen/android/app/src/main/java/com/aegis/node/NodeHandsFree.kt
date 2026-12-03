@@ -448,11 +448,20 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         main.post{if(epoch==stoppedEpoch){service?.stopHandsFreeForeground();NodeVoiceInteractionSession.current?.finishQuietly()}}
     }
+    internal fun reminderPlaybackAvailable():Boolean = synchronized(lock) {
+        !modelChanging && manualLease==null && !pendingActivation && sessionId==null &&
+            status !in setOf("capturing","processing","speaking","continuation") && !batteryChanging && batteryDiagnostics.activeMode()==null
+    }
+    internal fun acquireReminderPlayback():ManualPlaybackLease? {
+        val id=java.util.UUID.randomUUID().toString()
+        if(!reminderPlaybackAvailable() || !manualAcquire(id,"reminder"))return null
+        return ManualPlaybackLease(id,{token->synchronized(lock){manualLease==token}},::manualRelease)
+    }
     fun manualAcquire(lease:String,kind:String):Boolean {
-        interruptBatteryStudy("manual_audio")
+        if(kind!="reminder")interruptBatteryStudy("manual_audio")
         synchronized(lock) {
             if(modelChanging || manualLease!=null || pendingActivation || sessionId!=null || status in setOf("capturing","processing","speaking","continuation"))return false
-            manualLease=lease;manualAudioKind=kind;metrics.event("manual_audio_acquired",JSONObject().put("kind",if(kind=="playback")"playback" else "capture"))
+            manualLease=lease;manualAudioKind=kind;metrics.event("manual_audio_acquired",JSONObject().put("kind",if(kind=="capture")"capture" else "playback"))
             epochCounter.incrementAndGet();try{recorder?.stop()}catch(_:Exception){}
         }
         NodeExternalPlaybackReference.stop(context)
@@ -472,7 +481,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         synchronized(lock){if(manualLease!=lease)return;manualLease=null;manualAudioKind=null;leaseTimeout?.let{main.removeCallbacks(it)};leaseTimeout=null;metrics.event("manual_audio_released")}
         reconcile()
     }
-    internal fun releaseActivityAudio(){manualLease?.let{manualRelease(it)}}
+    internal fun releaseActivityAudio(){synchronized(lock){manualLease?.takeUnless{manualAudioKind=="reminder"}}?.let{manualRelease(it)}}
     fun cancelSession(expectedSession:String?=null,reason:String="explicit_cancel") {
         val panelCancellation=if(expectedSession==null)NodeVoiceInteractionSession.current?.cancellationSnapshot() else null
         synchronized(lock) {

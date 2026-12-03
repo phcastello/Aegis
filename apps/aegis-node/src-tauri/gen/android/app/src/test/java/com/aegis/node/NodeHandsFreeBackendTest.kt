@@ -1371,6 +1371,46 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  @Test fun backgroundReminderWaitsForHomeAndElectionThenStreamsTheClaimedMessageToNativePcm() {
+    Fixture().use { fixture ->
+      var now = 0L
+      val claims = mutableListOf<Boolean>()
+      val device = NodeHandsFreePcmStreamTest.Device(autoPlay = true)
+      val player = HandsFreePlayback { _ -> device }
+      // There is no Activity, WebView, touch event or microphone in this flow.
+      deliverDaytimeReminder(now = { now }, observedAt = 0, ready = {
+        NodeReminderSpeech.activeSession(interactive = true, displayOn = true, keyguardLocked = false, deviceLocked = false)
+      }, opportunity = { if (now < 1500) null else false }, claim = { reported ->
+        claims += reported
+        if (now >= 6000) message else null
+      }, wait = { now += it }) { claimed ->
+        fixture.backend().speakExisting(UUID.randomUUID().toString(), claimed, UUID.randomUUID().toString(), player.openStream { true })
+      }
+      assertEquals(listOf(false, true), claims)
+      val request = fixture.requests.single()
+      assertEquals("/api/voice/speech", request.path)
+      assertEquals(message, JSONObject(request.text()).getString("assistantMessageId"))
+      assertArrayEquals(byteArrayOf(1, 2, 3, 4), device.recorded.toByteArray())
+      assertTrue(device.closed)
+    }
+  }
+
+  @Test fun backgroundReminderNeverPlaysWhenLockedQuietAwayOrNoLongerEligibleAtClaim() {
+    assertFalse(NodeReminderSpeech.activeSession(true, true, true, false))
+    assertFalse(NodeReminderSpeech.activeSession(true, true, false, true))
+    assertFalse(NodeReminderSpeech.activeSession(false, false, false, false))
+    assertFalse(NodeReminderSpeech.activeSession(true, false, false, false))
+    for (policy in listOf(null, true, false)) {
+      var now = 0L
+      var eligible = true
+      var claims = 0
+      deliverDaytimeReminder(now = { now }, observedAt = 0, ready = { eligible }, opportunity = { policy },
+        claim = { claims++; eligible = false; message }, wait = { now += it },
+        play = { fail("Locked phone or changed home policy must leave only the notification") })
+      assertEquals(if (policy == false) 1 else 0, claims)
+    }
+  }
+
   private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String) {
     fun text() = String(bytes, Charsets.UTF_8)
   }

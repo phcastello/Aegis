@@ -49,12 +49,12 @@ const pendingActions = computed(() => actionSettings.value?.pendingActions ?? 0)
 const actionStatusUnavailable = computed(() => actionDiagnosticsUnavailable(actionSettings.value));
 const identity = ref<IdentityStatus | null>(null); const updates = useUpdates(() => checkUpdate(props.runtime));
 const spokenReminderPreference = 'aegis.reminders.spoken';
-const speakReminders = ref(!desktopVoicePlatform.value && localStorage.getItem(spokenReminderPreference) === 'true');
-const spokenPreferenceBusy = ref(!!desktopVoicePlatform.value);
+const speakReminders = ref(false);
+const spokenPreferenceBusy = ref(props.runtime.platform !== 'unsupported');
 const spokenPreferenceError = ref('');
 type NativeReminderPreference = { enabled: boolean; configured: boolean };
 async function loadSpokenReminderPreference() {
-  if (!desktopVoicePlatform.value) return;
+  if (props.runtime.platform === 'unsupported') return;
   try {
     let preference = await invoke<NativeReminderPreference>('node_spoken_reminders_preference');
     if (!preference.configured && localStorage.getItem(spokenReminderPreference) === 'true')
@@ -73,11 +73,7 @@ async function setSpeakReminders(enabled: boolean) {
   const previous = speakReminders.value;
   speakReminders.value = enabled;
   spokenPreferenceError.value = '';
-  if (!desktopVoicePlatform.value) {
-    localStorage.setItem(spokenReminderPreference, String(enabled));
-    if (enabled) void chat.value?.prepareReminderAudio();
-    return;
-  }
+  if (enabled && props.runtime.platform === 'android') void chat.value?.prepareReminderAudio();
   spokenPreferenceBusy.value = true;
   try {
     const preference = await invoke<NativeReminderPreference>('node_spoken_reminders_preference', { enabled });
@@ -91,7 +87,7 @@ async function setSpeakReminders(enabled: boolean) {
   }
 }
 const spokenReminderAdapter: SpokenReminderAdapter = {
-  nativeDelivery: !!desktopVoicePlatform.value,
+  nativeDelivery: true,
   opportunity: () => remindersApi('spokenOpportunity'),
   readiness: privateOnly => invoke<SpokenReminderReadiness | null>('node_reminder_readiness', { privateOnly }),
   claim: readiness => remindersApi<SpokenReminder | null>('claimSpoken', readiness ?? { useReportedActivity: true }),
@@ -121,15 +117,24 @@ const desktopConversationPush = ref(false);
 let desktopVoiceStreamListener: UnlistenFn | undefined;
 let reminderOpportunityListener: UnlistenFn | undefined;
 async function subscribeReminderOpportunities() {
+  if (!desktopVoicePlatform.value) return;
   try {
-    const stop = desktopVoicePlatform.value
-      ? await listen<NativeSpokenReminder>('aegis-desktop-reminder-spoken', event => chat.value?.acceptNativeSpokenReminder(event.payload))
-      : await listen('aegis-reminder-opportunity', () => chat.value?.reminderOpportunityReceived());
+    const stop = await listen<NativeSpokenReminder>('aegis-desktop-reminder-spoken', event => chat.value?.acceptNativeSpokenReminder(event.payload));
     if (disposed) stop(); else reminderOpportunityListener = stop;
   } catch { /* The native visual notification still arrives. */ }
 }
-onMounted(() => void subscribeReminderOpportunities());
-onUnmounted(() => reminderOpportunityListener?.());
+function androidReminderSpoken(event: Event) {
+  if (!disposed && props.runtime.platform === 'android' && event instanceof CustomEvent)
+    chat.value?.acceptNativeSpokenReminder(event.detail);
+}
+onMounted(() => {
+  window.addEventListener('aegis-android-reminder-spoken', androidReminderSpoken);
+  void subscribeReminderOpportunities();
+});
+onUnmounted(() => {
+  window.removeEventListener('aegis-android-reminder-spoken', androidReminderSpoken);
+  reminderOpportunityListener?.();
+});
 async function subscribeDesktopVoiceStream() {
   const platform = desktopVoicePlatform.value;
   if (!platform) return;
@@ -285,6 +290,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
           <label class="audio-preference"><input type="checkbox" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
           <p class="settings-muted">Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
           <p v-if="desktopVoicePlatform" class="settings-muted">Os lembretes falados funcionam enquanto a Aegis estiver em execução, mesmo com a janela fechada.</p>
+          <p v-else class="settings-muted">Fora do horário de silêncio, o celular pode falar enquanto você usa outro aplicativo em casa, se nenhum computador estiver apto.</p>
           <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
           <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
           <HomeNetworkSettings v-if="runtime.platform === 'android'" />

@@ -21,7 +21,6 @@ impl CapabilityRegistry {
                         "conversation.notify",
                         "reminder.notify",
                         "reminder.withdraw",
-                        REMINDER_OPPORTUNITY,
                     ] {
                         capabilities.push(NodeCapability {
                             name: name.into(),
@@ -29,10 +28,12 @@ impl CapabilityRegistry {
                         });
                     }
                     if crate::platform::current() == crate::platform::Platform::Windows {
-                        capabilities.push(NodeCapability {
-                            name: "conversation.sync".into(),
-                            version: 1,
-                        });
+                        capabilities.extend(["conversation.sync", REMINDER_OPPORTUNITY].map(
+                            |name| NodeCapability {
+                                name: name.into(),
+                                version: 1,
+                            },
+                        ));
                     }
                     if matches!(
                         crate::platform::current(),
@@ -121,10 +122,9 @@ mod tests {
                         ("conversation.notify", 1),
                         ("reminder.notify", 1),
                         ("reminder.withdraw", 1),
-                        (REMINDER_OPPORTUNITY, 1),
                     ]);
                     if crate::platform::current() == crate::platform::Platform::Windows {
-                        capabilities.push(("conversation.sync", 1));
+                        capabilities.extend([("conversation.sync", 1), (REMINDER_OPPORTUNITY, 1)]);
                     }
                     if crate::platform::current() == crate::platform::Platform::Android {
                         capabilities.extend([("location.current", 1), ("geofence.monitor", 1)]);

@@ -211,7 +211,7 @@ class NodeNotificationLiveTest {
       var candidate: WebView? = null
       scenario.onActivity { activity ->
         // Verify exact fixed method descriptors in the actual installed/minified activity.
-        for (method in listOf("showNodeNotification", "showNodeNotificationLive", "nodePushState", "bindNodePush","settingsOpen","hideKeyboard","readVisibility","reminderReadiness","nodeActionState","consumeReminderOpen")) {
+        for (method in listOf("showNodeNotification", "showNodeNotificationLive", "nodePushState", "bindNodePush","settingsOpen","hideKeyboard","readVisibility","reminderReadiness","spokenReminderPreference","nodeActionState","consumeReminderOpen")) {
           assertEquals(String::class.java, activity.javaClass.getMethod(method, String::class.java).returnType)
         }
         assertEquals(Build.VERSION.SDK_INT < 33, frameworkNotificationPermission(activity))
@@ -230,6 +230,19 @@ class NodeNotificationLiveTest {
       val runtime=invoke(webview,"runtime_info")
       assertEquals("http://127.0.0.1:18104",runtime.getString("backendUrl"))
       checkpoint("live_runtime_ready")
+      // Exercise the JS -> Tauri -> Activity bridge that migrates the WebView opt-in to native storage.
+      val preferenceCommand = "node_spoken_reminders_preference"
+      val wasEnabled = invoke(webview, preferenceCommand).getBoolean("enabled")
+      try {
+        for (enabled in listOf(true, false)) {
+          val saved = invoke(webview, preferenceCommand, JSONObject().put("enabled", enabled))
+          assertTrue(saved.getBoolean("configured"))
+          assertEquals(enabled, saved.getBoolean("enabled"))
+          assertEquals(enabled, invoke(webview, preferenceCommand).getBoolean("enabled"))
+        }
+      } finally {
+        invoke(webview, preferenceCommand, JSONObject().put("enabled", wasEnabled))
+      }
       exerciseReadVisibility(webview,scenario)
       val permissions=invoke(webview,"node_location",JSONObject().put("operation","permissions"))
       assertTrue(permissions.getBoolean("supported"))

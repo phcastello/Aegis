@@ -27,7 +27,9 @@ class NodeMessagingService:FirebaseMessagingService() {
      // Pairing may have changed authority after the envelope's initial check.
      // Keep this gate limited to notifications; geofences use apply -> notification.
      applyForCurrentIdentity({NodeNativeSession.read(this)?.nodeId==bound}) {
-      NodeNativeNotifications.fromCommand(this,command.toString())
+      NodeNativeNotifications.fromCommand(this,command.toString(),expectedScope=bound,
+        allowSpeechService=android.os.Build.VERSION.SDK_INT < 31 || message.priority == RemoteMessage.PRIORITY_HIGH ||
+          MainActivity.reminderWindowFocused())
      }
     }
    } else {

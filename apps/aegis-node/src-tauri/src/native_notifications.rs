@@ -5,6 +5,37 @@ use crate::node_notification::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+#[derive(Deserialize, Serialize)]
+pub struct SpokenReminderPreference {
+    pub(crate) enabled: bool,
+    pub(crate) configured: bool,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
+#[tauri::command]
+pub async fn node_spoken_reminders_preference(
+    app: AppHandle,
+    enabled: Option<bool>,
+) -> Result<SpokenReminderPreference, &'static str> {
+    #[cfg(target_os = "android")]
+    {
+        let payload = match enabled {
+            Some(enabled) => serde_json::json!({ "enabled": enabled }).to_string(),
+            None => "{}".into(),
+        };
+        let state = android_call(&app, "spokenReminderPreference", payload)
+            .await
+            .map_err(|_| "spoken_reminders_unavailable")?;
+        serde_json::from_str(&state).map_err(|_| "spoken_reminders_unavailable")
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        app.state::<crate::node_commands::NodeRuntime>()
+            .spoken_reminders
+            .preference(enabled)
+    }
+}
+
 #[tauri::command]
 pub async fn node_reminder_activity() -> Option<u64> {
     #[cfg(any(windows, target_os = "linux"))]

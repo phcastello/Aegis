@@ -57,7 +57,7 @@ object NodeNativeNotifications {
     fromCommand(context,wrapper.getJSONObject("command").toString(),clock=clock)
   }catch(error:NotificationPhaseFailure){NodeNotificationResult("failed",error.diagnostic)}
    catch(error:Exception){notificationLog("payload_parse",error);NodeNotificationResult("failed",NotificationDiagnostic.PAYLOAD_PARSE)}
-  fun fromCommand(context: Context, payload: String, expectedScope:String?=null,clock:NodeNotificationClock=NodeNotificationClock.wall): NodeNotificationResult = try {
+  fun fromCommand(context: Context, payload: String, expectedScope:String?=null,clock:NodeNotificationClock=NodeNotificationClock.wall, allowSpeechService:Boolean=true): NodeNotificationResult = try {
     val command = notificationPhase("payload_parse", NotificationDiagnostic.PAYLOAD_PARSE) {
       require(payload.toByteArray(Charsets.UTF_8).size <= 4096)
       val value = JSONObject(payload)
@@ -93,7 +93,11 @@ object NodeNativeNotifications {
       // All native deliveries share this renderer. Queue auxiliary home evidence after the visual post.
       if (reminder != null && result.status in setOf("success", "duplicate", "permission_denied")) runCatching {
         val scope = expectedScope ?: NodeNativeSession.read(context)?.nodeId
-        if (scope != null) NodeHomeNetwork.enqueue(context, scope, reminder)
+        if (scope != null) {
+          NodeHomeNetwork.enqueue(context, scope, reminder)
+          if (allowSpeechService && result.status != "permission_denied")
+            NodeReminderSpeech.startIfEligible(context, scope)
+        }
       }
       result
     }
