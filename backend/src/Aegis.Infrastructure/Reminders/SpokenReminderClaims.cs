@@ -16,7 +16,7 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
     ReminderDeliveryContext context)
 {
     private const string ClaimMetadataKey = "spokenReminder";
-    private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(25);
+    internal static readonly TimeSpan Freshness = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan ElectionWindow = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan AnnouncementSpacing = TimeSpan.FromMinutes(1);
 
@@ -77,7 +77,7 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Text), now);
             message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
             {
-                spokenReminder = new { reminderId = id, locked.Generation, nodeId }
+                spokenReminder = new { reminderId = id, locked.Generation, nodeId, selectionReason = winner.Value.SelectionReason }
             }));
             db.ChatMessages.Add(message);
             // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.

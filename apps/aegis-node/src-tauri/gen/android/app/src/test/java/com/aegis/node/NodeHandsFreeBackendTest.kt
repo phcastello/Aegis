@@ -1374,19 +1374,19 @@ class NodeHandsFreeBackendTest {
   @Test fun backgroundReminderWaitsForHomeAndElectionThenStreamsTheClaimedMessageToNativePcm() {
     Fixture().use { fixture ->
       var now = 0L
-      val claims = mutableListOf<Boolean>()
+      val claims = mutableListOf<Pair<Long, Boolean>>()
       val device = NodeHandsFreePcmStreamTest.Device(autoPlay = true)
       val player = HandsFreePlayback { _ -> device }
       // There is no Activity, WebView, touch event or microphone in this flow.
       deliverDaytimeReminder(now = { now }, observedAt = 0, ready = {
         NodeReminderSpeech.activeSession(interactive = true, displayOn = true, keyguardLocked = false, deviceLocked = false)
       }, opportunity = { if (now < 1500) null else false }, claim = { reported ->
-        claims += reported
+        claims += now to reported
         if (now >= 6000) message else null
       }, wait = { now += it }) { claimed ->
         fixture.backend().speakExisting(UUID.randomUUID().toString(), claimed, UUID.randomUUID().toString(), player.openStream { true })
       }
-      assertEquals(listOf(false, true), claims)
+      assertEquals(listOf(1500L to false, 3000L to true, 4500L to true, 6000L to true), claims)
       val request = fixture.requests.single()
       assertEquals("/api/voice/speech", request.path)
       assertEquals(message, JSONObject(request.text()).getString("assistantMessageId"))

@@ -415,6 +415,8 @@ public sealed class ReminderTests
     {
         private DateTimeOffset now = DateTimeOffset.Parse("2026-09-27T13:00:00Z");
         public override DateTimeOffset GetUtcNow() => now;
+        public override long GetTimestamp() => now.UtcTicks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public void Advance(TimeSpan duration) => now += duration;
     }
     internal sealed class LiveConnections : INodeConnections

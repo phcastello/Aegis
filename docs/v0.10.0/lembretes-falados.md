@@ -38,9 +38,11 @@ falar. A fala exige que o celular confirme o Wi-Fi de casa. Em um
 computador com sessão local desbloqueada, entrada recente ou mídia
 tocando pode liberar o aviso. Isso inclui assistir a um vídeo sem mexer
 no mouse. A entrada recente tem preferência quando vários computadores
-estão aptos. Durante o dia, o computador considera entradas dos últimos
-45 segundos. Se nenhum computador estiver apto, o celular de referência
-pode falar enquanto você usa qualquer aplicativo. Ao receber o lembrete,
+estão aptos. Durante o dia, um computador com entrada nos últimos
+45 segundos tem preferência. Se o único sinal no computador for mídia
+tocando, o celular de referência tem prioridade enquanto você usa um
+aplicativo nele. Quando o celular está bloqueado, a mídia continua contando
+para o computador falar. Ao receber o lembrete,
 a Aegis confere se a tela principal está acesa, se a sessão está interativa
 e desbloqueada e se a rede permite o alto-falante naquele horário.
 Essa consulta acontece durante o aviso. Um celular deixado desbloqueado com
@@ -121,7 +123,10 @@ Com o celular de referência apto a receber lembretes, a notificação visual
 vai para ele. Se a presença estiver fora de casa ou desconhecida, essa é a
 entrega. A reserva de fala é única e fica registrada na conversa **Aegis**
 antes de tocar. Lembretes que vencem próximos uns dos outros e falhas na
-reprodução continuam cobertos pela entrega visual.
+reprodução continuam cobertos pela entrega visual. Para diagnosticar a
+escolha depois, a reserva registra se ela se deveu a uma entrada recente
+no computador, à sessão interativa do celular ou à reprodução de mídia no
+computador.
 
 Na fala, a Aegis vai direto ao texto do aviso. Quando cria um lembrete na
 conversa, já formula uma frase breve, como “Pega o livro antes de sair”.

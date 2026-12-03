@@ -169,21 +169,16 @@ class NodeReminderSpeechService : Service() {
 internal fun <T> deliverDaytimeReminder(now: () -> Long, observedAt: Long, ready: () -> Boolean,
     opportunity: () -> Boolean?, claim: (Boolean) -> T?, wait: (Long) -> Unit, play: (T) -> Unit) {
     var reported = false
-    var homeSince: Long? = null
     while (now() - observedAt in 0L..18_000L && ready()) {
         when (opportunity()) {
             true -> return
             false -> {
-                // The phone supplies the first home observation. Let desktops answer its
-                // broadcast even when a slow push arrived after the server election opened.
-                val since = homeSince ?: now().also { homeSince = it }
-                if (now() - since >= 3000L) {
-                    if (now() - observedAt !in 0L..18_000L || !ready()) return
-                    claim(reported)?.let { if (ready()) play(it); return }
-                    reported = true
-                }
+                if (now() - observedAt !in 0L..18_000L || !ready()) return
+                // Register once as soon as home is confirmed. The server arbitrates desktops and phone.
+                claim(reported)?.let { if (ready()) play(it); return }
+                reported = true
             }
-            null -> if (homeSince != null) return
+            null -> if (reported) return
         }
         wait(1500L)
     }

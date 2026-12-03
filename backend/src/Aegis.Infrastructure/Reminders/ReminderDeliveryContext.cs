@@ -19,10 +19,12 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
     private const int NightIdleMilliseconds = 15_000;
     private static readonly TimeSpan HomeLifetime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan AvailabilityLifetime = TimeSpan.FromSeconds(9);
+    private static readonly TimeSpan CandidateCollection = TimeSpan.FromSeconds(5);
     private sealed record HomeReport(Guid NodeId, string State, bool RequiresPrivateAudio, long Received);
     private sealed record CandidateReport(SpokenReminderActivity Activity, long Received);
     private readonly object gate = new();
     private readonly Dictionary<(Guid, int), HomeReport> observations = [];
+    private readonly Dictionary<(Guid ReminderId, int Generation, Guid Phone), long> firstHomeConfirmations = [];
     private readonly Dictionary<Guid, CandidateReport> availability = [];
 
     public static Task<Guid?> FindReferencePhoneAsync(AegisDbContext db, CancellationToken ct) =>
@@ -48,6 +50,8 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
                 requiresPrivateAudio |= previous.RequiresPrivateAudio;
             }
             observations[key] = new(reporter, state, requiresPrivateAudio, now);
+            if (state == "home")
+                firstHomeConfirmations.TryAdd((observation.ReminderId, observation.Generation, reporter), now);
             return state == "home";
         }
     }
@@ -106,7 +110,7 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
         }
     }
 
-    internal (Guid NodeId, bool RequiresPrivateAudio)? Winner(Guid reminderId, int generation, Guid referencePhone,
+    internal (Guid NodeId, bool RequiresPrivateAudio, string SelectionReason)? Winner(Guid reminderId, int generation, Guid referencePhone,
         IReadOnlyList<AegisNode> eligible)
     {
         lock (gate)
@@ -118,6 +122,10 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
             // Match the occurrence, and keep the stricter rule while the phone reports overlapping opportunities.
             var requiresPrivateAudio = CurrentHomePolicy(referencePhone) != false;
             var maxIdle = requiresPrivateAudio ? NightIdleMilliseconds : MaximumIdleMilliseconds;
+            // A late push can confirm home after the election from trigger time already elapsed.
+            // Give the phone and desktops time to report; recent desktop input already has top priority.
+            var firstHome = firstHomeConfirmations[(reminderId, generation, referencePhone)];
+            var collecting = clock.GetElapsedTime(firstHome, now) < CandidateCollection;
             // Only desktops can pin playback to a private output and stop it if the route changes.
             var winner = eligible
                 .Where(node => (IsDesktop(node) || (!requiresPrivateAudio && node.Id == referencePhone)) &&
@@ -130,14 +138,16 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
                         Media: IsDesktop(node) && report.Activity.MediaPlaying);
                 })
                 .Where(candidate => candidate.Direct || candidate.Media)
-                .OrderBy(candidate => !IsDesktop(candidate.Node))
-                .ThenBy(candidate => !candidate.Direct)
+                .Where(candidate => !collecting || (IsDesktop(candidate.Node) && candidate.Direct))
+                .OrderByDescending(candidate => candidate.Direct)
+                .ThenByDescending(candidate => IsDesktop(candidate.Node))
                 .ThenBy(candidate => candidate.Direct ? candidate.InputAge : 0)
                 .ThenByDescending(candidate => candidate.Node.TargetPriority)
                 .ThenBy(candidate => candidate.Node.Id)
-                .Select(candidate => (Guid?)candidate.Node.Id)
                 .FirstOrDefault();
-            return winner is { } nodeId ? (nodeId, requiresPrivateAudio) : null;
+            if (winner.Node is null) return null;
+            var reason = !IsDesktop(winner.Node) ? "phone_interactive" : winner.Direct ? "desktop_input" : "desktop_media";
+            return (winner.Node.Id, requiresPrivateAudio, reason);
         }
     }
 
@@ -162,6 +172,10 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
     {
         foreach (var entry in observations)
             if (clock.GetElapsedTime(entry.Value.Received, now) >= HomeLifetime) observations.Remove(entry.Key);
+        // Keep the election start through Wi-Fi expiry and renewal for the lifetime of the occurrence.
+        foreach (var (key, firstHome) in firstHomeConfirmations)
+            if (clock.GetElapsedTime(firstHome, now) >= SpokenReminderClaims.Freshness &&
+                !HasMatchingHome((key.ReminderId, key.Generation), key.Phone)) firstHomeConfirmations.Remove(key);
         foreach (var entry in availability)
             if (clock.GetElapsedTime(entry.Value.Received, now) >= AvailabilityLifetime) availability.Remove(entry.Key);
     }
