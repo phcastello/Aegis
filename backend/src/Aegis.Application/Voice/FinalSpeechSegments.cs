@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Aegis.Application.Models;
+using Aegis.Application.Prompts;
 
 namespace Aegis.Application.Voice;
 
@@ -15,7 +16,8 @@ public static class FinalSpeechSegments
         "segments contém unidades finais em ordem, separadas em limites linguísticos naturais (frase ou oração completa), " +
         "preservando abreviações, números, estilo, conteúdo e ordem natural. Cada unidade é definitiva e pode ser falada imediatamente; " +
         "não inclua raciocínio, comentários intermediários ou ações ainda não concluídas. " +
-        "Use uma única chamada terminal, sem outras ferramentas. continuation é continue quando esperar resposta do proprietário, ou close.",
+        "Use uma única chamada terminal, sem outras ferramentas. continuation é continue quando esperar resposta do proprietário, ou close. " +
+        AegisTone.NeutralStyle + " Preserve textos citados ou ditados a pedido do usuário.",
         JsonSerializer.SerializeToElement(new
         {
             type = "object",

@@ -145,7 +145,7 @@ public sealed class TechnologyNewsSelectorTests
             Article("review", "review.example", "A fixed model inside a chip", independent, 2)
         };
         const string visual = "A Taalas apresentou o HC1, um chip para inteligência artificial.";
-        const string opening = "Sabe o que a Taalas fez de diferente no HC1 que acabou de apresentar?";
+        const string opening = "Saiu um anúncio sobre o HC1. A Taalas apresentou o chip para inteligência artificial.";
         const string mechanism = "O modelo que escreve as respostas já vem gravado no próprio circuito.";
         const string limit = "Para trocar de modelo, é preciso trocar o chip.";
         var choice = new Choice("taalas-hc1", "announced", "Taalas apresenta o HC1", [visual, mechanism, limit],
@@ -155,8 +155,10 @@ public sealed class TechnologyNewsSelectorTests
         var story = Assert.Single(await SelectAsync(new FixtureModel(choice), articles));
         Assert.Equal($"{visual} {mechanism} {limit}", story.Summary);
         Assert.Equal($"{opening} {mechanism} {limit}", story.SpeechText);
-        var alternative = choice with { SpokenLead = "A Taalas acaba de apresentar o HC1 com uma ideia curiosa." };
+        var alternative = choice with { SpokenLead = "A Taalas apresentou o HC1 para executar um modelo de linguagem." };
         Assert.StartsWith(alternative.SpokenLead!, Assert.Single(await SelectAsync(new FixtureModel(alternative), articles)).SpeechText);
+        var excited = choice with { SpokenLead = "Olha o que a Taalas fez com o HC1!" };
+        Assert.Equal(story.Summary, Assert.Single(await SelectAsync(new FixtureModel(excited), articles)).SpeechText);
 
         foreach (var invalid in new[] {
             choice with { SpokenLead = "A AMD comprou a Taalas e ficou com o HC1." },
@@ -183,7 +185,7 @@ public sealed class TechnologyNewsSelectorTests
         var choice = new Choice("taalas-hc1", "announced", "Taalas apresenta HC1", [lead, effect],
             ["HC1"], [new(1, "Taalas presented the HC1 chip"), new(2, "We tested the Taalas HC1 chip")],
             [new(1, effect, "The HC1 runs only the model built into the chip"),
-             new(2, effect, "The chatbot responded instantly in our test")], "Olha o que a Taalas fez com o HC1.");
+             new(2, effect, "The chatbot responded instantly in our test")], "Saiu um teste do HC1, o chip da Taalas.");
         Assert.Single(await SelectAsync(new FixtureModel(choice), articles));
         var unsupported = effect.Replace("depressa", "em 32 segundos");
         Assert.Empty(await SelectAsync(new FixtureModel(choice with { Summary = [lead, unsupported],

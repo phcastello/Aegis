@@ -138,9 +138,9 @@ no computador ou na Aegis do celular, à sessão interativa do celular ou à
 reprodução de mídia no computador.
 
 Ao falar, a Aegis situa o lembrete antes de entregar o recado. A abertura
-deve soar como parte da conversa e pode aproveitar a própria tarefa.
-Para uma prova, por exemplo, “Passando pra te lembrar de revisar sistemas
-distribuídos pra recuperação” já traz o motivo da fala e a ação. A escolha
+preserva o tom neutro e pode aproveitar a própria tarefa.
+Para uma prova, por exemplo, “É hora de revisar sistemas distribuídos
+para a recuperação” já traz o motivo da fala e a ação. A escolha
 das palavras pode variar entre lembretes. Se você ditar o recado, ela
 preserva as palavras que você pediu. Se você pedir para ouvir apenas o
 trecho ditado, a fala começa nele. [Princípios de conversa e variação do Google](https://developers.google.com/assistant/conversation-design/learn-about-conversation)

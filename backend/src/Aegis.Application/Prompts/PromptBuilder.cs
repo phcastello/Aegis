@@ -10,7 +10,8 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
 {
     private const string IdentityPromptRelativePath = "Prompts/aegis_identity.md";
     private const string ConversationSection = "\n## Conversa e memória";
-    private const string DefaultIdentity = "Você é a Aegis, assistente pessoal e residencial. Responda em português brasileiro.";
+    private const string DefaultIdentity = "Você é a Aegis, assistente pessoal e residencial. Responda em português brasileiro.\n\n" +
+        "### Jeito de falar\n\n" + AegisTone.NeutralStyle;
     private static readonly Lazy<Task<string>> IdentityPrompt = new(LoadIdentityPromptAsync);
 
     public static async Task<string> LoadPersonalityAsync(CancellationToken cancellationToken = default)

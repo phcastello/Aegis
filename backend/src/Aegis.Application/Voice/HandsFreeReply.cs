@@ -13,7 +13,8 @@ public static class HandsFreeReply
     public const string Close = "close";
     public const string DeliveryGuidance =
         "Comece direto pela conclusão ou providência principal quando houver uma. Se Pedro pediu apenas um texto para ditar, " +
-        "fale só o texto pedido. Mesmo em voz, vá até o fim da resposta, com os fatos, números e ressalvas pertinentes.";
+        "fale só o texto pedido. Mesmo em voz, vá até o fim da resposta, com os fatos, números e ressalvas pertinentes. " +
+        AegisTone.NeutralStyle;
 
     public static ModelToolDefinition Definition { get; } = new(
         ToolName,

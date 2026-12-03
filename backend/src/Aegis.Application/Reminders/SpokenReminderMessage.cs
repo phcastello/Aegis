@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aegis.Application.Prompts;
 using Aegis.Application.Voice;
 using Aegis.Domain.Entities;
 
@@ -18,15 +19,15 @@ public static class SpokenReminderMessage
     {
         var schema = JsonNode.Parse(json)!.AsObject();
         var properties = schema["properties"]!.AsObject();
-        properties["text"]!["description"] = "Planeje text e spokenFrame juntos. O cartão precisa comunicar por si só a ação, o assunto e as condições. Quando o cartão completar uma oração falada, use a flexão, inicial minúscula e pontuação que se encaixem nessa oração. Para um recado ditado, copie cada palavra como foi dita.";
+        properties["text"]!["description"] = "Planeje text e spokenFrame juntos. O cartão precisa comunicar por si só a ação, o assunto e as condições, em tom neutro. Quando o cartão completar uma oração falada, use a flexão, inicial minúscula e pontuação que se encaixem nessa oração. Para um recado ditado, copie literalmente.";
         properties["spokenFrame"] = new JsonObject
         {
             ["type"] = "string",
             ["maxLength"] = 160,
-            ["description"] = """
+            ["description"] = AegisTone.NeutralStyle + "\n" + """
                 Ao criar ou editar o conteúdo, fale diretamente com a pessoa numa frase que faça lembrar daquela tarefa específica.
                 Insira {texto} exatamente uma vez. Construa uma oração em que o trecho do cartão complete o que você está dizendo.
-                Uma aproximação pessoal é bem-vinda quando combina com o recado. Escolha as palavras para esta ocasião.
+                Dê contexto à tarefa com uma abertura neutra. Escolha as palavras para esta ocasião sem usar um chamado como "ei".
                 Leia mentalmente a fala inteira e confira a concordância e a pontuação. Evite títulos ou preâmbulos seguidos de dois-pontos.
                 Não repita a ação, condição ou horário já presentes no cartão. Para recado ditado, preserve o trecho literal.
                 Use {texto} sozinho se pedirem para dizer só aquelas palavras. Não atribua o pedido ao ouvinte,
@@ -40,7 +41,7 @@ public static class SpokenReminderMessage
 
     public static string Compose(string text, string? frame)
     {
-        if (frame is null) return text;
+        if (frame is null || AegisTone.HasEmotiveOpening(frame) || frame.Contains('!') || frame.Contains('！')) return text;
         var slot = frame.IndexOf(Reminder.SpeechPlaceholder, StringComparison.Ordinal);
         var prefix = frame[..slot];
         // A generated lead can echo the entire task immediately before its placeholder.

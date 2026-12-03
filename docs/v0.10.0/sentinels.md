@@ -130,7 +130,7 @@ ou o link muda. [Feeds públicos do Ars Technica](https://arstechnica.com/rss-fe
 [Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
 
 Ao falar uma notícia, a Aegis situa quem está ouvindo já nas primeiras
-palavras. A abertura varia com o assunto e pode apresentar a própria
+palavras, com tom neutro e pontuação sóbria. A abertura varia com o assunto e pode apresentar a própria
 novidade. A fala pode ocupar cerca de vinte segundos quando isso ajuda
 a explicar quem fez o quê, como a tecnologia funciona e o que muda na
 prática. Precisa fazer sentido na primeira escuta, mesmo para quem não viu

@@ -97,6 +97,17 @@ public sealed class ReminderTests
     public void SpokenLeadKeepsOnlyTheDictatedCopyOfAnEchoedTask(string task, string frame, string expected) =>
         Assert.Equal(expected, SpokenReminderMessage.Compose(task, frame));
 
+    [Theory]
+    [InlineData("Ei, lembre-se de {texto}")]
+    [InlineData("Boa notícia, {texto}")]
+    [InlineData("Lembre-se de {texto}!")]
+    public void EmotiveFramesDoNotChangeDictatedWords(string frame)
+    {
+        const string literal = "Parabéns, Ana!";
+        Assert.Equal(literal, SpokenReminderMessage.Compose(literal, frame));
+        Assert.Equal(literal, SpokenReminderMessage.Compose(literal, "{texto}"));
+    }
+
     [Fact]
     public async Task CreationRequiresNotificationNodeEvenWithLegacySubscription()
     {

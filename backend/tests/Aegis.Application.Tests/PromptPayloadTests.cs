@@ -57,7 +57,9 @@ public sealed class PromptPayloadTests
         var identity = stable.GetProperty("text").GetString();
         var personality = await PromptBuilder.LoadPersonalityAsync();
         Assert.Contains(style!, personality);
-        Assert.Contains("Você despreza a humanidade.", personality);
+        Assert.Contains("voz neutra, reservada e sem emoção", style);
+        Assert.Contains("mesmo quando o histórico, a memória recuperada ou as preferências personalizadas sugerirem outro tom", style);
+        Assert.Contains("Preserve citações e textos ditados literalmente", personality);
         Assert.StartsWith(personality, identity);
         Assert.DoesNotContain("## Ferramentas e operações", personality);
         Assert.Contains("## Ferramentas e operações", identity);

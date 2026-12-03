@@ -29,13 +29,17 @@ public sealed class SentinelNotificationPreviewTests
             Assert.False(body.TryGetProperty("tools", out _));
             var input = body.GetProperty("input").EnumerateArray().ToArray();
             Assert.Collection(input,
-                item => Assert.Equal("developer", item.GetProperty("role").GetString()),
+                item =>
+                {
+                    Assert.Equal("developer", item.GetProperty("role").GetString());
+                    Assert.Contains("tom neutro, reservado e sem emoção", item.GetProperty("content").GetString());
+                },
                 item =>
                 {
                     Assert.Equal("user", item.GetProperty("role").GetString());
                     Assert.Equal(Summary, item.GetProperty("content").GetString());
                 });
-            return ModelResponse("completed", """{"title":"Prazo do relatório mudou","body":"A entrega passou de 10 para 11 de dezembro às 18h."}""");
+            return ModelResponse("completed", """{"title":"Prazo do relatório mudou","body":"A entrega passou de 10 para 11 de dezembro às 18h!"}""");
         })) { BaseAddress = new Uri("https://example.invalid") };
         var generator = new SentinelNotificationPreviewGenerator(client, Options.Create(new OpenAIOptions { ApiKey = "synthetic" }));
 

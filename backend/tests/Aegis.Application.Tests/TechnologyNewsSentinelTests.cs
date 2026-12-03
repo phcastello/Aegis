@@ -18,7 +18,7 @@ public sealed class TechnologyNewsSentinelTests
     private const string Summary =
         "A Lume comprou a NanoChip, que grava modelos de inteligência artificial em seus chips. Para trocar o modelo, é preciso trocar o chip.";
     private const string Speech =
-        "Sabe o que vem junto com a compra da NanoChip pela Lume? Uma tecnologia que grava o modelo de inteligência artificial no circuito. Para trocar o modelo, é preciso trocar o chip.";
+        "Uma atualização sobre a NanoChip. A Lume comprou a empresa e sua tecnologia, que grava o modelo de inteligência artificial no circuito. Para trocar o modelo, é preciso trocar o chip.";
 
     [Fact]
     public async Task NewsIsIndependentOfGmailAndKeepsItsIdPreferencesAndHistoryAcrossPause()
