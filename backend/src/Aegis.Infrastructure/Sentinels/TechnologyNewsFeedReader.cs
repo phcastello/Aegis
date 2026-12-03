@@ -8,7 +8,10 @@ using Aegis.Application.Sentinels;
 namespace Aegis.Infrastructure.Sentinels;
 
 public sealed record TechnologyNewsArticle(string Publisher, string OriginGroup, string Url, DateTimeOffset PublishedAt,
-    string Title, string Excerpt, string? Attribution = null);
+    string Title, string Excerpt, string? Attribution = null)
+{
+    internal const string PassageBreak = " … ";
+}
 
 public interface ITechnologyNewsFeedReader
 {
@@ -172,16 +175,32 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
             body.Length == 0 ? description : description + " " + body;
         if (article.Length <= MaximumExcerptCharacters) return article;
 
-        // Pricing and benchmark disclosures often appear after the introduction.
-        // Keep a bounded, literal excerpt from the same feed entry.
-        var detail = LateTechnicalDetail().Match(article, MaximumExcerptCharacters - 80);
-        if (!detail.Success) return Clip(article, MaximumExcerptCharacters);
-        const string gap = " … ";
-        const int openingLength = 520;
-        var opening = Clip(article, openingLength).TrimEnd();
-        var offset = detail.Index - 48;
-        if (char.IsLowSurrogate(article[offset])) offset++;
-        return opening + gap + Clip(article[offset..], MaximumExcerptCharacters - opening.Length - gap.Length).Trim();
+        // Retain the lead plus literal passages that explain the change and its cost or measured result.
+        const string gap = TechnologyNewsArticle.PassageBreak;
+        const int openingLength = 400;
+        var offsets = new[] { ExplanatoryLanguage(), LateTechnicalDetail() }
+            .Select(pattern => pattern.Match(article, openingLength))
+            .Where(match => match.Success).Select(match => match.Index).Order().ToList();
+        if (offsets.Count == 0)
+        {
+            if (body.Length == 0) return Clip(article, MaximumExcerptCharacters);
+            offsets.Add(Math.Max(article.Length - body.Length, article.Length / 2));
+        }
+        if (offsets.Count == 2 && offsets[1] - offsets[0] <= (MaximumExcerptCharacters - openingLength) / 3)
+            offsets.RemoveAt(1); // A single passage covers both details.
+
+        var excerpt = Clip(article, openingLength).TrimEnd();
+        for (var i = 0; i < offsets.Count; i++)
+        {
+            var anchor = offsets[i];
+            var lookback = Math.Min(90, anchor - openingLength);
+            var sentence = article.LastIndexOf(". ", anchor, lookback, StringComparison.Ordinal);
+            var start = sentence >= 0 ? sentence + 2 : Math.Max(openingLength, anchor - 48);
+            if (char.IsLowSurrogate(article[start])) start++;
+            var budget = (MaximumExcerptCharacters - excerpt.Length) / (offsets.Count - i) - gap.Length;
+            excerpt += gap + Clip(article[start..], budget).Trim();
+        }
+        return excerpt;
     }
 
     private static string PlainText(string? value, int limit)
@@ -201,6 +220,10 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
 
     [GeneratedRegex("(?:[zZ]|GMT|UTC|[+-][0-9]{2}:?[0-9]{2})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ExplicitTimeZone();
+
+    [GeneratedRegex(@"\b(?:works by|designed to|lets (?:users|developers|the)|allows? (?:users|developers|the)|enables? (?:users|developers|the)|which means|this means|so that|instead of|because|built (?:directly )?into|funciona ao|permite que|em vez de|isso significa|porque)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ExplanatoryLanguage();
 
     [GeneratedRegex(@"(?:US\$|R\$|[$€£]|\b(?:USD|BRL|EUR|GBP)\b)\s*\d|\bbenchmark\b|\bper million (?:input |output )?tokens\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]

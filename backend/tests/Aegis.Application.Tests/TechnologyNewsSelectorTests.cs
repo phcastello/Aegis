@@ -11,7 +11,8 @@ public sealed class TechnologyNewsSelectorTests
     private static readonly DateTimeOffset Now = new(2026, 8, 7, 16, 0, 0, TimeSpan.Zero);
     private const string Announced = "AMD signed a definitive agreement to acquire Taalas.";
     private const string IndependentAgreement = "AMD agreed to buy Taalas, a designer of model-specific inference chips.";
-    private const string StorySummary = "A AMD fechou um acordo para comprar a Taalas. A empresa fabrica chips dedicados para executar modelos de IA.";
+    private const string ChipExplanation = "A startup fabrica chips feitos sob medida para rodar cada modelo de inteligência artificial.";
+    private const string DealAnnouncement = "A AMD fez um acordo para comprar a Taalas.";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [Fact]
@@ -26,7 +27,7 @@ public sealed class TechnologyNewsSelectorTests
         var story = Assert.Single(selection);
         Assert.Equal("amd-taalas", story.FactKey);
         Assert.Equal("agreement", story.MaterialKey);
-        Assert.Equal(StorySummary, story.Summary);
+        Assert.Equal(DealAnnouncement + " " + ChipExplanation, story.Summary);
         Assert.Equal(articles[0].PublishedAt, story.ObservedAt);
         Assert.Equal(articles.Select(article => article.Url), story.Sources.Select(article => article.Url));
         var request = Assert.IsType<ModelToolRequest>(model.Request);
@@ -85,10 +86,36 @@ public sealed class TechnologyNewsSelectorTests
     {
         var falseClosing = Agreement() with
         {
-            Summary = "A AMD comprou a Taalas. A empresa fabrica chips dedicados para modelos de IA.",
+            Summary = ["A AMD comprou a Taalas.", ChipExplanation],
             MaterialKey = "completed"
         };
         Assert.Empty(await SelectAsync(new FixtureModel(falseClosing), AnnouncementArticles()));
+    }
+
+    [Fact]
+    public async Task TheSpokenStoryExplainsTheChipWithEvidenceAndStandsAloneWithoutItsHeadline()
+    {
+        const string launch = "Taalas introduced the HC1, a chip with a language model built into its silicon.";
+        const string review = "We tried Taalas HC1: a fixed model on the chip generates text quickly.";
+        const string effect = "O modelo fica gravado no próprio chip e gera respostas rapidamente.";
+        var articles = new[]
+        {
+            Article("maker", "maker.example", "New silicon from Taalas", launch, 1),
+            Article("review", "review.example", "Testing an unusual design", review, 2)
+        };
+        const string lead = "A Taalas apresentou o HC1, um chip feito para rodar um modelo de inteligência artificial.";
+        var story = new Choice("taalas-hc1", "launch", "Taalas apresenta o HC1", [lead, effect],
+            ["Taalas", "HC1"], [new(1, launch), new(2, review)], [new(2, effect, review)]);
+        Assert.Equal(lead + " " + effect, Assert.Single(await SelectAsync(new FixtureModel(story), articles)).Summary);
+
+        var headlineOnly = story with { Summary = ["A empresa apresentou um novo produto.", effect] };
+        var missingEvidence = story with { Details = [] };
+        var unsupportedAgreement = story with { Summary = ["A AMD fez um acordo para comprar a Taalas, criadora do HC1.", effect] };
+        var unsupportedAcquisition = story with { Summary = ["A AMD adquiriu a Taalas, que desenvolveu o HC1.", effect] };
+        var extraDemo = story with { Summary = [lead, effect, "Há uma demonstração online."] };
+        var demoAfterEffect = story with { Summary = [lead, effect + " Um chatbot online permite experimentá-lo."] };
+        foreach (var invalid in new[] { headlineOnly, missingEvidence, unsupportedAgreement, unsupportedAcquisition, extraDemo, demoAfterEffect })
+            Assert.Empty(await SelectAsync(new FixtureModel(invalid), articles));
     }
 
     [Fact]
@@ -97,6 +124,17 @@ public sealed class TechnologyNewsSelectorTests
         var falseQuote = Agreement() with { Evidence = [new(1, IndependentAgreement), new(2, IndependentAgreement)] };
 
         Assert.Empty(await SelectAsync(new FixtureModel(falseQuote), AnnouncementArticles()));
+    }
+
+    [Fact]
+    public async Task EvidenceCannotJoinSeparateFeedPassagesIntoOneQuotation()
+    {
+        const string stitched = "AMD agreed to buy … a chip designer called Taalas.";
+        var articles = AnnouncementArticles();
+        articles[0] = articles[0] with { Excerpt = stitched };
+        var choice = Agreement() with { Evidence = [new(1, stitched), new(2, IndependentAgreement)] };
+
+        Assert.Empty(await SelectAsync(new FixtureModel(choice), articles));
     }
 
     [Fact]
@@ -119,15 +157,17 @@ public sealed class TechnologyNewsSelectorTests
 
         const string closing = "AMD completed its acquisition of Taalas.";
         const string independent = "The acquisition was completed, as confirmed in separate interviews with AMD and Taalas.";
+        const string technology = "Taalas designs custom chips dedicated to running individual AI models.";
         var articles = AnnouncementArticles();
         articles[0] = articles[0] with { Excerpt = closing };
-        articles[1] = articles[1] with { Excerpt = independent };
+        articles[1] = articles[1] with { Excerpt = independent + " " + technology };
         var changed = Agreement() with
         {
             MaterialKey = "completed",
             Title = "AMD conclui compra da Taalas",
-            Summary = "A AMD fechou a aquisição da Taalas. A empresa desenvolve chips dedicados para executar modelos de IA.",
-            Evidence = [new(1, closing), new(2, independent)]
+            Summary = ["A AMD fechou a aquisição da Taalas.", ChipExplanation],
+            Evidence = [new(1, closing), new(2, independent)],
+            Details = [new(2, ChipExplanation, technology)]
         };
         Assert.Equal("completed", Assert.Single(await SelectAsync(new FixtureModel(changed), articles, [previous])).MaterialKey);
     }
@@ -149,22 +189,22 @@ public sealed class TechnologyNewsSelectorTests
             Article("maker", "maker.example", "Aster One now publicly available", launch + " " + priceQuote, 1),
             Article("independent", "editorial.example", "The new developer model in practice", test, 2)
         };
-        var priceStatement = $"O preço informado é {price}.";
-        const string peer = "O Aster One é da mesma categoria do Cedar Tiny.";
+        var priceStatement = $"O preço informado é {price}";
+        const string peer = "o Aster One é da mesma categoria do Cedar Tiny.";
         var result = new Choice("aster-one", "public-launch", "Aster lança um modelo de texto",
-            $"O modelo Aster One já está disponível para desenvolvedores. {priceStatement} {peer}",
+            ["O modelo Aster One já está disponível para desenvolvedores.", $"{priceStatement}, e {peer}"],
             ["Aster One"], [new(1, launch), new(2, test)], [new(1, priceStatement, priceQuote), new(2, peer, test)]);
 
         var stories = await SelectAsync(new FixtureModel(result), articles);
 
-        if (expected) Assert.Equal(result.Summary, Assert.Single(stories).Summary);
+        if (expected) Assert.Equal(string.Join(' ', result.Summary), Assert.Single(stories).Summary);
         else Assert.Empty(stories);
     }
 
     [Fact]
     public async Task KeepsMaterialFactsOutOfParenthesesThatSpeechWouldSkip()
     {
-        var selection = Agreement() with { Summary = "A AMD fez um acordo com a Taalas. A empresa fabrica chips com modelos de IA (pesos no silício)." };
+        var selection = Agreement() with { Summary = [DealAnnouncement + " (Aquisição.)", ChipExplanation] };
 
         Assert.Empty(await SelectAsync(new FixtureModel(selection), AnnouncementArticles()));
     }
@@ -179,9 +219,10 @@ public sealed class TechnologyNewsSelectorTests
             Article("quasar", "quasar.example", "Quasar sells a new accelerator", launch, 3),
             Article("chip-reviewer", "reviews.example", "Local hardware becomes available", peer, 4)
         }).ToArray();
+        const string quasarExplanation = "A máquina executa modelos no próprio equipamento.";
         var lessRelevant = new Choice("quasar-accelerator", "available", "Quasar lança acelerador local",
-            "A Quasar começou a vender seu acelerador para inferência local. A máquina executa modelos no próprio equipamento.",
-            ["Quasar"], [new(3, launch), new(4, peer)], []);
+            ["A Quasar começou a vender seu chip de IA.", quasarExplanation],
+            ["Quasar"], [new(3, launch), new(4, peer)], [new(4, quasarExplanation, peer)]);
 
         var selection = await new TechnologyNewsSelector(new FixtureModel(Agreement(), lessRelevant))
             .SelectAsync("IA e hardware", articles, [], Now, 1, default);
@@ -204,9 +245,10 @@ public sealed class TechnologyNewsSelectorTests
         new(origin, origin, $"https://{host}/article", Now.AddHours(-hoursOld), title, excerpt);
 
     private static Choice Agreement() => new("amd-taalas", "agreement", "AMD anuncia acordo pela Taalas",
-        StorySummary, ["AMD", "Taalas"], [new(1, Announced), new(2, IndependentAgreement)], []);
+        [DealAnnouncement, ChipExplanation], ["AMD", "Taalas"], [new(1, Announced), new(2, IndependentAgreement)],
+        [new(2, ChipExplanation, IndependentAgreement)]);
 
-    private sealed record Choice(string FactKey, string MaterialKey, string Title, string Summary,
+    private sealed record Choice(string FactKey, string MaterialKey, string Title, string[] Summary,
         string[] Anchors, Evidence[] Evidence, Detail[] Details);
     private sealed record Evidence(int Source, string Quote);
     private sealed record Detail(int Source, string Statement, string Quote);

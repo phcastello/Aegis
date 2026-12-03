@@ -108,12 +108,17 @@ silêncio. A pausa guarda o perfil e o histórico.
 
 A seleção prioriza fatos concretos, como uma aquisição que muda a
 tecnologia disponível, um avanço em inferência ou um modelo novo. O caso
-AMD e Taalas serve de referência de relevância. O acordo anunciado e o
-fechamento têm estados distintos e cada estado precisa de confirmação.
+AMD e Taalas serve de referência de relevância. O anúncio do acordo,
+o fechamento e a apresentação de um chip são acontecimentos distintos.
+Cada aviso descreve o que as fontes daquela rodada confirmam.
 [Anúncio da AMD](https://ir.amd.com/news-events/press-releases/detail/1296/amd-acquires-taalas-to-advance-compute-solutions-for-rapidly-growing-ai-inference-market) ·
+[Fechamento da aquisição](https://newsroom.amd.com/news/amd-completes-acquisition-taalas-advance-ai-inference-innovation/) ·
 [Cobertura do The Register](https://www.theregister.com/systems/2026/08/06/amd-acquires-ai-chip-startup-taalas-to-boost-inference-performance-by-etching-models-into-silicon/5284344)
 
-A coleta usa títulos e trechos de feeds RSS e Atom públicos. O seletor
+A coleta usa títulos e trechos de feeds RSS e Atom públicos. Quando o
+feed inclui o corpo da matéria, o leitor reserva espaço para a abertura e
+para passagens posteriores sobre funcionamento, preços ou testes. O conjunto
+dessas passagens tem até 860 caracteres por matéria. O seletor
 recebe os trechos e o perfil em uma chamada de classificação. A consulta
 aos feeds usa endereços fixos. Cada alerta exige dois grupos editoriais
 distintos com trechos que sustentem o mesmo fato. Texto repetido, material
@@ -124,14 +129,24 @@ ou o link muda. [Feeds públicos do Ars Technica](https://arstechnica.com/rss-fe
 [Padrões de cruzamento e atribuição da Reuters](https://reutersagency.com/about/standards-values/) ·
 [Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
 
+O resumo precisa fazer sentido para quem só ouviu o áudio uma vez. A
+primeira frase diz quem fez o quê e explica o que a tecnologia faz. A
+segunda encerra a notícia com uma consequência ou limitação concreta,
+sustentada pelos trechos. Uma demonstração só merece menção quando sua
+abertura for a própria notícia. Numa aquisição, quem
+ouve deve entender qual empresa foi comprada e por que o que ela criou
+interessa. Num chip de IA, pode ser mais claro dizer que ele gera as
+respostas mais depressa. Cada resumo leva uma citação de apoio à explicação
+no processamento interno. Os links ficam ao final da mensagem na conversa
+**Aegis** e a leitura em voz usa apenas o texto do resumo.
+[Orientação da BBC para notícias em áudio](https://downloads.bbc.co.uk/academy/academyfiles/Making%20news%20for%20radio%20or%20a%20podcast.pdf)
+
 Para lançamentos de IA, o resumo começa pelo que o modelo passa a fazer.
 Inclui o preço publicado com moeda, unidade e distinção entre entrada e
 saída, quando disponível. Compara modelos da mesma categoria usando
 métricas de tarefas comparáveis e atribui os resultados ao fabricante
 quando o teste veio dele. Valores e comparações que os trechos não
-sustentam ficam de fora. O resumo é curto e em português falado. Os links
-ficam ao final da mensagem na conversa **Aegis** e a leitura em voz usa
-apenas o texto do resumo.
+sustentam ficam de fora.
 
 Avisos excepcionais de clima também usarão a mesma conversa.
 

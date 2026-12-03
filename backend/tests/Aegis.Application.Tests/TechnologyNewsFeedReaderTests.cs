@@ -152,6 +152,26 @@ public sealed class TechnologyNewsFeedReaderTests
         Assert.True(article.Excerpt.Length <= 860);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreservesALateExplanationAlongsideTheLeadAndAnyPricing(bool hasPrice)
+    {
+        const string lead = "A new chip is available.";
+        const string explanation = "The chip works by storing the model in its circuits, so it can answer without loading the model from memory.";
+        const string price = "API access costs USD 0.20 per million input tokens.";
+        var background = string.Concat(Enumerable.Repeat("The reporter visited the research facility. ", 28));
+        var body = $"<p>{background}</p><p>{explanation}</p><p>{background}</p>" + (hasPrice ? $"<p>{price}</p>" : "");
+        using var client = Client(uri => uri.Host == Ars ? Xml(Rss(RssItem(
+            "New chip", "https://arstechnica.com/tech/chip", Rfc(Now), lead, body))) : new(HttpStatusCode.ServiceUnavailable));
+
+        var article = Assert.Single(await new TechnologyNewsFeedReader(client).ReadAsync(Now, default));
+        Assert.StartsWith(lead, article.Excerpt);
+        Assert.Contains(explanation, article.Excerpt);
+        if (hasPrice) Assert.Contains(price, article.Excerpt);
+        Assert.True(article.Excerpt.Length <= 860);
+    }
+
     [Fact]
     public async Task ReportsAllSourcesDownAndKeepsCancellation()
     {
