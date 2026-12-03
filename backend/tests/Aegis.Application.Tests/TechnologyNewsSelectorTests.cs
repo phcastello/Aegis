@@ -135,6 +135,62 @@ public sealed class TechnologyNewsSelectorTests
     }
 
     [Fact]
+    public async Task SpokenLeadReplacesTheVisualLeadAndKeepsTheSupportedExplanation()
+    {
+        const string announcement = "Taalas presented the HC1, a chip that runs a language model built into its silicon.";
+        const string independent = "We tested Taalas HC1. Its model is fixed in the circuitry; switching models means changing the chip.";
+        var articles = new[]
+        {
+            Article("maker", "maker.example", "Taalas introduces HC1", announcement, 1),
+            Article("review", "review.example", "A fixed model inside a chip", independent, 2)
+        };
+        const string visual = "A Taalas apresentou o HC1, um chip para inteligência artificial.";
+        const string opening = "Sabe o que a Taalas fez de diferente no HC1 que acabou de apresentar?";
+        const string mechanism = "O modelo que escreve as respostas já vem gravado no próprio circuito.";
+        const string limit = "Para trocar de modelo, é preciso trocar o chip.";
+        var choice = new Choice("taalas-hc1", "announced", "Taalas apresenta o HC1", [visual, mechanism, limit],
+            ["Taalas", "HC1"], [new(1, announcement), new(2, independent)],
+            [new(1, mechanism, announcement), new(2, limit, independent)], opening);
+
+        var story = Assert.Single(await SelectAsync(new FixtureModel(choice), articles));
+        Assert.Equal($"{visual} {mechanism} {limit}", story.Summary);
+        Assert.Equal($"{opening} {mechanism} {limit}", story.SpeechText);
+        var alternative = choice with { SpokenLead = "A Taalas acaba de apresentar o HC1 com uma ideia curiosa." };
+        Assert.StartsWith(alternative.SpokenLead!, Assert.Single(await SelectAsync(new FixtureModel(alternative), articles)).SpeechText);
+
+        foreach (var invalid in new[] {
+            choice with { SpokenLead = "A AMD comprou a Taalas e ficou com o HC1." },
+            choice with { SpokenLead = "A Taalas apresentou o HC1 em 25 países." },
+            choice with { SpokenLead = choice.Title + ": " + opening },
+            choice with { SpokenLead = "Tem uma coisa que você vai gostar." },
+            choice with { SpokenLead = opening + " " + string.Join(' ', Enumerable.Repeat("e", 20)) },
+            choice with { Details = [new(2, limit, independent)] },
+        })
+            Assert.Empty(await SelectAsync(new FixtureModel(invalid), articles));
+    }
+
+    [Fact]
+    public async Task TwoVerifiedExcerptsCanSupportDifferentPartsOfOneSpokenSentence()
+    {
+        const string announcement = "Taalas presented the HC1 chip. The HC1 runs only the model built into the chip.";
+        const string independent = "We tested the Taalas HC1 chip. The chatbot responded instantly in our test.";
+        var articles = new[] {
+            Article("maker", "maker.example", "Taalas presents HC1", announcement, 1),
+            Article("review", "review.example", "Trying a fixed model", independent, 2)
+        };
+        const string lead = "A Taalas apresentou o HC1, um chip com um modelo de IA gravado nele.";
+        const string effect = "As respostas chegaram depressa no teste, mas o HC1 só roda o modelo que vem nele.";
+        var choice = new Choice("taalas-hc1", "announced", "Taalas apresenta HC1", [lead, effect],
+            ["HC1"], [new(1, "Taalas presented the HC1 chip"), new(2, "We tested the Taalas HC1 chip")],
+            [new(1, effect, "The HC1 runs only the model built into the chip"),
+             new(2, effect, "The chatbot responded instantly in our test")], "Olha o que a Taalas fez com o HC1.");
+        Assert.Single(await SelectAsync(new FixtureModel(choice), articles));
+        var unsupported = effect.Replace("depressa", "em 32 segundos");
+        Assert.Empty(await SelectAsync(new FixtureModel(choice with { Summary = [lead, unsupported],
+            Details = choice.Details!.Select(d => d with { Statement = unsupported }).ToArray() }), articles));
+    }
+
+    [Fact]
     public async Task AttributedEvidenceMustBeLiteralAndBelongToTheSelectedArticle()
     {
         var falseQuote = Agreement() with { Evidence = [new(1, IndependentAgreement), new(2, IndependentAgreement)] };
@@ -213,8 +269,17 @@ public sealed class TechnologyNewsSelectorTests
 
         var stories = await SelectAsync(new FixtureModel(result), articles);
 
-        if (expected) Assert.Equal(string.Join(' ', result.Summary), Assert.Single(stories).Summary);
-        else Assert.Empty(stories);
+        if (!expected)
+        {
+            Assert.Empty(stories);
+            return;
+        }
+        Assert.Equal(string.Join(' ', result.Summary), Assert.Single(stories).Summary);
+        var changedSpokenUnit = result with
+        {
+            SpokenLead = "O Aster One chegou e custa US$ 0,50 por milhão de tokens de saída."
+        };
+        Assert.Empty(await SelectAsync(new FixtureModel(changedSpokenUnit), articles));
     }
 
     [Fact]
@@ -265,7 +330,7 @@ public sealed class TechnologyNewsSelectorTests
         [new(2, ChipExplanation, IndependentAgreement)]);
 
     private sealed record Choice(string FactKey, string MaterialKey, string Title, string[] Summary,
-        string[] Anchors, Evidence[] Evidence, Detail[] Details);
+        string[] Anchors, Evidence[] Evidence, Detail[] Details, string? SpokenLead = null);
     private sealed record Evidence(int Source, string Quote);
     private sealed record Detail(int Source, string Statement, string Quote);
 
@@ -276,7 +341,11 @@ public sealed class TechnologyNewsSelectorTests
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         {
             Request = request;
-            var text = JsonSerializer.Serialize(new { stories = choices }, Json);
+            var text = JsonSerializer.Serialize(new { stories = choices.Select(choice => new
+            {
+                choice.FactKey, choice.MaterialKey, choice.Title, choice.Summary, choice.Anchors, choice.Evidence, choice.Details,
+                spokenLead = choice.SpokenLead ?? choice.Summary[0]
+            }) }, Json);
             return Task.FromResult(new ModelToolResponse(text, "fixture", "fixture", ModelPurpose.Chat,
                 [], [], null, null, new("fixture", "fixture", true, 1, "{}", 200, null, null, null)));
         }

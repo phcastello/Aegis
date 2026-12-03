@@ -367,7 +367,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     string.Join('\n', newsLinks.Select(link => $"- [{link.Publisher}](<{link.Url}>)")) :
                     decision.ReferenceUrl is { } url ? $"{summary}\n\n[Abrir no Gmail]({url})" : summary;
                 decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
-                    speechText: newsLinks.Length > 0 ? summary : null);
+                    speechText: newsLinks.Length > 0 ? observation.ConfirmedFact!.SpeechText ?? summary : null);
                 decision.Outcome = "notified";
             }
         }

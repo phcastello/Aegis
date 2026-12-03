@@ -19,7 +19,8 @@ public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOf
     SentinelConfirmedFact? ConfirmedFact = null);
 
 public sealed record SentinelEvidenceLink(string Publisher, string OriginGroup, string Url);
-public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, IReadOnlyList<SentinelEvidenceLink> Links);
+public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, IReadOnlyList<SentinelEvidenceLink> Links,
+    string? SpeechText = null);
 public sealed record SentinelKnownFact(string FactKey, string MaterialKey, string? ReferenceUrl, DateTimeOffset ObservedAt);
 public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices);
 

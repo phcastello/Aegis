@@ -129,16 +129,17 @@ ou o link muda. [Feeds públicos do Ars Technica](https://arstechnica.com/rss-fe
 [Padrões de cruzamento e atribuição da Reuters](https://reutersagency.com/about/standards-values/) ·
 [Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
 
-O resumo precisa fazer sentido para quem só ouviu o áudio uma vez. A
-primeira frase diz quem fez o quê e explica o que a tecnologia faz. A
-segunda encerra a notícia com uma consequência ou limitação concreta,
-sustentada pelos trechos. Uma demonstração só merece menção quando sua
-abertura for a própria notícia. Numa aquisição, quem
-ouve deve entender qual empresa foi comprada e por que o que ela criou
-interessa. Num chip de IA, pode ser mais claro dizer que ele gera as
-respostas mais depressa. Cada resumo leva uma citação de apoio à explicação
-no processamento interno. Os links ficam ao final da mensagem na conversa
-**Aegis** e a leitura em voz usa apenas o texto do resumo.
+Ao falar uma notícia, a Aegis situa quem está ouvindo já nas primeiras
+palavras. A abertura varia com o assunto e pode apresentar a própria
+novidade. A fala pode ocupar cerca de vinte segundos quando isso ajuda
+a explicar quem fez o quê, como a tecnologia funciona e o que muda na
+prática. Precisa fazer sentido na primeira escuta, mesmo para quem não viu
+o título. Numa aquisição, isso inclui quem comprou quem e o que a empresa
+adquirida criou. Num chip que traz um modelo de IA gravado no silício,
+cabe explicar o efeito disso para quem usa o modelo. Cada consequência ou
+limitação mencionada precisa de apoio nas fontes. A abertura falada substitui
+a primeira frase visual na leitura em voz. O push começa pelo fato, e os
+links ficam no fim da mensagem na conversa **Aegis**.
 [Orientação da BBC para notícias em áudio](https://downloads.bbc.co.uk/academy/academyfiles/Making%20news%20for%20radio%20or%20a%20podcast.pdf)
 
 Para lançamentos de IA, o resumo começa pelo que o modelo passa a fazer.

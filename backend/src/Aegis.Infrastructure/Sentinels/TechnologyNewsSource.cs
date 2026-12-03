@@ -39,7 +39,7 @@ public sealed class TechnologyNewsSource(ITechnologyNewsFeedReader feeds, ITechn
             var links = story.Sources.Select(article => new SentinelEvidenceLink(article.Publisher, article.OriginGroup, article.Url)).ToArray();
             var id = "story:" + Digest(Encoding.UTF8.GetBytes(story.FactKey + "\n" + story.MaterialKey));
             return new SentinelObservation(id, story.FactKey, story.ObservedAt, story.Title, "", story.Summary, null,
-                links.FirstOrDefault()?.Url, ConfirmedFact: new(story.FactKey, story.MaterialKey, links));
+                links.FirstOrDefault()?.Url, ConfirmedFact: new(story.FactKey, story.MaterialKey, links, story.SpeechText));
         }).ToArray();
         return new(snapshot, notices);
     }

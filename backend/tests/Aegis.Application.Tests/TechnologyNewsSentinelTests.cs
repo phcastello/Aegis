@@ -16,7 +16,9 @@ public sealed class TechnologyNewsSentinelTests
     private const string Interests = "Chips de inferência e lançamentos de modelos.";
     private const string Headline = "Lume compra a NanoChip";
     private const string Summary =
-        "A Lume comprou a NanoChip, que implementa modelos diretamente no silício. A compra pode acelerar a inferência local.";
+        "A Lume comprou a NanoChip, que grava modelos de inteligência artificial em seus chips. Para trocar o modelo, é preciso trocar o chip.";
+    private const string Speech =
+        "Sabe o que vem junto com a compra da NanoChip pela Lume? Uma tecnologia que grava o modelo de inteligência artificial no circuito. Para trocar o modelo, é preciso trocar o chip.";
 
     [Fact]
     public async Task NewsIsIndependentOfGmailAndKeepsItsIdPreferencesAndHistoryAcrossPause()
@@ -66,7 +68,7 @@ public sealed class TechnologyNewsSentinelTests
     }
 
     [Fact]
-    public async Task VerifiedStoryKeepsBothLinksInChatAndReadsOnlyTheSummary()
+    public async Task VerifiedStoryKeepsTheLeadAndLinksInChatAndReadsTheConversationalVersion()
     {
         await using var f = new Fixture();
         var activated = await f.Service.EnableTechnologyNewsAsync(Interests, default);
@@ -91,7 +93,7 @@ public sealed class TechnologyNewsSentinelTests
         var speech = new RecordingSpeech();
         var voice = new VoiceService(f.Db, turns, speech, new VoiceStatusCache(speech));
         await using var stream = await voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
-        Assert.Equal(Summary, speech.LastRequest?.Text);
+        Assert.Equal(Speech, speech.LastRequest?.Text);
 
         var original = Assert.Single(await f.Service.HistoryAsync(activated.Id, 5, default));
         Assert.Equal("notified", original.Outcome);
@@ -175,7 +177,7 @@ public sealed class TechnologyNewsSentinelTests
     }
 
     private static TechnologyNewsStory Story(string fact, string material, TechnologyNewsArticle[] sources) =>
-        new(fact, material, Headline, Summary, sources.Max(source => source.PublishedAt), sources);
+        new(fact, material, Headline, Summary, sources.Max(source => source.PublishedAt), sources, Speech);
 
     private sealed class Fixture : IAsyncDisposable
     {

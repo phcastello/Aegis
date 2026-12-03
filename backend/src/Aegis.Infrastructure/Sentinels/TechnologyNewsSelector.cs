@@ -7,7 +7,7 @@ using Aegis.Application.Sentinels;
 namespace Aegis.Infrastructure.Sentinels;
 
 public sealed record TechnologyNewsStory(string FactKey, string MaterialKey, string Title, string Summary,
-    DateTimeOffset ObservedAt, IReadOnlyList<TechnologyNewsArticle> Sources);
+    DateTimeOffset ObservedAt, IReadOnlyList<TechnologyNewsArticle> Sources, string? SpeechText = null);
 
 public interface ITechnologyNewsSelector
 {
@@ -19,6 +19,7 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
 {
     private const int MaximumArticles = 80;
     private const int MaximumTextLength = 400;
+    private const int MaximumSpokenWords = 50;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -36,7 +37,9 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         Não conte republicações, texto da mesma agência, release e seus espelhos ou matérias que só citam a mesma
         apuração ou comunicado sem confirmação própria. Um acordo anunciado não é um negócio concluído. Um lançamento
         público, uma prévia anunciada e um rumor são estados diferentes. Escolha duas evidências centrais, cada uma com
-        o número em source e um quote literal e curto de title ou excerpt do artigo. Em anchors, liste de um a três
+        o número em source e um quote literal e curto de title ou excerpt do artigo. Copie um trecho contínuo:
+        preserve inclusive palavras intermediárias e pontuação. Prefira um trecho do título quando ele já basta.
+        Em anchors, liste de um a três
         nomes específicos e distintivos da notícia. Cada nome deve constar literalmente nas duas citações centrais
         e no resumo falado. Escolha o nome do modelo, produto, projeto ou empresa envolvida,
         com preferência pelo elemento que distingue este acontecimento. Evite fatos antigos republicados.
@@ -54,29 +57,48 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         o acontecimento com os participantes e sua ação. Reutilize-a para o mesmo acontecimento do histórico,
         inclusive quando outra matéria o descreve. A materialKey descreve o estado verificável que mudou. Ignore
         fato e estado já avisados, novos títulos, novas matérias e republicações sem alteração material.
-        Escreva título específico com até 55 caracteres. Conte a matéria em português brasileiro para quem só ouve,
-        sem precisar do título, em até 400 caracteres. Devolva summary como um array de exatamente duas strings:
-        a primeira frase conta quem fez o quê e apresenta a empresa ou o produto pelo que faz. A segunda encerra
-        a história explicando por que essa mudança importa. Dê o benefício concreto e, quando couber,
-        a limitação que o acompanha. Cada string contém uma frase curta com
-        ponto final. Numa aquisição, diga quem compra quem, o que a adquirida criou e o que muda com a compra,
+        Antes de redigir, procure nos trechos o que alguém de fato viu nos testes, mediu ou passou a conseguir
+        fazer. Separe em details a citação desse resultado. Esse é o principal motivo para contar a notícia.
+        Depois identifique o que aconteceu e o detalhe que explica esse resultado. Só então redija a fala.
+        Escreva um título específico de até 55 caracteres para a notificação visual. Em summary, conte a matéria
+        em português brasileiro para quem nunca ouviu falar do assunto. A primeira frase visual já informa quem fez o quê.
+        Em spokenLead imagine que você chegou perto de uma pessoa que estava fazendo outra coisa.
+        Primeiro avise essa pessoa, numa conversa de um para um, que encontrou algo para lhe contar.
+        Depois entre no fato. Você pode usar duas frases curtas ou encaixar a descoberta e o fato na mesma frase.
+        Escolha a abertura pela matéria. Numa notícia sobre legendas, por exemplo, caberia “Olha o que mudou nas
+        legendas ao vivo”; ao descobrir um jogo, caberia “Achei um jogo que tem a sua cara”. São exemplos do tom.
+        Escreva uma abertura própria para o assunto real. Um rótulo de assunto ou uma chamada para o público em
+        geral não faz esse contato com quem ouve. Evite presumir o nome, a atividade ou uma conversa anterior.
+        spokenLead SUBSTITUI a primeira frase visual; as demais seguem exatamente como estão. Mantenha os
+        participantes, o que aconteceu e o grau de certeza. Faça da empresa o sujeito do anúncio e do produto
+        o sujeito da ação que ele realiza. A pessoa ouvirá uma vez, sem ter visto o cartão.
+        Dispense saudações de praxe, bordões, chamadas de telejornal e a leitura da manchete.
+        Escreva duas ou três frases curtas, cada uma em uma string do array summary. Mire em cerca de vinte segundos
+        de fala (em geral 35 a 45 palavras, até 50 palavras e 400 caracteres). Pode ser mais curto quando estiver claro.
+        Conte o acontecimento, explique o mecanismo uma única vez e traduza o resultado observado em algo
+        que a pessoa consiga imaginar. Se o mecanismo já coube na abertura, a próxima frase traz o resultado.
+        Uma demonstração em que um repórter testou o produto vale como evidência do que ocorreu naquele teste.
+        Por exemplo, dizer que as respostas apareceram quase na hora conta algo que a pessoa perceberia.
+        Use esse tipo de detalhe quando documentado. Uma limitação pode vir depois do resultado.
+        Quando as fontes só confirmarem uma restrição, explique a restrição.
+        Para uma aquisição, diga quem compra quem, o que a adquirida criou e o que muda,
         conforme os trechos. Se as fontes só tratam de um chip, conte a história do chip. Um negócio de outra época
         ou do perfil de interesses não entra na fala.
-        Prefira ações que a pessoa consegue imaginar. Se um modelo gera respostas mais depressa, diga isso em vez de
-        "acelerar a inferência". Diga "gravado no silício" quando é isso que torna o chip diferente. Depois do
-        efeito ou limite, pare. Corte demonstrações, onde experimentar, sites e convites para saber mais, mesmo
-        que apareçam nas duas fontes. Só mencione uma abertura de acesso quando ela for o próprio acontecimento.
+        Uma ideia de projeto por si só não prova ganho de velocidade, economia ou vantagem sobre outro produto.
+        Preserve o alcance do que foi observado. Omita instruções para acessar demos, sites e convites para
+        saber mais. Só mencione a abertura de acesso quando ela for o próprio acontecimento.
         Preserve a grafia dos nomes essenciais. Deixe URLs, markdown, parênteses, notas, veículos e citações fora da fala.
-        Em details sempre sustente o fechamento: source, statement (a segunda frase ou sua oração final, copiada
-        literalmente) e quote (trecho literal da matéria que sustenta esse efeito). Detalhes de preço e comparação
+        Em details sempre sustente o fechamento: source, statement (a última frase ou sua oração final, copiada
+        literalmente) e quote (trecho literal da matéria que sustenta esse efeito). Com três frases, sustente também
+        a explicação do meio em details com sua frase completa em statement. Detalhes de preço e comparação
         podem dividir a mesma frase e ter fontes separadas. O quote inclui os números e unidades. Se os trechos
         não permitem explicar a novidade, omita a notícia. Saída só JSON com stories contendo factKey,
-        materialKey, title, summary, anchors, evidence e details.
+        materialKey, anchors, evidence, details, title, summary e spokenLead.
         """;
 
     private sealed record Selection(SelectedStory?[]? Stories);
     private sealed record SelectedStory(string? FactKey, string? MaterialKey, string? Title, string?[]? Summary,
-        string?[]? Anchors, Evidence?[]? Evidence, Detail?[]? Details);
+        string? SpokenLead, string?[]? Anchors, Evidence?[]? Evidence, Detail?[]? Details);
     private sealed record Evidence(int Source, string? Quote);
     private sealed record Detail(int Source, string? Statement, string? Quote);
     private enum DealStage { Unspecified, Agreement, Completed }
@@ -155,20 +177,29 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
 
     private static TechnologyNewsStory? Validate(SelectedStory selected, TechnologyNewsArticle[] available)
     {
-        if (selected.Summary is not [{ } lead, { } effect] || string.IsNullOrWhiteSpace(lead) || string.IsNullOrWhiteSpace(effect))
+        if (selected.Summary is not { Length: 2 or 3 } parts || parts.Any(string.IsNullOrWhiteSpace) ||
+            string.IsNullOrWhiteSpace(selected.SpokenLead))
             return null;
-        var summary = lead.Trim() + " " + effect.Trim();
+        var sentences = parts.Select(part => part!.Trim()).ToArray();
+        var summary = string.Join(' ', sentences);
+        var spokenLead = selected.SpokenLead.Trim();
+        var speech = spokenLead + " " + string.Join(" ", sentences, 1, sentences.Length - 1);
         if (selected.FactKey is not { Length: <= 128 } factKey || !IdentityKey().IsMatch(factKey) ||
             selected.MaterialKey is not { Length: <= 128 } materialKey || !IdentityKey().IsMatch(materialKey) ||
             selected.Title?.Trim() is not { Length: >= 3 and <= 55 } title || !IsPlainText(title) ||
             summary.Length is < 24 or > MaximumTextLength ||
             !IsPlainText(summary) || summary.Contains('(') || summary.Contains(')') ||
+            speech.Length is < 24 or > MaximumTextLength || !IsPlainText(speech) || speech.Contains('(') || speech.Contains(')') ||
+            speech.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length > MaximumSpokenWords ||
+            OpensWithHeadlineLabel(spokenLead, title) || !PriceSupported(spokenLead, sentences[0]) ||
             selected.Evidence is not [{ } first, { } second] ||
             !TryVerifyEvidence(first.Source, first.Quote, available, out var primary) ||
             !TryVerifyEvidence(second.Source, second.Quote, available, out var secondary) ||
             CanonicalWords(first.Quote!) == CanonicalWords(second.Quote!) ||
             !AnchorsMatch(selected.Anchors, summary, first.Quote!, second.Quote!) ||
-            !AreIndependent(primary, secondary) || !DealStagesAgree(title, summary, first.Quote!, second.Quote!))
+            !AnchorsMatch(selected.Anchors, speech, first.Quote!, second.Quote!) ||
+            !AreIndependent(primary, secondary) || !DealStagesAgree(title, summary, first.Quote!, second.Quote!) ||
+            !DealStagesAgree(title, speech, first.Quote!, second.Quote!))
             return null;
 
         var supportingQuotes = new List<string> { first.Quote!, second.Quote! };
@@ -178,8 +209,7 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         {
             if (detail?.Statement?.Trim() is not { Length: >= 10 and <= 280 } statement ||
                 !summary.Contains(statement, StringComparison.OrdinalIgnoreCase) ||
-                !TryVerifyEvidence(detail.Source, detail.Quote, available, out var article) ||
-                !QuantitiesSupported(statement, [detail.Quote!]) || !PriceSupported(statement, detail.Quote!))
+                !TryVerifyEvidence(detail.Source, detail.Quote, available, out var article))
                 return null;
             supportingQuotes.Add(detail.Quote!);
             if (!sources.Any(source => source.Url == article.Url))
@@ -188,16 +218,31 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
                 sources.Add(article);
             }
         }
-        var detailStatements = selected.Details.Select(detail => detail!.Statement!.Trim()).ToArray();
-        var ending = effect.Trim().TrimEnd('.');
-        if (!detailStatements.Any(statement => ending.EndsWith(statement.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)) ||
-            Prices(title).Count > 0 || !QuantitiesSupported(title + " " + summary, supportingQuotes) ||
-            MaterialDetail().Matches(summary).Any(match =>
+        var supportByStatement = selected.Details.GroupBy(detail => detail!.Statement!.Trim(), StringComparer.OrdinalIgnoreCase);
+        foreach (var support in supportByStatement)
+        {
+            var quotes = support.Select(detail => detail!.Quote!).ToArray();
+            if (!QuantitiesSupported(support.Key, quotes) || !quotes.Any(quote => PriceSupported(support.Key, quote)))
+                return null;
+        }
+        var detailStatements = supportByStatement.Select(support => support.Key).ToArray();
+        var ending = sentences[^1].TrimEnd('.');
+        if (sentences.Length == 3 && !detailStatements.Any(statement =>
+                statement.TrimEnd('.').Equals(sentences[1].TrimEnd('.'), StringComparison.OrdinalIgnoreCase)) ||
+            !detailStatements.Any(statement => ending.EndsWith(statement.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)) ||
+            Prices(title).Count > 0 || !QuantitiesSupported(title + " " + summary + " " + spokenLead, supportingQuotes) ||
+            MaterialDetail().Matches(summary + " " + spokenLead).Any(match =>
                 !detailStatements.Any(statement => statement.Contains(match.Value, StringComparison.OrdinalIgnoreCase))))
             return null;
 
         return new(factKey, materialKey, title, summary,
-            primary.PublishedAt > secondary.PublishedAt ? primary.PublishedAt : secondary.PublishedAt, sources);
+            primary.PublishedAt > secondary.PublishedAt ? primary.PublishedAt : secondary.PublishedAt, sources, speech);
+    }
+
+    private static bool OpensWithHeadlineLabel(string lead, string title)
+    {
+        var boundary = lead.IndexOfAny([':', '—', '–']);
+        return boundary >= 0 && CanonicalWords(lead[..boundary]) == CanonicalWords(title);
     }
 
     private static bool TryVerifyEvidence(int index, string? quote, TechnologyNewsArticle[] available,
