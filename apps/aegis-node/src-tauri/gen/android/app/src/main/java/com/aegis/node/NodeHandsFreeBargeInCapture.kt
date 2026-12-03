@@ -58,7 +58,10 @@ internal class HandsFreeBargeInOnset(
     private var vad = HandsFreeVad(independentClassifier)
     private var received=0L
     private var history=0
+    private var verifiedHistory=0
     private var latched=false
+    val hasVerifiedSpeech: Boolean
+        get() = Integer.bitCount(verifiedHistory) >= DEFAULT_VOTES
 
     fun process(frame: ShortArray, evidence: HandsFreeBargeInEvidence,
                 retain: Boolean = evidence == HandsFreeBargeInEvidence.INDEPENDENT): ShortArray? {
@@ -74,11 +77,10 @@ internal class HandsFreeBargeInOnset(
         // Give the classifier time to adapt without forwarding uncertain echo to STT.
         ring.append(if (retain && !mechanicalNoise) frame else SILENCE,frame.size)
         received+=frame.size
-        val active = if (learnedEvidence) independent else {
-            vad.process(frame,frame.size)
-            vad.lastActiveEndSample == vad.total
-        }
-        addObservation(active)
+        vad.process(frame,frame.size)
+        val voiced = vad.lastActiveEndSample == vad.total
+        val active = if (learnedEvidence) independent else voiced
+        addObservation(active, voiced)
         if (!active || Integer.bitCount(history) < requiredObservations) return null
         val onsetFrames = Int.SIZE_BITS - Integer.numberOfLeadingZeros(history)
         val onset = received - onsetFrames * HandsFreeVad.FRAME_SAMPLES
@@ -93,12 +95,14 @@ internal class HandsFreeBargeInOnset(
         mechanicalNoiseGate.reset()
         ring.append(SILENCE, HandsFreeVad.FRAME_SAMPLES)
         received += HandsFreeVad.FRAME_SAMPLES
-        addObservation(false)
+        addObservation(false, false)
     }
 
-    private fun addObservation(active: Boolean) {
+    private fun addObservation(active: Boolean, voiced: Boolean) {
         val observation = if (active) 1 else 0
         history = ((history shl 1) or observation) and windowMask
+        val verified = if (active && voiced) 1 else 0
+        verifiedHistory = ((verifiedHistory shl 1) or verified) and windowMask
     }
 
     fun reset() {
@@ -107,11 +111,11 @@ internal class HandsFreeBargeInOnset(
         resetClassifier()
         vad=HandsFreeVad(independentClassifier)
         received=0
-        history=0
+        clearVotes()
         latched=false
     }
 
-    fun clearVotes() { history = 0 }
+    fun clearVotes() { history = 0; verifiedHistory = 0 }
     fun clear(){ring.clear();mechanicalNoiseGate.reset()}
     companion object {
         const val PRE_SAMPLES=1920
@@ -395,6 +399,9 @@ internal class HandsFreeBargeInCapture internal constructor(
         var independentFrames = 0
         var levelRejectedFrames = 0
         var commandFrames = 0
+        var playbackSpeechVerified = false
+        var playbackPauseSample = 0
+        var playbackPausedAt = 0L
         fun clearAmbiguousRun() {
             ambiguousRun = 0
             ambiguousRunPeak = 0.0
@@ -542,6 +549,9 @@ internal class HandsFreeBargeInCapture internal constructor(
                             break
                         }
                         accepted.set(true)
+                        playbackSpeechVerified = !learnedEvidence || onset.hasVerifiedSpeech
+                        playbackPauseSample = prefix.size
+                        playbackPausedAt = clock()
                         publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
                         reportDetection("confirmed",levels.floorRms,prefix)
                         val pcm=ShortArray(320000);command=pcm
@@ -562,9 +572,21 @@ internal class HandsFreeBargeInCapture internal constructor(
                 commandFrames++
                 try { onCommandFrame(frame) } catch (_: Exception) { }
                 val ended=capture.append(frame,frame.size)
+                if (!playbackSpeechVerified) {
+                    // The duplex detector can pause provisionally on a false positive. Require
+                    // a fresh speech onset after the speaker's tail when the cleaned prefix
+                    // did not have enough simultaneous VAD and independent-speech observations.
+                    val confirmedEnd = capture.latestConfirmedSpeechEndSample
+                    if (confirmedEnd != null) {
+                        val confirmationSamples = PLAYBACK_TAIL_SAMPLES + HandsFreeVad.ONSET_SAMPLES
+                        val recordedAt = now - (capture.length - confirmedEnd) / 16L
+                        playbackSpeechVerified = confirmedEnd >= playbackPauseSample + confirmationSamples &&
+                            recordedAt - playbackPausedAt >= confirmationSamples / 16L
+                    }
+                }
                 capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
                 if(ended || now-checkNotNull(decisionAt)>=20000L) {
-                    if(capture.hasUsefulAudio) {
+                    if(capture.hasUsefulAudio && playbackSpeechVerified) {
                         val timing=checkNotNull(trace)
                         lastActiveAt?.let{timing.markAt("last_vad_active_frame_estimated",it)}
                         timing.markAt("endpoint_completed",now);timing.mark("wav_prepare_started")
@@ -676,5 +698,6 @@ internal class HandsFreeBargeInCapture internal constructor(
         const val START_WAIT_MS=750L
         const val COMMAND_WAIT_MS=22000L
         private const val VOLUME_READ_INTERVAL = 4 // Poll at 80 ms and again at the decision boundary.
+        private const val PLAYBACK_TAIL_SAMPLES = 1920 // 120 ms to exclude the old response's acoustic tail.
     }
 }

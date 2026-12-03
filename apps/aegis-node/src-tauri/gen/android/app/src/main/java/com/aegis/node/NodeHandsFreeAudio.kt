@@ -209,6 +209,7 @@ internal class HandsFreeCommandCapture(
     var length=initialPostCount;private set
     val hasSpeech:Boolean get()=vad.hasSpeech
     val lastActiveEndSample:Int? get()=vad.lastActiveEndSample
+    val latestConfirmedSpeechEndSample:Int? get()=vad.latestConfirmedSpeechEndSample
     // The initial suffix contains only PCM at/after the activation boundary. Preserve
     // uncertain short requests; the local diagnostic context never enters this buffer.
     val hasUsefulAudio:Boolean get()=vad.hasSpeech || uncertainInitialAudio

@@ -62,10 +62,14 @@ class NodeHandsFreeBargeInCaptureTest {
         result: (String, Int, Int) -> Unit = { _, _, _ -> },
         onAvailabilityChanged: () -> Unit = {}, voicePathReady: () -> Boolean = { false },
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {}, beforePlayback:Boolean=false,
-        sustainedSpeechFloor:Double?=null) =
-        HandsFreeBargeInCapture(input,inspect,head,volume,resetEvidence,current,speech,{classifier},{input.clock.get()},
+        sustainedSpeechFloor:Double?=null, learnedEvidence:Boolean=false,
+        confirmationWindowFrames:Int = HandsFreeBargeInOnset.DEFAULT_WINDOW_FRAMES,
+        confirmationVotes:Int = HandsFreeBargeInOnset.DEFAULT_VOTES,
+        clock:() -> Long = { input.clock.get() }) =
+        HandsFreeBargeInCapture(input,inspect,head,volume,resetEvidence,current,speech,{classifier},clock,
             result,onAvailabilityChanged,voicePathReady,onCaptureSummary=onCaptureSummary,beforePlayback=beforePlayback,
-            sustainedSpeechFloor=sustainedSpeechFloor)
+            sustainedSpeechFloor=sustainedSpeechFloor,learnedEvidence=learnedEvidence,
+            confirmationWindowFrames=confirmationWindowFrames,confirmationVotes=confirmationVotes)
     private fun pcm(wav:ByteArray):ShortArray {
         val b=ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);b.position(44)
         return ShortArray((wav.size-44)/2){b.short}
@@ -153,6 +157,93 @@ class NodeHandsFreeBargeInCaptureTest {
             assertArrayEquals(flatten(quiet+speech+tail),pcm(command.wav))
             assertTrue(listener.awaitClosed(1000))
         }finally{listener.close()}
+    }
+
+    @Test(timeout=5000) fun provisionalPlaybackDetectionWithoutSpeechNeverProducesThe600msWav() {
+        val warmup = List(20) { frame(20) }
+        val echo = List(9) { frame(70) }
+        val quiet = List(40) { frame(0) }
+        val input = Input(flatten(warmup + echo + quiet), AtomicLong())
+        val provisional = CountDownLatch(1)
+        val resolved = CountDownLatch(1)
+        var outcome: HandsFreeBargeInCaptureOutcome? = null
+        val listener = capture(input, inspect = { _, _, _ ->
+            val index = input.offset / 320 - warmup.size - 1
+            if (index in setOf(0, 2, 3, 5, 6, 8)) INDEPENDENT else AMBIGUOUS
+        }, speech = { provisional.countDown(); true }, onCaptureSummary = {
+            outcome = it.outcome
+            resolved.countDown()
+        }, sustainedSpeechFloor = 1000.0, learnedEvidence = true,
+            confirmationWindowFrames = 12, confirmationVotes = 6)
+        try {
+            assertTrue(listener.start()); input.proceed.countDown(); await(provisional)
+            // Before the verification gate this path produced a 480ms prefix with a 120ms trim tail.
+            val command = listener.awaitCommand()
+            assertNull("Barge-in built a ${command?.wav?.size}-byte WAV without speech", command)
+            await(resolved)
+            assertEquals(HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND, outcome)
+        } finally { listener.close() }
+    }
+
+    @Test(timeout=5000) fun independentlyVerifiedShortWordCanFinishBeforeThePause() {
+        val warmup = List(15) { frame(20) }
+        val word = List(6) { frame(1800 + it) }
+        val quiet = List(40) { frame(0) }
+        val input = Input(flatten(warmup + word + quiet), AtomicLong())
+        val provisional = CountDownLatch(1)
+        val listener = capture(input, inspect = { _, _, _ ->
+            if (input.offset / 320 > warmup.size) INDEPENDENT else AMBIGUOUS
+        }, speech = { provisional.countDown(); true }, learnedEvidence = true, confirmationVotes = 6)
+        try {
+            assertTrue(listener.start()); input.proceed.countDown(); await(provisional)
+            val command = checkNotNull(listener.awaitCommand())
+            assertArrayEquals(flatten(List(15) { frame(0) } + word + quiet), pcm(command.wav))
+        } finally { listener.close() }
+    }
+
+    @Test(timeout=5000) fun provisionalPlaybackDetectionNeedsFreshSpeechBeyondTheAcousticTail() {
+        val warmup = List(15) { frame(20) }
+        val onset = List(6) { frame(70) }
+        val acousticTail = List(6) { frame(180) }
+        for (continues in listOf(false, true)) {
+            val afterTail = if (continues) List(8) { frame(1800) } else emptyList()
+            val quiet = List(40) { frame(0) }
+            val input = Input(flatten(warmup + onset + acousticTail + afterTail + quiet), AtomicLong())
+            val provisional = CountDownLatch(1)
+            val listener = capture(input, inspect = { _, _, _ ->
+                if (input.offset / 320 > warmup.size) INDEPENDENT else AMBIGUOUS
+            }, speech = { provisional.countDown(); true }, learnedEvidence = true, confirmationVotes = 6)
+            try {
+                assertTrue(listener.start()); input.proceed.countDown(); await(provisional)
+                val command = listener.awaitCommand()
+                if (continues) {
+                    assertArrayEquals(flatten(List(15) { frame(0) } + onset + acousticTail + afterTail + quiet),
+                        pcm(checkNotNull(command).wav))
+                } else assertNull(command)
+            } finally { listener.close() }
+        }
+    }
+
+    @Test(timeout=5000) fun queuedFramesCannotCountAsSpeechRecordedAfterThePause() {
+        val warmup = List(15) { frame(20) }
+        val onset = List(6) { frame(70) }
+        val bufferedEcho = List(12) { frame(1800) }
+        val quiet = List(40) { frame(0) }
+        val input = Input(flatten(warmup + onset + bufferedEcho + quiet), AtomicLong())
+        val provisional = CountDownLatch(1)
+        val pausedAt = AtomicLong()
+        val listener = capture(input, inspect = { _, _, _ ->
+            if (input.offset / 320 > warmup.size) INDEPENDENT else AMBIGUOUS
+        }, speech = {
+            // AudioRecord has already queued the next frames when playback stops.
+            pausedAt.set(input.clock.get() + 240)
+            provisional.countDown()
+            true
+        }, learnedEvidence = true, confirmationVotes = 6, clock = { maxOf(input.clock.get(), pausedAt.get()) })
+        try {
+            assertTrue(listener.start()); input.proceed.countDown(); await(provisional)
+            assertNull(listener.awaitCommand())
+        } finally { listener.close() }
     }
 
     @Test fun processingRejectsCalibrationNoiseAndSeparatedTransientClicksWithoutPlayback() {

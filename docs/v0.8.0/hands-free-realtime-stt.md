@@ -110,6 +110,23 @@ malformado, silêncio PCM exato, preservação de entrada não nula, autorizaç�
 e ordem do commit. Esses testes não demonstram que a ocorrência física de
 `context:` foi eliminada no S20 FE; a validação acústica é separada.
 
+## Captura de interrupção no Android na v0.10.0
+
+Durante a reprodução de uma resposta, o detector de interrupção aceitou
+uma captura nativa de 600 ms. O provedor primário retornou HTTP 401. Na
+reserva, a instrução de transcrição reapareceu como o texto da gravação e
+entrou na conversa. Os registros associam o envio a uma interrupção no
+Android. A gravação original não estava disponível para identificar o
+som que acionou o detector.
+
+Uma detecção durante a reprodução pode pausar a resposta, mas o áudio só
+sai do dispositivo se houver evidência local de fala. Um pedido curto pode
+ser aceito nos quadros anteriores à pausa quando o detector com referência
+de reprodução e o VAD concordam. Um início incerto precisa de fala
+confirmada depois da cauda acústica da saída. Sem essa confirmação, o
+Android descarta o candidato e retoma a reprodução. A instrução de
+transcrição continua no pedido ao provedor quando há fala confirmada.
+
 ## Validação e limites da evidência
 
 Documentação oficial consultada em 01/11/2026:
