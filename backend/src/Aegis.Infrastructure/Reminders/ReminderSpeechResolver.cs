@@ -83,7 +83,7 @@ public sealed class ReminderSpeechResolver(HttpClient http, IOptions<OpenAIOptio
                 Content = JsonContent.Create(new
                 {
                     model = "gpt-6-luna", reasoning = new { effort = "none" }, store = false, max_output_tokens = 96,
-                    instructions = AegisTone.NeutralStyle + "\n" + """
+                    instructions = AegisTone.NoticeStyle + "\n" + """
                         Escreva em português brasileiro só a abertura de um lembrete falado e marque o lugar do texto original com {texto} exatamente uma vez.
                         Ao ouvir a frase completa, a pessoa deve perceber tanto o motivo da fala quanto a tarefa. Encaixe o recado na oração dirigida a ela, respeitando a gramática do trecho literal. Leia o conjunto e não repita na abertura ação, condição ou horário que o recado já traz. Evite preâmbulo genérico e dois-pontos seguidos da leitura de um cartão.
                         Se o recado começar com um verbo no infinitivo, encaixe esse verbo na sua própria oração. A maiúscula inicial do cartão é inaudível. Para uma frase já completa, introduza o assunto em poucas palavras. Use palavras de conversa cotidiana.

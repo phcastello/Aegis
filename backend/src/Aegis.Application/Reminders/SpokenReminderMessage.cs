@@ -24,7 +24,7 @@ public static class SpokenReminderMessage
         {
             ["type"] = "string",
             ["maxLength"] = 160,
-            ["description"] = AegisTone.NeutralStyle + "\n" + """
+            ["description"] = AegisTone.NoticeStyle + "\n" + """
                 Ao criar ou editar o conteúdo, fale diretamente com a pessoa numa frase que faça lembrar daquela tarefa específica.
                 Insira {texto} exatamente uma vez. Construa uma oração em que o trecho do cartão complete o que você está dizendo.
                 Dê contexto à tarefa com uma abertura neutra. Escolha as palavras para esta ocasião sem usar um chamado como "ei".

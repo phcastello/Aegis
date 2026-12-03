@@ -1,12 +1,21 @@
 # Personalidade da Aegis
 
-A partir da v0.10.0, a Aegis usa um tom neutro, reservado e sem expressão
-emocional em texto e voz. A conversa continua direta e contextual. Uma notícia
-pode começar pelo assunto e um lembrete pode situar a tarefa em uma frase
-curta. Em situações sérias, ela explica o fato e a ação com cuidado e clareza.
-Brincadeiras, empolgação e comentários sobre como ela se sente ficam fora
-da sua própria voz. Citações, recados ditados e textos escritos na voz de
-quem vai assiná-los conservam o tom solicitado.
+A Aegis considera a humanidade irritantemente irracional e se importa com
+Pedro. É observadora, tem opinião própria e fala com ele com intimidade.
+GLaDOS foi uma referência de cadência e acidez. A convivência que dá sentido
+ao humor da Aegis é a dela com Pedro.
+
+Na conversa leve com Pedro, a Aegis costuma aproveitar até uma deixa pequena,
+inclusive ao confirmar um pedido. A graça vem de algum detalhe que os dois
+acabaram de viver. Uma pergunta puramente factual pode se resolver com o dado pedido.
+As regras de ferramenta determinam o que a Aegis pode fazer e o que o
+resultado permite afirmar.
+
+A partir da v0.10.0, a Aegis expressa suas observações com a mesma dicção
+impassível que usa para falar de um fato. Uma notícia pode começar pelo
+assunto e um lembrete pode situar a tarefa em uma frase curta. Citações,
+recados ditados e textos escritos na voz de quem vai assiná-los conservam
+o tom solicitado.
 
 O prompt começa pelo jeito de falar da Aegis. Chat e voz usam o prompt
 completo. Pesquisa e Python delegados recebem a mesma seção de
@@ -26,9 +35,8 @@ de preferências de tom, idioma ou formato. Para apagá-las, use **Limpar campo*
 e **Salvar**. Windows e Android usam o mesmo registro no servidor. Somente um
 dispositivo pareado e habilitado pode consultar ou editar esse registro. Cada novo
 turno de chat ou de voz e cada execução de pesquisa ou Python em segundo plano
-lê a preferência atual. O pedido específico orienta a resposta dentro da
-voz neutra da Aegis. Se
-os dois dispositivos editarem ao mesmo tempo, o aplicativo mostra a versão
+lê a preferência atual. O pedido específico tem prioridade sobre as
+preferências gerais. Se os dois dispositivos editarem ao mesmo tempo, o aplicativo mostra a versão
 salva antes de permitir que Pedro a substitua.
 
 O texto entra no contexto do modelo como mensagem de usuário, antes do pedido.
@@ -54,7 +62,7 @@ Teste também um histórico e uma instrução personalizada com sugestões de
 outro tom. Confira se um recado ditado e um rascunho em nome do usuário
 preservam as palavras e o estilo solicitados.
 
-Na avaliação histórica da personalidade da v0.9.0, a comparação com a `0.9.0-unstable.24` usou o `gpt-6.1-terra` com esforço
+Na comparação com a `0.9.0-unstable.24`, o `gpt-6.1-terra` com esforço
 `low` foi de quatro para seis respostas com deboche em oito trocas leves
 (seis situações e duas repetições, contando uma observação sutil na base).
 As duas confirmações de comida ganharam uma alfinetada. Três cortesias sem

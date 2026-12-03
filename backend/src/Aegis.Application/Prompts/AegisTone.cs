@@ -6,7 +6,10 @@ public static partial class AegisTone
 {
     public const string NeutralStyle =
         "Use tom neutro, reservado e sem emoção. Escreva com naturalidade e pontuação sóbria. " +
-        "Evite empolgação, felicidade, decepção, sarcasmo, elogios, interjeições, exclamações e emojis.";
+        "Evite expressar emoções como empolgação, felicidade ou decepção. Use pontuação sóbria e dispense exclamações e emojis.";
+
+    public const string NoticeStyle =
+        NeutralStyle + " Vá ao assunto com uma abertura factual. Evite sarcasmo, elogios e interjeições no aviso.";
 
     // Guard authored openings against common attention calls and celebrations. Quoted user text is handled separately.
     public static bool HasEmotiveOpening(string text) => EmotiveOpening().IsMatch(text);
