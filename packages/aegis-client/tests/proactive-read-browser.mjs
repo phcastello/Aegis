@@ -229,11 +229,14 @@ try {
   add(7, false, target); add(8, true, newerTarget);
   await desktop.goto('http://127.0.0.1:1420/?primary');
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
-  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).count(), 1, 'Aegis has one pinned entry');
-  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).getAttribute('aria-current'), 'page');
+  const pinnedConversation = desktop.locator('button.primary-conversation-button');
+  // The unread indicator contributes to the button's accessible name until the read is acknowledged.
+  await pinnedConversation.getByText('Aegis', { exact: true }).waitFor();
+  assert.equal(await pinnedConversation.count(), 1, 'Aegis has one pinned entry');
+  assert.equal(await pinnedConversation.getAttribute('aria-current'), 'page');
   await desktop.getByRole('button', { name: 'Outra conversa', exact: true }).click();
   await desktop.getByRole('heading', { name: 'Outra conversa' }).waitFor();
-  await desktop.getByRole('button', { name: 'Aegis', exact: true }).click();
+  await pinnedConversation.click();
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
 
   const checkFocused = async (messageId = target) => {
