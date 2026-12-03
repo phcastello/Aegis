@@ -40,6 +40,22 @@ public sealed class TechnologyNewsSelectorTests
     }
 
     [Fact]
+    public async Task OneLiteralPassageCanSupportBothTheMechanismAndItsConsequence()
+    {
+        const string passage = "Taalas designs a different chip for each model so the chip can generate answers " +
+            "without fetching the model from a separate memory. The catch is that exchanging the model " +
+            "would also require replacing the chip, because the chip has the model built into its silicon.";
+        var articles = AnnouncementArticles();
+        articles[1] = articles[1] with { Excerpt = IndependentAgreement + " " + passage };
+        var choice = Agreement() with { Details = [new(2, ChipExplanation, passage)] };
+        Assert.True(passage.Length > 240);
+        Assert.Single(await SelectAsync(new FixtureModel(choice), articles));
+        Assert.Empty(await SelectAsync(new FixtureModel(choice with {
+            Details = [new(2, ChipExplanation, passage + " This claim was added afterwards.")]
+        }), articles));
+    }
+
+    [Fact]
     public async Task TwoMirrorsOrOldReportsCannotStartTheModel()
     {
         var first = Article("same-owner", "publisher.example", "AMD signs agreement", Announced, 1);

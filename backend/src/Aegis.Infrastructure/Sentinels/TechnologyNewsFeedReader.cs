@@ -23,7 +23,7 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
     private const int MaximumFeedBytes = 2 * 1024 * 1024;
     private const int MaximumArticlesPerFeed = 8;
     private const int MaximumInputCharacters = 24_000;
-    private const int MaximumExcerptCharacters = 860;
+    internal const int MaximumExcerptCharacters = 860;
     private static readonly TimeSpan ArticleAge = TimeSpan.FromHours(48);
     private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(5);
     private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";

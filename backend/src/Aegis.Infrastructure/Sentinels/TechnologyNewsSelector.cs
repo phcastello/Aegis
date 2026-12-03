@@ -204,7 +204,8 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         out TechnologyNewsArticle article)
     {
         article = null!;
-        if (index < 1 || index > available.Length || quote?.Trim() is not { Length: >= 12 and <= 240 } literal) return false;
+        if (index < 1 || index > available.Length ||
+            quote?.Trim() is not { Length: >= 12 and <= TechnologyNewsFeedReader.MaximumExcerptCharacters } literal) return false;
         article = available[index - 1];
         return article.Title.Contains(literal, StringComparison.OrdinalIgnoreCase) ||
             (!literal.Contains(TechnologyNewsArticle.PassageBreak, StringComparison.Ordinal) &&
