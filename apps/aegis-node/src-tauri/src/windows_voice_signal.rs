@@ -14,6 +14,25 @@ fn power(samples: &[i16]) -> f64 {
     samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len().max(1) as f64
 }
 
+pub(crate) fn ac_rms(samples: &[i16; BLOCK]) -> (f64, f64) {
+    let mean = samples.iter().map(|&value| f64::from(value)).sum::<f64>() / BLOCK as f64;
+    ((power(samples) - mean * mean).max(0.0).sqrt(), mean)
+}
+
+// Broadband noise can have a high RNNoise speech score after a sudden level
+// change. Check short-lag structure before counting a frame as speech.
+pub(crate) fn has_short_lag_structure(samples: &[i16; BLOCK], rms: f64, mean: f64) -> bool {
+    rms >= 8.0
+        && (1..=4).any(|lag| {
+            let correlation = samples[lag..]
+                .iter()
+                .zip(&samples[..BLOCK - lag])
+                .map(|(&a, &b)| (f64::from(a) - mean) * (f64::from(b) - mean))
+                .sum::<f64>();
+            correlation.abs() > 0.16 * rms * rms * (BLOCK - lag) as f64
+        })
+}
+
 // Match the manual recording composer: a linear RMS level multiplied by 8,
 // one fixed history position every 60 ms. The UI interpolates the heights;
 // the capture, endpoint and audio stream never depend on this presentation.
@@ -365,7 +384,7 @@ impl Endpoint {
         endpoint.audio = prefix;
         endpoint
     }
-    pub fn push(&mut self, samples: &[i16]) -> Capture {
+    pub fn push(&mut self, samples: &[i16; BLOCK]) -> Capture {
         let probability = self.voice_probability(samples);
         self.push_classified(samples, probability)
     }
@@ -381,11 +400,10 @@ impl Endpoint {
         let second = self.vad.analyze(&floats[BLOCK / 2..]);
         first.max(second)
     }
-    fn push_classified(&mut self, samples: &[i16], probability: f32) -> Capture {
+    fn push_classified(&mut self, samples: &[i16; BLOCK], probability: f32) -> Capture {
         self.frames += 1;
         // Ignore DC/digital silence even while the RNN has speech hangover.
-        let mean = samples.iter().map(|&value| f64::from(value)).sum::<f64>() / BLOCK as f64;
-        let rms = (power(samples) - mean * mean).max(0.0).sqrt();
+        let (rms, mean) = ac_rms(samples);
         let standard_floor = (self.noise * 1.25).clamp(12.0, 220.0);
         let confident_floor = (self.noise * 0.75).clamp(8.0, 45.0);
         let floor = if probability >= 0.8 {
@@ -399,15 +417,7 @@ impl Endpoint {
         // deliberately narrow veto only classifies timing, never filters PCM.
         // Unvoiced consonants remain in the pre-roll/active command and the
         // 1.4s trailing allowance protects short gaps in voiced evidence.
-        let structured = rms >= 8.0
-            && (1..=4).any(|lag| {
-                let correlation = samples[lag..]
-                    .iter()
-                    .zip(&samples[..BLOCK - lag])
-                    .map(|(&a, &b)| (f64::from(a) - mean) * (f64::from(b) - mean))
-                    .sum::<f64>();
-                correlation.abs() > 0.16 * rms * rms * (BLOCK - lag) as f64
-            });
+        let structured = has_short_lag_structure(samples, rms, mean);
         let voiced = probability >= (if self.started { 0.45 } else { 0.65 })
             && rms >= floor
             && structured

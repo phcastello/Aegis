@@ -1,7 +1,7 @@
 //! Full-duplex speech monitoring. The speaker reference follows the device's
 //! playback head, not the HTTP TTS stream or the desktop's visualization.
 //! The portable WebRTC AEC3 / RNN VAD path runs only during an active turn.
-use crate::windows_voice_signal::{BLOCK, RATE, SPEECH_RATE};
+use crate::windows_voice_signal::{ac_rms, has_short_lag_structure, BLOCK, RATE, SPEECH_RATE};
 use sonora_aec3::{block::Block, block_processor::BlockProcessor, config::EchoCanceller3Config};
 use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;
 use sonora_common_audio::cascaded_biquad_filter::{BiQuadCoefficients, CascadedBiQuadFilter};
@@ -562,15 +562,18 @@ impl BargeInSignal {
         let (independent, retained) = if self.far_recent == 0 && !playback {
             // Thinking or a sufficiently long playback gap: no far-end PCM
             // can reach the microphone. No echo processing or extra delay.
-            self.noise += (raw_level - self.noise)
-                * if raw_voice < 0.25 || raw_level < self.noise {
+            let (mic_rms, mic_mean) = ac_rms(mic);
+            let level = mic_rms as f32;
+            let structured = has_short_lag_structure(mic, mic_rms, mic_mean);
+            self.noise += (level - self.noise)
+                * if raw_voice < 0.25 || level < self.noise || !structured {
                     0.03
                 } else {
                     0.0
                 };
             (
-                raw_voice >= 0.65 && raw_level >= floor,
-                if raw_level >= floor * 0.65 {
+                raw_voice >= 0.65 && level >= floor && structured,
+                if level >= floor * 0.65 {
                     *mic
                 } else {
                     [0; BLOCK]
@@ -924,6 +927,23 @@ mod tests {
             assert!(signal
                 .observe(&[0; BLOCK], ReferenceFrame::Quiet(1))
                 .is_none());
+        }
+    }
+
+    #[test]
+    fn rising_broadband_noise_does_not_qualify_a_provisional_interruption() {
+        let mut signal = BargeInSignal::new(30.0);
+        let mut seed = 0x7b31a1b5u32;
+        for index in 0..100 {
+            let amplitude = 20 + index * 15;
+            let noise = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 16) as i32 - 32768) * amplitude / 32768) as i16
+            });
+            assert!(
+                signal.observe(&noise, ReferenceFrame::Quiet(1)).is_none(),
+                "broadband noise confirmed as a spoken interruption on frame {index}"
+            );
         }
     }
 
