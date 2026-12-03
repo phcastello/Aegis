@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Aegis.Application.Voice.Transcription;
 using Microsoft.Extensions.Options;
 
@@ -12,9 +11,7 @@ public sealed class OpenAiTranscriptionClient(
     IOptions<OpenAiSttOptions> options,
     IOptions<SttOptions> sttOptions) : ISpeechTranscriptionProvider
 {
-    // Retain the former microphone prompt only to recognize an echoed instruction.
-    private static readonly string LegacyPrompt = NormalizeForEchoCheck(
-        "Transcreva literalmente em português brasileiro. Preserve hesitações, repetições, falsos começos, autocorreções, negações, números, datas, horários e termos técnicos. Não resuma, não reescreva e não complete frases.");
+    private const string FidelityPrompt = "Transcreva literalmente em português brasileiro. Preserve hesitações, repetições, falsos começos, autocorreções, negações, números, datas, horários e termos técnicos. Não resuma, não reescreva e não complete frases.";
 
     public string ProviderName => "openai";
     public string Model => options.Value.Model;
@@ -40,6 +37,7 @@ public sealed class OpenAiTranscriptionClient(
         if (!request.IsAttachmentAudio)
         {
             form.Add(new StringContent(ToOpenAiLanguageCode(sttOptions.Value.Language)), "language");
+            form.Add(new StringContent(FidelityPrompt), "prompt");
         }
         form.Add(new StringContent("json"), "response_format");
 
@@ -64,14 +62,7 @@ public sealed class OpenAiTranscriptionClient(
                     throw new TranscriptionProviderException(TranscriptionFailureKind.Technical, ProviderName, "OpenAI returned an invalid transcript.", (int)response.StatusCode);
                 }
 
-                var text = textElement.GetString()!.Trim();
-                if (!request.IsAttachmentAudio &&
-                    string.Equals(NormalizeForEchoCheck(text), LegacyPrompt, StringComparison.OrdinalIgnoreCase))
-                {
-                    text = string.Empty;
-                }
-
-                return new ProviderTranscriptionResult(text, ProviderName, Model);
+                return new ProviderTranscriptionResult(textElement.GetString()!.Trim(), ProviderName, Model);
             }
             catch (JsonException exception)
             {
@@ -91,9 +82,6 @@ public sealed class OpenAiTranscriptionClient(
             throw new TranscriptionProviderException(TranscriptionFailureKind.Technical, ProviderName, "OpenAI transcription failed.", null, exception);
         }
     }
-
-    private static string NormalizeForEchoCheck(string text) =>
-        Regex.Replace(text.Normalize(), @"[\p{P}\s]+", " ").Trim();
 
     private static TranscriptionProviderException CreateFailure(HttpStatusCode statusCode) =>
         statusCode == HttpStatusCode.BadRequest

@@ -1,8 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Buffers.Binary;
-using System.Text;
-using System.Text.Json;
 using Aegis.Api.Controllers;
 using Aegis.Application.Chat;
 using Aegis.Application.Turns;
@@ -22,8 +20,6 @@ namespace Aegis.Application.Tests;
 
 public sealed class VoiceTranscriptionTests
 {
-    private const string PreviousOpenAiPrompt = "Transcreva literalmente em português brasileiro. Preserve hesitações, repetições, falsos começos, autocorreções, negações, números, datas, horários e termos técnicos. Não resuma, não reescreva e não complete frases.";
-
     [Fact]
     public void KeytermsAreNormalizedDeduplicatedAndCappedAtTheOperationalLimit()
     {
@@ -197,50 +193,8 @@ public sealed class VoiceTranscriptionTests
         Assert.Equal("Bearer", openAiHandler.Authorization?.Scheme);
         Assert.Equal("stt-openai-key", openAiHandler.Authorization?.Parameter);
         Assert.Equal("pt", openAiHandler.Fields["language"]);
-        Assert.False(openAiHandler.Fields.ContainsKey("prompt"));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OpenAiFallbackDoesNotPublishAnEchoedInstructionAsMicrophoneSpeech(bool formatted)
-    {
-        var echo = formatted
-            ? "«" + PreviousOpenAiPrompt.ToUpperInvariant().Replace(". ", "\n").Normalize(NormalizationForm.FormD) + "»"
-            : PreviousOpenAiPrompt;
-        using var handler = new RecordingHandler(JsonSerializer.Serialize(new { text = echo }));
-        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
-        var settings = new SttOptions();
-        var openAi = new OpenAiTranscriptionClient(http, Options.Create(new OpenAiSttOptions { ApiKey = "stt-key" }),
-            Options.Create(settings));
-        var primary = FakeProvider.Failure("elevenlabs", TranscriptionFailureKind.Technical, 503);
-        var service = new SpeechTranscriptionService([primary, openAi], settings, NullLogger<SpeechTranscriptionService>.Instance);
-        var id = Guid.NewGuid();
-        var audio = NativeWav(1234);
-        var response = await CreateController(service, audio.Length)
-            .Transcribe(FormFile(audio, "audio/wav", "command.wav"), id.ToString(), 500, CancellationToken.None);
-
-        Assert.Equal(new TranscriptionResult(id, ""), Assert.IsType<OkObjectResult>(response.Result).Value);
-        Assert.Equal(1, primary.Calls);
-        Assert.Equal("/v1/audio/transcriptions", handler.RequestUri?.AbsolutePath);
-        Assert.False(handler.Fields.ContainsKey("prompt"));
-    }
-
-    [Theory]
-    [InlineData("Transcreva literalmente em português brasileiro.", false)]
-    [InlineData("Você pode transcrever este áudio? Não resuma, não reescreva e não complete frases.", false)]
-    [InlineData(PreviousOpenAiPrompt, true)]
-    public async Task OpenAiPreservesNormalSpeechAndAttachmentAudio(string expected, bool attachment)
-    {
-        using var handler = new RecordingHandler(JsonSerializer.Serialize(new { text = expected }));
-        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
-        var provider = new OpenAiTranscriptionClient(http, Options.Create(new OpenAiSttOptions { ApiKey = "stt-key" }),
-            Options.Create(new SttOptions()));
-
-        var result = await provider.TranscribeAsync(ValidRequest() with { IsAttachmentAudio = attachment });
-
-        Assert.Equal(expected, result.Text);
-        Assert.False(handler.Fields.ContainsKey("prompt"));
+        Assert.Equal("Transcreva literalmente em português brasileiro. Preserve hesitações, repetições, falsos começos, autocorreções, negações, números, datas, horários e termos técnicos. Não resuma, não reescreva e não complete frases.",
+            openAiHandler.Fields["prompt"]);
     }
 
     [Fact]
