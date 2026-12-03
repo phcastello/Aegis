@@ -29,6 +29,21 @@ internal static class SpeechPronunciation
         .SelectMany(currency => currency.Symbols.Split(' ').Select(symbol => (symbol, currency)))
         .ToDictionary(entry => entry.symbol, entry => entry.currency, StringComparer.OrdinalIgnoreCase);
 
+    private static readonly Dictionary<string, string> SpokenWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Steam"] = "Stím",
+        ["hardware"] = "rárduér",
+        ["hardwares"] = "rárduérs",
+        ["software"] = "sóftuér",
+        ["softwares"] = "sóftuérs"
+    };
+
+    private static readonly string[] LetterNames =
+    [
+        "á", "bê", "cê", "dê", "é", "éfe", "gê", "agá", "i", "jota", "cá", "éle", "ême",
+        "êne", "ó", "pê", "quê", "érre", "ésse", "tê", "u", "vê", "dáblio", "xis", "ípsilon", "zê"
+    ];
+
     private static readonly Regex Tokens = CreateTokenRegex();
 
     private static Regex CreateTokenRegex()
@@ -46,13 +61,20 @@ internal static class SpeechPronunciation
         var quantity = $"{number}(?:{space}{scale})?";
         var prefix = $"{symbol}{space}(?:{sign}{space})?{quantity}";
         var suffix = quantity + space + @"(?:de[\p{Zs}\t]+)?" + symbol + @"(?![\p{Zs}\t]*[0-9])";
+        var words = string.Join("|", SpokenWords.Keys.Select(Regex.Escape));
+        const string identifierNumber = @"(?<version>[0-9]{1,4}(?:\.[0-9]{1,4})*)";
+        const string initialisms = @"AMD|CPU|GPU|NPU|TPU|GPT|LLM|SSD";
+        // A short consonant cluster followed by a model number (HC1, RTX5090) is spelled
+        // out. Names that can be read as words (ARM64, CUDA) keep their original reading.
+        var identifier = $@"(?-i: (?<letters>{initialisms})(?:-?{identifierNumber})?
+                               | (?<letters>[BCDFGHJKLMNPQRSTVWXYZ]{{1,4}})-?{identifierNumber} )";
         // Consume literal code and links before looking for prices or pronunciation aliases.
         var pattern = $$"""
             (?<!\x60)(?<ticks>\x60+)(?!\x60)[\s\S]*?(?<!\x60)\k<ticks>(?!\x60)
             | (?: \b[a-z][a-z0-9+.-]*:// | \bmailto: | \bwww\. ) [^\s<>]+
-            | (?<brand> (?<![\w@#/\\.+:=\x60-]) Steam (?![\w@#/\\+=\x60-]|[.:]\w) )
             | (?<![\w@/\\\p{Sc}]) (?<![0-9][.,]) {{sign}}? (?: {{prefix}} | {{suffix}} ) (?![\w\p{Sc}]|[.,]+[0-9])
             | (?<![\w@/\\\p{Sc}]) {{standalone}} (?![\w\p{Sc}/\\]|{{space}}[+−-]?[.,]?[0-9])
+            | (?<![\w@#/\\.$+:=\x60-]) (?: (?<word>{{words}}) | {{identifier}} ) (?![\w@#/\\+=\x60-]|[.:]\w)
             """;
         return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
             RegexOptions.IgnorePatternWhitespace | RegexOptions.Compiled);
@@ -60,7 +82,17 @@ internal static class SpeechPronunciation
 
     internal static string ForSpeech(string text) => Tokens.Replace(text, match =>
     {
-        if (match.Groups["brand"].Success) return "Stím";
+        if (match.Groups["word"].Success) return SpokenWords[match.Value];
+        if (match.Groups["letters"].Success)
+        {
+            var prefix = match.Groups["letters"].Value;
+            var letters = string.Join(" ", prefix.Select(c => LetterNames[c - 'A']));
+            var version = match.Groups["version"];
+            if (!version.Success) return letters;
+            // With this F5 voice, final "cê um" can merge and sound like "cem" (HC1 → H100).
+            var separator = prefix.EndsWith('C') && version.Value == "1" ? " número " : " ";
+            return letters + separator + string.Join(" ponto ", version.Value.Split('.').Select(ReadModelNumber));
+        }
         if (match.Groups["standalone"].Success) return BySymbol[match.Groups["standalone"].Value].Plural;
         if (!match.Groups["currency"].Success) return match.Value;
 
@@ -73,6 +105,10 @@ internal static class SpeechPronunciation
         var spokenSign = sign.Value switch { "-" or "−" => "menos ", "+" => "mais ", _ => "" };
         return spokenSign + SpeakAmount(currency, whole, fraction, match.Groups["scale"].Value);
     });
+
+    private static string ReadModelNumber(string digits) => digits.Length > 1 && digits[0] == '0'
+        ? string.Join(" ", digits.Select(c => PortugueseCardinal.Format(c - '0')))
+        : PortugueseCardinal.Format(int.Parse(digits, CultureInfo.InvariantCulture));
 
     private static bool TryReadAmount(string number, char preferredDecimal, out long whole, out string fraction)
     {
