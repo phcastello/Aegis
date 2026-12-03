@@ -73,9 +73,9 @@ S20 FE, seguida de uma transcrição inesperada `context:`. A vibração/interru
 precede a transcrição e é decisão acústica local; o relay STT não dispara
 barge-in. No Scribe realtime a Aegis envia somente áudio e parâmetros de formato
 e commit, sem `previous_text`, conteúdo da conversa, prompt ou termos de contexto.
-No batch há apenas termos técnicos configurados (ElevenLabs) ou uma instrução
-fixa de fidelidade da transcrição (OpenAI). A transcrição estranha pode ser uma
-inferência incorreta do provedor sobre eco/ruído enviado após a falsa
+No batch dessa versão, a Aegis também enviava termos técnicos configurados
+à ElevenLabs ou uma instrução fixa de fidelidade à OpenAI. A transcrição
+estranha pode ser uma inferência incorreta do provedor sobre eco/ruído enviado após a falsa
 interrupção. Não há evidência de vazamento de contexto da conversa nem uma
 gravação correlacionada que prove a origem da string.
 
@@ -97,6 +97,13 @@ arbitrariamente classificados como silêncio digital, e nenhuma palavra,
 inclusive a citada pelo proprietário, é proibida. Não se muda modelo,
 endpointing, ganho nem AEC. Logs acrescentam somente indicadores booleanos
 de silêncio digital e presença de texto reconhecido, sem gravar transcrições.
+
+Na v0.10.0, a instrução fixa apareceu inteira na conversa como se viesse
+do microfone. O batch OpenAI agora usa o campo de idioma para o microfone,
+com o prompt opcional omitido. Se a resposta do provedor reproduzir a
+instrução antiga inteira, ignorando apenas caixa, pontuação e espaços,
+o endpoint devolve uma transcrição vazia. Áudios de anexos preservam
+literalmente o texto reconhecido. [Documentação da API de transcrição da OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text#prompting)
 
 A API oficial [de eventos realtime](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/event-reference)
 descreve texto final e timestamps opcionais; não apresenta uma confiança de
