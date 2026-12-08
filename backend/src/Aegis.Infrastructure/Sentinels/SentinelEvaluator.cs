@@ -8,7 +8,8 @@ namespace Aegis.Infrastructure.Sentinels;
 
 public sealed record SentinelPrior(string ThreadKey, string? FactKey, string? MaterialKey, string Completion, DateTimeOffset ObservedAt);
 public sealed record SentinelAssessment(string Outcome, string Reason, string? FactKey = null, string? MaterialKey = null,
-    string Completion = "unknown", string? Summary = null, DateTimeOffset? RecheckAt = null, DateTimeOffset? ExpiresAt = null);
+    string Completion = "unknown", string? Summary = null, DateTimeOffset? RecheckAt = null, DateTimeOffset? ExpiresAt = null,
+    bool IsUrgent = false);
 
 public interface ISentinelEvaluator
 {
@@ -58,13 +59,22 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         de um item que estabelece o vínculo. Correspondência de palavras, sozinha, não comprova o vínculo.
         Se não há impacto pessoal demonstrado, use "silent" com motivo "not_relevant"; os dois novos campos
         podem ser nulos. Use defer apenas se o impacto pessoal já estiver demonstrado e faltar confirmação da mudança.
+        Avisos normais entram em um resumo. Separe relevância de urgência: uma pendência importante com prazo distante,
+        uma marca de importância ou a palavra "urgente" não exigem aviso imediato. Acrescente urgencyKind, urgencyQuote
+        e actionBy ao JSON em notify, com null para campos inaplicáveis.
+        Use urgencyKind = "imminent_deadline" somente para uma ação necessária com prazo confirmado de até 30 minutos
+        a partir de now. Use actionBy em RFC3339 com offset. Use "immediate_risk" somente se o e-mail demonstrar um risco
+        em curso ou um prejuízo concreto que exija ação agora. Nesse caso, actionBy fica nulo.
+        Para ambos os casos, urgencyQuote deve ser um trecho literal do e-mail atual que evidencie o prazo ou a
+        consequência imediata. Quando a urgência for incerta, deixe os três campos nulos.
         """;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
     private sealed record Output(string Outcome, string Reason, string? FactKey, string? MaterialKey,
         string? Completion, string? Summary, string? Quote, string? RecheckAt, string? ExpiresAt,
-        string? ImpactBasis = null, int? ContextItem = null);
+        string? ImpactBasis = null, int? ContextItem = null, string? UrgencyKind = null,
+        string? UrgencyQuote = null, string? ActionBy = null);
 
     public Task<SentinelAssessment> AssessAsync(string objective, SentinelObservation observation,
         IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) =>
@@ -144,15 +154,26 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         }
         var quote = result.Quote?.Trim();
         var summary = result.Summary?.Trim();
-        if (fact is null || material is null || quote is not { Length: >= 3 and <= 300 } ||
-            !(observation.Text.Contains(quote, StringComparison.OrdinalIgnoreCase) ||
-              observation.Subject.Contains(quote, StringComparison.OrdinalIgnoreCase)) ||
+        if (fact is null || material is null || !HasQuote(observation, quote, 3) ||
             summary is not { Length: >= 3 and <= 400 } || summary.Any(char.IsControl) ||
             summary.Contains("://", StringComparison.Ordinal) || summary.Contains('<') || summary.Contains('>') ||
             summary.Contains('[') || summary.Contains(']'))
             return new("silent", "unverified_evidence", fact, material, completion);
-        return new("notify", "material_change", fact, material, completion, summary);
+        var isUrgent = contextCount is not null && HasQuote(observation, result.UrgencyQuote?.Trim(), 12) &&
+            (result.UrgencyKind switch
+            {
+                "immediate_risk" => result.ActionBy is null,
+                "imminent_deadline" => Instant(result.ActionBy) is { } deadline &&
+                    deadline >= now && deadline <= now.AddMinutes(30),
+                _ => false,
+            });
+        return new("notify", "material_change", fact, material, completion, summary, IsUrgent: isUrgent);
     }
+
+    private static bool HasQuote(SentinelObservation observation, string? quote, int minLength) =>
+        quote is { Length: <= 300 } && quote.Length >= minLength &&
+        (observation.Text.Contains(quote, StringComparison.OrdinalIgnoreCase) ||
+            observation.Subject.Contains(quote, StringComparison.OrdinalIgnoreCase));
 
     private static string? Key(string? value) => value is { Length: <= 128 } && IdentityKey().IsMatch(value) ? value : null;
     private static bool IsAcknowledgment(string body)

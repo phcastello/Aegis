@@ -46,6 +46,7 @@ public sealed class SentinelGeneralEvaluationTests
         Assert.Equal("notify", decision.Outcome);
         Assert.Equal("material_change", decision.Reason);
         Assert.Equal(MailText, decision.Summary);
+        Assert.False(decision.IsUrgent);
         var request = Assert.IsType<ModelToolRequest>(model.Request);
         Assert.Empty(request.Tools);
         Assert.Equal(1, request.MaxIterations);
@@ -101,6 +102,26 @@ public sealed class SentinelGeneralEvaluationTests
         Assert.Empty(evidence.RootElement.GetProperty("personalContext").EnumerateArray());
     }
 
+    [Theory]
+    [InlineData("imminent_deadline", "Confirme o recebimento até 09h15.", "2026-11-30T09:15:00-03:00", true)]
+    [InlineData("imminent_deadline", "Confirme o recebimento até 09h15.", "2026-11-30T23:15:00Z", false)]
+    [InlineData("imminent_deadline", "Confirme o recebimento até 09h15.", null, false)]
+    [InlineData("immediate_risk", "O cartão está sendo usado sem autorização. Bloqueie agora.", null, true)]
+    [InlineData("immediate_risk", "URGENTE", null, false)]
+    [InlineData("immediate_risk", "O cartão deve ser bloqueado agora.", null, false)]
+    public async Task ImmediateDeliveryRequiresCurrentEmailEvidenceAndAValidDeadlineWhenApplicable(
+        string kind, string urgencyQuote, string? actionBy, bool isUrgent)
+    {
+        const string body = "URGENTE. Confirme o recebimento até 09h15. O cartão está sendo usado sem autorização. Bloqueie agora.";
+        var model = new TestModel(Alert("direct_action", null, body, kind, urgencyQuote, actionBy));
+        var evaluator = new SentinelEvaluator(model);
+
+        var decision = await evaluator.AssessGeneralAsync(Mail(body), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal(isUrgent, decision.IsUrgent);
+    }
+
     [Fact]
     public async Task SpecificSentinelKeepsItsExistingContractWithoutPersonalContext()
     {
@@ -149,7 +170,8 @@ public sealed class SentinelGeneralEvaluationTests
         new("gmail:test", "class", Now, "Avaliação de cálculo vetorial", "Turma", body, false,
             "https://mail.google.com/mail/#all/test", readOnly);
 
-    private static string Alert(string? basis, int? reference, string quote = MailText) =>
+    private static string Alert(string? basis, int? reference, string quote = MailText,
+        string? urgencyKind = null, string? urgencyQuote = null, string? actionBy = null) =>
         JsonSerializer.Serialize(new
         {
             outcome = "notify",
@@ -162,7 +184,10 @@ public sealed class SentinelGeneralEvaluationTests
             recheckAt = (string?)null,
             expiresAt = (string?)null,
             impactBasis = basis,
-            contextItem = reference
+            contextItem = reference,
+            urgencyKind,
+            urgencyQuote,
+            actionBy
         });
 
     private sealed class TestModel(string response) : IAegisModelClient

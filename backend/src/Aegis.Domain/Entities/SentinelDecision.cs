@@ -20,6 +20,7 @@ public sealed class SentinelDecision
     public DateTimeOffset? RecheckAt { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
     public string? RecheckEvidence { get; set; }
+    public string? PendingSummary { get; set; }
     public DateTimeOffset? AcknowledgedAt { get; set; }
     public Guid? MessageId { get; set; }
 }

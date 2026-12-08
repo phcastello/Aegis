@@ -2369,6 +2369,10 @@ namespace Aegis.Infrastructure.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("PendingSummary")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
                     b.Property<string>("Reason")
                         .IsRequired()
                         .HasColumnType("text");
@@ -2414,6 +2418,9 @@ namespace Aegis.Infrastructure.Migrations
                         .IsUnique();
 
                     b.HasIndex("SentinelId", "SourceKind", "ThreadKey", "DecidedAt");
+
+                    b.HasIndex(new[] { "SentinelId", "DecidedAt" }, "IX_sentinel_decisions_pending_digest")
+                        .HasFilter("\"PendingSummary\" IS NOT NULL");
 
                     b.ToTable("sentinel_decisions", (string)null);
                 });

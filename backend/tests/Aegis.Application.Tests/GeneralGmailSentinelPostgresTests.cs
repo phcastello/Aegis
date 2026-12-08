@@ -208,9 +208,10 @@ public sealed class GeneralGmailSentinelPostgresTests
             var silent = Assert.Single(history, item => item.Reason == "routine_reply");
             Assert.Equal("silent", silent.Outcome);
             Assert.Null(silent.MessageId);
-            var notice = Assert.Single(history, item => item.Outcome == "notified");
-            Assert.Equal("material_change", notice.Reason);
-            Assert.Equal(GmailUrl, notice.ReferenceUrl);
+            var waiting = Assert.Single(history, item => item.Outcome == "queued");
+            Assert.Null(waiting.MessageId);
+            Assert.Equal("material_change", waiting.Reason);
+            Assert.Equal(GmailUrl, waiting.ReferenceUrl);
             var request = Assert.Single(model.Requests);
             using var input = JsonDocument.Parse(request.Request.InputItems![1].GetProperty("content").GetString()!);
             Assert.Equal(JsonValueKind.Null, input.RootElement.GetProperty("objective").ValueKind);
@@ -220,6 +221,12 @@ public sealed class GeneralGmailSentinelPostgresTests
             source.OnRead("after-change", "after-replay", update);
             Assert.True(await RunAsync(create, source, evaluator, clock));
             Assert.Single(model.Requests);
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var notice = Assert.Single(await HistoryAsync(create, source, clock, general.Id), item => item.Outcome == "notified");
+            Assert.Equal(waiting.Id, notice.Id);
+            Assert.Equal(waiting.DecidedAt, notice.DecidedAt);
 
             await using var db = create();
             var stored = Assert.Single(await db.Sentinels.ToArrayAsync());
@@ -233,6 +240,97 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Contains(GmailUrl, message.Content, StringComparison.Ordinal);
             Assert.Equal(message.Id, (await db.Set<ProactiveNotification>().SingleAsync()).MessageId);
             Assert.Equal(2, await db.SentinelDecisions.CountAsync());
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task GeneralGmailBatchesAcrossPollsAndDeliversAnUrgentUpdateImmediately() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            const string first = "A entrega foi marcada para quinta.";
+            const string latest = "A entrega passou para sexta às 18h.";
+            const string separate = "O local da reunião mudou para a sala 4.";
+            const string earlyRisk = "A manutenção do servidor foi agendada.";
+            const string currentRisk = "O servidor está indisponível e exige correção agora.";
+            const string last = "A data de renovação mudou para 20 de dezembro.";
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            var started = clock.GetUtcNow();
+            var meeting = Observation("meeting", clock, separate) with
+            {
+                ThreadKey = "meeting", Url = "https://mail.google.com/mail/#all/reuniao",
+            };
+            var maintenance = Observation("maintenance", clock, earlyRisk) with
+            {
+                ThreadKey = "maintenance", Url = "https://mail.google.com/mail/#all/manutencao",
+            };
+            var renewal = Observation("renewal", clock, last) with
+            {
+                ThreadKey = "renewal", Url = "https://mail.google.com/mail/#all/renovacao",
+            };
+            source.OnRead("initial", "first", Observation("original", clock, first) with { ObservedAt = started.AddSeconds(-1) },
+                Observation("latest", clock, latest), maintenance);
+            model.Enqueue(Notify(first, "deadline", "thu"));
+            model.Enqueue(Notify(latest, "deadline", "fri"));
+            model.Enqueue(Notify(earlyRisk, "maintenance", "schedule"));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(5));
+            source.OnRead("first", "second", meeting with { ObservedAt = clock.GetUtcNow() },
+                Observation("repeat", clock, latest) with { ObservedAt = clock.GetUtcNow().AddSeconds(1) });
+            model.Enqueue(Notify(separate, "meeting", "room4"));
+            model.Enqueue(Notify(latest, "deadline", "fri"));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(5));
+            source.OnRead("second", "third", maintenance with
+            {
+                Id = "urgent",
+                Text = currentRisk,
+                ObservedAt = clock.GetUtcNow(),
+            }, renewal with { ObservedAt = clock.GetUtcNow().AddSeconds(1) });
+            model.Enqueue(Notify(currentRisk, "maintenance", "schedule", urgent: true));
+            model.Enqueue(Notify(last, "renewal", "date20"));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var before = await HistoryAsync(create, source, clock, general.Id);
+            var urgent = Assert.Single(before, item => item.Outcome == "notified");
+            Assert.NotNull(urgent.MessageId);
+            Assert.Equal(5, before.Count(item => item.Outcome == "queued"));
+            Assert.Single(before, item => item.Reason == "duplicate_material");
+
+            clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(1));
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            await using var db = create();
+            var decisions = await db.SentinelDecisions.ToArrayAsync();
+            Assert.All(decisions, decision => Assert.Null(decision.PendingSummary));
+            Assert.Equal(started, Assert.Single(decisions, decision => decision.ObservationId == "latest").DecidedAt);
+            Assert.Equal(started.AddMinutes(5), Assert.Single(decisions, decision => decision.ObservationId == "meeting").DecidedAt);
+            Assert.Equal(started.AddMinutes(10), Assert.Single(decisions, decision => decision.ObservationId == "renewal").DecidedAt);
+            var digest = Assert.Single(await db.ChatMessages.ToArrayAsync(), message => message.Id != urgent.MessageId);
+            Assert.Equal(3, decisions.Count(decision => decision.MessageId == digest.Id));
+            Assert.Contains(latest, digest.Content, StringComparison.Ordinal);
+            Assert.Contains(separate, digest.Content, StringComparison.Ordinal);
+            Assert.Contains(last, digest.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain(first, digest.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain(earlyRisk, digest.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain(currentRisk, digest.Content, StringComparison.Ordinal);
+            Assert.Contains(GmailUrl, digest.Content, StringComparison.Ordinal);
+            Assert.Contains(meeting.Url!, digest.Content, StringComparison.Ordinal);
+            Assert.Contains(renewal.Url!, digest.Content, StringComparison.Ordinal);
+            Assert.Equal(new SentinelNotificationPreview("Resumo do Gmail", "3 atualizações na conversa Aegis."),
+                SentinelNotificationPreview.ReadMetadata(digest.MetadataJson));
+            var older = Assert.Single(decisions, decision => decision.Reason == "newer_notice_in_digest");
+            Assert.Equal("thu", older.MaterialKey);
+            Assert.Equal("deadline", older.FactKey);
+            Assert.Single(decisions, decision => decision.Reason == "newer_notice_delivered");
+            Assert.Equal(2, await db.Set<ProactiveNotification>().CountAsync());
+            Assert.Equal("third", (await db.SentinelSourceStates.SingleAsync()).Cursor);
+            Assert.Equal(7, model.Requests.Count);
         });
 
     [NodePostgresTests.PostgresFact]
@@ -262,6 +360,121 @@ public sealed class GeneralGmailSentinelPostgresTests
             await using var db = create();
             Assert.Equal(notified.MessageId, (await db.ChatMessages.SingleAsync()).Id);
             Assert.Single(await db.Set<ProactiveNotification>().ToArrayAsync());
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task SpecificWatchCanDeliverAnObservationWhileItIsWaitingInTheGeneralDigest() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            source.OnRead("initial", "after-change", Observation("shared", clock, DeadlineChange));
+            model.Enqueue(NotifyDeadline());
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal("queued", Assert.Single(await HistoryAsync(create, source, clock, general.Id)).Outcome);
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+            var scoped = await CreateSpecificAsync(create, source, clock);
+            model.Enqueue(NotifyDeadline());
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var specific = Assert.Single(await HistoryAsync(create, source, clock, scoped.Id));
+            Assert.Equal("notified", specific.Outcome);
+
+            clock.Advance(TimeSpan.FromMinutes(14));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var skipped = Assert.Single(await HistoryAsync(create, source, clock, general.Id));
+            Assert.Equal("already_communicated", skipped.Reason);
+            Assert.Null(skipped.MessageId);
+            await using var db = create();
+            Assert.Equal(specific.MessageId, (await db.ChatMessages.SingleAsync()).Id);
+            Assert.Single(await db.Set<ProactiveNotification>().ToArrayAsync());
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task PausingTheGeneralWatchCancelsThePendingDigestAndResumesFromFreshBaseline() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            source.OnRead("initial", "after-change", Observation("pending", clock, DeadlineChange));
+            model.Enqueue(NotifyDeadline());
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal("queued", Assert.Single(await HistoryAsync(create, source, clock, general.Id)).Outcome);
+
+            await using (var pause = create())
+                await Service(pause, source, clock).UpdateAsync(general.Id, null, null, null, "paused", default);
+            clock.Advance(TimeSpan.FromMinutes(15));
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+            source.Baseline = new("fresh-baseline", []);
+            source.OnRead("fresh-baseline", "after-resume");
+            Assert.Equal(general.Id, (await EnableAsync(create, source, clock)).Id);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.False(await RunAsync(create, source, evaluator, clock));
+
+            await using var db = create();
+            var decision = await db.SentinelDecisions.SingleAsync();
+            Assert.Equal("superseded", decision.Outcome);
+            Assert.Null(decision.PendingSummary);
+            Assert.Empty(await db.ChatMessages.ToArrayAsync());
+            Assert.Empty(await db.Set<ProactiveNotification>().ToArrayAsync());
+            Assert.Equal("after-resume", (await db.SentinelSourceStates.SingleAsync()).Cursor);
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task DigestOutboxFailureRollsBackAndOverflowRemainsEligibleForDelivery() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            var observations = Enumerable.Range(1, 65).Select(index =>
+            {
+                var key = $"note-{index}";
+                var summary = $"O compromisso {index} teve o horário alterado.";
+                model.Enqueue(Notify(summary, key, "new-time"));
+                return Observation(key, clock, summary) with { ThreadKey = key, Url = $"https://mail.google.com/mail/#all/{key}" };
+            }).ToArray();
+            source.OnRead("initial", "committed-cursor", observations);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            await using (var setup = create())
+                await setup.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE proactive_notifications ADD CONSTRAINT reject_digest_outbox CHECK ("State" <> 'pending')
+                    """);
+            clock.Advance(TimeSpan.FromMinutes(15));
+            await Assert.ThrowsAsync<DbUpdateException>(() => RunAsync(create, source, evaluator, clock));
+            await using (var rolledBack = create())
+            {
+                Assert.Equal(65, await rolledBack.SentinelDecisions.CountAsync(d => d.PendingSummary != null));
+                Assert.Empty(await rolledBack.ChatMessages.ToArrayAsync());
+                Assert.Empty(await rolledBack.Set<ProactiveNotification>().ToArrayAsync());
+                Assert.Equal("committed-cursor", (await rolledBack.SentinelSourceStates.SingleAsync()).Cursor);
+                await rolledBack.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE proactive_notifications DROP CONSTRAINT reject_digest_outbox
+                    """);
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(3));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            await using var finished = create();
+            var decisions = await finished.SentinelDecisions.Where(d => d.SentinelId == general.Id).ToArrayAsync();
+            Assert.All(decisions, decision =>
+            {
+                Assert.Equal("notified", decision.Outcome);
+                Assert.Null(decision.PendingSummary);
+                Assert.NotNull(decision.MessageId);
+            });
+            Assert.Equal(new[] { 1, 64 }, decisions.GroupBy(d => d.MessageId).Select(g => g.Count()).Order().ToArray());
+            Assert.Equal(2, await finished.Set<ProactiveNotification>().CountAsync());
+            Assert.Equal(65, model.Requests.Count);
         });
 
     [NodePostgresTests.PostgresFact]
@@ -334,10 +547,13 @@ public sealed class GeneralGmailSentinelPostgresTests
     private static SentinelObservation Observation(string id, TestClock clock, string text) =>
         new(id, "entrega-seminario", clock.GetUtcNow(), "Entrega do seminário", "faculty@example.test", text, false, GmailUrl);
 
-    private static string NotifyDeadline() => JsonSerializer.Serialize(new
+    private static string NotifyDeadline() => Notify(DeadlineChange, "prazo-seminario", "quarta-as-20h");
+
+    private static string Notify(string summary, string fact, string material, bool urgent = false) => JsonSerializer.Serialize(new
     {
-        outcome = "notify", reason = "material_change", factKey = "prazo-seminario", materialKey = "quarta-as-20h",
-        completion = "pending", summary = DeadlineChange, quote = DeadlineChange, impactBasis = "direct_action",
+        outcome = "notify", reason = "material_change", factKey = fact, materialKey = material,
+        completion = "pending", summary, quote = summary, impactBasis = "direct_action",
+        urgencyKind = urgent ? "immediate_risk" : null, urgencyQuote = urgent ? summary : null,
     });
 
     private sealed class TestClock : TimeProvider

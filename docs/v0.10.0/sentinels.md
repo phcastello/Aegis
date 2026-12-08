@@ -9,6 +9,22 @@ o pedido reaproveita o acompanhamento e seu histórico. É possível consultar,
 pausar e reativar pelo chat ou pela voz. A ativação e a retomada começam no
 estado atual da caixa. O intervalo padrão é de cinco minutos.
 
+O acompanhamento geral reúne as mudanças relevantes em um resumo do Gmail.
+O primeiro item inicia uma janela de 15 minutos. Novos itens entram no mesmo
+resumo até o fim da janela, sem adiar a entrega. A conversa mostra os detalhes
+e um link por ocorrência. O push informa a quantidade de atualizações. Se o
+mesmo fato mudar mais de uma vez na janela, o resumo traz a atualização mais
+recente e o histórico preserva as decisões. Uma janela muito cheia pode
+gerar mais de um resumo para manter o tamanho das mensagens limitado.
+
+Um risco já em curso ou uma ação com prazo confirmado nos próximos 30
+minutos gera aviso assim que a Aegis a detecta. O e-mail precisa trazer um
+trecho que sustente essa urgência. Os acompanhamentos específicos continuam
+a avisar assim que encontram a mudança solicitada. Pausar o acompanhamento
+geral descarta os avisos ainda na fila e a retomada começa no estado atual da
+caixa. O resumo é gerado no servidor para reduzir as interrupções também
+na conversa e nos diferentes Nodes. [Agrupamento de notificações no Android](https://developer.android.com/develop/ui/views/notifications/group)
+
 No Android, ao tocar no link de um e-mail, a Aegis tenta abrir a conversa
 no app do Gmail. Se o Gmail não puder receber o link, o navegador abre o
 mesmo endereço. [Abertura de links no Android](https://developer.android.com/training/package-visibility/use-cases)
@@ -66,7 +82,8 @@ contrato de cursor, observações e rechecagem.
 ## Conversa contínua e notificações
 
 A conversa **Aegis** abre ao iniciar o app e tem um atalho fixo na barra
-lateral. Ela reúne texto e avisos dos Sentinels. Se o acompanhamento geral do
+lateral. Ela reúne texto e avisos dos Sentinels. Os divisores de dia e o horário
+de cada mensagem seguem o fuso local do dispositivo. Se o acompanhamento geral do
 Gmail já tem uma conversa, o servidor usa o mesmo ID e mantém as mensagens
 existentes. No ChatGPT, a conversa com o Dot reúne pedidos, respostas e
 atualizações de trabalho em segundo plano.

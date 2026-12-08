@@ -44,7 +44,10 @@ internal static class SentinelModelConfiguration
             entity.Property(decision => decision.ThreadKey).HasMaxLength(512);
             entity.Property(decision => decision.Outcome).HasMaxLength(32);
             entity.Property(decision => decision.Completion).HasMaxLength(16);
+            entity.Property(decision => decision.PendingSummary).HasMaxLength(400);
             entity.HasIndex(decision => new { decision.SentinelId, decision.DecidedAt });
+            entity.HasIndex(decision => new { decision.SentinelId, decision.DecidedAt }, "IX_sentinel_decisions_pending_digest")
+                .HasFilter("\"PendingSummary\" IS NOT NULL");
             entity.HasIndex(decision => new { decision.SentinelId, decision.RecheckAt });
             entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ThreadKey, decision.DecidedAt });
             entity.HasIndex(decision => new { decision.SentinelId, decision.SourceKind, decision.ObservationId }).IsUnique();

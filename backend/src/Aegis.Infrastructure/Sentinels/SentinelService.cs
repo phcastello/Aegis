@@ -82,6 +82,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
                 source.Cursor = baseline;
                 source.LastSyncedAt = now;
                 await CancelRechecksAsync(db, sentinel.Id, "sentinel_resumed", ct);
+                await CancelPendingDigestAsync(db, sentinel.Id, "sentinel_resumed", ct);
             }
             sentinel.Status = GeneralActiveStatus;
             sentinel.LastError = null;
@@ -202,6 +203,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
 
             if (objective is not null || sources is not null || state == "deleted" || resume)
                 await CancelRechecksAsync(db, id, "sentinel_updated", ct);
+            if (sentinel.IsGeneral && (state is "paused" or "deleted" || resume))
+                await CancelPendingDigestAsync(db, id, "sentinel_updated", ct);
             return View(sentinel, kinds, now);
         }, ct);
     }
@@ -248,6 +251,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         source.LastSyncedAt = null;
         ResetLease(sentinel, now);
         await CancelRechecksAsync(db, sentinel.Id, "gmail_connection_changed", ct);
+        await CancelPendingDigestAsync(db, sentinel.Id, "gmail_connection_changed", ct);
     }
 
     private static void ResetLease(Sentinel sentinel, DateTimeOffset now)
@@ -266,6 +270,17 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         {
             decision.RecheckAt = null;
             decision.RecheckEvidence = null;
+            decision.Outcome = "superseded";
+            decision.Reason = reason;
+        }
+    }
+
+    private static async Task CancelPendingDigestAsync(AegisDbContext db, Guid id, string reason, CancellationToken ct)
+    {
+        var pending = await db.SentinelDecisions.Where(d => d.SentinelId == id && d.PendingSummary != null).ToListAsync(ct);
+        foreach (var decision in pending)
+        {
+            decision.PendingSummary = null;
             decision.Outcome = "superseded";
             decision.Reason = reason;
         }
