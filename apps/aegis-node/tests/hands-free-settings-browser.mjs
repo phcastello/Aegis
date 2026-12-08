@@ -258,6 +258,34 @@ try {
   await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
   await hf.getByText('Estado mais recente.', { exact: true }).waitFor();
   assert.equal(await hf.getByText('Resultado desmontado.', { exact: true }).count(), 0);
+
+  await page.evaluate(() => Object.assign(window.hfFixture.initial, {
+    enabled: true, assistantSelected: true, permissionGranted: true,
+    status: 'assistant_unavailable', message: 'Aguardando o serviço de assistente do Android.'
+  }));
+  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  const reconnectAssistant = hf.getByRole('button', { name: 'Selecionar assistente novamente', exact: true });
+  const reconnectGuidance = hf.getByText('Nos aplicativos padrão do Android, escolha outro assistente (ou Nenhum) e selecione a Aegis novamente.', { exact: true });
+  await reconnectAssistant.waitFor();
+  assert.equal(await reconnectAssistant.isEnabled(), true);
+  assert.equal(await reconnectGuidance.count(), 1);
+  assert.equal(await page.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'assistant').length), 0);
+  await reconnectAssistant.click();
+  assert.equal(await page.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'assistant').length), 1);
+  await page.evaluate(() => Object.assign(window.hfFixture.initial, {
+    status: 'listening', message: 'Aguardando Aegis.', captureConfirmed: true
+  }));
+  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await hf.getByText('Aguardando Aegis.', { exact: true }).waitFor();
+  assert.equal(await reconnectAssistant.count(), 0);
+  assert.equal(await reconnectGuidance.count(), 0);
+  await page.evaluate(() => Object.assign(window.hfFixture.initial, {
+    enabled: false, assistantSelected: false, permissionGranted: false, captureConfirmed: false,
+    status: 'disabled', message: 'Estado mais recente.'
+  }));
+  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await hf.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).waitFor();
+
   const sync = hf.getByRole('checkbox', { name: 'Sincronizar amostras com meu servidor', exact: true });
   assert.equal(await sync.isChecked(), false);
   await sync.check();

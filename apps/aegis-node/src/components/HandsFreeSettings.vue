@@ -7,6 +7,7 @@ import WakeDatasetReview from './WakeDatasetReview.vue';
 
 const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' | 'linux' }>(), { platform: 'android' });
 const { state, busy, stale, canAct, canConfigure, batteryLocked, error, diagnosticCode, refresh, run, configureCollection, automationSupported, automationLive, canStartBattery, startBattery, finishBattery, canStartAuto, startAuto, cancelAuto, exportBattery } = useHandsFreeSettings();
+const assistantNeedsReconnect = computed(() => props.platform === 'android' && state.value?.assistantSelected && state.value.status === 'assistant_unavailable');
 const mediaReferenceMessage: Record<HandsFreeMediaReferenceStatus,string> = {
   unsupported: 'Disponível a partir do Android 10.',
   off: 'Desativada.', requesting: 'Aguardando autorização do Android.', starting: 'Preparando referência de áudio.',
@@ -73,11 +74,12 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
       <p v-if="state.modelReady" class="settings-muted">{{ stale ? 'Último modelo informado:' : 'Modelo instalado:' }} <strong>{{ state.modelName || 'Identificação indisponível' }}</strong></p>
       <div class="settings-actions">
         <button v-if="props.platform !== 'linux' && !state.permissionGranted" type="button" :disabled="!canConfigure" @click="run('permission')">Permitir microfone</button>
-        <button v-if="props.platform === 'android' && !state.assistantSelected" type="button" :disabled="!canConfigure" @click="run('assistant')">Selecionar assistente no Android</button>
+        <button v-if="props.platform === 'android' && (!state.assistantSelected || assistantNeedsReconnect)" type="button" :disabled="!canConfigure" @click="run('assistant')">{{ assistantNeedsReconnect ? 'Selecionar assistente novamente' : 'Selecionar assistente no Android' }}</button>
         <button type="button" :disabled="!canConfigure || state.enabled" @click="run('import')">{{ state.modelReady ? 'Importar modelo novamente' : 'Importar modelo privado' }}</button>
       </div>
       <p v-if="props.platform === 'linux' && !state.permissionGranted" class="settings-muted">Confira a entrada padrão nas configurações de som do Linux.</p>
       <p v-if="props.platform === 'android'" class="settings-muted">A seleção de assistente é feita na tela oficial do Android. O modelo pessoal deve ser importado uma vez, com a escuta desligada.</p>
+      <p v-if="assistantNeedsReconnect" class="settings-muted">Nos aplicativos padrão do Android, escolha outro assistente (ou Nenhum) e selecione a Aegis novamente.</p>
       <label class="audio-preference"><input type="checkbox" :checked="state.diagnostic" :disabled="!canConfigure" @change="run('configure', undefined, ($event.target as HTMLInputElement).checked)" /> Diagnóstico: detectar chamadas sem enviar comandos</label>
       <div class="settings-actions"><button type="button" :disabled="!canConfigure" @click="run('cancel')">Cancelar interação</button><button v-if="props.platform === 'android'" type="button" :disabled="!canConfigure" @click="run('export')">Exportar métricas e ativações (ZIP)</button></div>
       <fieldset v-if="state.mediaReference" class="media-reference-settings">

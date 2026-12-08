@@ -174,6 +174,15 @@ sinais passivos do sistema; a escuta não disputa prioridade por usar fonte
 VOICE_COMMUNICATION. Regras de compartilhamento e silenciamento variam entre
 versões/fabricantes, exigindo a matriz física abaixo.
 
+O Android pode entregar `onReady()` novamente à mesma instância do
+[serviço de assistente](https://developer.android.com/reference/android/service/voice/VoiceInteractionService#onShutdown()) após `onShutdown()`.
+A escuta precisa voltar a registrar os sinais do sistema e anexar o runtime
+quando o papel continua ativo. Callbacks enfileirados de uma conexão anterior
+são descartados. `onDestroy()` é terminal para aquela instância,
+inclusive se chegar um callback tardio. Se o sistema continuar indicando o
+papel selecionado sem conectar o serviço, as configurações do hands-free
+oferecem acesso à seleção de aplicativos padrão para selecionar a Aegis novamente.
+
 ## Modelo e paridade
 
 O artefato congelado tem 39.552 bytes, SHA-256

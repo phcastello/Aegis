@@ -68,6 +68,17 @@ test('activation collection controls retain their closed Rust JNI Activity and R
   }
 });
 
+test('assistant reselection opens Android default-app settings even when the assistant role is already held', () => {
+  const plugin = androidSource('NodeNotificationsPlugin');
+  const selection = runtimeSection(plugin, '@Command fun selectHandsFreeAssistant', '@Command fun importHandsFreeModel');
+  assert.match(selection, /Intent\(Settings\.ACTION_MANAGE_DEFAULT_APPS_SETTINGS\)/);
+  assert.match(selection, /Build\.VERSION\.SDK_INT >= 29 && !NodeHandsFree\.selected\(activity\)/);
+  assert.match(selection, /roles\.isRoleAvailable\(assistant\) && !roles\.isRoleHeld\(assistant\)/);
+  assert.match(selection, /roles\.createRequestRoleIntent\(assistant\) else defaultApps/);
+  assert.match(selection, /catch \(_: ActivityNotFoundException\)[\s\S]*?Intent\(Settings\.ACTION_SETTINGS\)/);
+  assert.match(selection, /handsFreeAssistantCallback[\s\S]*?NodeHandsFree\.runtime\(activity\)\.recoverFromSystem\(\)/);
+});
+
 test('export asks Android SAF for a ZIP and returns state without exposing private recording paths', () => {
   const bridge = source('src/hands_free.rs');
   const exportBranch = bridge.slice(bridge.indexOf('"permission" | "assistant" | "import" | "export" | "batteryExport" =>'), bridge.indexOf('_ => return Err', bridge.indexOf('"permission" | "assistant" | "import" | "export" | "batteryExport" =>')));

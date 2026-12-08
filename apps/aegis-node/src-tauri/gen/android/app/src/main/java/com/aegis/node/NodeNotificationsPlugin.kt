@@ -157,11 +157,22 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
   invoke.resolve(JSObject(NodeHandsFree.state(activity)))
  }
  @Command fun selectHandsFreeAssistant(invoke:Invoke) {
-  val intent=if(Build.VERSION.SDK_INT>=29) {
-   val roles=activity.getSystemService(android.app.role.RoleManager::class.java)
-   if(roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT))roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT) else Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-  }else Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-  startActivityForResult(invoke,intent,"handsFreeAssistantCallback")
+  val defaultApps = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+  val intent = if (Build.VERSION.SDK_INT >= 29 && !NodeHandsFree.selected(activity)) {
+   val roles = activity.getSystemService(android.app.role.RoleManager::class.java)
+   val assistant = android.app.role.RoleManager.ROLE_ASSISTANT
+   if (roles.isRoleAvailable(assistant) && !roles.isRoleHeld(assistant)) roles.createRequestRoleIntent(assistant) else defaultApps
+  } else defaultApps
+  try {
+   startActivityForResult(invoke, intent, "handsFreeAssistantCallback")
+  } catch (_: ActivityNotFoundException) {
+   // Some manufacturers do not expose the direct default-apps settings action.
+   try {
+    startActivityForResult(invoke, Intent(Settings.ACTION_SETTINGS), "handsFreeAssistantCallback")
+   } catch (_: ActivityNotFoundException) {
+    invoke.reject("Não foi possível abrir as configurações de assistente do Android.")
+   }
+  }
  }
  @ActivityCallback private fun handsFreeAssistantCallback(invoke:Invoke,result:ActivityResult){NodeHandsFree.runtime(activity).recoverFromSystem();invoke.resolve(JSObject(NodeHandsFree.state(activity)))}
  @Command fun importHandsFreeModel(invoke:Invoke) {
