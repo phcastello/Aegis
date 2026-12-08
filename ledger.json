@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000010,
+  "highWaterMark": 10000011,
   "reservations": [
     {
       "schema": 2,
@@ -2792,6 +2792,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000010
+    },
+    {
+      "schema": 2,
+      "sha": "4c97096db3198031bad90c4087550e0ef0e0825f",
+      "branch": "codex/v010-android-assistant-recovery",
+      "number": 16,
+      "platform": "both",
+      "version": "0.10.0-unstable.16",
+      "kind": "normal",
+      "sourceCommit": "4c97096db3198031bad90c4087550e0ef0e0825f",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "4c97096db3198031bad90c4087550e0ef0e0825f",
+        "backend": "addb6fdfe5d0beb9054d0dcdb9806b3da5e2cb27",
+        "pwa": "44fa3e120b93354427c13752fee7a72c0057dcfe",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-08T10:38:14.538Z",
+      "repository": "phcastello/Aegis",
+      "runId": "48041683938",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000011
     }
   ],
   "recommended": {
