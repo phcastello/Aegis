@@ -13,6 +13,7 @@ import type { ChatAttachment, FeedbackRating, LocalChatMessage } from '../types/
 
 const props = defineProps<{
   message: LocalChatMessage;
+  timestamp?: { dateTime: string; label: string };
   feedbackStatus?: string | null;
   isPlaying?: boolean;
   activityStatus?: string | null;
@@ -108,7 +109,7 @@ async function copy(): Promise<void> {
         <p v-if="message.role === 'user' && message.content">{{ message.content }}</p>
         <span v-if="message.streaming" class="generation-marker" role="status" aria-label="Aegis está respondendo"></span>
       </div>
-      <div v-if="showMessageActions || sources.length" class="message-actions">
+      <div v-if="showMessageActions || sources.length || timestamp" class="message-actions">
         <template v-if="showMessageActions && message.role === 'assistant'">
           <button class="message-action" aria-label="Marcar resposta como boa" @click="emit('feedback', message, 'good')"><svg viewBox="0 0 24 24"><path d="M7 10v10M4 10h3v10H4zM7 20h11l2-7a2 2 0 0 0-2-2h-3l1-4a3 3 0 0 0-3-3l-5 6Z" /></svg></button>
           <button class="message-action" aria-label="Marcar resposta como ruim" @click="emit('feedback', message, 'bad')"><svg viewBox="0 0 24 24"><path d="M7 14V4M4 4h3v10H4zM7 4h11l2 7a2 2 0 0 1-2 2h-3l1 4a3 3 0 0 1-3 3l-5-6Z" /></svg></button>
@@ -125,6 +126,7 @@ async function copy(): Promise<void> {
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 4a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/></svg>
         </button>
         <span v-if="showMessageActions && copyError" class="message-action-error" role="status">Não foi possível copiar.</span>
+        <time v-if="timestamp" class="message-time" :datetime="timestamp.dateTime"><span class="sr-only">Hora da mensagem </span>{{ timestamp.label }}</time>
       </div>
       <div v-if="sources.length" :id="sourcesId" class="message-research-sources" :hidden="!sourcesOpen">
         <ul v-if="sourcesOpen">
@@ -141,6 +143,12 @@ async function copy(): Promise<void> {
 </template>
 
 <style scoped>
+.message-time {
+  color: var(--muted);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .message-action--sources {
   inline-size: auto;
   min-inline-size: 30px;

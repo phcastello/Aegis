@@ -681,6 +681,25 @@ button:disabled {
 
 .messages-content { min-height: 100%; display: flow-root; }
 
+.message-day-divider {
+  max-inline-size: var(--conversation-width);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 auto 16px;
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 550;
+  text-align: center;
+}
+
+.message-day-divider::before,
+.message-day-divider::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid var(--line-strong);
+}
+
 .empty-state {
   width: 100%;
   min-width: 0;

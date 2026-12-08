@@ -70,9 +70,9 @@ let android, windows;
 const pause = () => new Promise(resolve => setTimeout(resolve, 180));
 const poll = async page => { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await pause(); };
 const unread = page => page.locator('[aria-label="Mensagem da Aegis não lida"]');
-const add = (number, long = false, id = `proactive-${number}`) => {
+const add = (number, long = false, id = `proactive-${number}`, createdAt = `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`) => {
   const content = `Aviso proativo ${number}.` + (long ? '\n\n' + Array.from({length: 35}, (_, i) => `Parágrafo ${i + 1} do aviso ${number}, para verificar a posição real de leitura.`).join('\n\n') : ' Ative a localização para recuperar os lembretes.');
-  data.get(first).messages.push({ id, conversationId: first, role: 'assistant', content, createdAt: `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`, isProactive: true, proactiveSequence: number });
+  data.get(first).messages.push({ id, conversationId: first, role: 'assistant', content, createdAt, isProactive: true, proactiveSequence: number });
 };
 // Pair the deterministic position with user intent; scrollTop alone also occurs
 // during layout restoration and does not represent a manual reading gesture.
@@ -89,7 +89,7 @@ const waitRead = async sequence => {
   assert.equal(data.get(first).read, sequence);
 };
 try {
-  android = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  android = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Sao_Paulo' });
   await android.addInitScript(({ version, first }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
     window.fixtureForeground = true;
@@ -121,7 +121,7 @@ try {
   await phone.getByLabel('Abrir histórico', { exact: true }).click();
   await unread(phone).waitFor(); assert.equal(data.get(first).read, 0);
   // A second client represents the Windows/UI consumer of the shared server marker.
-  windows = await browser.newContext({ viewport: { width: 1500, height: 900 } });
+  windows = await browser.newContext({ viewport: { width: 1500, height: 900 }, timezoneId: 'America/Sao_Paulo' });
   const target = '30000000-0000-4000-8000-000000000003';
   await windows.addInitScript(({ version, first, second, target }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
@@ -226,15 +226,46 @@ try {
 
   primaryConversation = first; data.get(first).title = 'Aegis';
   const newerTarget = crypto.randomUUID();
-  add(7, false, target); add(8, true, newerTarget);
+  // Crossing midnight in UTC does not start a new day until midnight on the device.
+  add(7, false, target, '2026-10-28T02:59:00Z');
+  add(8, true, newerTarget, '2026-10-28T03:00:00Z');
+  const checkNoticeTimeline = async page => {
+    await page.locator(`[data-chat-message-id="${newerTarget}"] .message-time`).waitFor();
+    const dates = page.locator('.message-day-divider time');
+    assert.deepEqual(await dates.evaluateAll(elements => elements.map(element => element.dateTime)), ['2026-09-30', '2026-10-27', '2026-10-28']);
+    assert.deepEqual(await dates.allTextContents(), ['30 de setembro de 2026', '27 de outubro de 2026', '28 de outubro de 2026']);
+    assert.equal(await page.locator('.message-time').count(), 9);
+    const lastBeforeMidnight = page.locator(`[data-chat-message-id="${target}"] .message-time`);
+    const firstAfterMidnight = page.locator(`[data-chat-message-id="${newerTarget}"] .message-time`);
+    assert.match(await lastBeforeMidnight.textContent(), /23:59$/);
+    assert.match(await firstAfterMidnight.textContent(), /00:00$/);
+    assert.equal(await firstAfterMidnight.getAttribute('datetime'), '2026-10-28T03:00:00.000Z');
+    assert.equal(await page.locator('.messages').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+  };
+  await phone.reload();
+  await checkNoticeTimeline(phone);
   await desktop.goto('http://127.0.0.1:1420/?primary');
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+  await checkNoticeTimeline(desktop);
   assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).count(), 1, 'Aegis has one pinned entry');
   assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).getAttribute('aria-current'), 'page');
   await desktop.getByRole('button', { name: 'Outra conversa', exact: true }).click();
   await desktop.getByRole('heading', { name: 'Outra conversa' }).waitFor();
+  assert.equal(await desktop.locator('.message-day-divider, .message-time').count(), 0, 'ordinary conversations keep their existing layout');
   await desktop.getByRole('button', { name: 'Aegis', exact: true }).click();
   await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+
+  // An incoming notice on another day must not re-create existing message anchors or move the reader.
+  await top(desktop);
+  const originalNotice = desktop.locator(`[data-chat-message-id="${target}"]`);
+  await originalNotice.evaluate(element => { element.dataset.timelineFixture = 'initial'; });
+  add(9, false, 'proactive-new-day', '2026-10-29T12:00:00Z');
+  await poll(desktop);
+  const latestNotice = desktop.locator('[data-chat-message-id="proactive-new-day"]');
+  await latestNotice.waitFor();
+  assert.equal(await latestNotice.evaluate(element => element.previousElementSibling?.querySelector('time')?.dateTime), '2026-10-29');
+  assert.equal(await originalNotice.getAttribute('data-timeline-fixture'), 'initial');
+  assert.equal(await desktop.locator('.messages').evaluate(element => element.scrollTop), 0);
 
   const checkFocused = async (messageId = target) => {
     await desktop.waitForFunction(id => document.activeElement?.dataset.chatMessageId === id, messageId);
@@ -253,6 +284,7 @@ try {
   };
   const ordinary = await sendText('Oi, Aegis.');
   assert.equal(ordinary.replyToMessageId, undefined, 'opening the app alone uses ordinary conversation context');
+  await desktop.locator('.message-row--user .message-time').waitFor();
   await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
     { conversationId: first, messageId: target });
   await checkFocused();

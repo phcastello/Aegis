@@ -117,6 +117,22 @@ watch(selected, (_current, previous) => {
 const conversationId = computed(() => selected.value.id);
 const primaryConversationId = ref<string | null>(null);
 const isPrimaryConversation = computed(() => primaryConversationId.value !== null && primaryConversationId.value === conversationId.value);
+const noticeMessageDates = computed(() => {
+  if (!isPrimaryConversation.value) return [];
+  const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
+  const timeFormat = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let previousDay: string | null = null;
+  // Keep the existing timeline order and the message elements used as scroll and notification anchors.
+  return messages.value.map(message => {
+    const instant = new Date(message.createdAt);
+    if (!Number.isFinite(instant.getTime())) return null;
+    const localDay = [instant.getFullYear(), instant.getMonth() + 1, instant.getDate()]
+      .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-');
+    const day = localDay !== previousDay ? { dateTime: localDay, label: dayFormat.format(instant) } : null;
+    previousDay = localDay;
+    return { day, time: { dateTime: instant.toISOString(), label: timeFormat.format(instant) } };
+  });
+});
 const draft = computed({
   get: () => selected.value.draft,
   set: value => {
@@ -2314,9 +2330,13 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-else>
-          <template v-for="message in messages" :key="message.id">
+          <template v-for="(message, index) in messages" :key="message.id">
+          <h2 v-if="noticeMessageDates[index]?.day" class="message-day-divider">
+            <time :datetime="noticeMessageDates[index]?.day?.dateTime">{{ noticeMessageDates[index]?.day?.label }}</time>
+          </h2>
           <ChatMessage
             :message="message"
+            :timestamp="noticeMessageDates[index]?.time"
             :data-chat-message-id="message.serverId ?? message.id"
             tabindex="-1"
             :data-proactive-sequence="message.isProactive ? message.proactiveSequence : undefined"
