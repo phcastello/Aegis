@@ -29,6 +29,8 @@ internal class HandsFreeMetrics internal constructor(
     private val events=root.optJSONArray("events")?:JSONArray().also{root.put("events",it)}
     private val identities=root.optJSONObject("identities")?:JSONObject().also{root.put("identities",it)}
     private val boundaries=root.optJSONArray("identityBoundaries")?:JSONArray().also{root.put("identityBoundaries",it)}
+    private val previousWakeActivations=root.optJSONArray("wakeActivations")?:JSONArray()
+    private val wakeActivations=ArrayDeque<WakeActivationEntry>()
     private var observedIdentity:JSONObject?=null
     private var activeIdentity:String?=null
     private var activeFingerprint:String?=null
@@ -173,13 +175,21 @@ internal class HandsFreeMetrics internal constructor(
         events.put(event)
         while(events.length()>128)events.remove(0)
     }
-    // Keep recent cue observations attributable even if the historical identity catalog is full.
-    @Synchronized fun wakeCueStage(requestedAtMs:Long,stage:String,durationMs:Long) {
-        if(durationMs<0)return
-        event("wake_cue_stage",JSONObject().put("requestedAtElapsedMs",requestedAtMs)
-            .put("appVersion",root.optString("appVersion","unknown")).put("build",root.optString("build","unknown"))
-            .put("stage",stage).put("durationMs",durationMs))
+    @Synchronized fun retainWakeActivation(trace:HandsFreeWakeLatency,outcome:String) {
+        if(wakeActivations.size==WAKE_ACTIVATION_LIMIT)wakeActivations.removeFirst()
+        wakeActivations.addLast(WakeActivationEntry(trace,outcome,root.optString("appVersion","unknown"),root.optString("build","unknown")))
     }
+    private fun snapshotWakeActivations():JSONArray {
+        val report=JSONArray()
+        val retainedPrevious=(WAKE_ACTIVATION_LIMIT-wakeActivations.size).coerceAtMost(previousWakeActivations.length())
+        for(index in previousWakeActivations.length()-retainedPrevious until previousWakeActivations.length()) {
+            previousWakeActivations.optJSONObject(index)?.let{report.put(it)}
+        }
+        for(entry in wakeActivations)report.put(entry.trace.report().put("outcome",entry.outcome)
+            .put("appVersion",entry.appVersion).put("build",entry.build))
+        return report
+    }
+    private data class WakeActivationEntry(val trace:HandsFreeWakeLatency,val outcome:String,val appVersion:String,val build:String)
     @Synchronized fun device(locked:Boolean,interactive:Boolean,battery:Int?,charging:Boolean?) {
         tick()
         val at=now().toString();val percent=battery?.takeIf{it in 0..100}
@@ -241,6 +251,7 @@ internal class HandsFreeMetrics internal constructor(
     }
     companion object {
         const val DETECTOR_PROFILE_INTERVAL_MS=5000L
+        private const val WAKE_ACTIVATION_LIMIT=24
         internal fun detectorConfiguration()=JSONObject().put("sampleRate",16000).put("featureStepMs",10).put("stride",3)
             .put("threshold",.5).put("scoreWindow",5).put("hysteresisFraction",.6).put("refractoryMs",1000)
             .put("detectorProfiling","thread-cpu-sample-5s-v1")
@@ -255,9 +266,62 @@ internal class HandsFreeMetrics internal constructor(
     }
     @Synchronized fun persist() {
         root.put("checkpointAt",now().toString()).put("checkpointElapsedMs",elapsedClock())
+        root.put("wakeActivations",snapshotWakeActivations())
         save(root.toString());persistedAt=elapsedClock()
     }
     @Synchronized fun export():String{tick();persist();return root.toString(2)}
+}
+
+/** Local observations for one candidate. Markers use Android's elapsed realtime clock. */
+internal class HandsFreeWakeLatency(
+    private val decisionEstimateMs:Long,
+    private val readSamples:Int,
+    private val decisionOffsetSamples:Int,
+    private val observedWallMs:Long
+) {
+    private val milestones=linkedMapOf<String,Long>()
+    private var coordinator:HandsFreeWakeElection.CoordinatorTiming?=null
+    private var transport:HandsFreeWakeElection.TransportTiming?=null
+    private var cueResult:String?=null
+
+    @Synchronized fun mark(stage:String,atMs:Long?=SystemClock.elapsedRealtime()) {
+        if(atMs!=null && !milestones.containsKey(stage))milestones[stage]=atMs-decisionEstimateMs
+    }
+    @Synchronized fun coordinator(election:HandsFreeWakeElection?) {
+        coordinator=election?.coordinatorTiming
+        transport=election?.transportTiming
+    }
+    @Synchronized fun cueFinished(result:String,workerAtMs:Long,playAtMs:Long?,headAtMs:Long?,finishedAtMs:Long) {
+        mark("cue_worker_started",workerAtMs)
+        mark("cue_play_returned",playAtMs)
+        mark("cue_first_head_observed",headAtMs)
+        mark("cue_finished",finishedAtMs)
+        cueResult=result
+    }
+    @Synchronized fun report():JSONObject {
+        val times=JSONObject()
+        for((stage,duration) in milestones.entries.sortedBy{it.value})times.put(stage,duration)
+        val network=JSONObject()
+        coordinator?.let {
+            network.put("serverElectionMs",it.serverWaitMs).put("outsideServerElectionMs",it.transportOverheadMs)
+            it.authenticationMs?.let{ms->network.put("serverAuthenticationMs",ms)}
+        }
+        transport?.let {
+            it.dnsMs?.let{ms->network.put("dnsMs",ms)}
+            it.connectMs?.let{ms->network.put("connectIncludingTlsMs",ms)}
+            it.tlsMs?.let{ms->network.put("tlsMs",ms)}
+            it.requestToHeadersMs?.let{ms->network.put("requestToHeadersMs",ms)}
+            it.responseBodyMs?.let{ms->network.put("responseBodyMs",ms)}
+            it.reused?.let{reused->network.put("connectionReused",reused)}
+        }
+        return JSONObject().put("candidateObservedAt",Instant.ofEpochMilli(observedWallMs).toString())
+            .put("candidateReadSamples",readSamples).put("candidateOffsetSamples",decisionOffsetSamples)
+            .put("offsetBasis","primary_decision_sample_estimated_from_read_return")
+            .put("offsetsMs",times).apply {
+                if(network.length()>0)put("coordinator",network)
+                cueResult?.let{put("cueResult",it)}
+            }
+    }
 }
 
 /** One bounded record per active turn; all points use this process's nanoTime clock.

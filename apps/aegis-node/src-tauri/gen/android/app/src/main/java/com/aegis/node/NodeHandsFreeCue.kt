@@ -6,6 +6,7 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ThreadPoolExecutor
@@ -30,19 +31,26 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
         .apply{allowCoreThreadTimeOut(true)}
     @Volatile private var active:AudioTrack?=null
     @Volatile private var completion:CountDownLatch?=null
-    fun play(onFirstHead:(Long)->Unit={},onStarted:(Long)->Unit={}):HandsFreeCueCompletion {
+    fun play(wakeLatency:HandsFreeWakeLatency?=null,onFirstHead:(Long)->Unit={},onStarted:(Long)->Unit={}):HandsFreeCueCompletion {
         val token=generation.incrementAndGet()
         val ready=HandsFreeCueCompletion()
         val requestedAt=System.nanoTime()
+        wakeLatency?.mark("cue_enqueued")
         executor.execute {
+            val workerAtMs=if(wakeLatency!=null)SystemClock.elapsedRealtime() else 0L
             var player:AudioTrack?=null
             var startedDelay:Long?=null
             var firstHeadDelay:Long?=null
+            var playAtMs:Long?=null
+            var headAtMs:Long?=null
             var phase=HandsFreeCueFailure.SETUP
             var failureReason:HandsFreeCueFailure?=null
             fun observePlaybackHead(track:AudioTrack):Int {
                 val head=track.playbackHeadPosition
-                if(head>0 && firstHeadDelay==null)firstHeadDelay=(System.nanoTime()-requestedAt)/1_000_000L
+                if(head>0 && firstHeadDelay==null) {
+                    firstHeadDelay=(System.nanoTime()-requestedAt)/1_000_000L
+                    if(wakeLatency!=null)headAtMs=SystemClock.elapsedRealtime()
+                }
                 return head
             }
             try {
@@ -72,6 +80,7 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 if(!started)return@execute
                 // This is the local AudioTrack start call, not a measurement of acoustic output.
                 startedDelay=(System.nanoTime()-requestedAt)/1_000_000L
+                if(wakeLatency!=null)playAtMs=SystemClock.elapsedRealtime()
                 val deadline=System.nanoTime()+500_000_000L
                 var finished=false
                 while(token==generation.get() && System.nanoTime()<deadline) {
@@ -90,6 +99,8 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
             catch(_:Exception){failureReason=phase}
             finally {
                 ready.complete()
+                val cancelled=token!=generation.get()
+                val finishedAtMs=if(wakeLatency!=null)SystemClock.elapsedRealtime() else 0L
                 synchronized(lock){completion=null;active=null}
                 try{player?.stop()}catch(_:Exception){}
                 try{player?.release()}catch(_:Exception){}
@@ -97,6 +108,10 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 startedDelay?.let{try{onStarted(it)}catch(_:RuntimeException){}}
                 firstHeadDelay?.let{try{onFirstHead(it)}catch(_:RuntimeException){}}
                 if(token==generation.get())failureReason?.let{try{failure(it)}catch(_:RuntimeException){}}
+                wakeLatency?.cueFinished(
+                    if(cancelled)"cancelled" else failureReason?.name?.lowercase() ?: "completed",
+                    workerAtMs,playAtMs,headAtMs,finishedAtMs
+                )
             }
         }
         return ready

@@ -124,6 +124,12 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
             decorView.post{clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)}
         }
         visualizer?.show(this,boundSession)
+        val activationToken=boundSession
+        if(args?.getBoolean("activation")==true && activationToken!=null) {
+            visualizer?.observeFirstDraw { drawnAt ->
+                if(visible && current===this && boundSession==activationToken)runtime.noteWakePanelPresented(activationToken,drawnAt)
+            }
+        }
         refresh(runtime.presentationStatus())
         updateScreenPolicy()
     }
@@ -269,6 +275,7 @@ internal class HandsFreePanelView(context:Context):View(context) {
     @Volatile private var shown=false
     private var owner:Any?=null
     private var session:String?=null
+    private var firstDrawObserver:((Long)->Unit)?=null
     @Volatile private var signalBound=false
     private var scaleObserved=false
     private var framePending=false
@@ -306,8 +313,12 @@ internal class HandsFreePanelView(context:Context):View(context) {
     }
     internal fun hide() {
         shown=false
+        firstDrawObserver=null
         pauseVisibleResources()
         owner=null;session=null
+    }
+    internal fun observeFirstDraw(observer:(Long)->Unit) {
+        firstDrawObserver=observer
     }
     internal fun state(next:HandsFreePanelState) {
         if(state!=next) {
@@ -448,5 +459,10 @@ internal class HandsFreePanelView(context:Context):View(context) {
             else->Unit
         }
         paint.alpha=255
+        // This covers the first visible View draw, before system compositing.
+        firstDrawObserver?.let { observer ->
+            firstDrawObserver=null
+            observer(now)
+        }
     }
 }

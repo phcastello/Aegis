@@ -12,6 +12,9 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import kotlin.Unit;
+import kotlin.jvm.functions.Function1;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -133,6 +136,31 @@ public class HandsFreePanelViewLifecycleRuntimeTest {
         assertTrue(amplitude() > 0f);
         assertTrue("Reopen must not schedule duplicate traversal chains", draws - before <= 13);
         assertTrue("Reopen must preserve continuous actual vsync presentation", draws - before >= 8);
+    }
+
+    @Test public void firstDrawObservationFollowsTheVisiblePresentationOnlyOnce() throws Exception {
+        AtomicLong obsoleteDraw = new AtomicLong(-1);
+        Function1<Long, Unit> obsoleteObserver = elapsed -> { obsoleteDraw.set(elapsed); return Unit.INSTANCE; };
+        view.setVisibility(View.INVISIBLE);
+        call("observeFirstDraw", obsoleteObserver);
+        idle(64);
+        assertEquals(-1, obsoleteDraw.get());
+
+        call("hide");
+        call("show", new Object(), "reopened");
+        AtomicLong firstDraw = new AtomicLong(-1);
+        Function1<Long, Unit> observer = elapsed -> { firstDraw.set(elapsed); return Unit.INSTANCE; };
+        call("observeFirstDraw", observer);
+        long reopenedAt = SystemClock.elapsedRealtime();
+        view.setVisibility(View.VISIBLE);
+        idle(64);
+        long drawnAt = firstDraw.get();
+        assertTrue(drawnAt >= reopenedAt && drawnAt <= SystemClock.elapsedRealtime());
+        assertEquals(-1, obsoleteDraw.get());
+        int before = draws;
+        audio("reopened"); idle(64);
+        assertTrue(draws > before);
+        assertEquals(drawnAt, firstDraw.get());
     }
 
     @Test public void stateChangeDropsPreviousInputAndLateSamples() throws Exception {

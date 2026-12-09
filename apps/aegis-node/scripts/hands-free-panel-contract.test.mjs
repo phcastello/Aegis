@@ -28,7 +28,10 @@ test('hiding presentation releases drawing callbacks and leaves runtime capture 
     assert.doesNotMatch(body, /cancelSession|configure|\.stop\(|\.cancel\(/);
   }
   assert.match(panel, /private fun stopVisuals\(\)\{[^\n]*HandsFreePanelSignal\.detach\(this\)[^\n]*visualizer\?\.hide\(\)/);
-  assert.match(panel, /shown=false\s*\n\s*pauseVisibleResources\(\)/);
+  const hide = panel.slice(panel.indexOf('internal fun hide() {'), panel.indexOf('internal fun observeFirstDraw('));
+  assert.match(hide, /shown=false/);
+  assert.match(hide, /firstDrawObserver=null/);
+  assert.match(hide, /pauseVisibleResources\(\)/);
   assert.match(panel, /removeCallbacks\(frame\);framePending=false/);
   assert.match(panel, /removeCallbacks\(wakeFrame\);wakePosted\.set\(false\);removeCallbacks\(staleFrame\)/);
   assert.match(panel, /HandsFreePanelSignal\.setListener\(it,null\);HandsFreePanelSignal\.detach\(it\)/);

@@ -61,10 +61,11 @@ test('Android requests the panel and cue before checkpointing metrics', () => {
   const runtime = source('NodeHandsFree');
   const capture = runtime.split('private fun capture(')[1];
   const publish = capture.indexOf('setState("capturing","Escutando pedido…", recordMetrics=false)');
-  const panel = capture.indexOf('showSession()', publish);
+  const panel = capture.indexOf('showSession(wakeLatency)', publish);
   const cue = capture.indexOf('cueCompletion=beep(', panel);
   const checkpoint = capture.indexOf('metrics.state("capturing")', cue);
   assert.ok(publish >= 0 && publish < panel && panel < cue && cue < checkpoint);
   assert.match(source('NodeVoiceInteractionSession'), /refresh\(runtime\.presentationStatus\(\)\)/);
   assert.match(runtime, /fun presentationStatus\(\):String=status/);
+  assert.match(capture.slice(cue, checkpoint), /finishWakeLatency\("activation_requested"\)/);
 });

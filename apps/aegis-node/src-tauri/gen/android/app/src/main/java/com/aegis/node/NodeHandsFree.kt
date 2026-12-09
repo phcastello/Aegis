@@ -151,6 +151,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     private val conversationContinuity=HandsFreeConversationContinuity()
     private var continuityActivation:HandsFreeConversationContinuity.Activation?=null
     @Volatile private var sessionId:String?=null
+    @Volatile private var wakePanelLatency:Pair<String,HandsFreeWakeLatency>?=null
     internal fun activeSessionToken():String?=sessionId
     internal fun presentationStatus():String=status
     internal fun activationNeedsWake(token:String)=sessionId==token && !sessionCancelled && !initialInteractive
@@ -796,10 +797,27 @@ internal class HandsFreeRuntime(private val context:Context) {
         .put("batteryDiagnostics",batteryDiagnostics.export().put("suspensionPersisted",batterySuspended)
             .put("powerMonitors",powerMonitors.state()).put("automation",batteryAutomation.export().takeUnless{a->a.optString("status")=="idle"}?:JSONObject.NULL)).toString()
 
-    private fun showSession() {
+    internal fun noteWakePanelPresented(token:String,elapsedMs:Long) {
+        wakePanelLatency?.takeIf{it.first==token}?.second?.mark("panel_first_draw",elapsedMs)
+    }
+    private fun showSession(wakeLatency:HandsFreeWakeLatency?=null) {
         val token=sessionId?:return
+        if(wakeLatency!=null)wakePanelLatency=token to wakeLatency
         val generation=epoch
-        main.post{if(epoch==generation && manualLease==null && sessionId==token && !sessionCancelled)try{service?.showHandsFreeSession(token,!initialInteractive)}catch(_:Exception){metrics.add("presentation_failures")}}
+        wakeLatency?.mark("panel_requested")
+        main.post {
+            if(epoch!=generation || manualLease!=null || sessionId!=token || sessionCancelled) {
+                wakeLatency?.mark("panel_request_cancelled")
+                return@post
+            }
+            try {
+                wakeLatency?.mark("panel_dispatched")
+                service?.showHandsFreeSession(token,!initialInteractive)
+            }catch(_:Exception){
+                wakeLatency?.mark("panel_dispatch_failed")
+                metrics.add("presentation_failures")
+            }
+        }
     }
     private fun snapshotActivationScreen() {
         screenInteractive=context.getSystemService(PowerManager::class.java).isInteractive
@@ -841,16 +859,15 @@ internal class HandsFreeRuntime(private val context:Context) {
         collection.finish(id,finalState,reason,transcription)
     }
     private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed)}}}
-    private fun beep(cueRequestedAt:Long?=null):HandsFreeCueCompletion {
+    private fun beep(wakeLatency:HandsFreeWakeLatency?=null):HandsFreeCueCompletion {
         val identity=metrics.identityToken()
         return activationCue.play(
+            wakeLatency=wakeLatency,
             onFirstHead = { delay ->
                 metrics.timing("activation_cue_enqueue_to_first_head",delay,identity)
-                cueRequestedAt?.let { metrics.wakeCueStage(it,"first_head",delay) }
             },
             onStarted = { delay ->
                 metrics.timing("activation_cue_enqueue_to_play",delay,identity)
-                cueRequestedAt?.let { metrics.wakeCueStage(it,"play_returned",delay) }
             },
         )
     }
@@ -1602,6 +1619,11 @@ internal class HandsFreeRuntime(private val context:Context) {
         var candidateDecisionEstimatedAt=0L
         var candidateDeadline=0L
         var candidateEpoch=0
+        var wakeLatency:HandsFreeWakeLatency?=null
+        fun finishWakeLatency(outcome:String) {
+            wakeLatency?.let{metrics.retainWakeActivation(it,outcome)}
+            wakeLatency=null
+        }
         val verificationExecutor=if(candidateWorker)java.util.concurrent.ThreadPoolExecutor(
             0,1,30,java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.LinkedBlockingQueue<Runnable>(1)
         ) else null
@@ -1673,6 +1695,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val waitingForElection=electWake && !pendingActivation && (wakeCandidate!=null || pendingVerification!=null)
                 val readSize=handsFreePendingWakeReadSamples(buffer.size,waitingForElection,waitingForElection && NodeExternalPlaybackReference.active())
                 val consentBeforeRead = dataset.epoch
+                val wakeReadStartedAt=if(electWake && !captured)SystemClock.elapsedRealtime() else 0L
                 val count=audio.read(buffer,0,readSize,AudioRecord.READ_BLOCKING)
                 val readReturnedAtMs=HandsFreeTurnLatency.now()
                 if(!current(generation)){retainCancellationPrefix(count,readReturnedAtMs);return null}
@@ -1713,6 +1736,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 diagnosticCancelGeneration=cancellationGeneration
                 if(diagnosticCancelled) {
                     closePendingVerification();wakeCandidate=null
+                    finishWakeLatency("candidate_cancelled")
                 }
                 while(pendingDiagnostics.hasNext()) {
                     val item=pendingDiagnostics.next()
@@ -1821,6 +1845,12 @@ internal class HandsFreeRuntime(private val context:Context) {
                         candidateObservedAt=SystemClock.elapsedRealtime()
                         // Sample boundary mapped from read return; not a physical wake timestamp.
                         candidateDecisionEstimatedAt=now-(streamSamples-event).coerceAtLeast(0)/16
+                        if(electWake)wakeLatency=HandsFreeWakeLatency(candidateDecisionEstimatedAt,count,
+                            checkNotNull(wakeCandidate).blockOffset,System.currentTimeMillis()).also {
+                            it.mark("candidate_read_started",wakeReadStartedAt)
+                            it.mark("candidate_read_returned",now)
+                            it.mark("primary_candidate_observed",candidateObservedAt)
+                        }
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
                         if(wakeVerifier!=null)metrics.add("wake_verifier_candidates")
@@ -1833,9 +1863,12 @@ internal class HandsFreeRuntime(private val context:Context) {
                             {SystemClock.elapsedRealtime()},candidateDeadline,
                             {current(generation) && electionEpoch.get()==expectedEpoch && !pendingActivation},wakeVerifier!=null) else null
                         verificationStartedAt=SystemClock.elapsedRealtime()
+                        val candidateLatency=wakeLatency
+                        candidateLatency?.mark("verification_preparation_started",verificationStartedAt)
                         pendingVerification=HandsFreePendingWakeVerification(candidate,ring,streamSamples,
                             checkNotNull(verificationExecutor),verificationStartedAt,{SystemClock.elapsedRealtime()},
                             {window,cancelled->
+                                candidateLatency?.mark("verification_worker_started")
                                 val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
                                 val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                 val traced=batteryStudy && Build.VERSION.SDK_INT>=29 && android.os.Trace.isEnabled()
@@ -1854,6 +1887,15 @@ internal class HandsFreeRuntime(private val context:Context) {
                     if(pending!=null) {
                         val outcome=pending.poll(SystemClock.elapsedRealtime())
                         if(outcome.status!=HandsFreePendingWakeVerification.Status.WAITING) {
+                            val terminalObservedAt=SystemClock.elapsedRealtime()
+                            wakeLatency?.let {
+                                it.mark("verification_finished",outcome.verifiedAtMs)
+                                it.mark("verification_and_claim_finished",outcome.finishedAtMs)
+                                it.mark("result_observed",terminalObservedAt)
+                                it.coordinator(pending.election)
+                            }
+                            if(outcome.status!=HandsFreePendingWakeVerification.Status.ACCEPTED)
+                                finishWakeLatency(outcome.status.name.lowercase())
                             datasetClips.find { it.decision == pending.candidate.decisionSample }?.let { clip ->
                                 clip.verifierScore(outcome.score.takeIf { wakeVerifier != null })
                                 clip.groupWithEpisode(pending.election?.episodeId)
@@ -1864,7 +1906,6 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     else -> "unavailable"
                                 }
                             }
-                            val terminalObservedAt=SystemClock.elapsedRealtime()
                             metrics.timing(if(electWake)"wake_verification_and_election_wait" else "wake_verifier_wait",terminalObservedAt-verificationStartedAt,metrics.identityToken())
                             when(outcome.status) {
                                 HandsFreePendingWakeVerification.Status.ACCEPTED -> {
@@ -1891,6 +1932,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                 } else if(pendingVerification!=null || wakeCandidate!=null) {
                     closePendingVerification();wakeCandidate=null
+                    finishWakeLatency("candidate_displaced")
                 }
                 if(batteryStudy) {
                     // Suppress all activation side effects during the controlled comparison.
@@ -1912,11 +1954,14 @@ internal class HandsFreeRuntime(private val context:Context) {
                         if(continuation && sessionCancelled)return ByteArray(0)
                         val assistantActivation=pendingActivation;pendingActivation=false
                         if(electWake && !assistantActivation && verifiedPending?.election?.canActivate()!=true) {
+                            finishWakeLatency("grant_invalidated")
                             datasetClips.find { it.decision == event }?.disposition = "unavailable"
                             verifiedPending?.close();pendingVerification=null
                             command.fill(0,0,verifiedCommandLength)
                             continue
                         }
+                        if(assistantActivation)finishWakeLatency("candidate_displaced")
+                        wakeLatency?.mark("activation_authorized")
                         if(!continuation)metrics.add("activations")
                         if (!diagnostic && !continuation && !assistantActivation)
                             datasetClips.find { it.decision == event }?.disposition = "activated"
@@ -1991,15 +2036,20 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }
                         val activeTrace=HandsFreeTurnLatency().also{it.mark("wake_accepted")};trace=activeTrace
                         val session=checkNotNull(sessionId)
+                        wakeLatency?.mark("media_focus_requested")
                         if(!continuation && sessionMediaFocus.acquire(session)==HandsFreeSessionFocusResult.LOST) {
+                            wakeLatency?.mark("media_focus_returned")
+                            finishWakeLatency("audio_focus_lost")
                             cancelSession(session,"audio_focus_lost")
                             return ByteArray(0)
                         }
+                        wakeLatency?.mark("media_focus_returned")
                         metrics.add("sessions_started")
                         setState("capturing","Escutando pedido…", recordMetrics=false)
-                        showSession()
+                        showSession(wakeLatency)
                         val cueRequestedAt=if(continuation) null else SystemClock.elapsedRealtime()
-                        if(cueRequestedAt!=null)cueCompletion=beep(cueRequestedAt.takeIf{electWake && !assistantActivation})
+                        if(cueRequestedAt!=null)cueCompletion=beep(wakeLatency)
+                        finishWakeLatency("activation_requested")
                         // State checkpointing serializes the entire metrics history. Let the
                         // already-authorized panel and cue start independently of that work.
                         metrics.state("capturing")
@@ -2035,7 +2085,6 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 }
                                 metrics.timing("wake_grant_observed_to_cue_request",cueRequestedAt-grantObservedAt,identity)
                                 metrics.timing("wake_decision_to_cue_request_estimate",cueRequestedAt-candidateDecisionEstimatedAt,identity)
-                                metrics.wakeCueStage(cueRequestedAt,"requested",cueRequestedAt-candidateDecisionEstimatedAt)
                             }
                         }
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}
@@ -2056,6 +2105,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             captureExit=if(error is MicrophoneUnavailable)"microphone_unavailable" else "capture_failure"
             throw error
         }finally {
+            finishWakeLatency(captureExit)
             collection.finishCapture(captureEvent)
             closePendingVerification()
             synchronized(lock) {

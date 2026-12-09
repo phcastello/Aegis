@@ -66,18 +66,49 @@ continua usando o snapshot completo com bateria, modelo e permissões.
 A confirmação da palavra, a concessão do servidor, a preparação da captura e
 a verificação do foco de mídia continuam antes da solicitação do sinal.
 
-O export local inclui eventos `wake_cue_stage` com versão, build e o instante
-monotônico da solicitação. Na mesma solicitação, `requested` mede o intervalo
-desde a decisão primária estimada. `play_returned` e `first_head` medem
-separadamente o tempo desde o enfileiramento até o retorno de `play()` e até
-a primeira posição positiva observada na reprodução. A leitura reutiliza a
-verificação de conclusão já existente. A métrica pode faltar se o marcador
-concluir primeiro. O contador geral de falhas permanece disponível e os novos
-contadores distinguem preparação, reprodução e tempo limite de conclusão.
-Essas observações dispensam áudio e funcionam mesmo com o catálogo de
-identidades antigas cheio. [Posição de reprodução do AudioTrack](https://developer.android.com/reference/android/media/AudioTrack#getPlaybackHeadPosition())
+O JSON sem áudio inclui `wakeActivations`, com as últimas 24 tentativas
+automáticas registradas no Android e a versão e build de cada tentativa.
+O histórico passa pelos checkpoints locais já existentes e pelo export.
+Cada tentativa registra o resultado e os tempos disponíveis. Tentativas
+rejeitadas, suprimidas, expiradas ou interrompidas também entram no histórico.
+Os valores de `offsetsMs` usam o relógio monotônico do Android, a partir da
+amostra estimada da decisão primária. A leitura do bloco pode começar antes
+desse ponto, gerando um valor negativo. Etapas que não ocorreram ou que o app
+não observou ficam ausentes.
 
-A medição física continua pendente. Use um mesmo microfone externo para medir
-o fim de “Aegis” até o início do bip, com um único ouvinte por vez e condições
-de áudio equivalentes entre os dispositivos. O marco do detector e a posição
-de reprodução não substituem os instantes acústicos.
+- `candidate_read_started`, `candidate_read_returned` e
+  `primary_candidate_observed` distinguem a espera pela leitura que trouxe o
+  candidato e a observação pelo app. A estimativa usa a posição no bloco
+  alinhada ao retorno da leitura. Aegis reutiliza essa leitura, pois o
+  timestamp de captura do Android exige uma referência estável de posição e
+  relógio e pode faltar em algumas rotas.
+  [Timestamp do AudioRecord](https://developer.android.com/reference/android/media/AudioRecord#getTimestamp(android.media.AudioTimestamp,int))
+- `verification_preparation_started`, `verification_worker_started`,
+  `verification_finished`, `verification_and_claim_finished` e
+  `result_observed` separam a espera pelo áudio adicional, a preparação e
+  execução do verificador, a ida ao servidor e a leitura do resultado pelo
+  capturador. Quando o transporte informa detalhes, o registro inclui tempos
+  do árbitro, autenticação e rede. Parte deles se sobrepõe.
+- `activation_authorized`, os marcos de foco de mídia, de solicitação do
+  painel e do enfileiramento do bip cobrem a preparação após a concessão.
+  O primeiro desenho do painel é observado dentro da View, antes da composição
+  da imagem pelo Android.
+  [Renderização de Views no Android](https://developer.android.com/develop/ui/views/graphics/hardware-accel#model)
+- `cue_worker_started`, `cue_play_returned` e `cue_first_head_observed`
+  distinguem a fila, a preparação do player e o avanço observado na reprodução.
+  A posição reutiliza a checagem de conclusão já existente e pode faltar se
+  o marcador chegar primeiro. O resultado distingue conclusão, cancelamento,
+  falha de preparação, falha de reprodução e tempo limite.
+  [Posição de reprodução do AudioTrack](https://developer.android.com/reference/android/media/AudioTrack#getPlaybackHeadPosition())
+
+Para coletar, use o hands-free normal, com o modo de detecção sem comandos
+desativado. Diga “Aegis” algumas vezes, anote o horário das tentativas lentas
+e se o bip ou painel apareceu primeiro. Em **Configurações → Áudio e voz →
+Hands-free**, use **Exportar relatório de bateria (sem áudio)**. O relatório
+pode ser exportado sem iniciar teste de bateria. Ele contém tempos e estados,
+sem áudio, transcrição ou identificadores do servidor.
+
+O marco primário é uma decisão do detector. O primeiro desenho e a posição
+do player são observações de software. Para medir fisicamente do fim de
+“Aegis” até o bip, use o mesmo microfone externo, um único ouvinte por vez
+e condições de áudio equivalentes entre dispositivos.

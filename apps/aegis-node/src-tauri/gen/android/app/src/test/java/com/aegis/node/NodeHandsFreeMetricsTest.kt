@@ -7,25 +7,58 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class NodeHandsFreeMetricsTest {
-    @Test fun recentCueStagesKeepTheirBuildWhenHistoricalIdentityCatalogIsFull() {
+    @Test fun wakeTimelineKeepsBuildAndLateFeedbackTogetherWhenIdentityCatalogIsFull() {
         val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
         val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{ZoneId.of("America/Sao_Paulo")})
         repeat(64) { metrics.identity("test","old-$it",true,true,true) }
         metrics.identity("current","10000011",true,true,true)
         assertEquals("unknown_overflow",metrics.identityToken())
-        metrics.wakeCueStage(900L,"requested",650L)
-        metrics.wakeCueStage(900L,"first_head",90L)
-        metrics.wakeCueStage(900L,"play_returned",-1L)
-        val events=JSONObject(metrics.export()).getJSONArray("events")
-        val stages=(0 until events.length()).map { events.getJSONObject(it) }
-            .filter { it.getString("name")=="wake_cue_stage" }.map { it.getJSONObject("details") }
-        assertEquals(listOf("requested","first_head"),stages.map { it.getString("stage") })
-        assertEquals(listOf(650L,90L),stages.map { it.getLong("durationMs") })
-        for(stage in stages) {
-            assertEquals(900L,stage.getLong("requestedAtElapsedMs"))
-            assertEquals("current",stage.getString("appVersion"))
-            assertEquals("10000011",stage.getString("build"))
+        val trace=HandsFreeWakeLatency(900L,3200,2400,wall)
+        trace.mark("candidate_read_started",750L)
+        trace.mark("candidate_read_returned",950L)
+        trace.mark("cue_enqueued",1100L)
+        metrics.retainWakeActivation(trace,"activation_requested")
+        trace.mark("panel_first_draw",1150L)
+        trace.mark("panel_first_draw",1190L)
+        trace.cueFinished("completed",1100L,1160L,1180L,1200L)
+        val activation=JSONObject(metrics.export()).getJSONArray("wakeActivations").getJSONObject(0)
+        assertEquals("current",activation.getString("appVersion"))
+        assertEquals("10000011",activation.getString("build"))
+        assertEquals(2400,activation.getInt("candidateOffsetSamples"))
+        assertEquals("activation_requested",activation.getString("outcome"))
+        assertEquals("completed",activation.getString("cueResult"))
+        val offsets=activation.getJSONObject("offsetsMs")
+        assertEquals(-150L,offsets.getLong("candidate_read_started"))
+        assertEquals(250L,offsets.getLong("panel_first_draw"))
+        assertEquals(200L,offsets.getLong("cue_worker_started"))
+        assertEquals(280L,offsets.getLong("cue_first_head_observed"))
+        assertFalse(offsets.has("verification_finished"))
+        assertFalse(activation.has("coordinator"))
+    }
+
+    @Test fun wakeTimelineIsBoundedAndRestoredWithoutReattributingPriorBuilds() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var saved=""
+        val original=HandsFreeMetrics(null,{saved=it},{1200L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        original.identity("test","1",true,true,true)
+        repeat(50) { index ->
+            original.retainWakeActivation(HandsFreeWakeLatency(900L,3200,index,wall),"suppressed")
         }
+        val before=JSONObject(original.export()).getJSONArray("wakeActivations")
+        assertEquals(24,before.length())
+        assertEquals(26,before.getJSONObject(0).getInt("candidateOffsetSamples"))
+        val restarted=HandsFreeMetrics(saved,{},{1201L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        restarted.identity("test","2",true,true,true)
+        restarted.retainWakeActivation(HandsFreeWakeLatency(1201L,3200,2500,wall),"timed_out")
+        val after=JSONObject(restarted.export()).getJSONArray("wakeActivations")
+        assertEquals(24,after.length())
+        assertEquals(27,after.getJSONObject(0).getInt("candidateOffsetSamples"))
+        assertEquals("1",after.getJSONObject(22).getString("build"))
+        val newest=after.getJSONObject(23)
+        assertEquals("2",newest.getString("build"))
+        assertEquals("timed_out",newest.getString("outcome"))
+        assertFalse(newest.has("cueResult"))
+        assertEquals(0,newest.getJSONObject("offsetsMs").length())
     }
 
     @Test fun prefetchCannotReplaceTheFirstSpeechCorrelationAndDetailedIdsRemainBounded() {
