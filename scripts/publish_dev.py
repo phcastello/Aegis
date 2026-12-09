@@ -73,6 +73,10 @@ SAFE_MIGRATIONS = {
     # conversations. Existing rows and old client/API contracts are preserved.
     "20261130200242_AddPrimaryConversation":
         "eff7452d33144fa88a7fa185179ae11b1375f03794e5dc2f8277b937eb526790",
+    # Up adds an optional digest summary and a filtered, nonunique index.
+    # Old writes can omit the column and existing rows retain their prior data.
+    "20261208134651_AddGmailSentinelDigest":
+        "e8346e423ec072145f99a2460d6da448f365aad53d5b8603ff40a3f72ed1420b",
 }
 
 
