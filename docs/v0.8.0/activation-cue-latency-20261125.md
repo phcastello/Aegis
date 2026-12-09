@@ -57,3 +57,27 @@ O cabeçalho opcional `X-Aegis-Election-Wait-Ms` é registrado somente em uma co
 O cliente reutiliza o pool OkHttp compartilhado de até uma conexão ociosa, mas mantém essa conexão até cinco minutos em vez de 30 segundos. É a duração ociosa padrão do [ConnectionPool em OkHttp 4.12.0](https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/main/kotlin/okhttp3/ConnectionPool.kt), com limite de conexões menor que o padrão. Isso permite a reutilização HTTP/TLS entre chamadas próximas quando o servidor e a rede preservarem a conexão; não cria probes, pings ou uma conexão permanente. O [ExchangeFinder](https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/main/kotlin/okhttp3/internal/connection/ExchangeFinder.kt) valida a saúde das conexões reaproveitadas, inclusive em POST. Uma conexão perdida ainda pode falhar; não alteramos o prazo de candidatura, a configuração sem retry automático nem a política de redirecionamentos. A economia real de uma negociação TLS e qualquer efeito energético precisam ser medidos no aparelho.
 
 Verificação: 49 testes JVM de áudio, janela do verificador, candidatura pendente e eleição passaram, com OkHttp 4.12 em servidor loopback e fronteiras Android de identidade/holder de transporte simuladas; 23 testes de contrato selecionados passaram. Foram testados a idade monotônica no cabeçalho, JSON compatível, concessão com tempo informado, cabeçalho ausente/duplicado/inválido/implausível e a ausência de métricas em decisões inválidas. Ainda não houve nova medição física desta revisão.
+
+## Preparação do sinal e do painel após a concessão
+
+O Android solicita o painel e o sinal antes de serializar o checkpoint de
+métricas. O painel lê o estado de captura em memória, enquanto a configuração
+continua usando o snapshot completo com bateria, modelo e permissões.
+A confirmação da palavra, a concessão do servidor, a preparação da captura e
+a verificação do foco de mídia continuam antes da solicitação do sinal.
+
+O export local inclui eventos `wake_cue_stage` com versão, build e o instante
+monotônico da solicitação. Na mesma solicitação, `requested` mede o intervalo
+desde a decisão primária estimada. `play_returned` e `first_head` medem
+separadamente o tempo desde o enfileiramento até o retorno de `play()` e até
+a primeira posição positiva observada na reprodução. A leitura reutiliza a
+verificação de conclusão já existente. A métrica pode faltar se o marcador
+concluir primeiro. O contador geral de falhas permanece disponível e os novos
+contadores distinguem preparação, reprodução e tempo limite de conclusão.
+Essas observações dispensam áudio e funcionam mesmo com o catálogo de
+identidades antigas cheio. [Posição de reprodução do AudioTrack](https://developer.android.com/reference/android/media/AudioTrack#getPlaybackHeadPosition())
+
+A medição física continua pendente. Use um mesmo microfone externo para medir
+o fim de “Aegis” até o início do bip, com um único ouvinte por vez e condições
+de áudio equivalentes entre os dispositivos. O marco do detector e a posição
+de reprodução não substituem os instantes acústicos.

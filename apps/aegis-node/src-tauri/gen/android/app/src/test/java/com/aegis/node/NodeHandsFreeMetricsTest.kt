@@ -7,6 +7,27 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class NodeHandsFreeMetricsTest {
+    @Test fun recentCueStagesKeepTheirBuildWhenHistoricalIdentityCatalogIsFull() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        repeat(64) { metrics.identity("test","old-$it",true,true,true) }
+        metrics.identity("current","10000011",true,true,true)
+        assertEquals("unknown_overflow",metrics.identityToken())
+        metrics.wakeCueStage(900L,"requested",650L)
+        metrics.wakeCueStage(900L,"first_head",90L)
+        metrics.wakeCueStage(900L,"play_returned",-1L)
+        val events=JSONObject(metrics.export()).getJSONArray("events")
+        val stages=(0 until events.length()).map { events.getJSONObject(it) }
+            .filter { it.getString("name")=="wake_cue_stage" }.map { it.getJSONObject("details") }
+        assertEquals(listOf("requested","first_head"),stages.map { it.getString("stage") })
+        assertEquals(listOf(650L,90L),stages.map { it.getLong("durationMs") })
+        for(stage in stages) {
+            assertEquals(900L,stage.getLong("requestedAtElapsedMs"))
+            assertEquals("current",stage.getString("appVersion"))
+            assertEquals("10000011",stage.getString("build"))
+        }
+    }
+
     @Test fun prefetchCannotReplaceTheFirstSpeechCorrelationAndDetailedIdsRemainBounded() {
         val trace=HandsFreeTurnLatency()
         trace.speech("first");trace.speech("second")

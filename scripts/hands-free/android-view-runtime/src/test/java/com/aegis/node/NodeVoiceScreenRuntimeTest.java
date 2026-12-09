@@ -86,7 +86,7 @@ public class NodeVoiceScreenRuntimeTest {
         if (session != null) call(session, "onHide");
     }
 
-    private void state(String state) throws Exception { call(session, "refresh", state, ""); }
+    private void state(String state) throws Exception { call(session, "refresh", state); }
     private boolean keepScreenOn() {
         return (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0;
     }

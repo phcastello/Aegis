@@ -148,7 +148,7 @@ test('exclusive media focus starts only at an accepted conversation and survives
   const acquisition = capture.indexOf('sessionMediaFocus.acquire(session)');
   assert.ok(acquisition > capture.indexOf('if(diagnostic)'));
   assert.ok(acquisition > capture.indexOf('if(batteryStudy)'));
-  assert.ok(acquisition < capture.indexOf('cueCompletion=beep()'));
+  assert.ok(acquisition < capture.indexOf('cueCompletion=beep('));
   assert.match(capture.slice(acquisition - 32, acquisition), /!continuation/);
   assert.equal(capture.match(/sessionMediaFocus\.acquire\(/g)?.length, 1);
   const run = runtime.slice(runtime.indexOf('private fun run(generation:'), runtime.indexOf('private fun capture('));

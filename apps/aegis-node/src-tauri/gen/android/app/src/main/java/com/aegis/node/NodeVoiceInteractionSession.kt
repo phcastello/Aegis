@@ -124,7 +124,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
             decorView.post{clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)}
         }
         visualizer?.show(this,boundSession)
-        val state=runtime.state();refresh(state.optString("status"),state.optString("message"))
+        refresh(runtime.presentationStatus())
         updateScreenPolicy()
     }
     /** ACTION_OUTSIDE is delivered to the Window callback, not its child Views.
@@ -186,7 +186,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         if(view!=null && view.width>0){view.getLocationInWindow(location);outInsets.touchableRegion.set(location[0],location[1],location[0]+view.width,location[1]+view.height)}
         else outInsets.touchableRegion.setEmpty()
     }
-    internal fun refresh(state:String,message:String) {
+    internal fun refresh(state:String) {
         if(!presentation.refresh(state))return
         if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
         displayedState=state

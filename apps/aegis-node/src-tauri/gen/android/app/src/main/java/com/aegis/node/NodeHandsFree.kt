@@ -152,6 +152,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     private var continuityActivation:HandsFreeConversationContinuity.Activation?=null
     @Volatile private var sessionId:String?=null
     internal fun activeSessionToken():String?=sessionId
+    internal fun presentationStatus():String=status
     internal fun activationNeedsWake(token:String)=sessionId==token && !sessionCancelled && !initialInteractive
     private var sessionPower:PowerManager.WakeLock?=null
     private var sessionPowerToken:String?=null
@@ -274,7 +275,14 @@ internal class HandsFreeRuntime(private val context:Context) {
         main.postDelayed({expire()},2000)
     }
     private val playback=HandsFreePlayback(context)
-    private val activationCue=HandsFreeActivationCue{metrics.add("beep_failures")}
+    private val activationCue=HandsFreeActivationCue { reason ->
+        metrics.add("beep_failures")
+        metrics.add(when (reason) {
+            HandsFreeCueFailure.SETUP -> "beep_failure_setup"
+            HandsFreeCueFailure.PLAYBACK -> "beep_failure_playback"
+            HandsFreeCueFailure.MARKER_TIMEOUT -> "beep_failure_marker_timeout"
+        })
+    }
     // Retain the registration for this process singleton's lifetime; no identity is persisted.
     private val identityObserver=NodeNativeSession.observeIdentity(context){identityChanged()}
     private fun currentIdentity()=NodeNativeSession.read(context)?.let{NodeNativeSession.fingerprint(it)}
@@ -423,10 +431,11 @@ internal class HandsFreeRuntime(private val context:Context) {
         val startup=batteryCaptureStartup
         return if(startup?.audioEpoch==generation)startup.failure()==null else !batteryChanging
     }
-    private fun setState(value:String,text:String) {
-        status=value;message=text;metrics.state(value)
+    private fun setState(value:String,text:String, recordMetrics:Boolean=true) {
+        status=value;message=text
+        if(recordMetrics)metrics.state(value)
         val generation=epoch
-        main.post{if(epoch==generation && status==value && message==text){NodeVoiceInteractionSession.current?.refresh(value,text);service?.updateNotification(text)}}
+        main.post{if(epoch==generation && status==value && message==text){NodeVoiceInteractionSession.current?.refresh(value);service?.updateNotification(text)}}
     }
     private fun stop(value:String,text:String) {
         val stoppedEpoch=synchronized(lock) {
@@ -832,9 +841,18 @@ internal class HandsFreeRuntime(private val context:Context) {
         collection.finish(id,finalState,reason,transcription)
     }
     private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed)}}}
-    private fun beep():HandsFreeCueCompletion {
+    private fun beep(cueRequestedAt:Long?=null):HandsFreeCueCompletion {
         val identity=metrics.identityToken()
-        return activationCue.play{delay->metrics.timing("activation_cue_enqueue_to_play",delay,identity)}
+        return activationCue.play(
+            onFirstHead = { delay ->
+                metrics.timing("activation_cue_enqueue_to_first_head",delay,identity)
+                cueRequestedAt?.let { metrics.wakeCueStage(it,"first_head",delay) }
+            },
+            onStarted = { delay ->
+                metrics.timing("activation_cue_enqueue_to_play",delay,identity)
+                cueRequestedAt?.let { metrics.wakeCueStage(it,"play_returned",delay) }
+            },
+        )
     }
 
     private class MicrophoneUnavailable:Exception()
@@ -1977,10 +1995,15 @@ internal class HandsFreeRuntime(private val context:Context) {
                             cancelSession(session,"audio_focus_lost")
                             return ByteArray(0)
                         }
-                        metrics.add("sessions_started");setState("capturing","Escutando pedido…");showSession()
-                        if(!continuation) {
-                            val cueRequestedAt=SystemClock.elapsedRealtime()
-                            cueCompletion=beep()
+                        metrics.add("sessions_started")
+                        setState("capturing","Escutando pedido…", recordMetrics=false)
+                        showSession()
+                        val cueRequestedAt=if(continuation) null else SystemClock.elapsedRealtime()
+                        if(cueRequestedAt!=null)cueCompletion=beep(cueRequestedAt.takeIf{electWake && !assistantActivation})
+                        // State checkpointing serializes the entire metrics history. Let the
+                        // already-authorized panel and cue start independently of that work.
+                        metrics.state("capturing")
+                        if(cueRequestedAt!=null) {
                             if(electWake && !assistantActivation)verifiedOutcome?.let { outcome ->
                                 val identity=metrics.identityToken()
                                 metrics.timing("wake_primary_read_observation_estimate",candidateObservedAt-candidateDecisionEstimatedAt,identity)
@@ -2012,6 +2035,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 }
                                 metrics.timing("wake_grant_observed_to_cue_request",cueRequestedAt-grantObservedAt,identity)
                                 metrics.timing("wake_decision_to_cue_request_estimate",cueRequestedAt-candidateDecisionEstimatedAt,identity)
+                                metrics.wakeCueStage(cueRequestedAt,"requested",cueRequestedAt-candidateDecisionEstimatedAt)
                             }
                         }
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}

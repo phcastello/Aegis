@@ -173,6 +173,13 @@ internal class HandsFreeMetrics internal constructor(
         events.put(event)
         while(events.length()>128)events.remove(0)
     }
+    // Keep recent cue observations attributable even if the historical identity catalog is full.
+    @Synchronized fun wakeCueStage(requestedAtMs:Long,stage:String,durationMs:Long) {
+        if(durationMs<0)return
+        event("wake_cue_stage",JSONObject().put("requestedAtElapsedMs",requestedAtMs)
+            .put("appVersion",root.optString("appVersion","unknown")).put("build",root.optString("build","unknown"))
+            .put("stage",stage).put("durationMs",durationMs))
+    }
     @Synchronized fun device(locked:Boolean,interactive:Boolean,battery:Int?,charging:Boolean?) {
         tick()
         val at=now().toString();val percent=battery?.takeIf{it in 0..100}

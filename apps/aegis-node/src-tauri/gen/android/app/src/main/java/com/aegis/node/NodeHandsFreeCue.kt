@@ -19,8 +19,10 @@ internal class HandsFreeCueCompletion {
     fun complete(){completedAtMs=System.nanoTime()/1_000_000L}
 }
 
+internal enum class HandsFreeCueFailure { SETUP, PLAYBACK, MARKER_TIMEOUT }
+
 /** Tiny local PCM cue. Its worker never blocks capture, the UI or a detector handoff. */
-internal class HandsFreeActivationCue(private val failure:()->Unit={}) {
+internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)->Unit={}) {
     private val generation=AtomicInteger()
     private val lock=Any()
     private val executor=ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(1),
@@ -28,13 +30,21 @@ internal class HandsFreeActivationCue(private val failure:()->Unit={}) {
         .apply{allowCoreThreadTimeOut(true)}
     @Volatile private var active:AudioTrack?=null
     @Volatile private var completion:CountDownLatch?=null
-    fun play(onStarted:(Long)->Unit={}):HandsFreeCueCompletion {
+    fun play(onFirstHead:(Long)->Unit={},onStarted:(Long)->Unit={}):HandsFreeCueCompletion {
         val token=generation.incrementAndGet()
         val ready=HandsFreeCueCompletion()
         val requestedAt=System.nanoTime()
         executor.execute {
             var player:AudioTrack?=null
             var startedDelay:Long?=null
+            var firstHeadDelay:Long?=null
+            var phase=HandsFreeCueFailure.SETUP
+            var failureReason:HandsFreeCueFailure?=null
+            fun observePlaybackHead(track:AudioTrack):Int {
+                val head=track.playbackHeadPosition
+                if(head>0 && firstHeadDelay==null)firstHeadDelay=(System.nanoTime()-requestedAt)/1_000_000L
+                return head
+            }
             try {
                 if(token!=generation.get())return@execute
                 val pcm=HandsFreeCueSignal.samples
@@ -57,6 +67,7 @@ internal class HandsFreeActivationCue(private val failure:()->Unit={}) {
                 check(track.setNotificationMarkerPosition(pcm.size)==AudioTrack.SUCCESS)
                 check(track.setVolume(HandsFreeCueSignal.PLAYER_GAIN)==AudioTrack.SUCCESS)
                 // A cancellation cannot stop the track and then race with a late play().
+                phase=HandsFreeCueFailure.PLAYBACK
                 val started=synchronized(lock){if(token!=generation.get())false else {track.play();true}}
                 if(!started)return@execute
                 // This is the local AudioTrack start call, not a measurement of acoustic output.
@@ -66,23 +77,26 @@ internal class HandsFreeActivationCue(private val failure:()->Unit={}) {
                 while(token==generation.get() && System.nanoTime()<deadline) {
                     // Do not wait another half second when the marker is queued on
                     // a busy main looper but the playback head already reached it.
-                    if(done.await(10,TimeUnit.MILLISECONDS) || track.playbackHeadPosition>=pcm.size) {
+                    if(done.await(10,TimeUnit.MILLISECONDS) || observePlaybackHead(track)>=pcm.size) {
                         finished=true
                         break
                     }
                 }
                 synchronized(lock) {
                     if(token!=generation.get())return@execute
-                    check(finished || track.playbackHeadPosition>=pcm.size){"activation_cue_playback_timeout"}
+                    if(!finished && observePlaybackHead(track)<pcm.size)failureReason=HandsFreeCueFailure.MARKER_TIMEOUT
                 }
-            }catch(_:InterruptedException){Thread.currentThread().interrupt();if(token==generation.get())failure()}
-            catch(_:Exception){if(token==generation.get())failure()}
+            }catch(_:InterruptedException){Thread.currentThread().interrupt();failureReason=phase}
+            catch(_:Exception){failureReason=phase}
             finally {
                 ready.complete()
                 synchronized(lock){completion=null;active=null}
                 try{player?.stop()}catch(_:Exception){}
                 try{player?.release()}catch(_:Exception){}
+                // A positive playback head is only a software observation, not speaker onset.
                 startedDelay?.let{try{onStarted(it)}catch(_:RuntimeException){}}
+                firstHeadDelay?.let{try{onFirstHead(it)}catch(_:RuntimeException){}}
+                if(token==generation.get())failureReason?.let{try{failure(it)}catch(_:RuntimeException){}}
             }
         }
         return ready
