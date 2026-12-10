@@ -453,6 +453,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: true,
                     episode_id: Some(episode),
+                    coordinator: None,
                 })),
                 Some(episode),
                 "activated",
@@ -461,6 +462,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: false,
                     episode_id: Some(episode),
+                    coordinator: None,
                 })),
                 Some(episode),
                 "election_lost",
@@ -469,6 +471,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: false,
                     episode_id: None,
+                    coordinator: None,
                 })),
                 None,
                 "election_lost",

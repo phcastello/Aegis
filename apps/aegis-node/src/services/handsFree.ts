@@ -197,7 +197,7 @@ export function batteryRateDifference(after?: HandsFreeBatteryRun, before?: Hand
   return typeof a === 'number' && typeof b === 'number' ? a - b : null;
 }
 
-export type HandsFreeDiagnosticCode = 'command_not_authorized' | 'bridge_unavailable' | 'timeout' | 'invalid_response' | 'native_failure' | 'unsupported' | 'invalid_request' | 'audio_busy' | 'model_invalid' | 'model_runtime_unavailable';
+export type HandsFreeDiagnosticCode = 'command_not_authorized' | 'bridge_unavailable' | 'timeout' | 'invalid_response' | 'native_failure' | 'unsupported' | 'invalid_request' | 'audio_busy' | 'model_invalid' | 'model_runtime_unavailable' | 'report_save_failed';
 const diagnosticMessages: Record<HandsFreeDiagnosticCode, string> = {
   command_not_authorized: 'A autorização interna da escuta está indisponível nesta versão.',
   bridge_unavailable: 'Não foi possível acessar o controle nativo da escuta.',
@@ -208,6 +208,7 @@ const diagnosticMessages: Record<HandsFreeDiagnosticCode, string> = {
   invalid_request: 'A configuração de escuta é inválida.',
   model_invalid: 'Escolha o ZIP original do modelo Micro v2 + Open v2.',
   model_runtime_unavailable: 'Não foi possível carregar o modelo de voz neste computador.',
+  report_save_failed: 'Não foi possível salvar o relatório de latência.',
   audio_busy: 'O áudio está em uso pela sessão hands-free. Aguarde ou cancele a interação.'
 };
 export class HandsFreeError extends Error {
@@ -268,7 +269,7 @@ async function invokeControl(args: Record<string, unknown>): Promise<unknown> {
   try { return await invoke<unknown>('node_hands_free', args); }
   catch (reason) { throw handsFreeError(reason); }
 }
-export type HandsFreeOperation = 'state' | 'configure' | 'permission' | 'assistant' | 'import' | 'export' | 'cancel' | 'collectionConfigure' | 'collectionDelete' | 'collectionSync' | 'batteryStart' | 'batteryFinish' | 'batteryExport' | 'batteryAutoStart' | 'batteryAutoValidate' | 'batteryAutoCancel' | 'mediaReferenceStart' | 'mediaReferenceStop';
+export type HandsFreeOperation = 'state' | 'configure' | 'permission' | 'assistant' | 'import' | 'export' | 'timingExport' | 'cancel' | 'collectionConfigure' | 'collectionDelete' | 'collectionSync' | 'batteryStart' | 'batteryFinish' | 'batteryExport' | 'batteryAutoStart' | 'batteryAutoValidate' | 'batteryAutoCancel' | 'mediaReferenceStart' | 'mediaReferenceStop';
 export interface HandsFreeOptions { enabled?: boolean; diagnostic?: boolean; collectionEnabled?: boolean; collectionLimitMiB?: number; batteryMode?: HandsFreeBatteryMode }
 export async function handsFree(operation: HandsFreeOperation, options?: HandsFreeOptions): Promise<HandsFreeState> {
   return stateResponse(await invokeControl({ operation, ...options }));

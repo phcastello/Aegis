@@ -1,6 +1,8 @@
 #[cfg(windows)]
 use crate::windows_voice_audio::Output;
-use crate::{node_commands::NodeRuntime, windows_voice_signal::wav};
+use crate::{
+    desktop_wake_report::CoordinatorTiming, node_commands::NodeRuntime, windows_voice_signal::wav,
+};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -36,6 +38,7 @@ pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) struct WakeClaim {
     pub granted: bool,
     pub episode_id: Option<Uuid>,
+    pub coordinator: Option<CoordinatorTiming>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -609,13 +612,16 @@ impl Backend {
             .post("/api/nodes/me/voice-activations/claim", 2)
             .timeout(budget)
             .json(&payload);
-        let response = self
-            .send_checked(request)
-            .and_then(|r| self.json_response(r));
+        let sent_at = Instant::now();
+        let response = self.send_checked(request).and_then(|response| {
+            let coordinator =
+                CoordinatorTiming::from_headers(response.headers(), sent_at.elapsed());
+            self.json_response(response).map(|body| (body, coordinator))
+        });
         if response.is_err() || self.cancel.is_cancelled() {
             self.cleanup(format!("/api/nodes/me/voice-activations/{id}"));
         }
-        let response = response?;
+        let (response, coordinator) = response?;
         if detected.elapsed() > Duration::from_secs(2) {
             return Err("election_timeout");
         }
@@ -632,6 +638,7 @@ impl Backend {
             granted,
             // Older servers and unconfirmed episodes may omit the ID.
             episode_id: parse_uuid(&response["episodeId"]).ok(),
+            coordinator,
         })
     }
     fn cleanup(&self, path: String) {

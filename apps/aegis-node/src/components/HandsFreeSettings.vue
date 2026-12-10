@@ -81,7 +81,11 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
       <p v-if="props.platform === 'android'" class="settings-muted">A seleção de assistente é feita na tela oficial do Android. O modelo pessoal deve ser importado uma vez, com a escuta desligada.</p>
       <p v-if="assistantNeedsReconnect" class="settings-muted">Nos aplicativos padrão do Android, escolha outro assistente (ou Nenhum) e selecione a Aegis novamente.</p>
       <label class="audio-preference"><input type="checkbox" :checked="state.diagnostic" :disabled="!canConfigure" @change="run('configure', undefined, ($event.target as HTMLInputElement).checked)" /> Diagnóstico: detectar chamadas sem enviar comandos</label>
-      <div class="settings-actions"><button type="button" :disabled="!canConfigure" @click="run('cancel')">Cancelar interação</button><button v-if="props.platform === 'android'" type="button" :disabled="!canConfigure" @click="run('export')">Exportar métricas e ativações (ZIP)</button></div>
+      <div class="settings-actions">
+        <button type="button" :disabled="!canConfigure" @click="run('cancel')">Cancelar interação</button>
+        <button v-if="props.platform === 'android'" type="button" :disabled="!canConfigure" @click="run('export')">Exportar métricas e ativações (ZIP)</button>
+        <button v-else type="button" :disabled="!canConfigure" @click="run('timingExport')">Exportar latência do hands-free (sem áudio)</button>
+      </div>
       <fieldset v-if="state.mediaReference" class="media-reference-settings">
         <legend>Cancelamento de áudio de mídia (experimental)</legend>
         <p>Autorize o áudio de músicas, vídeos e jogos para melhorar a escuta enquanto outras mídias tocam. A referência é processada localmente em memória e descartada; a Aegis não grava a tela.</p>

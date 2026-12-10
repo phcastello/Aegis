@@ -12,7 +12,7 @@ test('only a granted Windows activation pauses media and plays the cue', () => {
   const suppressed = cycle.indexOf('if !grant.is_ok_and(|claim| claim.granted) || cancel.is_cancelled()');
   const winner = cycle.indexOf('let granted_at =');
   const pause = cycle.indexOf('let _paused = PausedMedia::new(manager)');
-  const cue = cycle.indexOf('windows_voice_audio::cue(cancel)?');
+  const cue = cycle.indexOf('windows_voice_audio::cue(');
   const endpoint = cycle.indexOf('endpoint.after_cue(mic.pending())');
   assert.ok(lookup >= 0 && lookup < claim && claim < sample && sample < suppressed);
   assert.ok(suppressed < winner && winner < pause && pause < cue && cue < endpoint);
@@ -22,4 +22,19 @@ test('only a granted Windows activation pauses media and plays the cue', () => {
   const pauseGuard = source.slice(guardStart, source.indexOf('#[cfg(test)]', guardStart));
   assert.match(pauseGuard, /Playback::Playing[\s\S]*?TryPauseAsync\(\)[\s\S]*?Ok\(Ok\(true\)\) => Some\(session\)/);
   assert.match(pauseGuard, /if let Some\(session\) = &self\.0[\s\S]*?Playback::Paused[\s\S]*?TryPlayAsync\(\)/);
+});
+
+test('desktop cue timing follows PCM submission and successful drain on both platforms', () => {
+  for (const [host, entry] of [['windows', 'pub fn cue('], ['linux', 'pub(crate) fn play_cue(']]) {
+    const audio = readFileSync(new URL(`../src-tauri/src/${host}_voice_audio.rs`, import.meta.url), 'utf8');
+    const cue = audio.slice(audio.indexOf(entry));
+    assert.match(cue, /Output::open\(\)\?;\s*mark\("cue_output_opened"/);
+    assert.match(cue, /output\.write\(&samples, cancel\)\?;[\s\S]*?mark\("cue_pcm_submitted"/);
+    assert.match(cue, /output\.finish\(cancel\)\?;\s*mark\("cue_finished"/);
+    if (host === 'windows') {
+      assert.match(cue, /output\.played_frames\(\)\.is_some_and\(\|frames\| frames > 0\) \{\s*mark\("cue_first_head_observed"/);
+    } else {
+      assert.doesNotMatch(cue, /cue_first_head_observed/);
+    }
+  }
 });

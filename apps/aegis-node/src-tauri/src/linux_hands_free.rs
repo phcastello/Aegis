@@ -1,5 +1,6 @@
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
+    desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     linux_voice_audio::{play_cue, Input, Output},
     linux_wakeword::{self, Detector},
     windows_voice_backend::{Backend, Result, TurnInspection, VoiceTurnRequest},
@@ -42,6 +43,7 @@ struct State {
 struct Shared {
     app: AppHandle,
     dir: PathBuf,
+    wake_history: WakeHistory,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -122,6 +124,7 @@ impl LinuxHandsFree {
         let shared = Arc::new(Shared {
             app: app.clone(),
             dir,
+            wake_history: WakeHistory::default(),
             state: Mutex::new(State {
                 settings,
                 status: if settings.enabled {
@@ -160,6 +163,12 @@ impl LinuxHandsFree {
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
+    }
+
+    pub(crate) fn export_wake_report(&self) -> Value {
+        self.shared
+            .wake_history
+            .export("linux", &self.shared.app.package_info().version.to_string())
     }
 
     pub fn operate(
@@ -334,14 +343,25 @@ fn cycle(
     let mut detector = Detector::open(&shared.dir)?;
     let mut input = Input::open()?;
     let mut background = Background::default();
-    let confidence = loop {
-        let Some(samples) = input.read(cancel)? else {
-            continue;
+    let (confidence, read_started, read_returned, detector_started, observed) = loop {
+        let read_started = Instant::now();
+        let samples = loop {
+            if let Some(samples) = input.read(cancel)? {
+                break samples;
+            }
         };
+        let read_returned = Instant::now();
         shared.publish("listening");
         background.push(&samples);
+        let detector_started = Instant::now();
         if let Some(score) = detector.accept(&samples)? {
-            break score;
+            break (
+                score,
+                read_started,
+                read_returned,
+                detector_started,
+                Instant::now(),
+            );
         }
     };
     if diagnostic {
@@ -355,13 +375,27 @@ fn cycle(
     let detected = now
         .checked_sub(CAPTURE_BLOCK * queued_blocks(&input) as u32)
         .unwrap_or(now);
-    if !backend
-        .claim(session, detected, confidence, background.snr())?
-        .granted
-    {
-        return Ok(());
+    let mut wake = WakeAttempt::new(
+        detected,
+        observed,
+        read_started,
+        read_returned,
+        detector_started,
+        BLOCK,
+    );
+    wake.mark("claim_started", Instant::now());
+    let claim = backend.claim(session, detected, confidence, background.snr());
+    wake.mark("claim_finished", Instant::now());
+    wake.coordinator = claim.ok().and_then(|claim| claim.coordinator);
+    if !claim.is_ok_and(|claim| claim.granted) {
+        shared
+            .wake_history
+            .record(wake, claim_skip_outcome(claim.err(), false), None);
+        return claim.map(|_| ());
     }
+    wake.mark("activation_authorized", Instant::now());
     if cancel.is_cancelled() {
+        shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
     drop(detector);
@@ -371,7 +405,11 @@ fn cycle(
         "aegis-linux-voice-conversation",
         json!({"conversationId": null}),
     );
-    play_cue(cancel)?;
+    wake.mark("capture_state_published", Instant::now());
+    wake.mark("cue_enqueued", Instant::now());
+    let cue = play_cue(cancel, |stage, at| wake.mark(stage, at));
+    shared.wake_history.record_cue(wake, cue);
+    cue?;
     converse(
         shared, input, backend, cancel, session, background, generation,
     )

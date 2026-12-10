@@ -1,13 +1,14 @@
 //! One opt-in listener per desktop installation. The worker owns the microphone,
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{
+    desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     windows_barge_in_signal::{BargeInSignal, RenderReference},
     windows_voice_audio::{self, Input, Output, PlaybackControl},
     windows_voice_backend::{
         AcceptedInterruption, Backend, InterruptionContext, InterruptionDecision,
         ResearchSpeechStatus, Result, TurnInspection, TurnReport, VoiceTurnRequest,
     },
-    windows_voice_signal::{Background, Capture, Endpoint, Waveform},
+    windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
     windows_wake_dataset::{Clip, PreRoll, Queue},
     windows_wakeword,
 };
@@ -80,6 +81,7 @@ impl State {
 struct Shared {
     app: AppHandle,
     dir: PathBuf,
+    wake_history: WakeHistory,
     wake_queue: Arc<Queue>,
     state: Mutex<State>,
     changed: Condvar,
@@ -301,6 +303,7 @@ impl WindowsHandsFree {
             app: app.clone(),
             wake_queue: Queue::start(&dir, app.clone())?,
             dir,
+            wake_history: WakeHistory::default(),
             state: Mutex::new(State {
                 settings,
                 status: if settings.enabled {
@@ -327,6 +330,11 @@ impl WindowsHandsFree {
     }
     pub fn set_window_handle(&self, handle: isize) {
         self.0.window_handle.store(handle, Ordering::Release);
+    }
+    pub(crate) fn export_wake_report(&self) -> Value {
+        self.0
+            .wake_history
+            .export("windows", &self.0.app.package_info().version.to_string())
     }
     pub fn shutdown(&self) {
         self.0.wake_queue.stop();
@@ -547,13 +555,22 @@ fn cycle(
     let mut mic = Input::open()?;
     let mut history = Background::default();
     shared.publish("listening");
-    let confidence = loop {
+    let (confidence, read_started, read_returned, detector_started, observed) = loop {
         ring.before_read(shared.wake_queue.epoch(), || mic.pending());
+        let read_started = Instant::now();
         let samples = mic.read(cancel)?;
+        let read_returned = Instant::now();
         history.push(&samples);
         ring.push(shared.wake_queue.epoch(), &samples);
+        let detector_started = Instant::now();
         if let Some(score) = detector.accept(&samples)? {
-            break score;
+            break (
+                score,
+                read_started,
+                read_returned,
+                detector_started,
+                Instant::now(),
+            );
         }
         if let Some(result) = shared.next_research() {
             let backend = Backend::open(&shared.app, http, cancel)?;
@@ -578,12 +595,27 @@ fn cycle(
         }
     };
     let detected = Instant::now() - Duration::from_millis(20 * mic.pending() as u64);
+    let mut wake = (!diagnostic).then(|| {
+        let mut wake = WakeAttempt::new(
+            detected,
+            observed,
+            read_started,
+            read_returned,
+            detector_started,
+            BLOCK,
+        );
+        wake.mark("backend_open_started", Instant::now());
+        wake
+    });
     let session = Uuid::new_v4();
     let backend = if !diagnostic || shared.wake_queue.epoch() % 2 == 1 {
         Some(Backend::open(&shared.app, http, cancel))
     } else {
         None
     };
+    if let Some(wake) = &mut wake {
+        wake.mark("backend_open_finished", Instant::now());
+    }
     let sample = backend
         .as_ref()
         .and_then(|value| value.as_ref().ok())
@@ -600,16 +632,38 @@ fn cycle(
         shared.publish("diagnostic_wake");
         return Ok(());
     }
-    let backend = backend.ok_or("backend_unavailable")??;
+    let mut wake = wake.expect("only automatic activations are measured");
+    let backend = match backend
+        .ok_or("backend_unavailable")
+        .and_then(|backend| backend)
+    {
+        Ok(backend) => backend,
+        Err(error) => {
+            shared.wake_history.record(
+                wake,
+                claim_skip_outcome(Some(error), cancel.is_cancelled()),
+                None,
+            );
+            return Err(error);
+        }
+    };
     // The read-only manager request is asynchronous. Start it during the
     // election, not after it; only the winning node may inspect/pause media.
     let lookup_started = Instant::now();
     let lookup = MediaManager::RequestAsync().ok();
+    wake.mark("claim_started", Instant::now());
     let grant = backend.claim(session, detected, confidence, history.snr());
+    wake.mark("claim_finished", Instant::now());
+    wake.coordinator = grant.ok().and_then(|claim| claim.coordinator);
     if let Some(sample) = &sample {
         sample.record_election(grant);
     }
     if !grant.is_ok_and(|claim| claim.granted) || cancel.is_cancelled() {
+        shared.wake_history.record(
+            wake,
+            claim_skip_outcome(grant.err(), cancel.is_cancelled()),
+            None,
+        );
         if let Some(operation) = lookup {
             let _ = operation.Cancel();
         }
@@ -631,6 +685,7 @@ fn cycle(
         };
     }
     let granted_at = Instant::now();
+    wake.mark("activation_authorized", granted_at);
     drop(detector);
     // A completed lookup returns immediately, even when the remaining timeout
     // is zero. An unfinished lookup must not add another full wait to the cue.
@@ -647,10 +702,14 @@ fn cycle(
         }
     });
     if cancel.is_cancelled() {
+        shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
+    wake.mark("media_pause_started", Instant::now());
     let _paused = PausedMedia::new(manager);
+    wake.mark("media_pause_finished", Instant::now());
     if cancel.is_cancelled() {
+        shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
     // A granted session can navigate the existing webview, never activate or
@@ -661,8 +720,12 @@ fn cycle(
         json!({"conversationId": null}),
     );
     shared.publish("capturing");
+    wake.mark("capture_state_published", Instant::now());
     let cue_started = Instant::now();
-    windows_voice_audio::cue(cancel)?;
+    wake.mark("cue_enqueued", cue_started);
+    let cue = windows_voice_audio::cue(cancel, |stage, at| wake.mark(stage, at));
+    shared.wake_history.record_cue(wake, cue);
+    cue?;
     // Local diagnostics only: monotonic durations, no recording, words, device
     // identity or backend credentials. Playback time includes driver startup.
     eprintln!(

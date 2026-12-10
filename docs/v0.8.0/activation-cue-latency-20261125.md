@@ -112,3 +112,50 @@ O marco primário é uma decisão do detector. O primeiro desenho e a posição
 do player são observações de software. Para medir fisicamente do fim de
 “Aegis” até o bip, use o mesmo microfone externo, um único ouvinte por vez
 e condições de áudio equivalentes entre dispositivos.
+
+## Medição comparável no Windows e no Fedora
+
+Em **Configurações → Áudio e voz → Hands-free**, a ação **Exportar latência
+do hands-free (sem áudio)** salva um JSON local no destino escolhido pelo
+usuário. O desktop conserva as últimas 24 tentativas automáticas detectadas
+enquanto o app estiver aberto. O relatório traz a plataforma, a versão, o
+resultado da candidatura e os marcos em `wakeActivations`. Use o hands-free
+no modo normal para coletar os tempos de todas as etapas.
+O cancelamento do pedido depois do bip fica fora da medição da ativação.
+
+Windows e Fedora leem blocos de 20 ms, com uma inferência do Open v2 a cada
+80 ms. O Android usa um detector primário seguido de confirmação. No
+desktop, o zero de `offsetsMs` é o instante aproximado usado para o prazo da
+candidatura, obtido no bloco que confirmou a palavra e descontando os blocos
+pendentes de leitura. Use `candidate_read_started`,
+`candidate_read_returned`, `detector_started` e
+`primary_candidate_observed` para examinar o trecho local. A posição
+estimada e os modelos são diferentes entre as plataformas. O fim físico da
+palavra exige uma referência externa comum.
+
+Use `claim_finished - claim_started` no desktop e
+`verification_and_claim_finished - verification_finished` no Android para
+comparar o pedido ao coordenador. O desktop inclui os tempos do árbitro e
+da autenticação quando o servidor retorna cabeçalhos válidos. O restante
+da medição via HTTP cobre o caminho até os cabeçalhos de resposta, incluindo
+espera de rede e de processamento no servidor.
+
+`capture_state_published` marca a emissão do estado no desktop.
+`cue_enqueued` marca a solicitação do sinal em todas as plataformas.
+No Windows, `cue_pcm_submitted` registra a aceitação do áudio pelo driver e
+`cue_first_head_observed` aparece se a consulta de posição já observar
+avanço. No Fedora, `cue_pcm_submitted` marca a escrita no pipe do
+`pw-play`, e `cue_finished` marca a conclusão observada do processo.
+Esses marcos descrevem a saída de software. Use um microfone externo para
+comparar o instante em que o bip ficou audível.
+[Posição de reprodução no Windows](https://learn.microsoft.com/en-us/windows/win32/multimedia/retrieving-the-current-playback-position) ·
+[`pw-play` no PipeWire](https://docs.pipewire.org/page_man_pw-cat_1.html)
+
+Faça primeiro uma série de chamadas com cada aparelho ouvindo sozinho, na
+mesma distância e usando o alto-falante do aparelho. Anote o horário das tentativas e
+meça o fim de “Aegis” até o bip com o mesmo microfone externo. Faça outra série
+com ambos ouvindo e exporte dos dois aparelhos antes de fechar o app no
+desktop. As entradas `activation_requested` e `suppressed` mostram quem
+recebeu a concessão e quem também se candidatou. Use o horário para
+correlacionar as tentativas e os intervalos monotônicos locais para calcular
+os tempos.

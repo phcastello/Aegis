@@ -654,6 +654,7 @@ fn winner_transcribes_one_command_streams_committed_segments_and_uses_native_pla
         Ok(WakeClaim {
             granted: true,
             episode_id: None,
+            coordinator: None,
         })
     );
     let audio = AudioFixture {
@@ -702,6 +703,7 @@ fn suppressed_wrong_id_stale_and_revoked_candidates_never_proceed() {
         Ok(WakeClaim {
             granted: false,
             episode_id: None,
+            coordinator: None,
         })
     );
     assert_eq!(
@@ -750,6 +752,7 @@ fn wake_claim_reads_an_optional_episode_independently_of_the_activation_id() {
             Ok(WakeClaim {
                 granted: decision == "granted",
                 episode_id,
+                coordinator: None,
             })
         );
     }

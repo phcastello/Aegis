@@ -423,6 +423,7 @@ try {
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.requiresResume = true; });
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   await battery.getByText('O teste foi interrompido. Encerre para voltar às configurações anteriores.', { exact: true }).waitFor();
+  assert.equal(await hf.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).count(), 0);
   await battery.getByRole('button', { name: 'Exportar relatório de bateria (sem áudio)', exact: true }).click();
   assert.equal(await page.evaluate(() => window.hfFixture.calls.at(-1).operation), 'batteryExport');
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isEnabled(), false);
@@ -834,6 +835,9 @@ try {
   assert.equal(await voice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isChecked(), true);
   assert.equal(await voice.getByRole('button', { name: 'Selecionar assistente no Android' }).count(), 0);
   assert.equal(await voice.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)' }).count(), 0);
+  await voice.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).click();
+  assert.deepEqual(await desktop.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'timingExport')),
+    [{ operation: 'timingExport' }]);
   console.log('Windows settings: model import, opt-in and platform controls PASS');
 
   const privateJack = desktop.getByRole('region', { name: 'Fone com fio (P2)', exact: true });
@@ -887,6 +891,9 @@ try {
     [{ operation: 'configure', enabled: true, diagnostic: false }, { operation: 'configure', enabled: true, diagnostic: true }]);
   for (const group of ['Amostras da palavra de ativação', 'Coleta local de ativações', 'Investigar consumo de bateria'])
     assert.equal(await linuxVoice.getByRole('group', { name: group, exact: true }).count(), 0);
+  await linuxVoice.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).click();
+  assert.deepEqual(await linux.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'timingExport')),
+    [{ operation: 'timingExport' }]);
   await linux.getByRole('button', { name: 'Fechar configurações', exact: true }).click();
   await linux.evaluate(() => window.hfFixture.voiceEvent('capturing'));
   const linuxIndicator = linux.locator('.composer .desktop-voice-indicator[data-phase="capturing"]');

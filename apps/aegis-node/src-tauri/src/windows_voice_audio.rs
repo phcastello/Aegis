@@ -635,8 +635,12 @@ impl Drop for Output {
     }
 }
 
-pub fn cue(cancel: &CancellationToken) -> Result<(), &'static str> {
+pub fn cue(
+    cancel: &CancellationToken,
+    mut mark: impl FnMut(&'static str, Instant),
+) -> Result<(), &'static str> {
     let mut output = Output::open()?;
+    mark("cue_output_opened", Instant::now());
     let samples: Vec<i16> = (0..720)
         .map(|i| {
             let phase = i as f32 / 720.;
@@ -646,7 +650,15 @@ pub fn cue(cancel: &CancellationToken) -> Result<(), &'static str> {
         })
         .collect();
     output.write(&samples, cancel)?;
-    output.finish(cancel)
+    mark("cue_pcm_submitted", Instant::now());
+    // The device may still report zero at submission. A missing or zero
+    // cursor leaves the observation absent rather than waiting for it.
+    if output.played_frames().is_some_and(|frames| frames > 0) {
+        mark("cue_first_head_observed", Instant::now());
+    }
+    output.finish(cancel)?;
+    mark("cue_finished", Instant::now());
+    Ok(())
 }
 
 #[cfg(test)]

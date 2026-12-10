@@ -1,5 +1,7 @@
 //! Closed native hands-free controls. Audio and credentials never cross WebView IPC.
 use serde_json::{json, Value};
+#[cfg(any(windows, target_os = "linux"))]
+use std::path::PathBuf;
 
 #[derive(Debug, serde::Serialize)]
 pub struct HandsFreeError {
@@ -26,6 +28,133 @@ fn battery_auto_control(operation: &str) -> Result<(&'static str, Value), HandsF
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn save_wake_report(app: &tauri::AppHandle, report: &Value) -> Result<(), HandsFreeError> {
+    let date = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let name = format!("aegis-hands-free-{}-{date}.json", std::env::consts::OS);
+    let Some(path) = choose_wake_report_path(app, &name)? else {
+        return Ok(());
+    };
+    let directory = path
+        .parent()
+        .ok_or_else(|| HandsFreeError::new("report_save_failed"))?;
+    let mut output = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|_| HandsFreeError::new("report_save_failed"))?;
+    serde_json::to_writer_pretty(&mut output, report)
+        .map_err(|_| HandsFreeError::new("report_save_failed"))?;
+    output
+        .as_file()
+        .sync_all()
+        .map_err(|_| HandsFreeError::new("report_save_failed"))?;
+    output
+        .persist(path)
+        .map_err(|_| HandsFreeError::new("report_save_failed"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn choose_wake_report_path(
+    app: &tauri::AppHandle,
+    name: &str,
+) -> Result<Option<PathBuf>, HandsFreeError> {
+    use gtk::prelude::*;
+    use tauri::Manager;
+
+    let app_handle = app.clone();
+    let name = name.to_owned();
+    let (send, receive) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let parent = app_handle
+            .get_webview_window("main")
+            .and_then(|window| window.gtk_window().ok());
+        let dialog = gtk::FileChooserNative::new(
+            Some("Salvar relatório de latência do hands-free"),
+            parent.as_ref(),
+            gtk::FileChooserAction::Save,
+            Some("Salvar"),
+            Some("Cancelar"),
+        );
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Relatório JSON (*.json)"));
+        filter.add_pattern("*.json");
+        dialog.add_filter(filter);
+        dialog.set_current_name(&name);
+        dialog.set_do_overwrite_confirmation(true);
+        dialog.set_modal(true);
+        let result = if dialog.run() == gtk::ResponseType::Accept {
+            dialog
+                .filename()
+                .map(Some)
+                .ok_or_else(|| HandsFreeError::new("report_save_failed"))
+        } else {
+            Ok(None)
+        };
+        dialog.destroy();
+        let _ = send.send(result);
+    })
+    .map_err(|_| HandsFreeError::new("report_save_failed"))?;
+    receive
+        .recv()
+        .map_err(|_| HandsFreeError::new("report_save_failed"))?
+}
+
+#[cfg(windows)]
+fn choose_wake_report_path(
+    app: &tauri::AppHandle,
+    name: &str,
+) -> Result<Option<PathBuf>, HandsFreeError> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use tauri::Manager;
+    use windows::{
+        core::{PCWSTR, PWSTR},
+        Win32::{Foundation::HWND, UI::Controls::Dialogs::*},
+    };
+
+    let mut path = vec![0u16; 32768];
+    for (target, unit) in path.iter_mut().zip(name.encode_utf16()) {
+        *target = unit;
+    }
+    let title: Vec<_> = "Salvar relatório de latência do hands-free\0"
+        .encode_utf16()
+        .collect();
+    let filter: Vec<_> = "Relatório JSON (*.json)\0*.json\0\0"
+        .encode_utf16()
+        .collect();
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map_or(HWND::default(), |hwnd| HWND(hwnd.0));
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(path.as_mut_ptr()),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_PATHMUSTEXIST
+            | OFN_OVERWRITEPROMPT
+            | OFN_NOREADONLYRETURN
+            | OFN_NOCHANGEDIR
+            | OFN_EXPLORER
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    // The title, filter and path buffers remain live throughout the native call.
+    if !unsafe { GetSaveFileNameW(&mut dialog) }.as_bool() {
+        return if unsafe { CommDlgExtendedError() }.0 == 0 {
+            Ok(None)
+        } else {
+            Err(HandsFreeError::new("report_save_failed"))
+        };
+    }
+    let end = path
+        .iter()
+        .position(|n| *n == 0)
+        .filter(|end| *end > 0)
+        .ok_or_else(|| HandsFreeError::new("report_save_failed"))?;
+    Ok(Some(OsString::from_wide(&path[..end]).into()))
+}
+
 #[tauri::command]
 pub async fn node_hands_free(
     app: tauri::AppHandle,
@@ -50,6 +179,12 @@ pub async fn node_hands_free(
             let control = app.state::<crate::windows_hands_free::WindowsHandsFree>();
             #[cfg(target_os = "linux")]
             let control = app.state::<crate::linux_hands_free::LinuxHandsFree>();
+            if operation == "timingExport" {
+                save_wake_report(&app, &control.export_wake_report())?;
+                return control
+                    .operate("state", None, None, None)
+                    .map_err(HandsFreeError::new);
+            }
             control.operate(&operation, enabled, diagnostic, lease_id).map_err(HandsFreeError::new)
         }).await.map_err(|_| HandsFreeError::new("native_failure"))?;
     }

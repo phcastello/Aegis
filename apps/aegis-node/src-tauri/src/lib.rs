@@ -1,4 +1,6 @@
 mod config;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_wake_report;
 #[cfg(feature = "native-runtime")]
 mod hands_free;
 #[cfg(test)]

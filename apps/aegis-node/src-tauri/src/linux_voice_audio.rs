@@ -227,13 +227,22 @@ impl TurnAudio for Output {
     }
 }
 
-pub(crate) fn play_cue(cancel: &CancellationToken) -> Result<()> {
+pub(crate) fn play_cue(
+    cancel: &CancellationToken,
+    mut mark: impl FnMut(&'static str, Instant),
+) -> Result<()> {
     let mut output = Output::open()?;
+    mark("cue_output_opened", Instant::now());
     let samples: [i16; 720] = std::array::from_fn(|i| {
         let phase = i as f32 / 720.;
         (2800. * (phase * std::f32::consts::PI).sin() * (phase * std::f32::consts::TAU * 24.).sin())
             as i16
     });
     output.write(&samples, cancel)?;
-    output.finish(cancel)
+    // The pipe accepts PCM before PipeWire renders it. pw-play does not
+    // expose a playback cursor through this interface.
+    mark("cue_pcm_submitted", Instant::now());
+    output.finish(cancel)?;
+    mark("cue_finished", Instant::now());
+    Ok(())
 }
