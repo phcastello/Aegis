@@ -1,3 +1,5 @@
+using System.Net.Mail;
+using System.Text.RegularExpressions;
 using Aegis.Application.Memory;
 using Aegis.Application.Prompts;
 using Aegis.Application.Sentinels;
@@ -18,6 +20,8 @@ public interface ISentinelPersonalContext
 public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstructions ownerInstructions,
     IMemoryStore memories, MemoryAutoContextOptions memoryOptions) : ISentinelPersonalContext
 {
+    private const int MemoryLimit = 3;
+
     // This service is scoped to one worker run. Reuse the bounded local snapshot
     // across messages, and select relevant snippets separately for each one.
     private InstructionSettings? instructions;
@@ -42,8 +46,18 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
             var search = string.Join(" ", MemoryQueryTerms.SqlTokens(query).Where(IsUsefulTerm));
             if (search.Length > 0)
             {
-                var relevant = await memories.SearchAsync(search, 3, now, ct);
-                context.AddRange(relevant.Select(m => new SentinelContextItem("valid_memory", Limit(m.Content, 400))));
+                var relevant = await memories.SearchAsync(search, MemoryLimit, now, ct);
+                // A broad search can reject a shared term that appears in several memories.
+                // The domain label helps prioritize lookup only. It does not authenticate the sender.
+                if (SenderSubjectTerm(observation.Sender, subject) is { } term &&
+                    !search.Equals(term, StringComparison.OrdinalIgnoreCase) &&
+                    relevant.Count(record => ContainsExactTerm(record.Content, term)) < 2)
+                {
+                    var related = await memories.SearchAsync(term, MemoryLimit, now, ct);
+                    relevant = related.Concat(relevant).DistinctBy(m => m.Id).Take(MemoryLimit).ToArray();
+                }
+                context.AddRange(relevant.Select(m =>
+                    new SentinelContextItem("valid_memory", Limit(m.Content, 400), m.ValidFrom ?? m.CreatedAt)));
             }
         }
 
@@ -80,6 +94,19 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
     }
 
     private static bool IsUsefulTerm(string term) => term.Length is >= 3 and <= 36 && term.Any(char.IsLetter);
+
+    private static string? SenderSubjectTerm(string sender, string subject)
+    {
+        if (!MailAddress.TryCreate(sender, out var address)) return null;
+        var labels = address.Host.Split('.');
+        if (labels.Length < 2) return null;
+        var term = labels[^2];
+        return term.Length is >= 7 and <= 36 && term.All(char.IsAsciiLetterOrDigit) &&
+            term.Any(char.IsAsciiLetter) && ContainsExactTerm(subject, term) ? term : null;
+    }
+
+    private static bool ContainsExactTerm(string text, string term) => Regex.IsMatch(text,
+        $@"\b{Regex.Escape(term)}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string Limit(string value, int limit) =>
         (value.Length > limit ? value[..limit] : value).Trim();

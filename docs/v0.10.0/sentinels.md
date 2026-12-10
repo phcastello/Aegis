@@ -41,12 +41,27 @@ importantes. O Outlook usa relações e interações e reduz a prioridade de e-m
 em massa. A Aegis prioriza a caixa inteira e exige uma consequência concreta
 para avisar. [Marcadores de importância do Gmail](https://support.google.com/mail/answer/186543?hl=en) · [Caixa de Entrada Destaques do Outlook](https://support.microsoft.com/en-us/outlook/what-is-focused-inbox-1).
 
-A avaliação combina o que o e-mail diz com instruções do proprietário, memórias
-autorizadas e trechos relacionados de conversas recentes ou lembretes. Uma
-obrigação ou risco claro no próprio e-mail também pode justificar aviso.
-Respostas de recebimento e atualizações de baixo impacto ficam em silêncio.
-Um aviso exige uma citação literal que sustente a conclusão. O contexto pessoal
-usado na avaliação é limitado e fica redigido na auditoria.
+A avaliação combina o que o e-mail diz com instruções do proprietário, até
+três memórias vigentes e trechos relacionados de conversas recentes ou
+lembretes. A busca de memórias é textual e respeita a configuração de contexto
+automático. Um nome no assunto e no domínio aparente do remetente pode ajudar
+a recuperar memórias de uso antigo e de desinstalação mais recente. O modelo
+recebe a data de validade inicial ou de criação da memória. A evidência do
+aviso vem do próprio e-mail. O contexto pessoal fica oculto na auditoria.
+
+Uma cobrança material inesperada ou um incidente dirigido à conta do usuário
+pode justificar aviso pelo impacto direto. Um boletim crítico recebido do
+aparente fornecedor também pode merecer aviso preventivo quando descreve um
+risco concreto e ainda existe dúvida sobre o uso ou a exposição. Nesse caso,
+o resumo pede que o usuário confira se o aviso se aplica. Uma memória de
+desinstalação encerra o vínculo com um risco restrito ao programa instalado.
+Para riscos sobre conta ou dados, importa se a conta ainda existe. Notícias
+genéricas de segurança, assuntos alarmistas e atualizações de baixo impacto
+ficam em silêncio. O cabeçalho de remetente serve como indício para busca,
+com verificação da origem feita pelo usuário no serviço quando necessário.
+O aviso aponta para a mensagem original no Gmail.
+[Boletins de segurança por produto e gravidade](https://www.microsoft.com/en-us/msrc/faqs-security-update-guide) ·
+[Alertas de segurança de conta](https://support.google.com/accounts/answer/6063333)
 
 ## Execução e avisos
 

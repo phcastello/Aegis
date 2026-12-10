@@ -249,6 +249,7 @@ public sealed class GeneralGmailSentinelPostgresTests
             const string first = "A entrega foi marcada para quinta.";
             const string latest = "A entrega passou para sexta às 18h.";
             const string separate = "O local da reunião mudou para a sala 4.";
+            const string securityRisk = "Versões antigas do RemoteDesk permitem acesso não autorizado.";
             const string earlyRisk = "A manutenção do servidor foi agendada.";
             const string currentRisk = "O servidor está indisponível e exige correção agora.";
             const string last = "A data de renovação mudou para 20 de dezembro.";
@@ -266,6 +267,10 @@ public sealed class GeneralGmailSentinelPostgresTests
             {
                 ThreadKey = "maintenance", Url = "https://mail.google.com/mail/#all/manutencao",
             };
+            var advisory = Observation("security-advisory", clock, securityRisk) with
+            {
+                Subject = "Boletim crítico do RemoteDesk", Sender = "alerts@remotedesk.example", ThreadKey = "security-advisory",
+            };
             var renewal = Observation("renewal", clock, last) with
             {
                 ThreadKey = "renewal", Url = "https://mail.google.com/mail/#all/renovacao",
@@ -279,9 +284,16 @@ public sealed class GeneralGmailSentinelPostgresTests
 
             clock.Advance(TimeSpan.FromMinutes(5));
             source.OnRead("first", "second", meeting with { ObservedAt = clock.GetUtcNow() },
-                Observation("repeat", clock, latest) with { ObservedAt = clock.GetUtcNow().AddSeconds(1) });
+                Observation("repeat", clock, latest) with { ObservedAt = clock.GetUtcNow().AddSeconds(1) },
+                advisory with { ObservedAt = clock.GetUtcNow().AddSeconds(2) });
             model.Enqueue(Notify(separate, "meeting", "room4"));
             model.Enqueue(Notify(latest, "deadline", "fri"));
+            model.Enqueue(JsonSerializer.Serialize(new
+            {
+                outcome = "notify", factKey = "remotedesk-advisory", materialKey = "older-versions",
+                summary = "O boletim recomenda atualizar o programa se ele estiver instalado.",
+                quote = securityRisk, impactBasis = "security_precaution", affectedService = "RemoteDesk",
+            }));
             Assert.True(await RunAsync(create, source, evaluator, clock));
 
             clock.Advance(TimeSpan.FromMinutes(5));
@@ -297,7 +309,8 @@ public sealed class GeneralGmailSentinelPostgresTests
             var before = await HistoryAsync(create, source, clock, general.Id);
             var urgent = Assert.Single(before, item => item.Outcome == "notified");
             Assert.NotNull(urgent.MessageId);
-            Assert.Equal(5, before.Count(item => item.Outcome == "queued"));
+            Assert.Equal(6, before.Count(item => item.Outcome == "queued"));
+            Assert.Contains(before, item => item.Outcome == "queued" && item.Reason == "security_precaution");
             Assert.Single(before, item => item.Reason == "duplicate_material");
 
             clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(1));
@@ -312,17 +325,18 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Equal(started.AddMinutes(5), Assert.Single(decisions, decision => decision.ObservationId == "meeting").DecidedAt);
             Assert.Equal(started.AddMinutes(10), Assert.Single(decisions, decision => decision.ObservationId == "renewal").DecidedAt);
             var digest = Assert.Single(await db.ChatMessages.ToArrayAsync(), message => message.Id != urgent.MessageId);
-            Assert.Equal(3, decisions.Count(decision => decision.MessageId == digest.Id));
+            Assert.Equal(4, decisions.Count(decision => decision.MessageId == digest.Id));
             Assert.Contains(latest, digest.Content, StringComparison.Ordinal);
             Assert.Contains(separate, digest.Content, StringComparison.Ordinal);
             Assert.Contains(last, digest.Content, StringComparison.Ordinal);
+            Assert.Contains("Confira se este aviso sobre RemoteDesk se aplica a você.", digest.Content, StringComparison.Ordinal);
             Assert.DoesNotContain(first, digest.Content, StringComparison.Ordinal);
             Assert.DoesNotContain(earlyRisk, digest.Content, StringComparison.Ordinal);
             Assert.DoesNotContain(currentRisk, digest.Content, StringComparison.Ordinal);
             Assert.Contains(GmailUrl, digest.Content, StringComparison.Ordinal);
             Assert.Contains(meeting.Url!, digest.Content, StringComparison.Ordinal);
             Assert.Contains(renewal.Url!, digest.Content, StringComparison.Ordinal);
-            Assert.Equal(new SentinelNotificationPreview("Resumo do Gmail", "3 atualizações na conversa Aegis."),
+            Assert.Equal(new SentinelNotificationPreview("Resumo do Gmail", "4 atualizações na conversa Aegis."),
                 SentinelNotificationPreview.ReadMetadata(digest.MetadataJson));
             var older = Assert.Single(decisions, decision => decision.Reason == "newer_notice_in_digest");
             Assert.Equal("thu", older.MaterialKey);
@@ -330,7 +344,7 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Single(decisions, decision => decision.Reason == "newer_notice_delivered");
             Assert.Equal(2, await db.Set<ProactiveNotification>().CountAsync());
             Assert.Equal("third", (await db.SentinelSourceStates.SingleAsync()).Cursor);
-            Assert.Equal(7, model.Requests.Count);
+            Assert.Equal(8, model.Requests.Count);
         });
 
     [NodePostgresTests.PostgresFact]

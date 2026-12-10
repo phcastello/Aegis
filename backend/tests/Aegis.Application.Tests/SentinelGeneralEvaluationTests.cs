@@ -122,6 +122,67 @@ public sealed class SentinelGeneralEvaluationTests
         Assert.Equal(isUrgent, decision.IsUrgent);
     }
 
+    private const string SecurityRisk = "Versões antigas do TeamViewer podem permitir acesso não autorizado.";
+    private static SentinelObservation SecurityMail() => Mail(
+        $"{SecurityRisk} Atualize o aplicativo se ele estiver instalado.") with
+    {
+        Subject = "Boletim crítico de segurança do TeamViewer",
+        Sender = "TeamViewer <alerts@teamviewer.example>",
+    };
+
+    [Fact]
+    public async Task CriticalVendorAdvisoryWithUnknownUseGetsAConditionalDigestNotice()
+    {
+        var model = new TestModel(SecurityAlert("TeamViewer", SecurityRisk, urgencyKind: "immediate_risk"));
+        var evaluator = new SentinelEvaluator(model);
+
+        var decision = await evaluator.AssessGeneralAsync(SecurityMail(), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal("security_precaution", decision.Reason);
+        Assert.StartsWith("Confira se este aviso sobre TeamViewer se aplica a você.", decision.Summary);
+        Assert.Contains("se estiver instalado", decision.Summary);
+        Assert.False(decision.IsUrgent);
+        var policy = model.Request!.Request.InputItems![0].GetProperty("content").GetString();
+        Assert.Contains("Distinga uso atual, uso passado", policy);
+        Assert.Contains("Silencie quando o contexto excluir claramente toda a exposição descrita", policy);
+    }
+
+    [Theory]
+    [InlineData(null, SecurityRisk, "notify", null, "unverified_evidence")]
+    [InlineData("Outro serviço", SecurityRisk, "notify", null, "unverified_evidence")]
+    [InlineData("TeamViewer", "TeamViewer", "notify", null, "unverified_evidence")]
+    [InlineData("TeamViewer", "O programa não foi instalado.", "notify", null, "unverified_evidence")]
+    [InlineData("TeamViewer", SecurityRisk, "defer", null, "not_relevant")]
+    [InlineData("TeamViewer", SecurityRisk, "notify", 1, "not_relevant")]
+    public async Task SecurityPrecautionRequiresTheNamedServiceAndEvidenceFromTheCurrentMail(
+        string? service, string quote, string outcome, int? reference, string reason)
+    {
+        var evaluator = new SentinelEvaluator(new TestModel(SecurityAlert(service, quote, outcome, reference)));
+
+        var decision = await evaluator.AssessGeneralAsync(SecurityMail(), [], Now, default);
+
+        Assert.Equal("silent", decision.Outcome);
+        Assert.Equal(reason, decision.Reason);
+    }
+
+    [Theory]
+    [InlineData("Foi registrada uma cobrança de R$ 600,00 pela renovação anual do Duolingo.", false)]
+    [InlineData("Sua conta teve um acesso não autorizado. Revise a atividade agora.", true)]
+    public async Task ActualChargeAndPersonalAccountIncidentKeepTheirDirectNotice(string body, bool urgent)
+    {
+        var model = new TestModel(Alert("direct_action", null, body,
+            urgencyKind: urgent ? "immediate_risk" : null, urgencyQuote: urgent ? body : null, summary: body));
+        var evaluator = new SentinelEvaluator(model);
+
+        var decision = await evaluator.AssessGeneralAsync(Mail(body), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal("material_change", decision.Reason);
+        Assert.Equal(body, decision.Summary);
+        Assert.Equal(urgent, decision.IsUrgent);
+    }
+
     [Fact]
     public async Task SpecificSentinelKeepsItsExistingContractWithoutPersonalContext()
     {
@@ -166,12 +227,48 @@ public sealed class SentinelGeneralEvaluationTests
             item.Text.Contains("antigo") || item.Text.Contains("semestre passado"));
     }
 
+    [Theory]
+    [InlineData("TeamViewer <avisos@updates.teamviewer.com>", true, true)]
+    [InlineData("TeamViewer <avisos@example.com>", true, false)]
+    [InlineData("TeamViewer <avisos@updates.teamviewer.com>", false, false)]
+    public async Task ExactSubjectAndDomainTermRecoversUsageHistoryWhenBroadLookupMisses(
+        string sender, bool memoryEnabled, bool expectMemories)
+    {
+        var options = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new AegisDbContext(options);
+        const string olderUse = "Usei TeamViewer durante o trabalho remoto.";
+        const string currentNonUse = "Parei de usar TeamViewer desde que aposentei o notebook.";
+        db.MemoryRecords.AddRange(
+            new MemoryRecord(olderUse, null, null, Now.AddMonths(-2)),
+            new MemoryRecord(currentNonUse, Now.AddDays(-2), null, Now.AddDays(-1)),
+            new MemoryRecord("Outra anotação vencida sobre TeamViewer.", Now.AddMonths(-5), Now.AddMonths(-4), Now.AddMonths(-5)));
+        await db.SaveChangesAsync();
+        var provider = new SentinelPersonalContext(db, new TestInstructions(), new MemoryStore(db),
+            new MemoryAutoContextOptions { Enabled = memoryEnabled });
+        var observation = Mail() with {
+            Subject = "TeamViewer: Alerta crítico de segurança", Sender = sender,
+            Text = "Uma vulnerabilidade crítica exige atualizar para a versão mais recente."
+        };
+
+        var personal = await provider.ReadAsync(observation, Now, default);
+
+        var entries = personal.Where(item => item.Source == "valid_memory").ToArray();
+        if (!expectMemories)
+        {
+            Assert.Empty(entries);
+            return;
+        }
+        Assert.Collection(entries,
+            item => { Assert.Equal(currentNonUse, item.Text); Assert.Equal(Now.AddDays(-2), item.At); },
+            item => { Assert.Equal(olderUse, item.Text); Assert.Equal(Now.AddMonths(-2), item.At); });
+    }
+
     private static SentinelObservation Mail(string body = MailText, bool readOnly = false) =>
         new("gmail:test", "class", Now, "Avaliação de cálculo vetorial", "Turma", body, false,
             "https://mail.google.com/mail/#all/test", readOnly);
 
     private static string Alert(string? basis, int? reference, string quote = MailText,
-        string? urgencyKind = null, string? urgencyQuote = null, string? actionBy = null) =>
+        string? urgencyKind = null, string? urgencyQuote = null, string? actionBy = null, string summary = MailText) =>
         JsonSerializer.Serialize(new
         {
             outcome = "notify",
@@ -179,7 +276,7 @@ public sealed class SentinelGeneralEvaluationTests
             factKey = "calculo-vetorial",
             materialKey = "avaliacao-quarta-20h",
             completion = "pending",
-            summary = MailText,
+            summary,
             quote,
             recheckAt = (string?)null,
             expiresAt = (string?)null,
@@ -188,6 +285,22 @@ public sealed class SentinelGeneralEvaluationTests
             urgencyKind,
             urgencyQuote,
             actionBy
+        });
+
+    private static string SecurityAlert(string? service, string quote, string outcome = "notify",
+        int? reference = null, string? urgencyKind = null) => JsonSerializer.Serialize(new
+        {
+            outcome,
+            reason = "material_change",
+            factKey = "boletim-seguranca-produto",
+            materialKey = "edicao-2026-11-30",
+            summary = "O boletim relata risco de acesso indevido. Atualize o app se estiver instalado.",
+            quote,
+            impactBasis = "security_precaution",
+            contextItem = reference,
+            affectedService = service,
+            urgencyKind,
+            urgencyQuote = quote,
         });
 
     private sealed class TestModel(string response) : IAegisModelClient
