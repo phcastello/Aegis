@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Aegis.Application.Models;
 using Aegis.Application.Sentinels;
+using Microsoft.Extensions.Logging;
 
 namespace Aegis.Infrastructure.Sentinels;
 
@@ -15,7 +16,7 @@ public interface ITechnologyNewsSelector
         IReadOnlyList<SentinelKnownFact> previous, DateTimeOffset now, int maximum, CancellationToken ct);
 }
 
-public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : ITechnologyNewsSelector
+public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILogger<TechnologyNewsSelector>? log = null) : ITechnologyNewsSelector
 {
     private const int MaximumArticles = 80;
     private const int MaximumTextLength = 400;
@@ -36,18 +37,20 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         Cada notícia deve ter o mesmo fato central explicitamente corroborado por dois artigos de origens independentes.
         Não conte republicações, texto da mesma agência, release e seus espelhos ou matérias que só citam a mesma
         apuração ou comunicado sem confirmação própria. Um acordo anunciado não é um negócio concluído. Um lançamento
-        público, uma prévia anunciada e um rumor são estados diferentes. Escolha duas evidências centrais, cada uma com
-        o número em source e um quote literal e curto de title ou excerpt do artigo. Em anchors, liste de um a três
-        nomes específicos e distintivos da notícia. Cada nome deve constar literalmente nas duas citações centrais
-        e no título ou resumo escrito por você. Escolha o nome do modelo, produto, projeto ou empresa envolvida,
+        público, uma prévia anunciada e um rumor são estados diferentes. Escolha duas evidências centrais. Para cada
+        evidência, retorne source com o número da matéria e passage com o número do trecho original. Quando precisar
+        de uma frase imediatamente seguinte para completar o sentido, use também through com o número do trecho seguinte.
+        Use apenas os números fornecidos para apontar a evidência. Em anchors, liste de um a três nomes específicos e
+        distintivos da notícia. Cada nome deve constar nas duas evidências centrais e no título ou resumo em português.
+        Use trechos adjacentes se o nome aparecer numa frase e sua ação na seguinte. Escolha o modelo, produto, projeto ou empresa,
         com preferência pelo elemento que distingue este acontecimento. Evite fatos antigos republicados.
         Para lançamento de modelo, diga o que ele faz e, se as fontes sustentarem, o preço e como se compara com
         modelos da mesma categoria e modalidade. Preserve moeda, unidade e o que se cobra, inclusive entrada ou saída.
         Diga a unidade logo depois do valor e mantenha o título focado no lançamento, sem preços.
         Só compare métricas medidas na mesma tarefa e identifique quando o fabricante fez o teste. Não extrapole
         benchmarks nem preços. Omita números, capacidades ou comparações específicos quando faltarem dados. Quando
-        incluir preço, benchmark ou comparação com outro modelo, use details com source, statement (a frase literal
-        dentro do seu resumo) e quote (trecho literal do artigo que comprova a afirmação com seus números e unidades).
+        incluir preço, benchmark ou comparação com outro modelo, use details com source, passage, through quando
+        necessário e statement, a frase do resumo que o trecho original comprova com seus números e unidades.
         Até quatro detalhes e no máximo quatro URLs no total. Guarde a grafia dos números considerando apenas
         a troca de ponto por vírgula decimal.
         Use factKey e materialKey ASCII minúsculas com letras, números, hífen e sublinhado. A factKey identifica
@@ -63,8 +66,9 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
     private sealed record Selection(SelectedStory?[]? Stories);
     private sealed record SelectedStory(string? FactKey, string? MaterialKey, string? Title, string? Summary,
         string?[]? Anchors, Evidence?[]? Evidence, Detail?[]? Details);
-    private sealed record Evidence(int Source, string? Quote);
-    private sealed record Detail(int Source, string? Statement, string? Quote);
+    private sealed record Evidence(int Source, int Passage, int? Through = null);
+    private sealed record Detail(int Source, int Passage, string? Statement, int? Through = null);
+    private sealed record ArticleEvidence(TechnologyNewsArticle Article, string[] Passages);
     private enum DealStage { Unspecified, Agreement, Completed }
 
     public async Task<IReadOnlyList<TechnologyNewsStory>> SelectAsync(string interests,
@@ -81,16 +85,19 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         if (available.Select(article => article.OriginGroup).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() < 2)
             return [];
 
+        var indexed = available.Select(article => new ArticleEvidence(article,
+            [article.Title, .. PassageBoundary().Split(article.Excerpt).Where(passage => passage.Length > 0)])).ToArray();
         var rules = Message("developer", Policy);
         var evidence = Message("user", JsonSerializer.Serialize(new
         {
             interests,
             now,
             maximum,
-            articles = available.Select((article, index) => new
+            articles = indexed.Select((entry, index) => new
             {
-                source = index + 1, article.Publisher, article.OriginGroup, article.Attribution, article.PublishedAt,
-                article.Title, article.Excerpt, article.Url
+                source = index + 1, entry.Article.Publisher, entry.Article.OriginGroup, entry.Article.Attribution,
+                entry.Article.PublishedAt, entry.Article.Url,
+                passages = entry.Passages.Select((text, offset) => new { passage = offset + 1, text })
             }),
             previous = previous.OrderByDescending(fact => fact.ObservedAt).Take(MaximumArticles)
         }, Json));
@@ -104,17 +111,28 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
 
         var output = ReadSelection(response);
         var stories = new List<TechnologyNewsStory>();
+        var rejected = 0;
+        var duplicates = 0;
         foreach (var choice in output)
         {
             if (stories.Count >= maximum) break;
-            if (choice is null || Validate(choice, available) is not { } story) continue;
+            if (choice is null || Validate(choice, indexed) is not { } story)
+            {
+                rejected++;
+                continue;
+            }
             var core = story.Sources.Take(2).Select(source => source.Url).ToHashSet(StringComparer.Ordinal);
             if (stories.Any(item => item.FactKey == story.FactKey || item.Sources.Take(2).All(source => core.Contains(source.Url))) ||
                 previous.Any(fact => fact.FactKey == story.FactKey && fact.MaterialKey == story.MaterialKey ||
                     fact.FactKey != story.FactKey && fact.ReferenceUrl is { } url && core.Contains(url)))
+            {
+                duplicates++;
                 continue;
+            }
             stories.Add(story);
         }
+        log?.LogInformation("Technology news selection returned {Proposed} proposals, with {Rejected} rejected, {Duplicates} duplicates and {Selected} selected.",
+            output.Length, rejected, duplicates, stories.Count);
         return stories;
     }
 
@@ -139,7 +157,7 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         catch (JsonException) { throw new SentinelSourceException("sentinel_invalid_news_selection"); }
     }
 
-    private static TechnologyNewsStory? Validate(SelectedStory selected, TechnologyNewsArticle[] available)
+    private static TechnologyNewsStory? Validate(SelectedStory selected, ArticleEvidence[] available)
     {
         if (selected.FactKey is not { Length: <= 128 } factKey || !IdentityKey().IsMatch(factKey) ||
             selected.MaterialKey is not { Length: <= 128 } materialKey || !IdentityKey().IsMatch(materialKey) ||
@@ -147,24 +165,24 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
             selected.Summary?.Trim() is not { Length: >= 24 and <= MaximumTextLength } summary ||
             !IsPlainText(summary) || summary.Contains('(') || summary.Contains(')') ||
             selected.Evidence is not [{ } first, { } second] ||
-            !TryVerifyEvidence(first.Source, first.Quote, available, out var primary) ||
-            !TryVerifyEvidence(second.Source, second.Quote, available, out var secondary) ||
-            CanonicalWords(first.Quote!) == CanonicalWords(second.Quote!) ||
-            !AnchorsMatch(selected.Anchors, title + " " + summary, first.Quote!, second.Quote!) ||
-            !AreIndependent(primary, secondary) || !DealStagesAgree(title, summary, first.Quote!, second.Quote!))
+            !TryResolveEvidence(first.Source, first.Passage, first.Through, available, out var primary, out var firstText) ||
+            !TryResolveEvidence(second.Source, second.Passage, second.Through, available, out var secondary, out var secondText) ||
+            CanonicalWords(firstText) == CanonicalWords(secondText) ||
+            !AnchorsMatch(selected.Anchors, title + " " + summary, firstText, secondText) ||
+            !AreIndependent(primary, secondary) || !DealStagesAgree(title, summary, firstText, secondText))
             return null;
 
-        var supportingQuotes = new List<string> { first.Quote!, second.Quote! };
+        var supportingPassages = new List<string> { firstText, secondText };
         var sources = new List<TechnologyNewsArticle> { primary, secondary };
         if (selected.Details is { Length: > 4 }) return null;
         foreach (var detail in selected.Details ?? [])
         {
             if (detail?.Statement?.Trim() is not { Length: >= 10 and <= 280 } statement ||
                 !summary.Contains(statement, StringComparison.OrdinalIgnoreCase) ||
-                !TryVerifyEvidence(detail.Source, detail.Quote, available, out var article) ||
-                !QuantitiesSupported(statement, [detail.Quote!]) || !PriceSupported(statement, detail.Quote!))
+                !TryResolveEvidence(detail.Source, detail.Passage, detail.Through, available, out var article, out var text) ||
+                !QuantitiesSupported(statement, [text]) || !PriceSupported(statement, text))
                 return null;
-            supportingQuotes.Add(detail.Quote!);
+            supportingPassages.Add(text);
             if (!sources.Any(source => source.Url == article.Url))
             {
                 if (sources.Count == 4) return null;
@@ -172,7 +190,7 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
             }
         }
         var detailStatements = selected.Details?.Select(detail => detail!.Statement!).ToArray() ?? [];
-        if (Prices(title).Count > 0 || !QuantitiesSupported(title + " " + summary, supportingQuotes) ||
+        if (Prices(title).Count > 0 || !QuantitiesSupported(title + " " + summary, supportingPassages) ||
             MaterialDetail().Matches(summary).Any(match =>
                 !detailStatements.Any(statement => statement.Contains(match.Value, StringComparison.OrdinalIgnoreCase))))
             return null;
@@ -181,14 +199,18 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
             primary.PublishedAt > secondary.PublishedAt ? primary.PublishedAt : secondary.PublishedAt, sources);
     }
 
-    private static bool TryVerifyEvidence(int index, string? quote, TechnologyNewsArticle[] available,
-        out TechnologyNewsArticle article)
+    private static bool TryResolveEvidence(int source, int passage, int? through, ArticleEvidence[] available,
+        out TechnologyNewsArticle article, out string text)
     {
         article = null!;
-        if (index < 1 || index > available.Length || quote?.Trim() is not { Length: >= 12 and <= 240 } literal) return false;
-        article = available[index - 1];
-        return article.Title.Contains(literal, StringComparison.OrdinalIgnoreCase) ||
-            article.Excerpt.Contains(literal, StringComparison.OrdinalIgnoreCase);
+        text = "";
+        if (source < 1 || source > available.Length) return false;
+        var entry = available[source - 1];
+        if (passage < 1 || passage > entry.Passages.Length) return false;
+        if (through is { } end && (end != passage + 1 || end > entry.Passages.Length)) return false;
+        article = entry.Article;
+        text = through is null ? entry.Passages[passage - 1] : entry.Passages[passage - 1] + " " + entry.Passages[passage];
+        return text.Length >= 12;
     }
 
     private static bool AnchorsMatch(string?[]? anchors, string story, string first, string second)
@@ -259,9 +281,9 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
         CompletedDeal().IsMatch(text) ? DealStage.Completed :
         SignedAgreement().IsMatch(text) ? DealStage.Agreement : DealStage.Unspecified;
 
-    private static bool QuantitiesSupported(string output, IEnumerable<string> quotes)
+    private static bool QuantitiesSupported(string output, IEnumerable<string> passages)
     {
-        var supported = quotes.SelectMany(Quantities).ToHashSet(StringComparer.Ordinal);
+        var supported = passages.SelectMany(Quantities).ToHashSet(StringComparer.Ordinal);
         return Quantities(output).All(supported.Contains);
     }
 
@@ -304,6 +326,9 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model) : IT
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9_-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdentityKey();
+
+    [GeneratedRegex(@"(?<=[\p{Ll}\p{N}][.!?])\s+(?=[\p{Lu}\p{N}])", RegexOptions.CultureInvariant)]
+    private static partial Regex PassageBoundary();
 
     [GeneratedRegex(@"[\p{L}\p{N}]+", RegexOptions.CultureInvariant)]
     private static partial Regex Words();

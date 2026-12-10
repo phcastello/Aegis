@@ -33,6 +33,10 @@ public sealed class TechnologyNewsSelectorTests
         Assert.Empty(request.Tools);
         Assert.Null(request.NativeSearchActionBudget);
         Assert.Equal(1, request.MaxIterations);
+        var input = JsonSerializer.Deserialize<JsonElement>(request.Request.InputItems![1].GetProperty("content").GetString()!);
+        var passage = input.GetProperty("articles")[0].GetProperty("passages")[1];
+        Assert.Equal(2, passage.GetProperty("passage").GetInt32());
+        Assert.Equal(Announced, passage.GetProperty("text").GetString());
         Assert.Contains("sentinel_news_evidence_redacted", JsonSerializer.Serialize(request.Request.AuditInputItems));
         Assert.DoesNotContain("privado", JsonSerializer.Serialize(request.Request.AuditInputItems));
         Assert.DoesNotContain(articles[0].Url, JsonSerializer.Serialize(request.Request.AuditInputItems));
@@ -75,9 +79,7 @@ public sealed class TechnologyNewsSelectorTests
     {
         var articles = AnnouncementArticles();
         articles[1] = articles[1] with { Excerpt = Announced };
-        var repeated = Agreement() with { Evidence = [new(1, Announced), new(2, Announced)] };
-
-        Assert.Empty(await SelectAsync(new FixtureModel(repeated), articles));
+        Assert.Empty(await SelectAsync(new FixtureModel(Agreement()), articles));
     }
 
     [Fact]
@@ -91,12 +93,36 @@ public sealed class TechnologyNewsSelectorTests
         Assert.Empty(await SelectAsync(new FixtureModel(falseClosing), AnnouncementArticles()));
     }
 
-    [Fact]
-    public async Task AttributedEvidenceMustBeLiteralAndBelongToTheSelectedArticle()
+    [Theory]
+    [InlineData(2, 0, null)]
+    [InlineData(2, 3, null)]
+    [InlineData(2, 2, 1)]
+    [InlineData(2, 1, 3)]
+    [InlineData(3, 2, null)]
+    public async Task EvidenceMustReferToExistingPassagesOfTheSelectedArticle(int source, int passage, int? through)
     {
-        var falseQuote = Agreement() with { Evidence = [new(1, IndependentAgreement), new(2, IndependentAgreement)] };
+        var invalidReference = Agreement() with { Evidence = [new(1, 2), new(source, passage, through)] };
 
-        Assert.Empty(await SelectAsync(new FixtureModel(falseQuote), AnnouncementArticles()));
+        Assert.Empty(await SelectAsync(new FixtureModel(invalidReference), AnnouncementArticles()));
+    }
+
+    [Fact]
+    public async Task SummarizesTheCompanyAsMicrosoftWhileCitingOriginalPassagesByNumber()
+    {
+        var articles = new[]
+        {
+            Article("geekwire", "geekwire.example", "Microsoft shows a new chip cooling design",
+                "Microsoft's microfluidic channels resemble the veins of a leaf. They guide coolant toward hot spots.", 1),
+            Article("servethehome", "servethehome.example", "Prototype cools silicon directly",
+                "Microsoft demonstrated a new chip cooling approach. The company is etching microfluidic channels directly into silicon.", 2)
+        };
+        const string summary = "A Microsoft demonstrou um chip com microcanais gravados no silício. Os canais lembram nervuras de folhas e levam o líquido aos pontos mais quentes.";
+        var story = new Choice("microsoft-microfluidic-cooling", "prototype-demonstrated", "Microsoft testa microcanais no silício",
+            summary, ["Microsoft"], [new(1, 2, 3), new(2, 2, 3)], []);
+
+        var selected = Assert.Single(await SelectAsync(new FixtureModel(story), articles));
+        Assert.Equal(summary, selected.Summary);
+        Assert.Equal(articles.Select(article => article.Url), selected.Sources.Select(article => article.Url));
     }
 
     [Fact]
@@ -105,9 +131,7 @@ public sealed class TechnologyNewsSelectorTests
         const string unrelated = "The accelerator chip uses a dedicated compiler for local inference.";
         var articles = AnnouncementArticles();
         articles[1] = articles[1] with { Excerpt = unrelated };
-        var choice = Agreement() with { Evidence = [new(1, Announced), new(2, unrelated)] };
-
-        Assert.Empty(await SelectAsync(new FixtureModel(choice), articles));
+        Assert.Empty(await SelectAsync(new FixtureModel(Agreement()), articles));
     }
 
     [Fact]
@@ -127,7 +151,7 @@ public sealed class TechnologyNewsSelectorTests
             MaterialKey = "completed",
             Title = "AMD conclui compra da Taalas",
             Summary = "A AMD fechou a aquisição da Taalas. A empresa desenvolve chips dedicados para executar modelos de IA.",
-            Evidence = [new(1, closing), new(2, independent)]
+            Evidence = [new(1, 2), new(2, 2)]
         };
         Assert.Equal("completed", Assert.Single(await SelectAsync(new FixtureModel(changed), articles, [previous])).MaterialKey);
     }
@@ -153,7 +177,7 @@ public sealed class TechnologyNewsSelectorTests
         const string peer = "O Aster One é da mesma categoria do Cedar Tiny.";
         var result = new Choice("aster-one", "public-launch", "Aster lança um modelo de texto",
             $"O modelo Aster One já está disponível para desenvolvedores. {priceStatement} {peer}",
-            ["Aster One"], [new(1, launch), new(2, test)], [new(1, priceStatement, priceQuote), new(2, peer, test)]);
+            ["Aster One"], [new(1, 2), new(2, 2)], [new(1, 3, priceStatement), new(2, 2, peer)]);
 
         var stories = await SelectAsync(new FixtureModel(result), articles);
 
@@ -181,7 +205,7 @@ public sealed class TechnologyNewsSelectorTests
         }).ToArray();
         var lessRelevant = new Choice("quasar-accelerator", "available", "Quasar lança acelerador local",
             "A Quasar começou a vender seu acelerador para inferência local. A máquina executa modelos no próprio equipamento.",
-            ["Quasar"], [new(3, launch), new(4, peer)], []);
+            ["Quasar"], [new(3, 2), new(4, 2)], []);
 
         var selection = await new TechnologyNewsSelector(new FixtureModel(Agreement(), lessRelevant))
             .SelectAsync("IA e hardware", articles, [], Now, 1, default);
@@ -204,12 +228,12 @@ public sealed class TechnologyNewsSelectorTests
         new(origin, origin, $"https://{host}/article", Now.AddHours(-hoursOld), title, excerpt);
 
     private static Choice Agreement() => new("amd-taalas", "agreement", "AMD anuncia acordo pela Taalas",
-        StorySummary, ["AMD", "Taalas"], [new(1, Announced), new(2, IndependentAgreement)], []);
+        StorySummary, ["AMD", "Taalas"], [new(1, 2), new(2, 2)], []);
 
     private sealed record Choice(string FactKey, string MaterialKey, string Title, string Summary,
         string[] Anchors, Evidence[] Evidence, Detail[] Details);
-    private sealed record Evidence(int Source, string Quote);
-    private sealed record Detail(int Source, string Statement, string Quote);
+    private sealed record Evidence(int Source, int Passage, int? Through = null);
+    private sealed record Detail(int Source, int Passage, string Statement, int? Through = null);
 
     private sealed class FixtureModel(params Choice[] choices) : IAegisModelClient
     {

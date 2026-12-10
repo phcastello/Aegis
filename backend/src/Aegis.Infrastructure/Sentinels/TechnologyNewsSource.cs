@@ -29,7 +29,7 @@ public sealed class TechnologyNewsSource(ITechnologyNewsFeedReader feeds, ITechn
             .OrderBy(a => a.Url, StringComparer.Ordinal).ToArray();
         if (articles.Select(a => a.OriginGroup).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() < 2)
             return new(cursor ?? Baseline, []);
-        var snapshot = "news:v1:" + Digest(JsonSerializer.SerializeToUtf8Bytes(articles));
+        var snapshot = "news:v2:" + Digest(JsonSerializer.SerializeToUtf8Bytes(articles));
         if (cursor == snapshot) return new(snapshot, []);
 
         var maximum = Math.Min(context.AvailableNotices, MaximumDailyNotices);

@@ -136,8 +136,15 @@ aos feeds usa endereços fixos. Cada alerta exige dois grupos editoriais
 distintos com trechos que sustentem o mesmo fato. Texto repetido, material
 sindicado e cópias de um comunicado compartilham a mesma origem. A
 checagem cruza a identidade editorial, a atribuição disponível e o texto
-recebido. O histórico ajuda a reconhecer a mesma notícia quando o título
-ou o link muda. [Feeds públicos do Ars Technica](https://arstechnica.com/rss-feeds/) ·
+recebido. O seletor indica a matéria e o trecho por número. O servidor
+recupera o texto original para verificar as fontes, e o resumo pode
+traduzir e explicar o fato com palavras próprias. A mesma técnica de
+referenciar blocos de texto é usada nas citações da API da Anthropic.
+O log de cada seleção informa quantas propostas chegaram, quantas foram
+rejeitadas, quantas eram repetidas e quantas passaram. O histórico de avisos
+ajuda a reconhecer a mesma notícia quando o título ou o link muda.
+[Citações por bloco de texto](https://platform.claude.com/docs/en/build-with-claude/citations#custom-content-documents) ·
+[Feeds públicos do Ars Technica](https://arstechnica.com/rss-feeds/) ·
 [Padrões de cruzamento e atribuição da Reuters](https://reutersagency.com/about/standards-values/) ·
 [Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
 
