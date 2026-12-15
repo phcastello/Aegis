@@ -1222,3 +1222,297 @@ fn position_tracker_uses_actual_segment_boundary_and_unknown_length() {
     assert_eq!(b.segment_frames, None);
     assert!(tracker.at(turn, MAX_PLAYBACK_FRAMES + 1).is_none());
 }
+
+const PLAYED_STAGES: [&str; 13] = [
+    "stt_request_started",
+    "stt_response_received",
+    "chat_request_started",
+    "chat_headers_received",
+    "first_final_segment_received",
+    "tts_request_started",
+    "tts_first_byte",
+    "tts_first_pcm_available",
+    "tts_first_useful_pcm_available",
+    "output_open_started",
+    "output_opened",
+    "first_pcm_written",
+    "first_useful_pcm_written",
+];
+
+/// One transcription, two committed segments and done; the first PCM frame is audible.
+fn played_turn_script(
+    server: TcpListener,
+    convo: Uuid,
+    msg: Uuid,
+    a: Uuid,
+    b: Uuid,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        transcript(&server, "Aegis, continue de onde parou");
+        let (s, p) = request(&server, "/api/chat/messages/stream");
+        let body: Value = serde_json::from_slice(&p).unwrap();
+        let turn = &body["turnId"];
+        stream(
+            s,
+            &[
+                json!({"type":"conversation","turnId":turn,"conversationId":convo}),
+                segment_event(turn, convo, msg, a, 0),
+                segment_event(turn, convo, msg, b, 1),
+                done_event(turn, convo, msg, true),
+            ],
+        );
+        pcm(&server, turn, convo, msg, a, &[0x1234, -1]);
+        pcm(&server, turn, convo, msg, b, &[7, 8, 9]);
+        let (mut s, _) = request(
+            &server,
+            &format!("/api/chat/turns/{}/complete", turn.as_str().unwrap()),
+        );
+        s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    })
+}
+
+fn run_observed(
+    backend: &mut Backend,
+    session: Uuid,
+    convo: Uuid,
+    inspection: &TurnInspection,
+    audio: AudioFixture,
+    observer: Option<TurnObserver<'_>>,
+) -> (TurnReport, TurnFacts) {
+    let stop = CancellationToken::new();
+    backend.run_controlled_turn_marked(
+        VoiceTurnRequest {
+            session,
+            destination: Some(convo),
+            samples: &[0; 64],
+            legacy_interruption: None,
+            replacement: None,
+            inspection,
+            playback_stop: &stop,
+        },
+        |_| panic!("destination did not change"),
+        |_| {},
+        || Ok(audio),
+        observer,
+    )
+}
+
+#[test]
+fn turn_marks_each_stage_once_in_time_order_for_a_played_turn() {
+    let (mut backend, server) = fixture();
+    let (session, convo, msg, a, b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let worker = played_turn_script(server, convo, msg, a, b);
+    let seen = Mutex::new(Vec::new());
+    let observe = |stage: &'static str, at: Instant| seen.lock().unwrap().push((stage, at));
+    let inspection = TurnInspection::new(Some(convo));
+    let audio = AudioFixture::default();
+    let heard = audio.played.clone();
+    let (report, facts) = run_observed(
+        &mut backend,
+        session,
+        convo,
+        &inspection,
+        audio,
+        Some(&observe),
+    );
+    assert!(report.result.unwrap().continuation);
+    assert_eq!(*heard.lock().unwrap(), [0x1234, -1, 7, 8, 9]);
+    let seen = seen.into_inner().unwrap();
+    let stages: Vec<_> = seen.iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, PLAYED_STAGES);
+    assert!(seen.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+    assert_eq!(
+        facts,
+        TurnFacts {
+            first_useful_frame: Some(0),
+            first_final_sequence: Some(0),
+            stt_route: SttRoute::Unknown,
+        }
+    );
+    worker.join().unwrap();
+}
+
+/// Runs a scripted turn with an observer and returns the stages it reported.
+fn observed_stages(script: impl FnOnce(TcpListener, Uuid) + Send + 'static) -> Vec<&'static str> {
+    let (mut backend, server) = fixture();
+    let session = Uuid::new_v4();
+    let convo = Uuid::new_v4();
+    let worker = thread::spawn(move || script(server, convo));
+    let seen = Mutex::new(Vec::new());
+    let observe = |stage: &'static str, _at: Instant| seen.lock().unwrap().push(stage);
+    let inspection = TurnInspection::new(Some(convo));
+    let (report, facts) = run_observed(
+        &mut backend,
+        session,
+        convo,
+        &inspection,
+        AudioFixture::default(),
+        Some(&observe),
+    );
+    assert!(report.result.is_err() || report.result.as_ref().unwrap().ignored);
+    assert_eq!(facts.first_useful_frame, None);
+    assert_eq!(facts.first_final_sequence, None);
+    worker.join().unwrap();
+    seen.into_inner().unwrap()
+}
+
+#[test]
+fn turn_stops_marking_at_a_failed_transcription() {
+    let stages = observed_stages(|server, _| {
+        let (mut s, _) = request(&server, "/api/voice/transcriptions");
+        s.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+    });
+    assert_eq!(stages, ["stt_request_started"]);
+}
+
+#[test]
+fn turn_stops_marking_at_a_failed_chat_stream() {
+    let stages = observed_stages(|server, convo| {
+        transcript(&server, "Aegis, continue de onde parou");
+        let (s, p) = request(&server, "/api/chat/messages/stream");
+        let body: Value = serde_json::from_slice(&p).unwrap();
+        assert_eq!(body["conversationId"], json!(convo));
+        stream(s, &[json!({"type":"error","turnId":body["turnId"]})]);
+    });
+    assert_eq!(
+        stages,
+        [
+            "stt_request_started",
+            "stt_response_received",
+            "chat_request_started",
+            "chat_headers_received",
+        ]
+    );
+}
+
+#[test]
+fn ignored_turn_marks_chat_headers_but_no_speech_or_output() {
+    let stages = observed_stages(|server, _| {
+        transcript(&server, "Conversa ao fundo.");
+        let (s, p) = request(&server, "/api/chat/messages/stream");
+        let body: Value = serde_json::from_slice(&p).unwrap();
+        stream(s, &[json!({"type":"ignored","turnId":body["turnId"]})]);
+    });
+    assert_eq!(
+        stages,
+        [
+            "stt_request_started",
+            "stt_response_received",
+            "chat_request_started",
+            "chat_headers_received",
+        ]
+    );
+}
+
+#[test]
+fn observer_free_turn_reports_the_same_outcome_as_an_observed_one() {
+    let (session, convo, msg, a, b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let turn_id = Uuid::new_v4();
+    let outcome = |report: &TurnReport| {
+        (
+            report
+                .result
+                .as_ref()
+                .map(|r| (r.ignored, r.continuation))
+                .map_err(|e| *e),
+            report.turn_id,
+            report.conversation,
+            report.accepted,
+            report.transcript.clone(),
+            report.chat_started,
+            report.playback.clone(),
+            report.research_job,
+        )
+    };
+    let mut results = Vec::new();
+    for observed in [false, true] {
+        let (mut backend, server) = fixture();
+        let worker = played_turn_script(server, convo, msg, a, b);
+        let inspection = TurnInspection {
+            id: turn_id,
+            ..TurnInspection::new(Some(convo))
+        };
+        let audio = AudioFixture::default();
+        let heard = audio.played.clone();
+        let seen = Mutex::new(0usize);
+        let observe = |_: &'static str, _: Instant| *seen.lock().unwrap() += 1;
+        let stop = CancellationToken::new();
+        let turn = VoiceTurnRequest {
+            session,
+            destination: Some(convo),
+            samples: &[0; 64],
+            legacy_interruption: None,
+            replacement: None,
+            inspection: &inspection,
+            playback_stop: &stop,
+        };
+        let report = if observed {
+            let (report, _) = backend.run_controlled_turn_marked(
+                turn,
+                |_| panic!("destination did not change"),
+                |_| {},
+                || Ok(audio),
+                Some(&observe),
+            );
+            assert_eq!(*seen.lock().unwrap(), PLAYED_STAGES.len());
+            report
+        } else {
+            backend.run_controlled_turn(
+                turn,
+                |_| panic!("destination did not change"),
+                |_| {},
+                || Ok(audio),
+            )
+        };
+        worker.join().unwrap();
+        results.push((outcome(&report), heard.lock().unwrap().clone()));
+    }
+    assert_eq!(results[0], results[1]);
+    let (report, heard) = &results[0];
+    assert_eq!(report.0, Ok((false, true)));
+    assert_eq!(report.2, Some(convo));
+    assert!(report.3);
+    assert_eq!(report.4.as_deref(), Some("continue de onde parou"));
+    assert!(report.5);
+    assert_eq!(report.7, None);
+    assert_eq!(heard, &[0x1234, -1, 7, 8, 9]);
+}
+
+#[test]
+fn stt_route_header_token_maps_only_primary_and_fallback() {
+    assert_eq!(parse_stt_route(Some("primary")), SttRoute::Primary);
+    assert_eq!(parse_stt_route(Some("fallback")), SttRoute::Fallback);
+    for value in [
+        None,
+        Some(""),
+        Some("PRIMARY"),
+        Some("secondary"),
+        Some(" fallback"),
+    ] {
+        assert_eq!(parse_stt_route(value), SttRoute::Unknown);
+    }
+}
+
+#[test]
+fn first_audible_sample_uses_the_android_threshold_on_magnitude() {
+    assert_eq!(first_audible_sample(&[]), None);
+    assert_eq!(first_audible_sample(&[0, 63, -63]), None);
+    assert_eq!(first_audible_sample(&[0, 63, -64, 64]), Some(2));
+    assert_eq!(first_audible_sample(&[i16::MIN]), Some(0));
+}
