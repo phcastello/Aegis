@@ -103,7 +103,6 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 playedNanos=System.nanoTime()
                 startedDelay=(playedNanos-requestedAt)/1_000_000L
                 if(wakeLatency!=null)playAtMs=SystemClock.elapsedRealtime()
-                // Preview diagnostics only; the output device is read after play() and a failing query leaves no key.
                 val deadline=System.nanoTime()+500_000_000L
                 var finished=false
                 while(token==generation.get() && System.nanoTime()<deadline) {
