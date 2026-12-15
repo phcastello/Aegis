@@ -550,7 +550,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                         state=HandsFreeCommandCapture(pcm,prefix.size,vad,initialSpeechConfirmed=true,
                             initialNoiseRms=if(beforePlayback)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor)
-                        trace=HandsFreeTurnLatency(clock=clock).also{it.markAt("barge_in_accepted",now)}
+                        trace=HandsFreeTurnLatency(clock=clock,kind="barge_in").also{it.markAt("barge_in_accepted",now)}
                         state.lastActiveEndSample?.let{lastActiveAt=now-(state.length-it)*1000L/16000}
                     } finally {
                         prefix.fill(0)

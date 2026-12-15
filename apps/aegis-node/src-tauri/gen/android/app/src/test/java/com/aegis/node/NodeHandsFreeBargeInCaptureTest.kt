@@ -133,6 +133,7 @@ class NodeHandsFreeBargeInCaptureTest {
         assertEquals(1,calls.get());assertEquals(1,classifier.closes.get())
         val marks=command.trace.report("complete").getJSONObject("milestonesFromEndpointMs")
         assertTrue(marks.has("barge_in_accepted"));assertFalse(marks.has("wake_accepted"))
+        assertEquals("barge_in",command.trace.report("complete").getString("turnKind"))
         assertTrue(capture.awaitClosed(500));capture.close()
         assertEquals(1,input.stops.get());assertEquals(1,input.closes.get())
         assertNull(capture.awaitCommand())
