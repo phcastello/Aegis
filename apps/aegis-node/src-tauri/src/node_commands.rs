@@ -187,10 +187,7 @@ impl NodeRuntime {
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn voice_credential(&self) -> Option<String> {
         let guard = self.identity.lock().await;
-        let identity = guard.as_ref().ok()?;
-        let node = identity.cached_node().ok()??;
-        if !node.enabled || node.revoked_at.is_some() { return None; }
-        identity.transport_credential().ok().flatten()
+        guard.as_ref().ok()?.voice_credential().ok().flatten()
     }
     pub fn shutdown(&self) {
         self.cancel.cancel();
