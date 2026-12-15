@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Buffers.Binary;
+using System.Text.Json;
 using Aegis.Api.Controllers;
 using Aegis.Application.Chat;
 using Aegis.Application.Turns;
@@ -368,6 +369,38 @@ public sealed class VoiceTranscriptionTests
         Assert.IsType<OkObjectResult>(response.Result);
         Assert.NotNull(primary.AudioReference);
         Assert.All(primary.AudioReference!, value => Assert.Equal((byte)0, value));
+    }
+
+    [Fact]
+    public async Task EndpointReportsThePrimaryRouteWithoutChangingTheBody()
+    {
+        var requestId = Guid.NewGuid();
+        var controller = CreateController(CreateService(FakeProvider.Success("elevenlabs", "scribe_v2", "texto"), null), 100);
+
+        var response = await controller.Transcribe(FormFile([1, 2], "audio/webm", "clip.webm"), requestId.ToString(), 1000, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Equal("primary", controller.HttpContext.Response.Headers[VoiceController.SttRouteHeader].ToString());
+        Assert.Equal(
+            $"{{\"transcriptionRequestId\":\"{requestId}\",\"text\":\"texto\"}}",
+            JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    }
+
+    [Fact]
+    public async Task EndpointReportsTheFallbackRouteWithoutChangingTheBody()
+    {
+        var requestId = Guid.NewGuid();
+        var primary = FakeProvider.Failure("elevenlabs", TranscriptionFailureKind.Technical, 503);
+        var fallback = FakeProvider.Success("openai", "gpt-4o-transcribe", "texto fallback");
+        var controller = CreateController(CreateService(primary, fallback), 100);
+
+        var response = await controller.Transcribe(FormFile([1, 2], "audio/webm", "clip.webm"), requestId.ToString(), 1000, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Equal("fallback", controller.HttpContext.Response.Headers[VoiceController.SttRouteHeader].ToString());
+        Assert.Equal(
+            $"{{\"transcriptionRequestId\":\"{requestId}\",\"text\":\"texto fallback\"}}",
+            JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 
     private static SpeechTranscriptionService CreateService(
