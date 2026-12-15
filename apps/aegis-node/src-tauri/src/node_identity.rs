@@ -330,6 +330,18 @@ impl<V: Vault, A: Api> Identity<V, A> {
         }
         Ok(record.credential)
     }
+    // Native voice path: one vault snapshot instead of cached_node() plus transport_credential().
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(crate) fn voice_credential(&self) -> Result<Option<String>, String> {
+        let record = self.load()?;
+        if record.revoked || record.pending.is_some() || record.credential.is_none() {
+            return Ok(None);
+        }
+        match record.node.as_ref() {
+            Some(node) if node.enabled && node.revoked_at.is_none() => Ok(record.credential),
+            _ => Ok(None),
+        }
+    }
     // Return true if another pairing has replaced this session's identity. A late close
     // must never tombstone a replacement credential, including a pending checkpoint.
     pub(crate) fn transport_rejected(&self, expected: &str, code: &str) -> Result<bool, String> {
@@ -591,6 +603,7 @@ mod tests {
     #[derive(Default)]
     struct Storage {
         record: Option<Record>,
+        loads: u32,
         writes: u32,
         fail_at: Option<u32>,
         fail_from: Option<u32>,
@@ -600,7 +613,9 @@ mod tests {
     struct MemoryVault(Arc<Mutex<Storage>>);
     impl Vault for MemoryVault {
         fn load(&self) -> Result<Option<Record>, String> {
-            Ok(self.0.lock().unwrap().record.clone())
+            let mut storage = self.0.lock().unwrap();
+            storage.loads += 1;
+            Ok(storage.record.clone())
         }
         fn save(&self, record: &Record) -> Result<(), String> {
             let mut storage = self.0.lock().unwrap();
@@ -802,6 +817,75 @@ mod tests {
             "windows".into(),
             "0.7.0-stage.4".into(),
         )
+    }
+    #[test]
+    fn voice_credential_reads_the_vault_once() {
+        let vault = MemoryVault::default();
+        vault.0.lock().unwrap().record = Some(Record {
+            origin: "https://aegis.example".into(),
+            credential: Some("disposable-test-credential".into()),
+            node: Some(node()),
+            ..Record::default()
+        });
+        let identity = client(vault.clone(), FakeApi::default());
+        assert_eq!(
+            identity.voice_credential().unwrap().as_deref(),
+            Some("disposable-test-credential")
+        );
+        assert_eq!(vault.0.lock().unwrap().loads, 1);
+    }
+    #[test]
+    fn voice_credential_matches_cached_node_and_transport_composition() {
+        let base = Record {
+            origin: "https://aegis.example".into(),
+            credential: Some("disposable-test-credential".into()),
+            node: Some(node()),
+            ..Record::default()
+        };
+        let pending = || Pending {
+            attempt_id: "attempt".into(),
+            code: "code".into(),
+            recovery_key: "key".into(),
+            name: "PC".into(),
+            platform: "windows".into(),
+            app_version: "0.7.0-stage.4".into(),
+            protocol_version: 1,
+        };
+        let disabled = {
+            let mut node = node();
+            node.enabled = false;
+            Some(node)
+        };
+        let revoked_at = {
+            let mut node = node();
+            node.revoked_at = Some("2026-10-15T00:00:00Z".into());
+            Some(node)
+        };
+        let cases = [
+            ("valid", base.clone()),
+            ("revoked", Record { revoked: true, ..base.clone() }),
+            ("pending", Record { pending: Some(pending()), ..base.clone() }),
+            ("no credential", Record { credential: None, ..base.clone() }),
+            ("no node", Record { node: None, ..base.clone() }),
+            ("node disabled", Record { node: disabled, ..base.clone() }),
+            ("node revoked_at", Record { node: revoked_at, ..base.clone() }),
+            (
+                "other origin",
+                Record { origin: "https://other.example".into(), ..base.clone() },
+            ),
+        ];
+        for (name, record) in cases {
+            let vault = MemoryVault::default();
+            vault.0.lock().unwrap().record = Some(record);
+            let identity = client(vault, FakeApi::default());
+            // Old composition: cached_node, then the runtime's enabled/revoked_at test, then transport_credential.
+            let expected = identity.cached_node().and_then(|node| match node {
+                None => Ok(None),
+                Some(node) if !node.enabled || node.revoked_at.is_some() => Ok(None),
+                Some(_) => identity.transport_credential(),
+            });
+            assert_eq!(identity.voice_credential(), expected, "{name}");
+        }
     }
     #[tokio::test]
     async fn unpaired_does_not_call_server() {
