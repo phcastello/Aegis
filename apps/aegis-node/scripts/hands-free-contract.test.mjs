@@ -405,3 +405,17 @@ test('automatic battery operations use two preserved JNI methods and validation 
     assert.ok(r8.includes(`public java.lang.String ${method}(java.lang.String);`));
   }
 });
+
+test('vault reuses the decrypted record only after the keystore key and the same ciphertext are checked', () => {
+  const session = androidSource('NodeNativeSession');
+  const vault = session.slice(session.indexOf('private fun vault('), session.indexOf('private fun authority('));
+  const order = ['getString(ENTRY', 'Base64.decode', 'store.getKey(VAULT, null)', 'vaultMemo.get(encrypted)', 'cipher.init(', 'cipher.doFinal(', 'vaultMemo.put(encrypted'];
+  let last = -1;
+  for (const token of order) {
+    const at = vault.indexOf(token);
+    assert.ok(at > last, `${token} must follow the previous vault step`);
+    last = at;
+  }
+  assert.equal(vault.split('vaultMemo.clear()').length - 1, 2);
+  assert.ok(vault.lastIndexOf('vaultMemo.clear()') < vault.indexOf('vaultMemo.get('), 'both clears precede the memo lookup');
+});
