@@ -307,7 +307,6 @@ pub(crate) struct TurnRecorder<'a> {
     pub trailing: Option<usize>,
     pub captured_blocks: usize,
     pub path: Option<TurnPath>,
-    pub output_early_opened: bool,
     /// Blocks queued at the cue; only the first turn of a wake has them.
     pub queued_at_cue: Option<usize>,
     pub blocks_before_speech: Option<usize>,
@@ -324,7 +323,6 @@ impl<'a> TurnRecorder<'a> {
             trailing: None,
             captured_blocks: 0,
             path: None,
-            output_early_opened: false,
             queued_at_cue: None,
             blocks_before_speech: None,
         }
@@ -361,7 +359,6 @@ impl Drop for TurnRecorder<'_> {
             self.captured_blocks,
             &marks,
         );
-        report["outputEarlyOpened"] = json!(self.output_early_opened);
         report["queuedBlocksAtCue"] = json!(self.queued_at_cue);
         report["blocksBeforeSpeechEstimate"] = json!(self.blocks_before_speech);
         self.history.record_turn(report);
@@ -578,20 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn turn_record_reports_whether_the_output_opened_early() {
-        let history = WakeHistory::default();
-        let cancel = CancellationToken::new();
-        let mut turn = TurnRecorder::new(&history, &cancel, "after_cue");
-        turn.output_early_opened = true;
-        drop(turn);
-        drop(TurnRecorder::new(&history, &cancel, "after_cue"));
-        let report = history.export("linux", "0.10.0-test");
-        let rows = report["turnActivations"].as_array().unwrap();
-        assert_eq!(rows[0]["outputEarlyOpened"], true);
-        assert_eq!(rows[1]["outputEarlyOpened"], false);
-    }
-
-    #[test]
     fn export_keeps_pre_existing_keys_and_adds_turns() {
         let history = WakeHistory::default();
         let report = history.export("linux", "0.10.0-test");
@@ -745,7 +728,6 @@ mod tests {
                 "firstUsefulPcmThreshold",
                 "kind",
                 "outcome",
-                "outputEarlyOpened",
                 "queuedBlocksAtCue",
                 "sttProviderRoute",
                 "sttRoute",
