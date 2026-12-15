@@ -35,9 +35,9 @@ def desktop(records, version=VERSION, platform="linux"):
             "captureSampleRate": 16000, "wakeActivations": records}
 
 
-def android(records=(), day=None, events=(), version=VERSION, build="1"):
+def android(records=(), day=None, events=(), version=VERSION, build="1", days=None):
     return {"schema": 2, "appVersion": version, "build": build, "timezone": "UTC", "wakeActivations": list(records),
-            "days": {"d1": day or {}}, "events": list(events)}
+            "days": {"2026-01-01": day or {}} if days is None else days, "events": list(events)}
 
 
 def raw_day(stage, count, total, lo, hi):
@@ -45,8 +45,21 @@ def raw_day(stage, count, total, lo, hi):
     return {stage + "Ms": total, stage + "Count": count, stage + "MinMs": lo, stage + "MaxMs": hi}
 
 
-def analyse_one(data):
-    return cmp_mod.analyse([cmp_mod.parse_export(data)])
+# stage 's': one non-exact day, one exact pair, two single events; 7 events, sum 260
+FOUR_DAYS = {"2026-01-01": raw_day("s", 3, 90, 20, 40), "2026-01-02": raw_day("s", 2, 30, 10, 20),
+             "2026-01-03": raw_day("s", 1, 60, 60, 60), "2026-01-04": raw_day("s", 1, 80, 80, 80)}
+
+
+def analyse_one(data, **window):
+    return cmp_mod.analyse([cmp_mod.parse_export(data)], **window)
+
+
+def day_row(a, stage="s"):
+    return next(r for r in cmp_mod.day_rows(a["days"]) if r["stage"] == stage)
+
+
+def text_of(a):
+    return "\n".join(cmp_mod.render(cmp_mod.build_report(a)))
 
 
 def run_cli(argv):
@@ -101,13 +114,85 @@ class CompareWakeExportsTests(unittest.TestCase):
         day.update(raw_day("s_bad", 2, 300, 100, 150))
         day.update(raw_day("s_three", 3, 900, 100, 500))
         rows = {r["stage"]: r for r in cmp_mod.day_rows(analyse_one(android(day=day))["days"])}
-        self.assertEqual(rows["s_one"]["exact_values"], [500])
-        self.assertEqual(rows["s_two"]["exact_values"], [100, 200])
-        self.assertEqual(rows["s_bad"]["summary_days"], [{"n": 2, "mean": 150.0, "min": 100, "max": 150}])
-        self.assertEqual(rows["s_bad"]["n"], 0)
-        self.assertEqual(rows["s_three"]["summary_days"], [{"n": 3, "mean": 300.0, "min": 100, "max": 500}])
-        self.assertEqual(rows["s_three"]["n"], 0)
-        self.assertNotIn("p50", rows["s_three"]["summary_days"][0])
+        self.assertEqual(rows["s_one"]["reconstructed"]["values"], [500])
+        self.assertEqual(rows["s_two"]["reconstructed"]["values"], [100, 200])
+        self.assertEqual(rows["s_bad"]["days"], [{"date": "2026-01-01", "n": 2, "sum": 300, "mean": 150.0, "min": 100,
+                                                  "max": 150, "exact_values": None}])
+        self.assertEqual(rows["s_bad"]["reconstructed"]["n"], 0)
+        self.assertEqual(rows["s_three"]["days"], [{"date": "2026-01-01", "n": 3, "sum": 900, "mean": 300.0, "min": 100,
+                                                    "max": 500, "exact_values": None}])
+        self.assertEqual(rows["s_three"]["reconstructed"]["n"], 0)
+        self.assertNotIn("p50", rows["s_three"]["days"][0])
+
+    def test_same_date_in_two_exports_keeps_one_snapshot_with_the_most_events(self):
+        early = android(days={"2026-01-02": raw_day("s", 1, 10, 10, 10)})
+        late = android(days={"2026-01-02": raw_day("s", 2, 30, 10, 20)})
+        for order in ((early, late), (late, early)):
+            a = cmp_mod.analyse([cmp_mod.parse_export(x) for x in order])
+            self.assertEqual((day_row(a)["events"], day_row(a)["reconstructed"]["values"]), (2, [10, 20]))
+            self.assertEqual((a["counts"]["days_superseded"], a["counts"]["days_kept"]), (1, 1))
+        tie = android(days={"2026-01-02": raw_day("s", 1, 99, 99, 99)})
+        first_wins = cmp_mod.analyse([cmp_mod.parse_export(early), cmp_mod.parse_export(tie)])
+        self.assertEqual(day_row(first_wins)["reconstructed"]["values"], [10])
+
+    def test_different_dates_with_identical_content_are_both_kept_and_non_dates_skipped(self):
+        same = raw_day("s", 1, 10, 10, 10)
+        a = analyse_one(android(days={"2026-01-02": same, "2026-01-03": dict(same), "d1": dict(same)}))
+        self.assertEqual([d["date"] for d in day_row(a)["days"]], ["2026-01-02", "2026-01-03"])
+        self.assertEqual((day_row(a)["events"], a["counts"]["days_superseded"], a["counts"]["skipped_fields"]), (2, 0, 1))
+
+    def test_day_mean_is_exact_over_all_days_and_partial_reconstruction_is_labelled_subset(self):
+        a = analyse_one(android(days=FOUR_DAYS))
+        row = day_row(a)
+        self.assertEqual((row["events"], row["sum"], row["mean"], row["min"], row["max"]), (7, 260, 37.1, 10, 80))
+        self.assertEqual((row["all_events_reconstructed"], row["reconstructed"]["values"]), (False, [10, 20, 60, 80]))
+        text = text_of(a)
+        self.assertIn("android s: events=7 mean (exact, from sums)=37.1 min=10 max=80 | reconstructed subset n=4 of 7 "
+                      "events: p50=40.0 (subset only, not the median of all events) values=[10, 20, 60, 80]", text)
+        self.assertIn("s 2026-01-01: n=3 mean=30.0 min=20 max=40 (not reconstructable)", text)
+        self.assertIn("s 2026-01-02: exact [10, 20]", text)
+        self.assertIn("day window: first day..last day (inclusive; filters day aggregates only", text)
+
+    def test_day_window_bounds_are_inclusive_and_never_filter_records(self):
+        data = android([completed(1)], days=FOUR_DAYS)
+        a = analyse_one(data, days_since="2026-01-02", days_until="2026-01-03")
+        row = day_row(a)
+        self.assertEqual(([d["date"] for d in row["days"]], row["events"], row["mean"]), (["2026-01-02", "2026-01-03"], 3, 30.0))
+        self.assertEqual((a["counts"]["days_outside_window"], a["counts"]["kept"]), (2, 1))
+        text = text_of(a)
+        self.assertIn("day window: 2026-01-02..2026-01-03 (inclusive; filters day aggregates only", text)
+        self.assertIn("| all events reconstructed: n=3 p50=20 ", text)
+        self.assertEqual(day_row(analyse_one(data, days_until="2026-01-01"))["events"], 3)
+
+    def test_before_after_compares_day_aggregate_events_and_exact_mean(self):
+        data = android(days=FOUR_DAYS)
+        before, after = analyse_one(data, days_until="2026-01-02"), analyse_one(data, days_since="2026-01-03")
+        row = cmp_mod.compare(before, after)["day_aggregates"]["rows"][0]
+        self.assertEqual((row["before"], row["after"]), ({"events": 5, "mean": 24.0, "p50": None},
+                                                         {"events": 2, "mean": 70.0, "p50": None}))
+        self.assertEqual((row["mean_delta_ms"], row["mean_delta_pct"], row["median_determined"]), (46.0, 191.7, False))
+        exact = cmp_mod.compare(analyse_one(data, days_since="2026-01-02", days_until="2026-01-02"), after)["day_aggregates"]["rows"][0]
+        self.assertEqual((exact["median_determined"], exact["before"]["p50"], exact["after"]["p50"], exact["p50_delta_ms"]),
+                         (True, 15.0, 70.0, 55.0))
+
+    def test_cli_splits_one_file_on_both_sides_by_day_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "android.json"
+            path.write_text(json.dumps(android(days=FOUR_DAYS)))
+            split = ["--before", str(path), "--after", str(path), "--before-days-until", "2026-01-02", "--after-days-since", "2026-01-03"]
+            code, out, _ = run_cli(split)
+            self.assertEqual(code, 0)
+            self.assertIn("android day:s: before events=5 mean=24.0 | after events=2 mean=70.0 | mean (exact, from sums) "
+                          "delta 46.0 ms (191.7%) | median not determined", out)
+            days = json.loads(run_cli(split + ["--json"])[1])["day_aggregates"]
+            self.assertEqual((days["before_window"], days["after_window"], days["rows"][0]["after"]["events"]),
+                             ({"since": None, "until": "2026-01-02"}, {"since": "2026-01-03", "until": None}, 2))
+            for bad in (["--days-since", "2026-13-01", str(path)], ["--days-until", "01/02/2026", str(path)],
+                        ["--days-since", "2026-01-03", "--days-until", "2026-01-02", str(path)],
+                        ["--before-days-until", "2026-01-02", str(path)], split + ["--days-since", "2026-01-01"]):
+                with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
+                    run_cli(bad)
+                self.assertEqual(raised.exception.code, 2)
 
     def test_failures_stay_out_of_percentiles_and_are_counted_per_category(self):
         ok = [completed(i, cue_enqueued=100 + i) for i in range(5)]
@@ -124,6 +209,29 @@ class CompareWakeExportsTests(unittest.TestCase):
         self.assertEqual(counts["cue_failed"], 1)
         self.assertEqual(counts["cue_cancelled"], 1)
 
+    def test_new_outcome_and_cue_result_names_are_their_own_failure_categories(self):
+        a = analyse_one(desktop([record("n1", {}, outcome="identity_changed", cue=None), record("n2", {}, cue="interrupted"),
+                                 record("n3", {}, outcome="not a token!", cue=None), record("n4", {}, cue=7),
+                                 record("n5", {"cue_enqueued": 5}, outcome="success")]))
+        self.assertEqual(dict(a["outcomes"][("linux", VERSION, None)]),
+                         {"identity_changed": 1, "cue_interrupted": 1, "unrecognized": 1, "cue_unrecognized": 1,
+                          "exported_success": 1})
+        self.assertIn("identity_changed=1", text_of(a))
+        self.assertEqual(cmp_mod.metric_rows(a), [])
+
+    def test_only_desktop_records_inherit_the_export_file_version(self):
+        turn = {"name": "turn_latency", "details": {"outcome": "played", "durationsMs": {}}}
+        a = analyse_one(android([completed(1), record("own", {}, version="9.9.9", build="9")], events=[turn]))
+        self.assertEqual(sorted(a["outcomes"], key=str), [("android", "9.9.9", "9"), ("android", None, None)])
+        self.assertEqual(metric(a, "android", "offset:cue_enqueued", version=None)["n"], 1)
+        self.assertIsNone(metric(a, "android", "offset:cue_enqueued", build="1"))
+        self.assertIn("android (missing) build=-: success=1", text_of(a))
+        self.assertEqual(cmp_mod.turn_rows(a)[0]["version_source"], "version of the export file; turn events carry no version")
+        self.assertIn(f"android {VERSION} build=1 (version of the export file; turn events carry no version): turns=1", text_of(a))
+        alone = analyse_one(android([completed(1)], events=[turn]))
+        self.assertFalse(any(r["pooled_mixed_versions"] for r in cmp_mod.metric_rows(alone)))
+        self.assertEqual(list(analyse_one(desktop([completed(1)]))["outcomes"]), [("linux", VERSION, None)])
+
     def test_negative_offsets_are_kept_as_valid_relative_times(self):
         a = analyse_one(desktop([completed(1, primary=-30), completed(2, primary=-10)]))
         row = metric(a, "linux", "offset:primary_candidate_observed")
@@ -135,6 +243,35 @@ class CompareWakeExportsTests(unittest.TestCase):
         row = metric(a, "linux", "duration:candidate_to_claim_started")
         self.assertEqual((row["n"], row["impossible"], row["max"]), (1, 1, 20))
         self.assertEqual(metric(a, "linux", "duration:claim")["n"], 2)
+
+    def test_local_verification_and_the_claim_after_it_are_separate_spans(self):
+        marks = {"primary_candidate_observed": 5, "verification_worker_started": 10, "verification_finished": 50,
+                 "verification_and_claim_finished": 80, "result_observed": 85, "activation_authorized": 90,
+                 "media_focus_requested": 91, "media_focus_returned": 94, "cue_enqueued": 100, "cue_play_returned": 130,
+                 "cue_first_head_observed": 140, "cue_pcm_submitted": 150, "cue_finished": 170}
+        a = analyse_one(android([record("v1", marks, version=VERSION, build="1")]))
+        got = {r["metric"][9:]: r["p50"] for r in cmp_mod.metric_rows(a) if r["metric"].startswith("duration:")}
+        self.assertEqual(got, {"candidate_to_verification_started": 5, "local_verification": 40, "claim_after_verification": 30,
+                               "result_to_grant": 5, "media_focus": 3, "grant_to_cue_enqueued": 10,
+                               "candidate_to_cue_enqueued": 95, "cue_enqueued_to_play_returned": 30,
+                               "cue_enqueued_to_first_head": 40, "cue_pcm_submitted_to_finished": 20,
+                               "cue_enqueued_to_finished": 70})
+        self.assertEqual(a["unknown"], {})
+
+    def test_desktop_claim_steps_are_spans_and_the_unordered_pair_is_a_signed_difference(self):
+        marks = {"claim_started": 0, "claim_identity_checked": 2, "claim_identity_lock_acquired": 3, "claim_request_started": 4,
+                 "claim_headers_received": 24, "claim_body_read": 25, "claim_identity_rechecked": 27, "claim_finished": 30,
+                 "activation_authorized": 40, "cue_enqueued": 35, "capture_state_published": 33,
+                 "detector_released": 31, "conversation_event_emitted": 32, "cue_track_built": 36, "cue_pcm_written": 37,
+                 "verification_prefix_started": 1, "verification_prefix_finished": 2, "claim_identity_recheck_lock_acquired": 26}
+        a = analyse_one(desktop([record("c1", marks)]))
+        got = {r["metric"]: (r["p50"], r["impossible"]) for r in cmp_mod.metric_rows(a) if not r["metric"].startswith("offset:")}
+        self.assertEqual(got, {"duration:claim_identity_check": (2, 0), "duration:claim_identity_lock_wait": (3, 0),
+                               "duration:claim_request_to_headers": (20, 0), "duration:claim_body": (1, 0),
+                               "duration:claim_identity_recheck": (2, 0), "duration:claim": (30, 0),
+                               "duration:grant_to_cue_enqueued": (None, 1),
+                               "signed_difference:grant_to_capture_state_published": (-7, 0)})
+        self.assertEqual(a["unknown"], {})
 
     def test_unknown_extra_marks_are_listed_not_rejected(self):
         extra = record("x1", {"cue_enqueued": 10, "future_new_mark": 5})
