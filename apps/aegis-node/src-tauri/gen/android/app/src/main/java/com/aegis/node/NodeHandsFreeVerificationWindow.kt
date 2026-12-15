@@ -3,7 +3,11 @@ package com.aegis.node
 internal data class HandsFreeVerificationWindow(val samples:ShortArray,val candidateSample:Int)
 
 /** The final-size window with only its first [available] samples captured; the rest stay zero. */
-internal class HandsFreeVerificationPrefix(val samples:ShortArray,val available:Int,val candidateSample:Int)
+internal class HandsFreeVerificationPrefix(val samples:ShortArray,val available:Int,val candidateSample:Int) {
+    // Battery study only: wall and thread CPU of the worker's prepare, written before the result is handed over.
+    var wallNanos=0L
+    var cpuNanos=0L
+}
 
 /** Keep the economical idle microphone cadence. Once a normal automatic
  * candidate exists, poll the verifier/coordinator and its exact lookahead at

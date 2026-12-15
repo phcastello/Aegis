@@ -1859,10 +1859,17 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val prefixVerifier=wakeVerifier
                         if(prefixVerifier!=null && !checkNotNull(wakeCandidate).ready(streamSamples)) {
                             val prefixLatency=wakeLatency
-                            wakePrefix=runCatching{HandsFreeWakePrefixVerification<HandsFreeWakeVerifier.Replay>(checkNotNull(wakeCandidate),ring,streamSamples,
+                            wakePrefix=runCatching{startWakePrefixVerification<HandsFreeWakeVerifier.Replay>(prefixVerifier.boundedReplay,checkNotNull(wakeCandidate),ring,streamSamples,
                                 checkNotNull(verificationExecutor),{prefix,cancelled->
                                     prefixLatency?.mark("verification_prefix_started")
+                                    val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
+                                    val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                     val replay=prefixVerifier.prepare(prefix.samples,prefix.available,prefix.samples.size,prefix.candidateSample){cancelled() || !current(generation)}
+                                    if(batteryStudy) {
+                                        val end=Debug.threadCpuTimeNanos()
+                                        prefix.wallNanos=SystemClock.elapsedRealtimeNanos()-wall
+                                        prefix.cpuNanos=if(cpu>=0 && end>=cpu)end-cpu else -1L
+                                    }
                                     if(replay!=null)prefixLatency?.mark("verification_prefix_finished")
                                     replay
                                 })}.getOrNull()
@@ -1903,7 +1910,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     if(traced)android.os.Trace.endSection()
                                     if(batteryStudy) {
                                     val end=Debug.threadCpuTimeNanos()
-                                    batteryDiagnostics.component("verifier",window.samples.size,SystemClock.elapsedRealtimeNanos()-wall,if(cpu>=0 && end>=cpu)end-cpu else -1L)
+                                    // One report per verification: its prefix (already run) is included here; a discarded prefix has no verification and is not reported.
+                                    val cost=verifierCost(SystemClock.elapsedRealtimeNanos()-wall,if(cpu>=0 && end>=cpu)end-cpu else -1L,prefix?.prefix)
+                                    batteryDiagnostics.component("verifier",window.samples.size,cost.first,cost.second)
                                 }}
                             },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null,prefixVerification=prefix)
                         wakeCandidate=null
