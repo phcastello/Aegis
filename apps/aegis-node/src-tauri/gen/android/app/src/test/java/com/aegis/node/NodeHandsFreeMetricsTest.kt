@@ -150,6 +150,44 @@ class NodeHandsFreeMetricsTest {
         assertEquals(100L,offsets.getLong("cue_enqueued"));assertEquals(110L,offsets.getLong("cue_track_built"))
         assertEquals(120L,offsets.getLong("cue_pcm_written"));assertEquals(140L,offsets.getLong("cue_first_head_observed"))
     }
+    @Test fun cueFirstFramePresentationIsAnOptionalEstimateRelativeToThePlayInstant() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val present=HandsFreeWakeLatency(900L,3200,2400,wall)
+        present.cueFinished("completed",1005L,1030L,1040L,1100L,1055L)
+        metrics.retainWakeActivation(present,"activation_requested")
+        val absent=HandsFreeWakeLatency(900L,3200,2400,wall)
+        absent.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(absent,"activation_requested")
+        val activations=JSONObject(metrics.export()).getJSONArray("wakeActivations")
+        assertEquals(155L,activations.getJSONObject(0).getJSONObject("offsetsMs").getLong("cue_first_frame_presented_estimate"))
+        assertFalse(activations.getJSONObject(1).getJSONObject("offsetsMs").has("cue_first_frame_presented_estimate"))
+        assertFalse(activations.getJSONObject(1).has("capture"))
+    }
+    @Test fun captureAgeArithmeticKeepsNegativeValuesUnclamped() {
+        assertEquals(480L,HandsFreeCaptureAge.framesAheadOfRead(16480L,16000L))
+        assertEquals(-320L,HandsFreeCaptureAge.framesAheadOfRead(15680L,16000L))
+        // Timestamp 50 ms old at now; 12 ms passed between read return and now, so 38 ms at the read return.
+        assertEquals(38L,HandsFreeCaptureAge.ageAtReadReturnMs(1_050_000_000L,1_000_000_000L,5012L,5000L))
+        // A timestamp newer than the read is impossible and must stay negative.
+        assertEquals(-7L,HandsFreeCaptureAge.ageAtReadReturnMs(1_000_000_000L,1_007_000_000L,5000L,5000L))
+    }
+    @Test fun captureObjectIsReportedOnlyWhenRecordedAndKeepsItsValues() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val recorded=HandsFreeWakeLatency(900L,3200,2400,wall)
+        recorded.capture(-320L,-7L)
+        recorded.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(recorded,"activation_requested")
+        val plain=HandsFreeWakeLatency(900L,3200,2400,wall)
+        plain.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(plain,"activation_requested")
+        val activations=JSONObject(metrics.export()).getJSONArray("wakeActivations")
+        val capture=activations.getJSONObject(0).getJSONObject("capture")
+        assertEquals(-7L,capture.getLong("timestampAgeAtReadReturnMs"))
+        assertEquals(-320L,capture.getLong("framesAheadOfRead"))
+        assertFalse(activations.getJSONObject(1).has("capture"))
+    }
     @Test fun detailedTurnProfilingIsDisabledByDefaultButUsefulDurationRemains() {
         val trace=HandsFreeTurnLatency(clock={1000L})
         trace.markAt("last_vad_active_frame_estimated",200);trace.mark("endpoint_completed")

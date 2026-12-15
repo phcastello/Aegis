@@ -10,6 +10,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Debug
@@ -1630,7 +1631,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             0,1,30,java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.LinkedBlockingQueue<Runnable>(1)
         ) else null
         val command=ShortArray(320000) // At most 20s, exclusively at/after activation.
-        var detectorSamples=0L;var streamSamples=0L
+        var detectorSamples=0L;var streamSamples=0L;var framesRead=0L
         val recordingGroup=UUID.randomUUID().toString()
         recordingGroupId=recordingGroup
         var commandStarted=0L;var captured=false
@@ -1699,6 +1700,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val consentBeforeRead = dataset.epoch
                 val wakeReadStartedAt=if(electWake && !captured)SystemClock.elapsedRealtime() else 0L
                 val count=audio.read(buffer,0,readSize,AudioRecord.READ_BLOCKING)
+                if(count>0)framesRead+=count
                 val readReturnedAtMs=HandsFreeTurnLatency.now()
                 if(!current(generation)){retainCancellationPrefix(count,readReturnedAtMs);return null}
                 val now=SystemClock.elapsedRealtime()
@@ -1852,6 +1854,15 @@ internal class HandsFreeRuntime(private val context:Context) {
                             it.mark("candidate_read_started",wakeReadStartedAt)
                             it.mark("candidate_read_returned",now)
                             it.mark("primary_candidate_observed",candidateObservedAt)
+                        }
+                        // Once per candidate; a platform without a timestamp records nothing.
+                        if(electWake) {
+                            val timestamp=AudioTimestamp()
+                            if(audio.getTimestamp(timestamp,AudioTimestamp.TIMEBASE_MONOTONIC)==AudioRecord.SUCCESS) {
+                                val nanoNow=System.nanoTime();val elapsedNow=SystemClock.elapsedRealtime()
+                                wakeLatency?.capture(HandsFreeCaptureAge.framesAheadOfRead(timestamp.framePosition,framesRead),
+                                    HandsFreeCaptureAge.ageAtReadReturnMs(nanoNow,timestamp.nanoTime,elapsedNow,now))
+                            }
                         }
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
