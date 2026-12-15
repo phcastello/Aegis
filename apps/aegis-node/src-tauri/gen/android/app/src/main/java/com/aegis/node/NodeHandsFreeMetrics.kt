@@ -337,7 +337,19 @@ internal class HandsFreeTurnLatency(
     private var speechId:String?=null
     private val speechRequests=linkedSetOf<String>()
     private var firstUsefulFrame:Long?=null
+    private var sttRoute:String?=null
+    private var sttRouteReason:String?=null
+    private var sttSkip:String?=null
+    private var sttProviderRoute:String?=null
+    private val connections=linkedMapOf<String,Pair<Boolean,String>>()
     @Synchronized fun mark(name:String){markAt(name,clock())}
+    /** First decision wins. Route and reason are closed tokens; see HandsFreeSttTelemetry. */
+    @Synchronized fun sttRouted(route:String,reason:String?=null){if(sttRoute==null){sttRoute=route;sttRouteReason=reason}}
+    @Synchronized fun sttSkipped(reason:String){if(sttSkip==null)sttSkip=reason}
+    @Synchronized fun sttSkipReason():String?=sttSkip
+    @Synchronized fun sttProvider(header:String?){if(sttProviderRoute==null)sttProviderRoute=HandsFreeSttTelemetry.providerRoute(header)}
+    /** Recorded once per stage: the first request of the stage, from the per-request event listener. */
+    @Synchronized fun connection(stage:String,reused:Boolean,protocol:okhttp3.Protocol){if(!connections.containsKey(stage))connections[stage]=reused to HandsFreeSttTelemetry.protocol(protocol)}
     // 36: a played single-segment turn marks about 35 distinct points (counted from the call sites, not measured).
     @Synchronized fun markAt(name:String,at:Long){if(!points.containsKey(name) && points.size<36)points[name]=at}
     @Synchronized fun transcription(id:String){transcriptionId=id}
@@ -380,8 +392,32 @@ internal class HandsFreeTurnLatency(
             .put("speakerAcousticsMeasured",false).put("firstUsefulPcmThreshold",64)
             .put("firstUsefulPcmFrame",firstUsefulFrame?:JSONObject.NULL)
             .put("detailProfiling",includeMilestones).put("durationsMs",JSONObject(durations()))
+        // Absent route means the turn ended before any transcription decision (cancelled or interrupted).
+        val route=sttRoute?:"interrupted"
+        result.put("sttRoute",route)
+            .put("sttRouteReason",if(route=="realtime")JSONObject.NULL else HandsFreeSttTelemetry.reason(sttRouteReason?:"not_transcribed"))
+            .put("sttProviderRoute",sttProviderRoute?:JSONObject.NULL)
+        for(stage in listOf("stt","chat","tts")) {
+            val seen=connections[stage]
+            result.put("${stage}ConnectionReused",seen?.first?:JSONObject.NULL).put("${stage}Protocol",seen?.second?:JSONObject.NULL)
+        }
         if(includeMilestones)result.put("milestonesFromEndpointMs",relative).put("speechRequestIds",JSONArray(speechRequests.toList()))
         return result
     }
     companion object {fun now()=System.nanoTime()/1_000_000L}
+}
+
+/** Closed tokens only: raw causes, header values and transcript text never reach turn telemetry. */
+internal object HandsFreeSttTelemetry {
+    val reasons=setOf("speech_floor","capture_unavailable","prepared_interruption","pending_overflow","audio_limit",
+        "empty_capture","commit_failed","server_error","protocol_error","socket_failure","socket_closed","final_timeout",
+        "not_committed","closed","identity_unavailable","cancelled","not_transcribed","other")
+    fun reason(cause:String):String = if(cause in reasons) cause else "other"
+    /** An absent or unrecognized X-Aegis-Stt-Route header is unknown; its raw value is never kept. */
+    fun providerRoute(header:String?):String = if(header=="primary"||header=="fallback") header else "unknown"
+    fun protocol(value:okhttp3.Protocol):String = when(value) {
+        okhttp3.Protocol.HTTP_1_1 -> "http/1.1"
+        okhttp3.Protocol.HTTP_2 -> "h2"
+        else -> "other"
+    }
 }

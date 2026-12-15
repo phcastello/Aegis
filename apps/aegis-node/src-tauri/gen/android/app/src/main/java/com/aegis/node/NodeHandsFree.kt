@@ -2125,13 +2125,13 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}
                         // Trim room speech around the command before batch STT.
                         // Realtime STT cannot retract transmitted PCM.
-                        realtime=if(speechFloor!=null)null else try{activeBackend.beginCapture(activeTrace){partial->
+                        realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace){partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                 main.post{if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                     NodeVoiceInteractionSession.current?.showPartial(session,activeTrace.turnId,partial)}
-                        }.also{transcriptionStatus="requested";it.append(command,length)}}catch(_:Exception){null}
+                        }.also{transcriptionStatus="requested";it.append(command,length)}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
                     }
                 }
             }
