@@ -61,6 +61,19 @@ DURATIONS = [
 ]
 COORDINATOR = ["serverElectionMs", "outsideServerElectionMs", "serverAuthenticationMs"]
 TURN_METRICS = ["vad_frame_to_first_useful_pcm_delivered_estimate", "endpoint_to_first_useful_pcm_delivered"]
+# closed token lists of the producers (NodeHandsFreeMetrics.kt, desktop_wake_report.rs); other values count as "other"
+TURN_KINDS = ("after_cue", "continuation", "assistant_activation", "barge_in", "unknown")
+TURN_ROUTES = ("realtime", "batch_direct", "batch_recovery", "interrupted", "prepared_interruption", "not_requested")
+TURN_REASONS = ("speech_floor", "capture_unavailable", "prepared_interruption", "pending_overflow", "audio_limit",
+                "empty_capture", "commit_failed", "server_error", "protocol_error", "socket_failure", "socket_closed",
+                "final_timeout", "not_committed", "closed", "identity_unavailable", "cancelled", "not_transcribed", "other")
+PROVIDER_ROUTES = ("primary", "fallback", "unknown")
+PROTOCOLS = ("http/1.1", "h2", "other")
+STAGES = ("stt", "chat", "tts")
+TURN_INTS = ("queuedBlocksAtCue", "blocksBeforeSpeechEstimate", "endpointSilenceFrames", "capturedBlocks",
+             "firstUsefulPcmFrame")
+EMPTY_KEYS = ("emptyAfterCue", "emptyContinuation")
+MISSING = "(missing)"
 CROSS_DEVICE = [
     ("offset:cue_enqueued", "decision to cue request/enqueue"),
     ("duration:candidate_to_cue_enqueued", "candidate observed to cue request/enqueue"),
@@ -100,9 +113,44 @@ def _ints(d):
     return {k: v for k, v in _dict(d).items() if isinstance(k, str) and NAME.fullmatch(k) and _int(v) is not None}
 
 
+def _enum(allowed):
+    return lambda v: None if v is None else (v if isinstance(v, str) and v in allowed else "other")
+
+
+def _flag(v):
+    return None if v is None else (v if type(v) is bool else "other")
+
+
+# (telemetry key, source keys in order, normaliser); a source key absent from the turn leaves the field missing
+TURN_FIELDS = [
+    ("kind", ("turnKind", "kind"), _enum(TURN_KINDS)),
+    ("sttRoute", ("sttRoute",), _enum(TURN_ROUTES)),
+    ("sttRouteReason", ("sttRouteReason",), _enum(TURN_REASONS)),
+    ("sttProviderRoute", ("sttProviderRoute",), _enum(PROVIDER_ROUTES)),
+    ("outputEarlyOpened", ("outputEarlyOpened",), _flag),
+    *[(f"{s}ConnectionReused", (f"{s}ConnectionReused",), _flag) for s in STAGES],
+    *[(f"{s}Protocol", (f"{s}Protocol",), _enum(PROTOCOLS)) for s in STAGES],
+    *[(n, (n,), _int) for n in TURN_INTS],
+]
+
+
+def _telemetry(t):
+    tel = {}
+    for field, names, norm in TURN_FIELDS:
+        for name in names:
+            if name in t:
+                tel[field] = norm(t[name])
+                break
+    return tel
+
+
 def _turn(t):
     outcome = _token(t.get("outcome")) or "unrecognized"
-    return {"outcome": outcome, "durationsMs": {k: v for k, v in _ints(t.get("durationsMs")).items() if v >= 0}}
+    turn = {"outcome": outcome, "durationsMs": {k: v for k, v in _ints(t.get("durationsMs")).items() if v >= 0}}
+    tel = _telemetry(t)
+    if tel:  # kept out of old exports so their records and output stay as they were
+        turn["telemetry"] = tel
+    return turn
 
 
 def _stages(day):
@@ -162,9 +210,11 @@ def parse_export(data):
     raw_days = _dict(data.get("days"))
     days = {k: _stages(d) for k, d in raw_days.items() if isinstance(k, str) and DATE.fullmatch(k) and isinstance(d, dict)}
     skipped += len(raw_days) - len(days)
+    counters = _dict(data.get("turnCounters"))
+    empty = {k: _int(counters.get(k)) for k in EMPTY_KEYS if _int(counters.get(k)) is not None}
     return {"platform": platform, "appVersion": file_version, "build": file_build, "records": records,
             "skipped": skipped, "turns": None if raw_turns is None else [_turn(t) for t in raw_turns if isinstance(t, dict)],
-            "days": days}
+            "days": days, "empty": empty or None}
 
 
 def _rank(n, pct):
@@ -260,9 +310,13 @@ def analyse(exports, days_since=None, days_until=None):
             if k not in turn_seen:
                 turn_seen.add(k)
                 tg["turns"].append(t)
+    empty = defaultdict(Counter)
+    for ex in exports:
+        if ex["empty"]:
+            empty[(ex["platform"], ex["appVersion"], ex["build"])].update(ex["empty"])
     return {"agg": agg, "impossible": impossible, "outcomes": outcomes, "unknown": unknown, "basis": basis,
             "counts": counts, "days": days, "days_window": {"since": days_since, "until": days_until},
-            "turn_groups": turn_groups, "inputs": len(exports)}
+            "turn_groups": turn_groups, "inputs": len(exports), "empty": empty}
 
 
 def _groups(a, records_only=False):
@@ -410,8 +464,68 @@ def compare(before, after):
                                "after_window": after["days_window"], "rows": compare_days(before, after)}}
 
 
+def _sort_key(g):
+    return tuple("" if x is None else str(x) for x in g)
+
+
+def _tel(t, field):
+    return t.get("telemetry", {}).get(field)
+
+
+def _label(v):
+    if v is None:
+        return MISSING
+    if type(v) is bool:
+        return "true" if v else "false"
+    return str(v)
+
+
+def _dist(turns, field):
+    return dict(sorted(Counter(_label(_tel(t, field)) for t in turns).items()))
+
+
+def telemetry_rows(a):
+    # group = platform, version, build, turn kind, stt route: never pooled; only delivered turns feed percentiles
+    per, any_tel = defaultdict(list), False
+    for g, tg in a["turn_groups"].items():
+        for t in tg["turns"]:
+            any_tel = any_tel or "telemetry" in t
+            per[(g[0], g[1], g[2], _tel(t, "kind") or MISSING, _tel(t, "sttRoute") or MISSING)].append(t)
+    if not any_tel and not a["empty"]:
+        return None
+    groups = []
+    for key in sorted(per, key=_sort_key):
+        ts = per[key]
+        delivered = [t for t in ts if t["outcome"] in DELIVERED_TURNS]
+        first = [t for t in ts if _tel(t, "queuedBlocksAtCue") is not None]
+        with_estimate = [t for t in first if _tel(t, "blocksBeforeSpeechEstimate") is not None]
+        groups.append({
+            "platform": key[0], "appVersion": key[1], "build": key[2], "kind": key[3], "sttRoute": key[4],
+            "turns": len(ts), "delivered": len(delivered),
+            "outcomes": dict(sorted(Counter(t["outcome"] for t in ts).items())),
+            "durations_ms": {m: summarize([t["durationsMs"][m] for t in delivered if m in t["durationsMs"]])
+                             for m in sorted({m for t in delivered for m in t["durationsMs"]})},
+            "numeric": {f: summarize([_tel(t, f) for t in delivered if _tel(t, f) is not None])
+                        for f in ("endpointSilenceFrames", "capturedBlocks", "firstUsefulPcmFrame")},
+            "sttRouteReason": _dist(ts, "sttRouteReason"),
+            "sttProviderRoute": _dist(ts, "sttProviderRoute"),
+            "connection_reused": {s: _dist(ts, f"{s}ConnectionReused") for s in STAGES},
+            "protocol": {s: _dist(ts, f"{s}Protocol") for s in STAGES},
+            "outputEarlyOpened": _dist(ts, "outputEarlyOpened"),
+            # Linux only: the first turn of a wake carries queuedBlocksAtCue; a speech estimate not above it means
+            # the requests were already queued when the cue started (an estimate, not a measurement)
+            "first_turns": {"n": len(first), "with_speech_estimate": len(with_estimate),
+                            "glued_to_wake_word_estimate": sum(1 for t in with_estimate
+                                                               if _tel(t, "blocksBeforeSpeechEstimate")
+                                                               <= _tel(t, "queuedBlocksAtCue"))},
+        })
+    empties = [{"platform": g[0], "appVersion": g[1], "build": g[2], **dict(a["empty"][g])}
+               for g in sorted(a["empty"], key=_sort_key)]
+    return {"groups": groups, "empty_captures": empties}
+
+
 def build_report(a):
-    return {
+    rep = {
         "method": METHOD, "caveat": CAVEAT, "inputs": a["inputs"], "records": dict(a["counts"]),
         "groups": [{"platform": g[0], "appVersion": g[1], "build": g[2], "outcomes": dict(a["outcomes"].get(g, {}))}
                    for g in _groups(a)],
@@ -422,10 +536,18 @@ def build_report(a):
         "turns": turn_rows(a), "offset_basis": {p: sorted(v) for p, v in sorted(a["basis"].items())},
         "cross_device": cross_rows(a),
     }
+    tel = telemetry_rows(a)
+    if tel is not None:
+        rep["turn_telemetry"] = tel
+    return rep
 
 
 def _s(x, none="-"):
     return none if x is None else str(x)
+
+
+def _kv(d):
+    return ", ".join(f"{k}={v}" for k, v in d.items()) or "none"
 
 
 def _f(x):
@@ -483,6 +605,33 @@ def render(rep):
             L.append(f"  turn {i}: outcome={turn['outcome']} " + " ".join(f"{k}={v}" for k, v in sorted(turn["durationsMs"].items())))
         L.append("  B: no valid sample" if t["b"] == "no valid sample" else
                  "  B: " + "; ".join(f"{m} n={v['n']} p50={_f(v['p50'])}" for m, v in t["b"].items()))
+    tt = rep.get("turn_telemetry")
+    if tt:
+        L += ["", "== turn telemetry (delivered turns feed percentiles; platform, version, kind and route never pooled) =="]
+        for r in tt["groups"]:
+            L.append(f"{r['platform']} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])} kind={r['kind']} "
+                     f"route={r['sttRoute']}: turns={r['turns']} delivered={r['delivered']} outcomes={_kv(r['outcomes'])}")
+            for m, s in r["durations_ms"].items():
+                L.append(f"  {m} (ms): n={s['n']} p50={_f(s['p50'])} p95={_p95(s)} max={_f(s['max'])}")
+            for m, s in r["numeric"].items():
+                if s["n"]:
+                    L.append(f"  {m} (delivered): n={s['n']} p50={_f(s['p50'])} p95={_p95(s)} max={_f(s['max'])}")
+            L.append(f"  sttRouteReason: {_kv(r['sttRouteReason'])}")
+            L.append(f"  sttProviderRoute: {_kv(r['sttProviderRoute'])}")
+            for s in STAGES:
+                L.append(f"  {s} connection reused: {_kv(r['connection_reused'][s])} | protocol: {_kv(r['protocol'][s])}")
+            L.append(f"  outputEarlyOpened: {_kv(r['outputEarlyOpened'])}")
+            ft = r["first_turns"]
+            if ft["n"]:
+                L.append(f"  first turns (queuedBlocksAtCue present): n={ft['n']}, with blocksBeforeSpeechEstimate="
+                         f"{ft['with_speech_estimate']}, estimate of requests glued to the wake word "
+                         f"(blocksBeforeSpeechEstimate <= queuedBlocksAtCue): {ft['glued_to_wake_word_estimate']}")
+        L += ["", "== empty-capture counters (desktop turnCounters; summed over input files, cumulative per process) =="]
+        for e in tt["empty_captures"]:
+            L.append(f"{e['platform']} {_s(e['appVersion'], '(missing)')} build={_s(e['build'])}: "
+                     + " ".join(f"{k}={e.get(k, 0)}" for k in EMPTY_KEYS))
+        if not tt["empty_captures"]:
+            L.append("none")
     L += ["", "== unknown mark names (accepted, not rejected) =="]
     L.append(", ".join(f"{k}={v}" for k, v in rep["unknown_marks"].items()) or "none")
     L += ["", "== cross-device (metrics present on both platforms) =="]

@@ -340,5 +340,122 @@ class CompareWakeExportsTests(unittest.TestCase):
             self.assertIn("B not exported", text)
 
 
+def turn(outcome="played", durations=None, **fields):
+    return {"outcome": outcome, "durationsMs": durations or {}, **fields}
+
+
+def android_turns(*turns, version=VERSION):
+    return android(events=[{"name": "turn_latency", "details": t} for t in turns], version=version)
+
+
+def linux_turns(*turns, counters=None, version=VERSION):
+    data = desktop([], version=version)
+    data["turnActivations"] = list(turns)
+    if counters is not None:
+        data["turnCounters"] = counters
+    return data
+
+
+def report(*exports):
+    return cmp_mod.build_report(cmp_mod.analyse([cmp_mod.parse_export(e) for e in exports]))
+
+
+def group(rep, platform, kind, route, version=VERSION):
+    return next(g for g in rep["turn_telemetry"]["groups"]
+                if (g["platform"], g["appVersion"], g["kind"], g["sttRoute"]) == (platform, version, kind, route))
+
+
+class TurnTelemetryTests(unittest.TestCase):
+    def test_old_exports_have_no_telemetry_section(self):
+        old = android_turns(turn(durations={"stt_upload": 40}))
+        self.assertNotIn("turn_telemetry", report(old))
+        self.assertNotIn("turn telemetry", text_of(analyse_one(old)))
+        self.assertNotIn("turn_telemetry", report(linux_turns(turn(durations={"stt_request_to_response": 600}))))
+
+    def test_grouping_by_kind_and_route(self):
+        rep = report(android_turns(
+            turn("played", {"a": 1}, turnKind="after_cue", sttRoute="realtime"),
+            turn("played", {"a": 2}, turnKind="after_cue", sttRoute="realtime"),
+            turn("cancelled", {"a": 3}, turnKind="after_cue", sttRoute="realtime"),
+            turn("played", {"a": 4}, turnKind="continuation", sttRoute="batch_direct")))
+        g = group(rep, "android", "after_cue", "realtime")
+        self.assertEqual((g["turns"], g["delivered"], g["outcomes"]), (3, 2, {"cancelled": 1, "played": 2}))
+        self.assertEqual(group(rep, "android", "continuation", "batch_direct")["delivered"], 1)
+        self.assertEqual(len(rep["turn_telemetry"]["groups"]), 2)
+
+    def test_missing_fields_and_unknown_tokens(self):
+        rep = report(android_turns(
+            turn("played", {"a": 1}),  # old-style turn without telemetry
+            turn("played", {"a": 2}, turnKind="weird-token-XYZ", sttRoute="other-route-QQ",
+                 sttRouteReason="raw cause with secret text", sttProviderRoute="spoofed")))
+        self.assertEqual(group(rep, "android", "(missing)", "(missing)")["turns"], 1)
+        g = group(rep, "android", "other", "other")
+        self.assertEqual(g["sttRouteReason"], {"other": 1})
+        self.assertEqual(g["sttProviderRoute"], {"other": 1})
+        text = json.dumps(rep) + "\n".join(cmp_mod.render(rep))
+        for raw in ("XYZ", "QQ", "secret", "spoofed"):
+            self.assertNotIn(raw, text)
+
+    def test_distributions_reuse_and_new_duration_keys(self):
+        rep = report(android_turns(
+            turn("played", {"playback_handover": 30, "playback_ready_to_play": 5}, turnKind="after_cue",
+                 sttRoute="realtime", sttRouteReason=None, sttProviderRoute="primary", sttConnectionReused=True,
+                 chatConnectionReused=False, sttProtocol="h2", chatProtocol="http/1.1", ttsProtocol="other"),
+            turn("played", {}, turnKind="after_cue", sttRoute="realtime", sttRouteReason="server_error",
+                 sttProviderRoute="fallback", sttConnectionReused=False, sttProtocol=None)))
+        g = group(rep, "android", "after_cue", "realtime")
+        self.assertEqual(g["sttRouteReason"], {"(missing)": 1, "server_error": 1})
+        self.assertEqual(g["sttProviderRoute"], {"primary": 1, "fallback": 1})
+        self.assertEqual(g["connection_reused"]["stt"], {"true": 1, "false": 1})
+        self.assertEqual(g["connection_reused"]["chat"], {"false": 1, "(missing)": 1})
+        self.assertEqual(g["protocol"]["stt"], {"h2": 1, "(missing)": 1})
+        self.assertEqual(g["protocol"]["tts"], {"other": 1, "(missing)": 1})
+        self.assertEqual(g["durations_ms"]["playback_handover"]["p50"], 30)
+        self.assertEqual(g["durations_ms"]["playback_ready_to_play"]["max"], 5)
+
+    def test_percentiles_nearest_rank_and_sample_rule(self):
+        turns = [turn("played", {"stt_upload": i}, turnKind="after_cue", sttRoute="realtime") for i in range(1, 21)]
+        rep = report(android_turns(*turns, turn("cancelled", {"stt_upload": 9999}, turnKind="after_cue",
+                                                sttRoute="realtime")))
+        s = group(rep, "android", "after_cue", "realtime")["durations_ms"]["stt_upload"]
+        self.assertEqual((s["n"], s["p95"], s["max"], s["p95_label"]), (20, 19, 20, "ok"))
+        small = report(android_turns(*turns[:19]))
+        small_s = group(small, "android", "after_cue", "realtime")["durations_ms"]
+        self.assertEqual(small_s["stt_upload"]["p95_label"], "insufficient sample")
+
+    def test_mixed_versions_stay_separate(self):
+        rep = report(android_turns(turn("played", {"stt_upload": 100}, turnKind="after_cue", sttRoute="realtime"),
+                                   version="1.0.0"),
+                     android_turns(turn("played", {"stt_upload": 200}, turnKind="after_cue", sttRoute="realtime"),
+                                   version="1.1.0"))
+        rows = [(g["appVersion"], g["turns"], g["durations_ms"]["stt_upload"]["p50"])
+                for g in rep["turn_telemetry"]["groups"]]
+        self.assertEqual(rows, [("1.0.0", 1, 100), ("1.1.0", 1, 200)])
+
+    def test_linux_glued_estimate_only_for_first_turns(self):
+        rep = report(linux_turns(
+            turn("played", {"stt_request_to_response": 600}, kind="after_cue", sttRoute="batch_direct",
+                 sttProviderRoute="primary", outputEarlyOpened=True, queuedBlocksAtCue=4,
+                 blocksBeforeSpeechEstimate=3, endpointSilenceFrames=70, capturedBlocks=90, firstUsefulPcmFrame=4800),
+            turn("played", {"stt_request_to_response": 610}, kind="after_cue", sttRoute="batch_direct",
+                 outputEarlyOpened=False, queuedBlocksAtCue=4, blocksBeforeSpeechEstimate=250),
+            turn("played", {"stt_request_to_response": 300}, kind="continuation", sttRoute="batch_direct",
+                 outputEarlyOpened=False, blocksBeforeSpeechEstimate=7)))
+        g = group(rep, "linux", "after_cue", "batch_direct")
+        self.assertEqual(g["first_turns"], {"n": 2, "with_speech_estimate": 2, "glued_to_wake_word_estimate": 1})
+        self.assertEqual(g["outputEarlyOpened"], {"false": 1, "true": 1})
+        self.assertEqual(g["sttProviderRoute"], {"(missing)": 1, "primary": 1})
+        self.assertEqual(g["numeric"]["capturedBlocks"]["max"], 90)
+        self.assertEqual(group(rep, "linux", "continuation", "batch_direct")["first_turns"]["n"], 0)
+
+    def test_turn_counters_summed_over_files(self):
+        rep = report(linux_turns(counters={"emptyAfterCue": 2, "emptyContinuation": 1}),
+                     linux_turns(counters={"emptyAfterCue": 1, "emptyContinuation": 0}))
+        self.assertEqual(rep["turn_telemetry"]["empty_captures"],
+                         [{"platform": "linux", "appVersion": VERSION, "build": None,
+                           "emptyAfterCue": 3, "emptyContinuation": 1}])
+        self.assertIn("emptyAfterCue=3 emptyContinuation=1", "\n".join(cmp_mod.render(rep)))
+
+
 if __name__ == "__main__":
     unittest.main()
