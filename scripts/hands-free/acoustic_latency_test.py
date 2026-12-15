@@ -14,6 +14,7 @@ spec = importlib.util.spec_from_file_location("acoustic_latency", Path(__file__)
 al = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(al)
 RATE = 16000
+CONT = {"kind": "continuation", "wake_end_ms": None, "request_end_ms": None}  # no wake, no request: location only
 
 
 def ms(x):
@@ -88,6 +89,14 @@ def record(tid, result="correct", B=None, expects=True, cls="simple", kind="afte
             "B_datum_acoustic_ms": None}
 
 
+def report(groups):
+    # the report fields that render() reads, with no trials
+    return {"method": "", "caveat": "", "recording": "rec.wav", "manifest": "trials.json", "sample_rate": RATE,
+            "noise_floor_lsb": 0.0, "onset_threshold_lsb": 0.0,
+            "thresholds": {"envelope_min": al.MATCH_MIN, "waveform_min": al.WAVE_MIN, "beep_min": al.CUE_MIN},
+            "groups": groups, "clarifications": [], "exclusions": [], "trials": []}
+
+
 class AcousticLatencyTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -102,21 +111,26 @@ class AcousticLatencyTest(unittest.TestCase):
                  (ms(3900), burst(3, ms(600), 3000))] + list(extra)
         return mix(ms(5000), parts)
 
+    def no_beep_recording(self):
+        # the same stimulus at 1000 ms and the answer at 3900 ms, but no device beep
+        return mix(ms(5000), [(0, noise(9, ms(5000), 20)), (ms(1000), stimulus_after_cue()),
+                              (ms(3900), burst(3, ms(600), 3000))])
+
     def test_A_and_B_first_sound_match_the_truth(self):
         rep = case(self.tmp, self.after_cue_recording(), [trial("t1", result="correct", answer_start_ms=3900)])
         t = rep["trials"][0]
         self.assertFalse(t["excluded"])
         self.assertAlmostEqual(t["stimulus_start_ms"], 1000, delta=1)
         self.assertAlmostEqual(t["A_acoustic_ms"], 300, delta=5)
+        self.assertEqual(t["A_source"], "detector")
         self.assertAlmostEqual(t["B_first_sound_acoustic_ms"], 400, delta=20)
         self.assertEqual(t["B_answer_acoustic_ms"], 400)
         self.assertEqual(t["result"], "correct")
 
     def test_glued_trial_finds_cue_by_matched_filter(self):
-        # request 400-1400 ms overlaps the wake word, with a pause inside it (envelope location needs pauses);
-        # the beep at wake end + 100 ms sits inside the first request word
-        stim = mix(ms(1400), [(0, burst(1, ms(500), 3000)), (ms(400), burst(2, ms(400), 3000)),
-                              (ms(900), burst(5, ms(500), 3000))])
+        # request 0-1400 ms of continuous speech starts with the wake word; the beep at wake end + 100 ms
+        # sits inside the first request word
+        stim = burst(1, ms(1400), 3000)
         rec = mix(ms(5000), [(0, noise(9, ms(5000), 20)), (ms(1000), stim), (ms(1600), tone(ms(80), 6000)),
                              (ms(2700), burst(3, ms(600), 3000))])
         rep = case(self.tmp, rec, [trial("g1", kind="glued", request_end_ms=1400, wake_end_ms=500, result="correct",
@@ -126,16 +140,76 @@ class AcousticLatencyTest(unittest.TestCase):
         self.assertAlmostEqual(t["total_wake_end_to_answer_ms"], 1200, delta=0.01)
         self.assertEqual(t["B_answer_acoustic_ms"], 300)
 
+    def test_continuous_stimulus_is_located_within_2_ms(self):
+        stim = burst(1, ms(1000), 3000)  # no internal pause
+        rec = mix(ms(5000), [(0, noise(9, ms(5000), 20)), (ms(1000), stim)])
+        rep = case(self.tmp, rec, [trial("cc", **CONT)], stim=stim, cue=False)
+        self.assertAlmostEqual(rep["trials"][0]["stimulus_start_ms"], 1000, delta=2)
+
+    def test_unrelated_burst_with_similar_envelope_is_rejected(self):
+        # the envelope shape of the stimulus (wake, pause, request), but other noise: no real stimulus
+        rec = mix(ms(5000), [(0, noise(9, ms(5000), 20)), (ms(1000), burst(11, ms(500), 3000)),
+                             (ms(2500), burst(12, ms(1000), 3000))])
+        rep = case(self.tmp, rec, [trial("u1", **CONT)], cue=False)
+        t = rep["trials"][0]
+        self.assertEqual(t["exclusion_reason"], "stimulus_not_found")
+        self.assertLess(t["stimulus_score"], al.WAVE_MIN)
+
+    def test_identical_stimuli_are_located_in_order(self):
+        # three copies of one stimulus at 1000, 4000 and 7000 ms; the trials have no search windows
+        rec = mix(ms(10000), [(0, noise(9, ms(10000), 20)), (ms(1000), stimulus_after_cue()),
+                              (ms(4000), stimulus_after_cue()), (ms(7000), stimulus_after_cue())])
+        rep = case(self.tmp, rec, [trial(tid, **CONT) for tid in ("i1", "i2", "i3")], cue=False)
+        for t, truth in zip(rep["trials"], (1000, 4000, 7000)):
+            self.assertAlmostEqual(t["stimulus_start_ms"], truth, delta=0.5)
+
+    def test_stimulus_not_played_is_excluded_without_search(self):
+        # the middle copy is labelled as not played and is absent from the recording
+        rec = mix(ms(10000), [(0, noise(9, ms(10000), 20)), (ms(1000), stimulus_after_cue()),
+                              (ms(7000), stimulus_after_cue())])
+        rep = case(self.tmp, rec, [trial("i1", **CONT),
+                                   trial("i2", **CONT, result="bench_failure", bench_reason="stimulus_not_played"),
+                                   trial("i3", **CONT)], cue=False)
+        i1, i2, i3 = rep["trials"]
+        self.assertAlmostEqual(i1["stimulus_start_ms"], 1000, delta=0.5)
+        self.assertTrue(i2["excluded"])
+        self.assertEqual(i2["exclusion_reason"], "stimulus_not_played")
+        self.assertIsNone(i2["stimulus_start_ms"])
+        self.assertAlmostEqual(i3["stimulus_start_ms"], 7000, delta=0.5)
+        self.assertEqual(rep["exclusions"], [{"id": "i2", "reason": "stimulus_not_played"}])
+        self.assertEqual(rep["groups"][0]["excluded"]["count"], 1)
+
     def test_missing_cue_is_no_activation_and_counts_against_coverage(self):
-        rec = mix(ms(5000), [(0, noise(9, ms(5000), 20)), (ms(1000), stimulus_after_cue()),
-                             (ms(3900), burst(3, ms(600), 3000))])
-        rep = case(self.tmp, rec, [trial("n1", result="correct", answer_start_ms=3900)])
+        # no beep and no operator label: the result is inferred as no_activation
+        rep = case(self.tmp, self.no_beep_recording(), [trial("n2", answer_start_ms=3900)])
         t = rep["trials"][0]
         self.assertEqual(t["result"], "no_activation")
+        self.assertTrue(t["result_inferred"])
         self.assertIsNone(t["A_acoustic_ms"])
         self.assertIsNone(t["beep_onset_ms"])
-        self.assertIn("replaced by no_activation", t["notes"][0])
+        self.assertIn("inferred", t["notes"][0])
         self.assertEqual(al.summarize([t])["coverage"]["4000"]["covered"], 0)
+
+    def test_operator_label_wins_when_no_beep_is_found(self):
+        rep = case(self.tmp, self.no_beep_recording(), [trial("n1", result="correct", answer_start_ms=3900)])
+        t = rep["trials"][0]
+        self.assertEqual(t["result"], "correct")
+        self.assertFalse(t["result_inferred"])
+        self.assertIsNone(t["A_acoustic_ms"])
+        self.assertIsNone(t["A_source"])
+        self.assertIs(t["beep_detected"], False)
+        self.assertIn("operator label correct kept", t["notes"][0])
+        self.assertEqual(rep["groups"][1]["beep_not_detected"], 1)
+        self.assertEqual(al.summarize([t])["coverage"]["4000"]["covered"], 1)
+
+    def test_operator_beep_mark_gives_A_when_detector_finds_no_beep(self):
+        rep = case(self.tmp, self.no_beep_recording(),
+                   [trial("n3", result="correct", answer_start_ms=3900, beep_start_ms=1800)])
+        t = rep["trials"][0]
+        self.assertAlmostEqual(t["A_acoustic_ms"], 300, delta=0.5)
+        self.assertEqual(t["A_source"], "operator")
+        self.assertEqual(t["result"], "correct")
+        self.assertIs(t["beep_detected"], False)
 
     def test_absent_stimulus_is_counted_bench_failure(self):
         # pip train: 50 ms pips every 150 ms, a shape that is not in the recording
@@ -176,7 +250,7 @@ class AcousticLatencyTest(unittest.TestCase):
         t = rep["trials"][0]
         self.assertIsNone(t["B_answer_acoustic_ms"])
         self.assertIsNone(t["B_datum_acoustic_ms"])
-        self.assertEqual(rep["groups"][0]["correct_without_answer_mark"], 1)
+        self.assertEqual(rep["groups"][1]["correct_without_answer_mark"], 1)
         self.assertAlmostEqual(t["B_first_sound_acoustic_ms"], 400, delta=20)
 
     def test_output_fields_never_add_A_and_B(self):
@@ -191,9 +265,19 @@ class AcousticLatencyTest(unittest.TestCase):
                  record("s", result="correct", B=500, expects=False, cls="silence_expected"),
                  record("k", result="clarification", B=None), record("x", excluded=True, result="bench_failure")]
         cov = al.summarize(items)["coverage"]
+        # the clarification k stays in the denominator (7 expected answers), not covered
         self.assertEqual({k: (v["covered"], v["denominator"]) for k, v in cov.items()},
-                         {"1500": (1, 6), "2000": (2, 6), "4000": (3, 6)})
-        self.assertEqual(cov["4000"]["ratio"], 0.5)
+                         {"1500": (1, 7), "2000": (2, 7), "4000": (3, 7)})
+        self.assertEqual(cov["4000"]["ratio"], round(3 / 7, 3))
+
+    def test_clarification_stays_in_the_denominator(self):
+        # 4 valid trials expect an answer: 2 correct inside 1500 ms, 1 clarification, 1 wrong -> 2 of 4
+        items = [record("a", B=1000), record("b", B=1200), record("k", result="clarification", B=None),
+                 record("w", result="wrong", B=None)]
+        summary = al.summarize(items)
+        self.assertEqual((summary["coverage"]["1500"]["covered"], summary["coverage"]["1500"]["denominator"]), (2, 4))
+        self.assertEqual(summary["coverage"]["1500"]["ratio"], 0.5)
+        self.assertEqual(summary["clarifications"], ["k"])
 
     def test_nearest_rank_p95(self):
         self.assertEqual(al.stats(list(range(1, 21)))["p95"], 19)
@@ -209,8 +293,37 @@ class AcousticLatencyTest(unittest.TestCase):
         items = [record("a", B=1000), record("k", result="clarification", B=100),
                  record("i", result="interrupted", cls="interruption", expects=True)]
         cov = al.summarize(items)["coverage"]
-        self.assertEqual(cov["4000"]["denominator"], 1)
+        self.assertEqual(cov["4000"]["denominator"], 2)  # a and the clarification k; the interruption is apart
+        self.assertEqual(cov["4000"]["covered"], 1)
         self.assertEqual(al.summarize(items)["clarifications"], ["k"])
+
+    def test_overall_group_does_not_pool_B_or_coverage(self):
+        items = [record("a", B=1000), record("g", B=2000, kind="glued", cls="tool", A=300)]
+        groups = al.build_groups(items)
+        overall = groups[0]
+        self.assertEqual(overall["group"], "overall")
+        self.assertIsNone(overall["coverage"])
+        self.assertIsNone(overall["B_answer"])
+        self.assertEqual(overall["A_activation"]["n"], 1)
+        per = {g["group"]: g for g in groups[1:]}
+        self.assertEqual(per["after_cue/simple"]["coverage"]["1500"]["covered"], 1)
+        self.assertEqual(per["glued/tool"]["coverage"]["1500"]["covered"], 0)
+        self.assertIn("per group only, not pooled", "\n".join(al.render(report(groups))))
+
+    def test_unmarked_correct_answers_warn_in_text_and_json(self):
+        groups = al.build_groups([record("c", result="correct", B=None)])
+        self.assertTrue(groups[1]["coverage_is_lower_bound"])
+        self.assertIsNone(groups[0]["coverage_is_lower_bound"])
+        self.assertIn("WARNING coverage is a lower bound: 1 correct answers have no operator mark",
+                      "\n".join(al.render(report(groups))))
+
+    def test_thresholds_are_options_and_are_printed(self):
+        case(self.tmp, self.after_cue_recording(), [trial("o1", result="correct", answer_start_ms=3900)])
+        out, err = io.StringIO(), io.StringIO()
+        code = al.main(["--recording", str(self.tmp / "rec.wav"), "--manifest", str(self.tmp / "trials.json"),
+                        "--wave-min", "0.7", "--cue-min", "0.6"], out, err)
+        self.assertEqual(code, 0)
+        self.assertIn("thresholds: envelope >= 0.45, waveform >= 0.7, beep >= 0.6", out.getvalue())
 
     def test_bad_manifest_is_rejected(self):
         (self.tmp / "trials.json").write_text(json.dumps({"trials": [trial("z", kind="nope")]}), encoding="utf-8")

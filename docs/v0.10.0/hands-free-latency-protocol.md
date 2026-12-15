@@ -132,7 +132,14 @@ Casos de falha e ruído:
 5. Os materiais de ensaio são apenas de teste. Não há conteúdo privado nas
    gravações, nos arquivos de estímulo nem nos manifestos.
 6. Operador marca `answer_start_ms` e `datum_start_ms` por ouvido, em um editor
-   de áudio, sobre a gravação. Sem essa marca não há tempo de resposta.
+   de áudio, sobre a gravação. Sem essa marca não há tempo de resposta. Se o
+   detector não achar o bipe, o operador pode marcar `beep_start_ms`; só então A
+   sai da marca, com `A_source: operator`.
+7. O rótulo do operador prevalece sobre a inferência do analisador. Um trial com
+   rótulo fica com esse rótulo mesmo sem bipe. Só um trial sem rótulo vira
+   `no_activation`, marcado como inferido.
+8. Cada grupo de cenário tem sua própria cobertura e suas próprias estatísticas
+   de B. Cobertura nunca é somada entre cenários.
 
 ## Como rodar o analisador
 
@@ -142,42 +149,82 @@ python3 -I scripts/hands-free/acoustic-latency.py --recording REC.wav --manifest
 
 - `REC.wav`: gravação de 16 bits PCM, em qualquer taxa; é usado o primeiro canal.
 - `TRIALS.json`: manifesto com `cue` (o bipe do aparelho em PCM, na mesma taxa
-  da gravação, opcional) e a lista `trials`. Cada trial tem `id`, `stimulus`,
+  da gravação, opcional) e a lista `trials`, **em ordem cronológica** (a ordem
+  da gravação). Cada trial tem `id`, `stimulus` (na mesma taxa da gravação),
   `kind`, `class`, `expects_answer`, `wake_end_ms`, `request_end_ms` e, depois da
-  escuta, `result`, `answer_start_ms` e `datum_start_ms`. Opcionalmente, `search_from_ms` e `search_to_ms`
-  restringem a janela de busca, o que evita localizações erradas quando há
-  várias cópias do estímulo. Com `result` igual a `bench_failure`, o campo
-  `bench_reason` é obrigatório e deve estar na lista fechada do analisador.
+  escuta, `result`, `answer_start_ms`, `datum_start_ms` e, opcionalmente,
+  `beep_start_ms`. Com `result` igual a `bench_failure`, o campo `bench_reason`
+  é obrigatório e deve estar na lista fechada do analisador.
+- `search_from_ms` e `search_to_ms` sobrescrevem a janela de busca. Sem eles, a
+  busca começa no fim do último estímulo localizado. Por isso a ordem cronológica
+  é obrigatória quando o mesmo estímulo se repete na gravação.
+- `bench_reason: stimulus_not_played` marca um estímulo que não saiu do
+  alto-falante. Esse trial não é procurado, é contado como falha de bancada e
+  não move o cursor de busca.
+- `beep_start_ms` é a marca opcional do operador para o início do bipe, em
+  posição da gravação. Ela só é usada quando o analisador não encontra o bipe.
 
-O analisador localiza cada estímulo pela correlação normalizada dos envelopes
-de amplitude (10 ms e depois 1 ms). Localização com correlação abaixo de 0,45 é
-falha de bancada. Depois busca o bipe com a correlação do modelo sobre as
-amostras, e mede A. O primeiro som sustentado depois do pedido dá
-`B_first_sound_acoustic_ms`. Os tempos de resposta e de dado vêm somente das
-marcas do operador.
+O analisador localiza cada estímulo em duas etapas. Primeiro, a correlação
+normalizada dos envelopes de amplitude (10 ms e depois 1 ms) propõe candidatos
+com correlação de pelo menos `--match-min` (padrão 0,45), na ordem do tempo.
+Depois, cada candidato é verificado sobre as amostras: a gravação e o estímulo
+são reduzidos a cerca de 8 kHz, o trecho inicial do estímulo (até `wake_end_ms`,
+entre 300 e 800 ms) é comparado por correlação de Pearson em ±30 ms e o pico
+bruto dá o início do estímulo. O candidato é aceito com correlação de pelo
+menos `--wave-min`. Sem candidato aceito, o trial é `stimulus_not_found`.
+
+Limiares padrão e medidas sintéticas: correlação de forma de onda 1,000 para o
+estímulo verdadeiro (com e sem pausa interna) e no máximo 0,071 para o ruído de
+envelope parecido. O limiar de 0,50 fica no meio dessa folga. Esses números vêm
+de áudio sintético e não foram validados em gravações reais.
+
+Depois de localizar o estímulo, o analisador busca o bipe com a correlação do
+modelo sobre as amostras (`--cue-min`, padrão 0,5), e mede A. O primeiro som
+sustentado depois do pedido dá `B_first_sound_acoustic_ms`. Os tempos de resposta
+e de dado vêm somente das marcas do operador.
+
+**Calibração antes de uma sessão longa.** Grave primeiro um arquivo curto, com
+poucos ensaios, no mesmo equipamento e na mesma sala. Rode o analisador e leia
+os escores do estímulo e do bipe em cada trial. Se o estímulo verdadeiro ficar
+perto do limiar de forma de onda, ou se um estímulo tocado aparecer como
+`stimulus_not_found`, ajuste `--wave-min` ou `--match-min` antes da sessão. O
+relatório imprime os limiares usados. Só depois disso comece a sessão longa.
 
 Saída:
 
 - **attempts, excluded, valid**: contagens por grupo; exclusões com motivo.
 - **results**: contagem por categoria (`correct`, `wrong`, `incomplete`,
   `refused`, `silence`, `no_activation`, `stt_error`, `interrupted`,
-  `unlabelled`). Uma ativação sem bipe vira `no_activation`, mesmo que o operador
-  tenha marcado outro resultado.
+  `unlabelled`). **O rótulo do operador prevalece.** Quando não há bipe e o
+  trial tem rótulo, o resultado fica como foi rotulado, A fica vazio e o caso
+  é contado em `beep_not_detected`, com uma nota. Só um trial **sem rótulo**
+  recebe `no_activation`, marcado como `result_inferred: true`.
+- **A_activation**: p50, p95 e pior caso das ativações com bipe, detectado ou
+  vindo da marca `beep_start_ms`. Cada trial traz `A_source`: `detector`,
+  `operator` ou vazio quando não há A. Vale mesmo quando a resposta falhou.
+- **beep not detected**: quantos trials válidos o detector não achou bipe.
 - **coverage**: correto com `B_answer` até 1500, 2000 e 4000 ms, sobre os
-  ensaios válidos que esperavam resposta. Falhas de ativação, recusas, silêncios,
-  respostas erradas, incompletas e erros de transcrição contam como não cobertos.
-  Clarificações e as classes `interruption` e `silence_expected` ficam fora da
-  cobertura e são listadas à parte.
-- **A_activation**: p50, p95 e pior caso de todas as ativações com bipe, mesmo
-  quando a resposta falhou.
+  ensaios válidos que esperavam resposta. Esses ensaios são o denominador. Falhas
+  de ativação, recusas, silêncios, respostas erradas, incompletas e erros de
+  transcrição contam como não cobertos. Clarificações também ficam no
+  denominador, mas não são cobertas, e são listadas à parte. As classes
+  `interruption` e `silence_expected` ficam fora da cobertura.
 - **B_answer**, **B_datum** e **B_first_sound**: p50, p95 e pior caso. B_answer e
   B_datum consideram só respostas corretas com marca.
 - p95 pelo método de posição mais próxima (ceil(0,95·n)-ésimo menor valor).
   Com menos de 20 amostras, o analisador imprime “insufficient sample”.
 - **failures**: distribuição das falhas, separada das contagens de resultado.
 
+**Cobertura e B são por grupo, nunca somados.** O grupo `overall` traz só
+tentativas, exclusões, resultados, A e a contagem de bipes não detectados.
+Cobertura, B e falhas aparecem apenas nos grupos `kind/class`, porque misturar
+condições distintas esconde o que cada uma faz.
+
 O campo `correct_without_answer_mark` acusa respostas corretas sem marca. Essas
-respostas não entram em B e devem ser marcadas antes de fechar o bloco.
+respostas não entram em B e devem ser marcadas antes de fechar o bloco. Enquanto
+esse número for maior que zero, o relatório imprime o aviso “coverage is a lower
+bound” no grupo, e o JSON traz `coverage_is_lower_bound: true`. A cobertura é,
+então, um limite inferior.
 
 ## O que a telemetria não prova
 
