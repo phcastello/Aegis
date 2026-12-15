@@ -20,7 +20,7 @@ internal class HandsFreePendingWakeVerification(
     private val clock:()->Long,
     verify:(HandsFreeVerificationWindow,()->Boolean)->Float,
     private val timeoutMs:Long=2000L,
-    private val threshold:Float=HandsFreeWakeCandidate.THRESHOLD,
+    internal val threshold:Float=HandsFreeWakeCandidate.THRESHOLD,
     val election:HandsFreeWakeElection?=null,
     withLookahead:Boolean=true,
     private val prefixVerification:AutoCloseable?=null
