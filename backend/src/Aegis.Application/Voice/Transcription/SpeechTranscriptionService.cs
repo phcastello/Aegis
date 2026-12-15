@@ -37,7 +37,7 @@ public sealed class SpeechTranscriptionService(
             try
             {
                 var result = await TryTranscribeAsync(primary, request, false, null, cancellationToken);
-                return ToResult(request, result);
+                return ToResult(request, result, false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -52,7 +52,7 @@ public sealed class SpeechTranscriptionService(
 
                 fallbackUsed = true;
                 var fallbackResult = await TryFallbackAsync(fallback, request, exception, cancellationToken);
-                return ToResult(request, fallbackResult);
+                return ToResult(request, fallbackResult, true);
             }
             catch (TranscriptionProviderException exception)
             {
@@ -68,7 +68,7 @@ public sealed class SpeechTranscriptionService(
                 request,
                 new TranscriptionProviderException(TranscriptionFailureKind.Technical, "primary", "Primary provider is unavailable."),
                 cancellationToken);
-            return ToResult(request, fallbackResult);
+            return ToResult(request, fallbackResult, true);
         }
 
         logger.LogInformation(
@@ -93,8 +93,8 @@ public sealed class SpeechTranscriptionService(
         return new TranscriptionServiceStatus(true, primaryAvailable || fallbackAvailable, Math.Max(1, settings.MaxRecordingSeconds));
     }
 
-    private static TranscriptionResult ToResult(TranscriptionRequest request, ProviderTranscriptionResult result) =>
-        new(request.TranscriptionRequestId, result.Text) { TimedSegments = result.TimedSegments };
+    private static TranscriptionResult ToResult(TranscriptionRequest request, ProviderTranscriptionResult result, bool fallbackUsed) =>
+        new(request.TranscriptionRequestId, result.Text) { TimedSegments = result.TimedSegments, FallbackUsed = fallbackUsed };
 
     private async Task<ProviderTranscriptionResult> TryFallbackAsync(
         ISpeechTranscriptionProvider fallback,

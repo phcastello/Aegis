@@ -20,6 +20,8 @@ public sealed class VoiceController(
     IOptions<SttOptions> sttOptions,
     ILogger<VoiceController>? logger = null) : ControllerBase
 {
+    public const string SttRouteHeader = "X-Aegis-Stt-Route";
+
     [HttpPost("interruptions/classify")]
     [Authorize(Policy = "NodeManagement")]
     [EnableRateLimiting("node-voice-activation")]
@@ -209,6 +211,10 @@ public sealed class VoiceController(
             TurnLatencyProfile.Mark("stt.forward");
             var result = await transcriptionService.TranscribeAsync(request, cancellationToken);
             TurnLatencyProfile.Mark("stt.transcript_ready");
+            if (result.FallbackUsed is { } fallbackUsed)
+            {
+                Response.Headers[SttRouteHeader] = fallbackUsed ? "fallback" : "primary";
+            }
             return Ok(result);
         }
         catch (TranscriptionRequestException exception)

@@ -16,6 +16,10 @@ public sealed record TranscriptionResult(Guid TranscriptionRequestId, string Tex
 {
     [JsonIgnore]
     public IReadOnlyList<TranscriptionSegment>? TimedSegments { get; init; }
+
+    // Null when no provider served the request (digital silence); never serialized into the body.
+    [JsonIgnore]
+    public bool? FallbackUsed { get; init; }
 }
 
 public sealed record TranscriptionServiceStatus(bool Enabled, bool Configured, int MaxRecordingSeconds);
