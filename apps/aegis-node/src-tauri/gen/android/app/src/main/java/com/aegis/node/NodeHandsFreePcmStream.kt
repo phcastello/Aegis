@@ -110,7 +110,8 @@ internal class HandsFreeStreamingPcmSink(
     private val onPlaybackReady: (HandsFreePlaybackClock) -> Unit = {},
     boostSpeechVolume: Boolean = false,
     spectrumSession: String? = null,
-    private val maximumFrames: Long = 24000L * 180
+    private val maximumFrames: Long = 24000L * 180,
+    private val onPlaybackStage: (String) -> Unit = {}
 ) : HandsFreePcmSink {
     private val cancelled = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -129,6 +130,7 @@ internal class HandsFreeStreamingPcmSink(
     private fun checkCurrent() { if (cancelled.get() || closed.get() || !stillCurrent()) throw CancellationException() }
     private fun output(): HandsFreePcmDevice = device ?: synchronized(creationLock) {
         checkCurrent()
+        onPlaybackStage("playback_prepare_started")
         device ?: createDevice().also {
             device = it
             try {

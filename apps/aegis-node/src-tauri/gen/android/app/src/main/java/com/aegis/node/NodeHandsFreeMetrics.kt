@@ -338,7 +338,8 @@ internal class HandsFreeTurnLatency(
     private val speechRequests=linkedSetOf<String>()
     private var firstUsefulFrame:Long?=null
     @Synchronized fun mark(name:String){markAt(name,clock())}
-    @Synchronized fun markAt(name:String,at:Long){if(!points.containsKey(name) && points.size<32)points[name]=at}
+    // 36: a played single-segment turn marks about 35 distinct points (counted from the call sites, not measured).
+    @Synchronized fun markAt(name:String,at:Long){if(!points.containsKey(name) && points.size<36)points[name]=at}
     @Synchronized fun transcription(id:String){transcriptionId=id}
     @Synchronized fun speech(id:String){if(speechId==null)speechId=id;if(speechRequests.size<128)speechRequests.add(id)}
     @Synchronized fun usefulFrame(index:Long){if(firstUsefulFrame==null)firstUsefulFrame=index}
@@ -361,6 +362,12 @@ internal class HandsFreeTurnLatency(
         span("vad_frame_to_first_useful_pcm_delivered_estimate","last_vad_active_frame_estimated","tts_first_useful_pcm_delivered")
         span("endpoint_to_first_useful_pcm_delivered","endpoint_completed","tts_first_useful_pcm_delivered")
         span("player_play_to_drained","player_play_called","player_drained")
+        span("playback_handover","playback_prepare_started","player_play_called")
+        span("playback_processing_retire","playback_prepare_started","playback_processing_retired")
+        span("playback_mode_switch","playback_processing_retired","playback_mode_ready")
+        span("playback_route_open","playback_mode_ready","playback_route_ready")
+        span("playback_device_open","playback_route_ready","playback_device_ready")
+        span("playback_ready_to_play","playback_device_ready","player_play_called")
         return result
     }
     @Synchronized fun report(outcome:String,includeMilestones:Boolean=true):JSONObject {

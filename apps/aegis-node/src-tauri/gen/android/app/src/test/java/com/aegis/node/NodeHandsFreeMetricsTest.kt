@@ -108,6 +108,37 @@ class NodeHandsFreeMetricsTest {
         assertFalse(trace.durations().containsKey("vad_frame_to_first_useful_pcm_delivered_estimate"))
         assertTrue(trace.report("cancelled").isNull("firstUsefulPcmFrame"))
     }
+    @Test fun playbackHandoverSplitsAndSurvivesTheTurnPointCap() {
+        val trace=HandsFreeTurnLatency(clock={0L})
+        repeat(30){trace.markAt("filler_$it",it.toLong())}
+        trace.markAt("playback_prepare_started",100);trace.markAt("playback_processing_retired",110)
+        trace.markAt("playback_mode_ready",150);trace.markAt("playback_route_ready",170)
+        trace.markAt("playback_device_ready",180);trace.markAt("player_play_called",200)
+        val d=trace.durations()
+        assertEquals(100L,d["playback_handover"]);assertEquals(10L,d["playback_processing_retire"])
+        assertEquals(40L,d["playback_mode_switch"]);assertEquals(20L,d["playback_route_open"])
+        assertEquals(10L,d["playback_device_open"]);assertEquals(20L,d["playback_ready_to_play"])
+    }
+    @Test fun playbackDurationsNeedBothEndsAndForwardOrder() {
+        val missing=HandsFreeTurnLatency(clock={0L})
+        missing.markAt("playback_prepare_started",100);missing.markAt("playback_processing_retired",110)
+        assertEquals(10L,missing.durations()["playback_processing_retire"])
+        assertFalse(missing.durations().containsKey("playback_handover"))
+        val reversed=HandsFreeTurnLatency(clock={0L})
+        reversed.markAt("playback_processing_retired",100);reversed.markAt("playback_mode_ready",90)
+        assertFalse(reversed.durations().containsKey("playback_mode_switch"))
+    }
+    @Test fun beepStagesAreExportedInTheWakeTimeline() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val trace=HandsFreeWakeLatency(900L,3200,2400,wall)
+        trace.mark("cue_enqueued",1000L);trace.mark("cue_track_built",1010L);trace.mark("cue_pcm_written",1020L)
+        trace.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(trace,"activation_requested")
+        val offsets=JSONObject(metrics.export()).getJSONArray("wakeActivations").getJSONObject(0).getJSONObject("offsetsMs")
+        assertEquals(100L,offsets.getLong("cue_enqueued"));assertEquals(110L,offsets.getLong("cue_track_built"))
+        assertEquals(120L,offsets.getLong("cue_pcm_written"));assertEquals(140L,offsets.getLong("cue_first_head_observed"))
+    }
     @Test fun detailedTurnProfilingIsDisabledByDefaultButUsefulDurationRemains() {
         val trace=HandsFreeTurnLatency(clock={1000L})
         trace.markAt("last_vad_active_frame_estimated",200);trace.mark("endpoint_completed")
