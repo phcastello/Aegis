@@ -91,7 +91,7 @@ public static class DependencyInjection
                 "AEGIS_MAX_OUTPUT_TOKENS",
                 options.MaxOutputTokens);
         });
-        services.AddHttpClient<IAegisModelClient, OpenAIResponsesClient>((provider, client) =>
+        services.AddHttpClient<OpenAIResponsesClient>((provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<OpenAIOptions>>().Value;
             var baseUrl = string.IsNullOrWhiteSpace(options.BaseUrl)
@@ -101,6 +101,49 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(baseUrl);
             client.Timeout = TimeSpan.FromMinutes(5);
         });
+
+        services.Configure<AnthropicOptions>(options =>
+        {
+            options.ApiKey = Read(configuration, "ANTHROPIC_API_KEY", null);
+            options.ChatModel = Read(configuration, "AEGIS_ANTHROPIC_CHAT_MODEL", options.ChatModel);
+            options.UtilityModel = Read(configuration, "AEGIS_ANTHROPIC_UTILITY_MODEL", options.UtilityModel);
+            options.ChatReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT",
+                options.ChatReasoningEffort).ToLowerInvariant();
+            options.MaxOutputTokens = ReadInt(configuration, "AEGIS_MAX_OUTPUT_TOKENS", options.MaxOutputTokens);
+        });
+        services.AddOptions<AiProviderOptions>().Configure(options =>
+        {
+            options.DefaultProvider = Read(configuration, "AEGIS_AI_PROVIDER", AiProviderOptions.OpenAI).ToLowerInvariant();
+            var fallback = Read(configuration, "AEGIS_AI_FALLBACK_PROVIDER", null).ToLowerInvariant();
+            options.FallbackProvider = fallback is "" or "null" ? null : fallback;
+        }).Validate(options => options.DefaultProvider is AiProviderOptions.OpenAI or AiProviderOptions.Anthropic &&
+            options.FallbackProvider is null or AiProviderOptions.OpenAI or AiProviderOptions.Anthropic &&
+            options.DefaultProvider != options.FallbackProvider,
+            "Invalid AEGIS_AI_PROVIDER/AEGIS_AI_FALLBACK_PROVIDER. Choose distinct supported providers or leave fallback empty.")
+          .Validate<IOptions<AnthropicOptions>>((route, anthropic) =>
+            (route.DefaultProvider != AiProviderOptions.Anthropic && route.FallbackProvider != AiProviderOptions.Anthropic) ||
+            !string.IsNullOrWhiteSpace(anthropic.Value.ApiKey), "ANTHROPIC_API_KEY is required for this route.")
+          .Validate<IOptions<OpenAIOptions>>((route, openai) =>
+            (route.FallbackProvider is null && string.IsNullOrWhiteSpace(configuration["AEGIS_AI_PROVIDER"])) ||
+            (route.DefaultProvider != AiProviderOptions.OpenAI && route.FallbackProvider != AiProviderOptions.OpenAI) ||
+            !string.IsNullOrWhiteSpace(openai.Value.ApiKey), "OPENAI_API_KEY is required for this route.")
+          .ValidateOnStart();
+
+        static void ConfigureAnthropic(IServiceProvider provider, HttpClient client)
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<AnthropicOptions>>().Value.BaseUrl);
+            client.Timeout = TimeSpan.FromMinutes(5);
+        }
+        services.AddHttpClient<AnthropicMessagesClient>(ConfigureAnthropic)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.AddHttpClient<AuxiliaryModelClient>(ConfigureAnthropic)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.OpenAI, (sp, _) => sp.GetRequiredService<OpenAIResponsesClient>());
+        services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.Anthropic, (sp, _) => sp.GetRequiredService<AnthropicMessagesClient>());
+        services.AddTransient<Func<string, IAegisModelClient>>(sp => name => sp.GetRequiredKeyedService<IAegisModelClient>(name));
+        services.AddTransient<IAegisModelClient, RoutedModelClient>();
 
         services.Configure<AegisTtsOptions>(options =>
         {

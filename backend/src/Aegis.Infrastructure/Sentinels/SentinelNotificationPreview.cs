@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -100,7 +98,8 @@ public interface ISentinelNotificationPreviewGenerator
     Task<SentinelNotificationPreview?> GenerateAsync(string summary, CancellationToken ct);
 }
 
-internal sealed class SentinelNotificationPreviewGenerator(HttpClient http, IOptions<OpenAIOptions> options)
+internal sealed class SentinelNotificationPreviewGenerator(HttpClient http, IOptions<OpenAIOptions> options,
+    AuxiliaryModelClient? auxiliary = null)
     : ISentinelNotificationPreviewGenerator
 {
     private const string Model = "gpt-6-luna";
@@ -114,45 +113,28 @@ internal sealed class SentinelNotificationPreviewGenerator(HttpClient http, IOpt
     public async Task<SentinelNotificationPreview?> GenerateAsync(string summary, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(options.Value.ApiKey)) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "v1/responses")
+            var schema = new
             {
-                Content = JsonContent.Create(new
-                {
-                    model = Model,
-                    reasoning = new { effort = "none" },
-                    store = false,
-                    max_output_tokens = 128,
-                    input = new[]
-                    {
-                        new { role = "developer", content = Instructions },
-                        new { role = "user", content = summary }
-                    },
-                    text = new { format = new { type = "json_schema", name = "sentinel_notification_preview", strict = true,
-                        schema = new { type = "object", properties = new { title = new { type = "string" }, body = new { type = "string" } },
-                            required = new[] { "title", "body" }, additionalProperties = false } } }
-                })
+                type = "object",
+                properties = new { title = new { type = "string" }, body = new { type = "string" } },
+                required = new[] { "title", "body" },
+                additionalProperties = false
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Value.ApiKey);
-            using var response = await http.SendAsync(request, timeout.Token);
-            if (!response.IsSuccessStatusCode) return null;
-            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token),
-                cancellationToken: timeout.Token);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("status", out var status) ||
-                status.ValueKind != JsonValueKind.String || status.GetString() != "completed") return null;
-
-            return SentinelNotificationPreview.Parse(OpenAIResponsesClient.ExtractOutputText(root), summary);
+            var prompt = new AuxiliaryPrompt(Instructions, summary, 128, Model, "none",
+                "sentinel_notification_preview", schema, RequireCompletedStatus: true);
+            var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
+                .SendAsync(http, options.Value.ApiKey, prompt, timeout.Token);
+            return result.Text is null ? null : SentinelNotificationPreview.Parse(result.Text, summary);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return null;
         }
-        catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException)
+        catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException or TimeoutException)
         {
             return null;
         }
