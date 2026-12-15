@@ -404,18 +404,37 @@ fn cycle(
         shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
-    drop(detector);
-    let generation = shared.publish("capturing");
-    let _ = shared.app.emit_to(
-        "main",
-        "aegis-linux-voice-conversation",
-        json!({"conversationId": null}),
-    );
-    wake.mark("capture_state_published", Instant::now());
     wake.mark("cue_enqueued", Instant::now());
-    let cue = play_cue(cancel, |stage, at| wake.mark(stage, at));
+    let mut generation = None;
+    let (mut released, mut published, mut emitted) = (None, None, None);
+    let cue = play_cue(
+        cancel,
+        |stage, at| wake.mark(stage, at),
+        || {
+            drop(detector);
+            released = Some(Instant::now());
+            generation = Some(shared.publish("capturing"));
+            published = Some(Instant::now());
+            let _ = shared.app.emit_to(
+                "main",
+                "aegis-linux-voice-conversation",
+                json!({"conversationId": null}),
+            );
+            emitted = Some(Instant::now());
+        },
+    );
+    for (name, at) in [
+        ("detector_released", released),
+        ("capture_state_published", published),
+        ("conversation_event_emitted", emitted),
+    ] {
+        if let Some(at) = at {
+            wake.mark(name, at);
+        }
+    }
     shared.wake_history.record_cue(wake, cue);
     cue?;
+    let generation = generation.ok_or("cue_not_submitted")?;
     converse(
         shared, input, backend, cancel, session, background, generation,
     )
