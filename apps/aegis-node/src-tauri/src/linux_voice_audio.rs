@@ -230,6 +230,7 @@ impl TurnAudio for Output {
 pub(crate) fn play_cue(
     cancel: &CancellationToken,
     mut mark: impl FnMut(&'static str, Instant),
+    submitted: impl FnOnce(),
 ) -> Result<()> {
     let mut output = Output::open()?;
     mark("cue_output_opened", Instant::now());
@@ -242,6 +243,7 @@ pub(crate) fn play_cue(
     // The pipe accepts PCM before PipeWire renders it. pw-play does not
     // expose a playback cursor through this interface.
     mark("cue_pcm_submitted", Instant::now());
+    submitted();
     output.finish(cancel)?;
     mark("cue_finished", Instant::now());
     Ok(())
