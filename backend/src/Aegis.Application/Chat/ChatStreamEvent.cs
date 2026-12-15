@@ -1,5 +1,6 @@
 using Aegis.Application.Memory;
 using Aegis.Application.Models;
+using Aegis.Application.Observability;
 
 namespace Aegis.Application.Chat;
 
@@ -22,7 +23,8 @@ public sealed record ChatStreamEvent(
     WebResearchEvidence? WebResearch = null,
     IReadOnlyList<WebResearchSourceCount>? Sources = null,
     Guid? ResearchJobId = null,
-    IReadOnlyList<ChatAttachmentResponse>? Attachments = null)
+    IReadOnlyList<ChatAttachmentResponse>? Attachments = null,
+    TurnLatencySnapshot? Latency = null)
 {
     public static ChatStreamEvent Ignored(Guid turnId) => new("ignored", turnId);
 

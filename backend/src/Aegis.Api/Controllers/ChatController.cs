@@ -90,7 +90,8 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
 
         // Establish profiling in the consumer, outside the async iterator. Its
         // execution context then flows into every MoveNext, including after yield.
-        using var profile = TurnLatencyProfile.Begin(turnId, logger);
+        var latencyDetail = Request.Headers["X-Aegis-Latency-Detail"] == "1";
+        using var profile = TurnLatencyProfile.Begin(turnId, logger, capture: latencyDetail);
         Response.ContentType = "application/x-ndjson";
         Response.Headers.CacheControl = "no-cache";
         Response.Headers.Append("X-Accel-Buffering", "no");
@@ -99,7 +100,9 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             await foreach (var streamEvent in chatService.StreamMessageAsync(request, cancellationToken))
             {
-                await WriteStreamEventAsync(streamEvent, cancellationToken);
+                await WriteStreamEventAsync(
+                    latencyDetail && streamEvent.Type == "done" ? streamEvent with { Latency = TurnLatencyProfile.Snapshot() } : streamEvent,
+                    cancellationToken);
             }
         }
         catch (OperationCanceledException)

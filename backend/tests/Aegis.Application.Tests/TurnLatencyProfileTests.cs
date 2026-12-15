@@ -52,4 +52,53 @@ public sealed class TurnLatencyProfileTests
         }
         finally { Environment.SetEnvironmentVariable("AEGIS_LATENCY_PROFILE", previous); }
     }
+
+    [Fact]
+    public void CaptureIsBoundedAndKeepsTheFirstSixtyFourStagesInOrder()
+    {
+        var names = Enumerable.Range(0, 70).Select(i => "x." + (char)('a' + i % 26) + (char)('a' + i / 26)).ToArray();
+        using var scope = TurnLatencyProfile.Begin(Guid.NewGuid(), null, capture: true);
+        foreach (var name in names) TurnLatencyProfile.Mark(name);
+        var stages = TurnLatencyProfile.Snapshot()!.Stages;
+        Assert.Equal(new[] { "chat.enter" }.Concat(names.Take(63)), stages.Select(stage => stage.Stage));
+        Assert.All(stages, stage => Assert.Equal(1, stage.N));
+        Assert.All(stages, stage => Assert.Null(stage.Count));
+    }
+
+    [Fact]
+    public async Task ConcurrentMarksAreCountedExactlyAndFoldTools()
+    {
+        using var scope = TurnLatencyProfile.Begin(Guid.NewGuid(), null, capture: true);
+        await Task.WhenAll(Enumerable.Range(0, 1000).Select(_ => Task.Run(() =>
+        {
+            TurnLatencyProfile.Mark("model.tool_calls", 2);
+            TurnLatencyProfile.Measure("tool.secret_tool_name").Dispose();
+            TurnLatencyProfile.Measure("stt.provider.secret_provider").Dispose();
+        })));
+        var stages = TurnLatencyProfile.Snapshot()!.Stages;
+        var calls = Assert.Single(stages, stage => stage.Stage == "model.tool_calls");
+        Assert.Equal(1000, calls.N);
+        Assert.Equal(2000, calls.Count);
+        var tool = Assert.Single(stages, stage => stage.Stage == "tool");
+        Assert.Equal(1000, tool.N);
+        Assert.DoesNotContain(stages, stage => stage.Stage.Contains("secret"));
+    }
+
+    [Fact]
+    public void WithoutLoggingOrCaptureNoContextIsCreated()
+    {
+        var previous = Environment.GetEnvironmentVariable("AEGIS_LATENCY_PROFILE");
+        Environment.SetEnvironmentVariable("AEGIS_LATENCY_PROFILE", null);
+        try
+        {
+            var logger = new Logger();
+            using (TurnLatencyProfile.Begin(Guid.NewGuid(), logger))
+            {
+                TurnLatencyProfile.Mark("must_not_be_captured");
+                Assert.Null(TurnLatencyProfile.Snapshot());
+            }
+            Assert.Empty(logger.Messages);
+        }
+        finally { Environment.SetEnvironmentVariable("AEGIS_LATENCY_PROFILE", previous); }
+    }
 }
