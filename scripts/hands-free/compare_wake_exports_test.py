@@ -448,13 +448,43 @@ class TurnTelemetryTests(unittest.TestCase):
         self.assertEqual(g["numeric"]["capturedBlocks"]["max"], 90)
         self.assertEqual(group(rep, "linux", "continuation", "batch_direct")["first_turns"]["n"], 0)
 
-    def test_turn_counters_summed_over_files(self):
+    def test_turn_counters_one_row_per_file_never_summed(self):
         rep = report(linux_turns(counters={"emptyAfterCue": 2, "emptyContinuation": 1}),
-                     linux_turns(counters={"emptyAfterCue": 1, "emptyContinuation": 0}))
+                     linux_turns(counters={"emptyAfterCue": 3, "emptyContinuation": 0}))
         self.assertEqual(rep["turn_telemetry"]["empty_captures"],
-                         [{"platform": "linux", "appVersion": VERSION, "build": None,
-                           "emptyAfterCue": 3, "emptyContinuation": 1}])
-        self.assertIn("emptyAfterCue=3 emptyContinuation=1", "\n".join(cmp_mod.render(rep)))
+                         [{"input": 1, "platform": "linux", "appVersion": VERSION, "build": None,
+                           "emptyAfterCue": 2, "emptyContinuation": 1},
+                          {"input": 2, "platform": "linux", "appVersion": VERSION, "build": None,
+                           "emptyAfterCue": 3, "emptyContinuation": 0}])
+        text = "\n".join(cmp_mod.render(rep))
+        self.assertIn("input 1: linux", text)
+        self.assertIn("input 2: linux", text)
+        self.assertNotIn("emptyAfterCue=5", text)
+        self.assertIn("NOT summed", text)
+
+    def test_same_export_given_twice_gives_two_equal_rows_not_a_sum(self):
+        export = linux_turns(counters={"emptyAfterCue": 4, "emptyContinuation": 2})
+        rep = report(export, export)
+        rows = rep["turn_telemetry"]["empty_captures"]
+        self.assertEqual([(r["input"], r["emptyAfterCue"], r["emptyContinuation"]) for r in rows],
+                         [(1, 4, 2), (2, 4, 2)])
+
+    def test_file_without_counters_has_no_row(self):
+        rep = report(linux_turns(turn(durations={"stt_request_to_response": 600}, turnKind="after_cue",
+                                      sttRoute="batch_direct")),
+                     linux_turns(counters={"emptyAfterCue": 1, "emptyContinuation": 0}))
+        self.assertEqual([r["input"] for r in rep["turn_telemetry"]["empty_captures"]], [2])
+
+    def test_glued_estimate_boundary_is_strictly_below_queued(self):
+        # estimate = 0-based index of the first voiced block; queued blocks have indexes 0 to queued - 1
+        cases = [(4, 4, 0), (4, 3, 1), (1, 0, 1), (4, 0, 1), (0, 0, 0), (0, 5, 0)]
+        for queued, estimate, glued in cases:
+            with self.subTest(queued=queued, estimate=estimate):
+                rep = report(linux_turns(turn("played", {"stt_request_to_response": 600}, turnKind="after_cue",
+                                              sttRoute="batch_direct", queuedBlocksAtCue=queued,
+                                              blocksBeforeSpeechEstimate=estimate)))
+                self.assertEqual(group(rep, "linux", "after_cue", "batch_direct")["first_turns"],
+                                 {"n": 1, "with_speech_estimate": 1, "glued_to_wake_word_estimate": glued})
 
 
 if __name__ == "__main__":

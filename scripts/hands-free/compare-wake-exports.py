@@ -310,10 +310,9 @@ def analyse(exports, days_since=None, days_until=None):
             if k not in turn_seen:
                 turn_seen.add(k)
                 tg["turns"].append(t)
-    empty = defaultdict(Counter)
-    for ex in exports:
-        if ex["empty"]:
-            empty[(ex["platform"], ex["appVersion"], ex["build"])].update(ex["empty"])
+    # cumulative per process: one row per file, never summed (a process's export batches overlap)
+    empty = [{"input": i, "platform": ex["platform"], "appVersion": ex["appVersion"], "build": ex["build"], **ex["empty"]}
+             for i, ex in enumerate(exports, 1) if ex["empty"]]
     return {"agg": agg, "impossible": impossible, "outcomes": outcomes, "unknown": unknown, "basis": basis,
             "counts": counts, "days": days, "days_window": {"since": days_since, "until": days_until},
             "turn_groups": turn_groups, "inputs": len(exports), "empty": empty}
@@ -512,15 +511,15 @@ def telemetry_rows(a):
             "connection_reused": {s: _dist(ts, f"{s}ConnectionReused") for s in STAGES},
             "protocol": {s: _dist(ts, f"{s}Protocol") for s in STAGES},
             "outputEarlyOpened": _dist(ts, "outputEarlyOpened"),
-            # Linux only: the first turn of a wake carries queuedBlocksAtCue; a speech estimate not above it means
-            # the requests were already queued when the cue started (an estimate, not a measurement)
+            # Linux only: the first turn of a wake carries queuedBlocksAtCue (queued blocks have indexes 0 to it minus 1);
+            # an estimate (0-based index of the first voiced block) strictly below it means speech began inside the queue
             "first_turns": {"n": len(first), "with_speech_estimate": len(with_estimate),
                             "glued_to_wake_word_estimate": sum(1 for t in with_estimate
                                                                if _tel(t, "blocksBeforeSpeechEstimate")
-                                                               <= _tel(t, "queuedBlocksAtCue"))},
+                                                               < _tel(t, "queuedBlocksAtCue"))},
         })
-    empties = [{"platform": g[0], "appVersion": g[1], "build": g[2], **dict(a["empty"][g])}
-               for g in sorted(a["empty"], key=_sort_key)]
+    empties = [{"input": e["input"], "platform": e["platform"], "appVersion": e["appVersion"], "build": e["build"],
+                **{k: e.get(k) for k in EMPTY_KEYS}} for e in a["empty"]]
     return {"groups": groups, "empty_captures": empties}
 
 
@@ -625,11 +624,12 @@ def render(rep):
             if ft["n"]:
                 L.append(f"  first turns (queuedBlocksAtCue present): n={ft['n']}, with blocksBeforeSpeechEstimate="
                          f"{ft['with_speech_estimate']}, estimate of requests glued to the wake word "
-                         f"(blocksBeforeSpeechEstimate <= queuedBlocksAtCue): {ft['glued_to_wake_word_estimate']}")
-        L += ["", "== empty-capture counters (desktop turnCounters; summed over input files, cumulative per process) =="]
+                         f"(blocksBeforeSpeechEstimate < queuedBlocksAtCue): {ft['glued_to_wake_word_estimate']}")
+        L += ["", "== empty-capture counters (desktop turnCounters: cumulative since the app started, per process; "
+              "NOT summed: the last export of a process run holds the total of that run; one row per file) =="]
         for e in tt["empty_captures"]:
-            L.append(f"{e['platform']} {_s(e['appVersion'], '(missing)')} build={_s(e['build'])}: "
-                     + " ".join(f"{k}={e.get(k, 0)}" for k in EMPTY_KEYS))
+            L.append(f"input {e['input']}: {e['platform']} {_s(e['appVersion'], '(missing)')} build={_s(e['build'])}: "
+                     + " ".join(f"{k}={_s(e.get(k), MISSING)}" for k in EMPTY_KEYS))
         if not tt["empty_captures"]:
             L.append("none")
     L += ["", "== unknown mark names (accepted, not rejected) =="]
