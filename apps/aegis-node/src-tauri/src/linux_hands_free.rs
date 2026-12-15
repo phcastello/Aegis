@@ -412,33 +412,35 @@ fn cycle(
         return Err("cancelled");
     }
     wake.mark("cue_enqueued", Instant::now());
-    let mut generation = None;
-    let (mut released, mut published, mut emitted) = (None, None, None);
-    let cue = play_cue(
+    let (cue, effects) = cue_with_effects(
         cancel,
-        |stage, at| wake.mark(stage, at),
+        |submitted| play_cue(cancel, |stage, at| wake.mark(stage, at), || submitted()),
         || {
             drop(detector);
-            released = Some(Instant::now());
-            generation = Some(shared.publish("capturing"));
-            published = Some(Instant::now());
+            let released = Instant::now();
+            let generation = shared.publish("capturing");
+            let published = Instant::now();
             let _ = shared.app.emit_to(
                 "main",
                 "aegis-linux-voice-conversation",
                 json!({"conversationId": null}),
             );
-            emitted = Some(Instant::now());
+            (generation, [released, published, Instant::now()])
         },
     );
-    for (name, at) in [
-        ("detector_released", released),
-        ("capture_state_published", published),
-        ("conversation_event_emitted", emitted),
-    ] {
-        if let Some(at) = at {
+    let generation = effects.map(|(generation, marks)| {
+        for (name, at) in [
+            "detector_released",
+            "capture_state_published",
+            "conversation_event_emitted",
+        ]
+        .into_iter()
+        .zip(marks)
+        {
             wake.mark(name, at);
         }
-    }
+        generation
+    });
     shared.wake_history.record_cue(wake, cue);
     cue?;
     let generation = generation.ok_or("cue_not_submitted")?;
@@ -617,6 +619,28 @@ impl<O> EarlyOutput<O> {
     }
 }
 
+/// Runs the cue effects exactly once: from the cue's submitted callback, or after a cue
+/// that failed before submitting, unless the session was cancelled.
+fn cue_with_effects<T>(
+    cancel: &CancellationToken,
+    play: impl FnOnce(&mut dyn FnMut()) -> Result<()>,
+    effects: impl FnOnce() -> T,
+) -> (Result<()>, Option<T>) {
+    let mut effects = Some(effects);
+    let mut done = None;
+    let cue = play(&mut || {
+        if let Some(run) = effects.take() {
+            done = Some(run());
+        }
+    });
+    if cue.is_err() && !cancel.is_cancelled() {
+        if let Some(run) = effects.take() {
+            done = Some(run());
+        }
+    }
+    (cue, done)
+}
+
 fn queued_blocks(input: &Input) -> usize {
     (input.pending() / BLOCK).min(125)
 }
@@ -725,6 +749,81 @@ mod tests {
         });
         assert!(!fallback_called.load(Ordering::SeqCst));
         assert!(early.opened.load(Ordering::Acquire));
+    }
+
+    type Log = std::cell::RefCell<Vec<&'static str>>;
+
+    #[test]
+    fn cue_effects_run_once_after_pcm_submission_on_success() {
+        let log = Log::new(Vec::new());
+        let (cue, done) = cue_with_effects(
+            &CancellationToken::new(),
+            |submitted| {
+                log.borrow_mut().push("pcm_submitted");
+                submitted();
+                log.borrow_mut().push("cue_returned");
+                Ok(())
+            },
+            || log.borrow_mut().push("effects"),
+        );
+        assert_eq!(cue, Ok(()));
+        assert!(done.is_some());
+        assert_eq!(*log.borrow(), ["pcm_submitted", "effects", "cue_returned"]);
+    }
+
+    #[test]
+    fn cue_failure_before_submission_runs_effects_once_after_the_error() {
+        let log = Log::new(Vec::new());
+        let (cue, done) = cue_with_effects(
+            &CancellationToken::new(),
+            |_submitted| {
+                log.borrow_mut().push("cue_failed");
+                Err("output_unavailable")
+            },
+            || log.borrow_mut().push("effects"),
+        );
+        assert_eq!(cue, Err("output_unavailable"));
+        assert!(done.is_some());
+        assert_eq!(*log.borrow(), ["cue_failed", "effects"]);
+    }
+
+    #[test]
+    fn cancelled_cue_failure_before_submission_runs_no_effects() {
+        let log = Log::new(Vec::new());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (cue, done) = cue_with_effects(
+            &cancel,
+            |_submitted| {
+                log.borrow_mut().push("cue_failed");
+                Err("write_failed")
+            },
+            || log.borrow_mut().push("effects"),
+        );
+        assert_eq!(cue, Err("write_failed"));
+        assert!(done.is_none());
+        assert_eq!(*log.borrow(), ["cue_failed"]);
+    }
+
+    #[test]
+    fn cue_failure_after_submission_runs_effects_once_during_the_cue() {
+        let log = Log::new(Vec::new());
+        let (cue, done) = cue_with_effects(
+            &CancellationToken::new(),
+            |submitted| {
+                log.borrow_mut().push("pcm_submitted");
+                submitted();
+                log.borrow_mut().push("cue_failed");
+                Err("write_failed")
+            },
+            || log.borrow_mut().push("effects"),
+        );
+        assert_eq!(cue, Err("write_failed"));
+        assert!(done.is_some());
+        assert_eq!(
+            *log.borrow(),
+            ["pcm_submitted", "effects", "cue_failed"]
+        );
     }
 
     #[test]
