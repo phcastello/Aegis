@@ -226,6 +226,43 @@ esse número for maior que zero, o relatório imprime o aviso “coverage is a l
 bound” no grupo, e o JSON traz `coverage_is_lower_bound: true`. A cobertura é,
 então, um limite inferior.
 
+## Recursos em repouso e custo por turno
+
+Para comparar duas revisões, meça a base e a revisão nova com a mesma configuração,
+um aparelho por vez.
+
+- Android, em repouso: mãos-livres ligado, tela bloqueada, sem falar, por pelo menos
+  duas horas por revisão. Exporte o JSON de bateria da própria Aegis no início e no
+  fim, e compare como em
+  [bateria do Android (v0.8.0)](../v0.8.0/hands-free-battery-20261116.md): horas de
+  escuta, de captura e de detecção confirmadas, wake lock de sessão e falhas de captura.
+- Linux, em repouso: aplicativo ouvindo, sem ativação, por 30 minutos. Registre CPU e
+  memória do processo com `pidstat -u -r -p <pid> 60 30` (pacote sysstat) ou com
+  `ps -o %cpu,rss -p <pid>` em intervalos. Confirme com `pgrep -a pw-` que existe só o
+  `pw-record` da escuta e nenhum `pw-play`.
+- Custo por turno: conte as requisições de transcrição, de chat e de síntese de cada
+  turno e compare com a base. Esta linha não acrescentou requisição, chamada paga nem
+  tráfego em repouso.
+- Erros e cortes: o analisador acústico já separa respostas erradas, cortadas e
+  ausentes por categoria.
+- Nenhuma dessas medições foi feita nesta linha: não havia aparelho na bancada.
+
+## Decomposição da ativação no Android
+
+- A acústico de cada tentativa vem do analisador acústico, como já descrito.
+- Fim da palavra até a amostra de decisão: distribuição offline
+  (`scripts/hands-free/wake-end-to-decision.py`). Não existe por tentativa.
+- Idade do áudio na leitura: campo `capture` do registro do candidato, resumido pelo
+  comparador.
+- Da decisão ao primeiro avanço do player: `offsetsMs` até `cue_first_head_observed`.
+- Do player ao som: `cue_first_frame_presented_estimate` quando o aparelho fornece;
+  senão, o que sobrar do A acústico depois dos outros trechos, marcado como estimativa
+  porque mistura uma mediana offline com valores por tentativa.
+- Exporte o JSON a cada 20 ativações: o registro guarda os 24 candidatos mais recentes
+  e os rejeitados também ocupam lugar.
+- Conte como falha de ativação cada chamada sem bipe e anote quantas vezes foi preciso
+  repetir a palavra.
+
 ## O que a telemetria não prova
 
 A telemetria do aplicativo e do desktop mede momentos internos (candidato
