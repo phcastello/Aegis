@@ -352,6 +352,10 @@ impl Endpoint {
         self.sustained_speech_floor = floor;
         self
     }
+    /// Silent blocks counted after the last voiced block; read once at closure for telemetry.
+    pub fn trailing_silence_frames(&self) -> usize {
+        self.trailing
+    }
     // The barge-in classifier has already qualified this onset. Do not require
     // a second voiced run, nor discard the beginning of a very short command.
     pub fn interrupted(noise_rms: f64, prefix: Vec<i16>) -> Self {
@@ -489,6 +493,19 @@ pub(crate) fn wav(samples: &[i16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trailing_silence_is_reported_at_closure() {
+        let mut endpoint = Endpoint::interrupted(1000.0, vec![120i16; BLOCK * 3]);
+        for _ in 0..ENDPOINT_SILENCE_FRAMES - 1 {
+            assert!(matches!(endpoint.push(&[0; BLOCK]), Capture::More));
+        }
+        assert_eq!(
+            endpoint.trailing_silence_frames(),
+            ENDPOINT_SILENCE_FRAMES - 1
+        );
+        assert!(matches!(endpoint.push(&[0; BLOCK]), Capture::Complete(_)));
+        assert_eq!(endpoint.trailing_silence_frames(), ENDPOINT_SILENCE_FRAMES);
+    }
     #[test]
     fn interrupted_capture_keeps_the_qualified_prefix_without_a_second_vad_gate() {
         let prefix = vec![120i16; BLOCK * 3]; // below the normal endpoint threshold

@@ -1,9 +1,13 @@
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
-    desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
+    desktop_wake_report::{
+        claim_skip_outcome, turn_outcome, TurnPath, TurnRecorder, WakeAttempt, WakeHistory,
+    },
     linux_voice_audio::{play_cue, Input, Output},
     linux_wakeword::{self, Detector},
-    windows_voice_backend::{Backend, Result, TurnInspection, VoiceTurnRequest},
+    windows_voice_backend::{
+        Backend, Result, SttRoute, TurnInspection, TurnObserver, VoiceTurnRequest,
+    },
     windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
 };
 use serde::{Deserialize, Serialize};
@@ -452,6 +456,11 @@ fn converse(
     let mut destination = None;
     let mut first = true;
     loop {
+        let mut turn = TurnRecorder::new(
+            &shared.wake_history,
+            cancel,
+            if first { "after_cue" } else { "continuation" },
+        );
         let status = if first { "capturing" } else { "continuation" };
         let mut endpoint = Endpoint::new(background.noise(), if first { 6 } else { 2 })
             .prefer_near_speech(background.sustained_speech_floor());
@@ -473,14 +482,25 @@ fn converse(
             }
             match endpoint.push(&block) {
                 Capture::More => {}
-                Capture::Empty => return Ok(()),
-                Capture::Complete(audio) => break audio,
+                Capture::Empty => {
+                    turn.outcome = Some("empty");
+                    return Ok(());
+                }
+                Capture::Complete(audio) => {
+                    turn.mark("endpoint_detected", Instant::now());
+                    break audio;
+                }
             }
         };
+        turn.trailing = Some(endpoint.trailing_silence_frames());
+        turn.captured_blocks = samples.len() / BLOCK;
         // Stop capture while speaking so the assistant cannot trigger its own listener.
         drop(input);
+        turn.mark("capture_released", Instant::now());
         shared.publish("processing");
-        let report = backend.run_controlled_turn(
+        turn.mark("processing_published", Instant::now());
+        let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| turn.mark(stage, at);
+        let (report, facts) = backend.run_controlled_turn_marked(
             VoiceTurnRequest {
                 session,
                 destination,
@@ -505,10 +525,24 @@ fn converse(
             || {
                 let output = Output::open()?;
                 shared.publish("speaking");
+                turn.mark("speaking_published", Instant::now());
                 Ok(output)
             },
+            Some(observe),
         );
-        let reply = report.result?;
+        turn.path = Some(TurnPath {
+            first_useful_frame: facts.first_useful_frame,
+            first_segment_sequence: facts.first_final_sequence,
+            stt_provider_route: provider_route(facts.stt_route),
+        });
+        let reply = match report.result {
+            Ok(reply) => reply,
+            Err(error) => {
+                turn.outcome = Some(turn_outcome(Err(error)));
+                return Err(error);
+            }
+        };
+        turn.outcome = Some(turn_outcome(Ok(reply.ignored)));
         if reply.ignored || !reply.continuation {
             return Ok(());
         }
@@ -518,6 +552,8 @@ fn converse(
                 .or(destination)
                 .ok_or("backend_response")?,
         );
+        // The turn ends before the next capture opens its input.
+        drop(turn);
         input = Input::open()?;
         generation = shared.publish("continuation");
         first = false;
@@ -526,4 +562,12 @@ fn converse(
 
 fn queued_blocks(input: &Input) -> usize {
     (input.pending() / BLOCK).min(125)
+}
+
+fn provider_route(route: SttRoute) -> &'static str {
+    match route {
+        SttRoute::Primary => "primary",
+        SttRoute::Fallback => "fallback",
+        SttRoute::Unknown => "unknown",
+    }
 }
