@@ -599,8 +599,10 @@ impl<O> EarlyOutput<O> {
         if stage != "tts_request_started" {
             return;
         }
+        // The lock is held across open() so take_or_open waits for an open in flight.
+        let mut slot = self.slot.lock().unwrap();
         if let Ok(output) = open() {
-            *self.slot.lock().unwrap() = Some(output);
+            *slot = Some(output);
             self.opened.store(true, Ordering::Release);
         }
     }
@@ -684,6 +686,45 @@ mod tests {
         drop(output);
         let failing = early.take_or_open(|| Err("speaker_unavailable"));
         assert!(matches!(failing, Err("speaker_unavailable")));
+    }
+
+    #[test]
+    fn take_or_open_waits_for_early_open_in_flight() {
+        let early = EarlyOutput::new();
+        let fallback_called = AtomicBool::new(false);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let early = &early;
+            let fallback_called = &fallback_called;
+            let a = scope.spawn(move || {
+                early.on_stage("tts_request_started", || {
+                    started_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    Ok(7u32)
+                });
+            });
+            started_rx.recv().unwrap();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let b = scope.spawn(move || {
+                let output = early.take_or_open(|| {
+                    fallback_called.store(true, Ordering::SeqCst);
+                    Ok(9u32)
+                });
+                done_tx.send(()).unwrap();
+                output
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            // Checked after the release so a failure cannot leave thread A blocked.
+            let finished_early = done_rx.try_recv().is_ok();
+            release_tx.send(()).unwrap();
+            a.join().unwrap();
+            let output = b.join().unwrap();
+            assert!(!finished_early, "take_or_open finished while the early open was in flight");
+            assert_eq!(output, Ok(7));
+        });
+        assert!(!fallback_called.load(Ordering::SeqCst));
+        assert!(early.opened.load(Ordering::Acquire));
     }
 
     #[test]
