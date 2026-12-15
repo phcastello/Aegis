@@ -31,6 +31,7 @@ internal class HandsFreeRealtimeTranscription(
     private var ready = false
     private var totalBytes = 0L
     private var finalText: String? = null
+    private var failCause: String? = null
     private val partialDisplay=HandsFreePartialDisplayLimiter()
     private fun displayPartial(value:String) { try { onPartial(value) } catch (_:Exception) { /* Presentation cannot fail STT. */ } }
     // OkHttp's pre-connect queue is bounded here too, independently of its 16 MiB cap.
@@ -70,15 +71,15 @@ internal class HandsFreeRealtimeTranscription(
                                 completed.countDown()
                                 trace?.mark("stt_response_received")
                             }
-                            "error" -> failLocked()
+                            "error" -> failLocked("server_error")
                             else -> error("invalid_stt_event")
                         }
                     }
-                } catch (_: Exception) { fail() }
+                } catch (error: Exception) { fail(sttFailureCause(error, "protocol_error")) }
             }
-            override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) { fail() }
+            override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) { fail("socket_failure") }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                synchronized(lock) { if (finalText == null) failLocked() }
+                synchronized(lock) { if (finalText == null) failLocked("socket_closed") }
             }
         })
     }
@@ -95,7 +96,7 @@ internal class HandsFreeRealtimeTranscription(
                 totalBytes += bytes.size
                 if (!ready) {
                     // A slow connection must not hold a growing microphone backlog.
-                    if (pendingBytes + bytes.size > 160000) { bytes.fill(0); failLocked(); return }
+                    if (pendingBytes + bytes.size > 160000) { bytes.fill(0); failLocked("pending_overflow"); return }
                     for (offset in bytes.indices step 6400) {
                         pending.addLast(bytes.copyOfRange(offset,minOf(bytes.size,offset+6400)))
                     }
@@ -107,7 +108,7 @@ internal class HandsFreeRealtimeTranscription(
                         for (offset in bytes.indices step 6400) check(target.send(bytes.toByteString(offset,minOf(6400,bytes.size-offset))))
                     } finally { bytes.fill(0) }
                 }
-            } catch (_: Exception) { failLocked() }
+            } catch (error: Exception) { failLocked(sttFailureCause(error, "audio_limit")) }
         }
     }
 
@@ -118,28 +119,37 @@ internal class HandsFreeRealtimeTranscription(
             checkIdentity(); check(!committed); committed = true
             trace?.mark("stt_commit_requested")
             // Explicit manual commit supports short real utterances. Never wait or pad audio.
-            if (totalBytes == 0L) { failLocked(); return@synchronized }
+            if (totalBytes == 0L) { failLocked("empty_capture"); return@synchronized }
             if (ready) check(checkNotNull(socket).send("{\"type\":\"commit\"}"))
-        } catch (_: Exception) { failLocked() }
+        } catch (error: Exception) { failLocked(sttFailureCause(error, "commit_failed")) }
     }
 
     /** null authorizes one batch attempt using the already captured WAV, never a second chat. */
     fun awaitFinal(): String? {
-        if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail()
+        if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail("final_timeout")
         checkIdentity()
         return synchronized(lock) { if (!committed || failed || closed) null else finalText }
     }
-    private fun failLocked() {
+    /** Why no final text authorized the command. Read after awaitFinal returned null. */
+    fun missReason(): String = synchronized(lock) { failCause ?: if (committed) "closed" else "not_committed" }
+    private fun failLocked(cause: String) {
         if(failed || closed || finalText!=null)return
-        failed = true; pending.forEach { it.fill(0) }; pending.clear(); pendingBytes = 0
+        failed = true; failCause = cause; pending.forEach { it.fill(0) }; pending.clear(); pendingBytes = 0
         partialDisplay.clear();displayPartial("")
         socket?.cancel(); completed.countDown()
     }
-    private fun fail() = synchronized(lock) { if (!closed) failLocked() }
+    private fun fail(cause: String) = synchronized(lock) { if (!closed) failLocked(cause) }
     override fun close() = synchronized(lock) {
         if (closed) return@synchronized
         closed = true; pending.forEach { it.fill(0) }; pending.clear(); pendingBytes = 0
         partialDisplay.clear();displayPartial("")
         socket?.cancel(); completed.countDown()
     }
+}
+
+/** Identity loss and cancellation are not protocol faults; anything else keeps the call site's token. */
+internal fun sttFailureCause(error: Throwable, fallback: String): String = when (error) {
+    is NodeNativeSession.IdentityUnavailable -> "identity_unavailable"
+    is java.util.concurrent.CancellationException -> "cancelled"
+    else -> fallback
 }

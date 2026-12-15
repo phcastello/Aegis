@@ -135,7 +135,7 @@ class NodeHandsFreeBackend internal constructor(
   }
 
   private fun request(path: String, body: ByteArray, contentType: String, limit: Int?, timeoutSeconds: Int,
-                      pcm: HandsFreePcmSink? = null, onFirstPcm: () -> Unit = {}, method: String = "POST", cleanup: Boolean = false, onLine: ((JSONObject) -> Unit)? = null, pcmDeliveryMetrics:Boolean=true, onFirstByte:()->Unit={}, onPcmAvailable:()->Unit={}, onNoContent:(()->Unit)?=null): ByteArray {
+                      pcm: HandsFreePcmSink? = null, onFirstPcm: () -> Unit = {}, method: String = "POST", cleanup: Boolean = false, onLine: ((JSONObject) -> Unit)? = null, pcmDeliveryMetrics:Boolean=true, onFirstByte:()->Unit={}, onPcmAvailable:()->Unit={}, onNoContent:(()->Unit)?=null, onHeaders:((okhttp3.Response)->Unit)?=null): ByteArray {
     val pinned = scope ?: throw NodeNativeSession.IdentityUnavailable()
     require(path.startsWith("/api/") && !path.contains("..") && !path.contains("?"))
     if (!cleanup) checkCurrent()
@@ -152,6 +152,9 @@ class NodeHandsFreeBackend internal constructor(
           override fun requestBodyStart(call:Call){trace.mark("${requestStage}_upload_started")}
           override fun requestBodyEnd(call:Call,byteCount:Long){trace.mark("${requestStage}_upload_completed")}
           override fun responseHeadersEnd(call:Call,response:okhttp3.Response){trace.mark("${requestStage}_response_headers")}
+          private var connecting=false
+          override fun connectStart(call:Call,inetSocketAddress:java.net.InetSocketAddress,proxy:java.net.Proxy){connecting=true}
+          override fun connectionAcquired(call:Call,connection:okhttp3.Connection){trace.connection(requestStage,!connecting,connection.protocol())}
         })
       }.build()
     val builder = Request.Builder().url(pinned.origin + path)
@@ -172,6 +175,7 @@ class NodeHandsFreeBackend internal constructor(
       if (pcm != null && readingStopped.get()) throw CancellationException()
       call.execute().use { response ->
         if (!response.isSuccessful) throw NodeNativeSession.HttpFailure(response.code)
+        onHeaders?.invoke(response)
         if (response.code == 204 && onNoContent != null) {
           checkCurrent(); onNoContent(); return ByteArray(0)
         }
@@ -325,7 +329,15 @@ class NodeHandsFreeBackend internal constructor(
     try {
       onStage("transcription_started", 0)
       val realtimeAttempt = realtime
-      val streamed = try { realtimeAttempt?.awaitFinal() } finally { realtimeAttempt?.close();if(realtime===realtimeAttempt)realtime=null }
+      val streamed = try { realtimeAttempt?.awaitFinal() } catch (error: Exception) {
+        trace?.sttRouted("interrupted", sttInterruptReason(error)); throw error
+      } finally { realtimeAttempt?.close();if(realtime===realtimeAttempt)realtime=null }
+      if (trace != null) when {
+        preparedInterruption != null -> trace.sttRouted("prepared_interruption", "prepared_interruption")
+        streamed != null -> trace.sttRouted("realtime")
+        realtimeAttempt != null -> trace.sttRouted("batch_recovery", realtimeAttempt.missReason())
+        else -> trace.sttRouted("batch_direct", trace.sttSkipReason() ?: "other")
+      }
       val transcript = preparedInterruption?.transcript ?: streamed ?: run {
         if (realtimeAttempt != null) trace?.mark("stt_batch_fallback")
         transcribeBatch(wav)
@@ -457,7 +469,8 @@ class NodeHandsFreeBackend internal constructor(
     prefix.copyInto(multipart); wav.copyInto(multipart, prefix.size); suffix.copyInto(multipart, prefix.size + wav.size)
     try { return timed("stt") {
       trace?.mark("stt_request_started")
-      val response=request("/api/voice/transcriptions",multipart,"multipart/form-data; boundary=$boundary",65536,timeoutSeconds)
+      val response=request("/api/voice/transcriptions",multipart,"multipart/form-data; boundary=$boundary",65536,timeoutSeconds,
+        onHeaders={trace?.sttProvider(it.header("X-Aegis-Stt-Route"))})
       try {
         val result=JSONObject(String(response,Charsets.UTF_8))
         require(result.getString("transcriptionRequestId")==transcriptionId)
@@ -903,6 +916,13 @@ private val researchAcknowledgements = setOf(
 )
 private val acknowledgementDelimiter = Regex("[^\\p{L}\\p{N}]+")
 private val acknowledgementPrefixes = listOf("ok ", "okay ", "beleza ", "ah não ", "ah nao ")
+
+/** Closed telemetry token for a transcription that ended before a decision. */
+internal fun sttInterruptReason(error: Throwable): String = when (error) {
+  is NodeNativeSession.IdentityUnavailable -> "identity_unavailable"
+  is CancellationException -> "cancelled"
+  else -> "other"
+}
 
 internal fun handsFreeClosesResearchReply(content: String): Boolean {
   val normalized = content.lowercase().replace(acknowledgementDelimiter, " ").trim()

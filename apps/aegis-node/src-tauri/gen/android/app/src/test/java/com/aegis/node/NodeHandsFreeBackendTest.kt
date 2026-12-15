@@ -1371,6 +1371,51 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  @Test fun batchTurnReportsItsRouteProviderHeaderAndFirstConnectionOfEachStage() {
+    val trace = HandsFreeTurnLatency()
+    Fixture(respond = { request, normal -> when (request.path) {
+      "/api/voice/transcriptions" -> normal.copy(headers = normal.headers + ("X-Aegis-Stt-Route" to "fallback"))
+      "/api/chat/messages/stream" -> segmentedReply(request)
+      "/api/voice/speech/segments" -> segmentPcmReply()
+      else -> normal
+    } }).use { fixture ->
+      fixture.backend().execute(wav(), session, null, RecordingSink(), trace, incremental = true)
+      val report = trace.report("played", true)
+      assertEquals("batch_direct", report.getString("sttRoute"))
+      assertEquals("other", report.getString("sttRouteReason"))
+      assertEquals("fallback", report.getString("sttProviderRoute"))
+      for (stage in listOf("stt", "chat", "tts")) {
+        assertFalse(report.getBoolean("${stage}ConnectionReused"))
+        assertEquals("http/1.1", report.getString("${stage}Protocol"))
+      }
+    }
+  }
+
+  @Test fun playedSingleSegmentTurnReadsTheSessionVaultThisManyTimesBeforeFirstUsefulPcm() {
+    val reads = AtomicInteger(0)
+    val readsAtFirstPcm = AtomicInteger(-1)
+    // Samples of 256 are above the useful-frame threshold, so the first chunk is the first useful delivery.
+    val speech = Reply(bytes = ByteArray(2000) { if (it % 2 == 0) 0 else 1 }, headers = mapOf(
+      "X-Aegis-Audio-Format" to "pcm_s16le", "X-Aegis-Sample-Rate" to "24000", "X-Aegis-Channels" to "1"))
+    Fixture(respond = { request, normal -> when (request.path) {
+      "/api/chat/messages/stream" -> segmentedReply(request)
+      "/api/voice/speech/segments" -> speech
+      else -> normal
+    } }).use { fixture ->
+      val sink = object : HandsFreePcmSink {
+        override fun write(data: ByteArray, offset: Int, count: Int) { readsAtFirstPcm.compareAndSet(-1, reads.get()) }
+        override fun finish() = Unit
+        override fun abort() = Unit
+        override fun close() = Unit
+      }
+      val turn = NodeHandsFreeBackend({ reads.incrementAndGet(); fixture.identity })
+        .execute(wav(), session, null, sink, null, incremental = true)
+      assertTrue(turn.playedAudio)
+      println("VAULT_READS_BEFORE_FIRST_USEFUL_PCM=${readsAtFirstPcm.get()} TOTAL_READS_IN_TURN=${reads.get()}")
+      assertTrue(readsAtFirstPcm.get() > 0)
+    }
+  }
+
   private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String) {
     fun text() = String(bytes, Charsets.UTF_8)
   }
