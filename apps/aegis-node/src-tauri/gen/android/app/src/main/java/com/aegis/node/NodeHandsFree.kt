@@ -1360,7 +1360,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         },
                         echo = response?.echo,
                         prepareCommunication = {
-                            if(response!=null)retireProcessingCapture(response,generation,session,active)
+                            if(response!=null){retireProcessingCapture(response,generation,session,active);trace?.mark("playback_processing_retired")}
                             if (response == null || !ownsTurn(generation,session,active) || response.destination == null) false
                             else {
                                 response.model = try { bargeInDetectorModel } catch (_: Exception) {
@@ -1375,7 +1375,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     }
                                     if (!preparing) false else try {
                                         response.native = HandsFreeConversationAudio.tryOpen(context, ::microphoneBlocked,
-                                            ::registerOwnedAudioSession) { reason ->
+                                            ::registerOwnedAudioSession, { trace?.mark(it) }) { reason ->
                                             response.nativeFailed = true
                                             metrics.event("barge_in_audio_path", JSONObject().put("outcome",reason))
                                         }
@@ -1410,7 +1410,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 }
                             }
                         },
-                        maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong()
+                        maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong(),
+                        onPlaybackStage = { trace?.mark(it) }
                     )
                     val startProcessing: () -> Unit = {
                         if (response != null) startProcessingCapture(response,generation,session,active,sink)

@@ -61,6 +61,7 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 val track=AudioTrack.Builder().setAudioAttributes(attrs)
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(HandsFreeCueSignal.SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                     .setBufferSizeInBytes(pcm.size*2).setTransferMode(AudioTrack.MODE_STATIC).build()
+                wakeLatency?.mark("cue_track_built")
                 player=track
                 // MODE_STATIC is not fully initialized until its first PCM write.
                 check(track.state==AudioTrack.STATE_INITIALIZED || track.state==AudioTrack.STATE_NO_STATIC_DATA)
@@ -71,6 +72,7 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                     override fun onPeriodicNotification(track:AudioTrack){}
                 },Handler(Looper.getMainLooper()))
                 check(track.write(pcm,0,pcm.size,AudioTrack.WRITE_BLOCKING)==pcm.size)
+                wakeLatency?.mark("cue_pcm_written")
                 check(track.state==AudioTrack.STATE_INITIALIZED)
                 check(track.setNotificationMarkerPosition(pcm.size)==AudioTrack.SUCCESS)
                 check(track.setVolume(HandsFreeCueSignal.PLAYER_GAIN)==AudioTrack.SUCCESS)
