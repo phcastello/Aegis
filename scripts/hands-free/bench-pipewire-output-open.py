@@ -40,6 +40,9 @@ SINK_FACTORY_PROPS = ("{ factory.name=support.null-audio-sink node.name=aegis-be
 PLAY_BASE_PROPS = {"application.name": "Aegis", "media.name": "Aegis voice"}  # linux_voice_audio.rs Output::open
 THRESHOLD = 64
 ONSET_TIMEOUT_NS = 3 * NS
+TAIL_SAMPLES = RATE // 10                  # 100 ms below THRESHOLD after the last active sample
+TAIL_TIMEOUT_S = 3.0
+MIN_DROPOUT_SAMPLES = RATE // 1000        # 1 ms: shorter gaps are zero crossings of the tone, not dropouts
 SETTLE_S = 0.6
 AMPLITUDE = 8000
 CUE_SAMPLES = 720
@@ -69,6 +72,8 @@ def sine(n):
 CUE_PCM = sine(CUE_SAMPLES).tobytes()
 STREAM_PCM = sine(STREAM_SAMPLES)
 STREAM_CHUNKS = [STREAM_PCM[i:i + STREAM_CHUNK].tobytes() for i in range(0, STREAM_SAMPLES, STREAM_CHUNK)]
+CUE_ARR = array("h")
+CUE_ARR.frombytes(CUE_PCM)
 
 
 def sample_time_ns(arrival_ns, n, i):
@@ -102,6 +107,49 @@ def max_abs_window(chunks, start_ns, end_ns):
     return best
 
 
+def active_span(samples, start=0, stop=None):
+    """Indexes (first, last) of the samples with |x| >= THRESHOLD in samples[start:stop]; (None, None) if none."""
+    stop = len(samples) if stop is None else stop
+    first = last = None
+    for i in range(start, stop):
+        if samples[i] >= THRESHOLD or samples[i] <= -THRESHOLD:
+            if first is None:
+                first = i
+            last = i
+    return first, last
+
+
+def integrity(capture, start, written):
+    """Sample-index integrity of one trial. capture: whole captured stream; start: index of the trial reference;
+    written: the PCM that was written. Returns None when the capture has no active sample at or after start."""
+    first, last = active_span(capture, start)
+    if first is None:
+        return None
+    wf, wl = active_span(written)
+    dropouts, run = 0, 0
+    for i in range(first + 1, last):  # strictly inside the active span
+        if capture[i] < THRESHOLD and capture[i] > -THRESHOLD:
+            run += 1
+        else:
+            dropouts += run >= MIN_DROPOUT_SAMPLES
+            run = 0
+    return {"active_samples": last - first + 1, "expected_active_samples": wl - wf + 1,
+            "active_delta_samples": (last - first + 1) - (wl - wf + 1), "dropout_runs": dropouts}
+
+
+def integrity_summary(rows):
+    """Min, p50 and max of active_delta_samples (samples and ms) and the dropout totals of the measured rows."""
+    deltas = [r["active_delta_samples"] for r in rows if r.get("active_delta_samples") is not None]
+    runs = [r["dropout_runs"] for r in rows if r.get("dropout_runs") is not None]
+    out = {"measured": len(deltas), "dropout_runs_total": sum(runs),
+           "trials_with_dropout": sum(1 for x in runs if x > 0)}
+    for name, v in (("min", min(deltas, default=None)), ("p50", statistics.median(deltas) if deltas else None),
+                    ("max", max(deltas, default=None))):
+        out[f"active_delta_{name}_samples"] = v
+        out[f"active_delta_{name}_ms"] = None if v is None else round(v * 1000 / RATE, 3)
+    return out
+
+
 def percentile_nearest(values, p):
     if not values:
         return None
@@ -117,6 +165,8 @@ class Monitor:
         self.lock = threading.Lock()
         self.arrivals = []
         self.chunks = []
+        self.starts = []  # sample index of each chunk's first sample in flat
+        self.flat = array("h")
         self.ended = False
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -140,6 +190,8 @@ class Monitor:
                 with self.lock:
                     self.arrivals.append(now)
                     self.chunks.append(samples)
+                    self.starts.append(len(self.flat))
+                    self.flat.extend(samples)
         self.ended = True
 
     def wait_first_chunk(self, timeout_s):
@@ -180,6 +232,40 @@ class Monitor:
             i = bisect.bisect_left(self.arrivals, from_ns)
             return list(zip(self.arrivals[i:], self.chunks[i:]))
 
+    def index_at(self, ref_ns):
+        """Sample index of the first captured sample stamped at or after ref_ns (None if none has arrived yet)."""
+        with self.lock:
+            c = bisect.bisect_left(self.arrivals, ref_ns)
+            if c >= len(self.arrivals):
+                return None
+            arrival, samples, start = self.arrivals[c], self.chunks[c], self.starts[c]
+        n = len(samples)
+        for i in range(n):  # the chunk's last sample is stamped at its arrival, so this loop always finds one
+            if sample_time_ns(arrival, n, i) >= ref_ns:
+                return start + i
+        return None
+
+    def wait_tail(self, start, timeout_s=TAIL_TIMEOUT_S):
+        """After the last active sample at or after start, waits for TAIL_SAMPLES below THRESHOLD.
+        Returns the number of captured samples at that point (the capture end), or None on timeout."""
+        deadline = time.monotonic() + timeout_s
+        cursor, last = start, None
+        while time.monotonic() < deadline:
+            with self.lock:
+                new = self.flat[cursor:]
+            for k, x in enumerate(new):
+                if x >= THRESHOLD or x <= -THRESHOLD:
+                    last = cursor + k
+            cursor += len(new)
+            if last is not None and cursor - last - 1 >= TAIL_SAMPLES:
+                return cursor
+            time.sleep(0.01)
+        return None
+
+    def capture_until(self, end):
+        with self.lock:
+            return self.flat[:end]
+
 
 def spawn(args, errlog):
     t0 = time.monotonic_ns()
@@ -213,7 +299,8 @@ def write_all(fd, data):
 
 def run_play_trial(mon, props, pattern, pre_s, errlog):
     cold = pre_s is None
-    res = {"latency_ms": None, "failure": None}
+    res = {"latency_ms": None, "failure": None, "active_samples": None, "expected_active_samples": None,
+           "active_delta_samples": None, "dropout_runs": None}
     ref_ns = time.monotonic_ns() if cold else None
     proc, spawn_ms = spawn(play_args(props), errlog)
     res["spawn_call_ms"] = round(spawn_ms, 3)
@@ -245,6 +332,16 @@ def run_play_trial(mon, props, pattern, pre_s, errlog):
             res["failure"] = "no_onset_3s"
         else:
             res["latency_ms"] = round((onset - ref_ns) / 1e6, 3)
+            start = mon.index_at(ref_ns)
+            end = mon.wait_tail(start) if start is not None else None
+            if end is None:
+                res["failure"] = "no_tail_3s"
+            else:
+                m = integrity(mon.capture_until(end), start, CUE_ARR if pattern == "cue" else STREAM_PCM)
+                if m is None:
+                    res["failure"] = "no_active_in_capture"
+                else:
+                    res.update(m)
         return res
     finally:
         res["exit_status"] = stop(proc)
@@ -283,6 +380,17 @@ def find_node_ids(name):
         if obj.get("type", "").endswith(":Node") and props.get("node.name") == name:
             ids.append(obj["id"])
     return ids
+
+
+def node_audio_rate(name):
+    """audio.rate property of the node as PipeWire exposes it in pw-dump, or None."""
+    data = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=20).stdout)
+    for obj in data:
+        info = obj.get("info")
+        props = info.get("props", {}) if isinstance(info, dict) else {}
+        if obj.get("type", "").endswith(":Node") and props.get("node.name") == name:
+            return props.get("audio.rate")
+    return None
 
 
 def create_sink():
@@ -334,6 +442,7 @@ def summarize(results, meta):
              f"Load average before: {meta['uptime_before']}",
              f"Load average after:  {meta['uptime_after']}",
              f"Sink: {meta['sink']}",
+             f"Rates: capture requested {meta['capture_rate']} Hz (pw-record), sink audio.rate {meta.get('sink_audio_rate')}",
              ""]
     p50 = {}
     for name, _n, pattern, _pre in VARIANTS:
@@ -353,6 +462,11 @@ def summarize(results, meta):
             p50[name] = statistics.median(lat) if lat else None
             lines.append(f"  latency ms: p50={p50[name]} p95={percentile_nearest(lat, 95)} "
                          f"min={min(lat) if lat else None} max={max(lat) if lat else None}")
+            ig = integrity_summary(rows)
+            lines.append(f"  active_delta_samples: min={ig['active_delta_min_samples']} p50={ig['active_delta_p50_samples']} "
+                         f"max={ig['active_delta_max_samples']} (ms: min={ig['active_delta_min_ms']} "
+                         f"p50={ig['active_delta_p50_ms']} max={ig['active_delta_max_ms']}) measured={ig['measured']}")
+            lines.append(f"  dropout_runs total={ig['dropout_runs_total']} trials_with_dropout={ig['trials_with_dropout']}")
         lines.append(f"  spawn call ms p50={statistics.median(spawns):.3f}")
     lines.append("")
     for cold, pre in [("cue_cold", "cue_pre_0.3s"), ("stream_cold", "stream_pre_1s"),
@@ -370,7 +484,7 @@ def run_bench(args):
     out.mkdir(parents=True, exist_ok=True)
     sink_mode = "default sink (real output)" if args.use_default_sink else f"null sink {SINK_NAME}"
     meta = {"started": datetime.datetime.now().isoformat(timespec="seconds"), "sink": sink_mode,
-            "rate": RATE, "pipewire": pipewire_version(),
+            "rate": RATE, "capture_rate": RATE, "pipewire": pipewire_version(),
             "uptime_before": uptime()}
     results = []
     sink_id = None
@@ -381,6 +495,7 @@ def run_bench(args):
     try:
         if not args.use_default_sink:
             sink_id = create_sink()
+            meta["sink_audio_rate"] = node_audio_rate(SINK_NAME)
         rec_props = {"stream.capture.sink": True}
         play_props = dict(PLAY_BASE_PROPS)
         if not args.use_default_sink:
@@ -430,7 +545,11 @@ def run_bench(args):
                      "null_sink_removed": sink_gone, "null_sink_left": sink_left,
                      "finished": datetime.datetime.now().isoformat(timespec="seconds")})
         errlog.close()
-        (out / "results.json").write_text(json.dumps({"meta": meta, "trials": results}, indent=1) + "\n")
+        variants = {name: integrity_summary([r for r in results if r["variant"] == name])
+                    for name, _n, pattern, _pre in VARIANTS if pattern != "silence"
+                    and any(r["variant"] == name for r in results)}
+        (out / "results.json").write_text(json.dumps({"meta": meta, "variants": variants, "trials": results},
+                                                     indent=1) + "\n")
         if results:
             (out / "summary.txt").write_text(summarize(results, meta))
         print(f"null sink removed: {sink_gone}", flush=True)
@@ -461,6 +580,22 @@ def self_test():
     assert percentile_nearest([3, 1, 2], 50) == 2
     assert percentile_nearest([], 95) is None
     assert statistics.median([1, 2, 3, 4]) == 2.5
+    silence = array("h", [0] * 100)
+    tail = array("h", [0] * 3000)
+    intact = silence + CUE_ARR + tail
+    m = integrity(intact, 100, CUE_ARR)
+    assert m["active_delta_samples"] == 0 and m["dropout_runs"] == 0 and m["active_samples"] > 700, m
+    clipped = silence + CUE_ARR[240:] + tail  # the first 240 written samples never reach the capture
+    m = integrity(clipped, 100, CUE_ARR)
+    assert m["active_delta_samples"] == -240 and m["dropout_runs"] == 0, m
+    holed_cue = array("h", CUE_ARR)
+    holed_cue[300:348] = array("h", [0] * 48)  # a hole of 48 samples inside the active span
+    m = integrity(silence + holed_cue + tail, 100, CUE_ARR)
+    assert m["active_delta_samples"] == 0 and m["dropout_runs"] == 1, m
+    assert integrity(intact, len(intact) - 1000, CUE_ARR) is None
+    s = integrity_summary([{"active_delta_samples": d, "dropout_runs": 0} for d in (-240, 0, 0)])
+    assert (s["active_delta_min_samples"], s["active_delta_p50_samples"], s["active_delta_max_samples"]) == (-240, 0, 0)
+    assert s["active_delta_min_ms"] == -10.0 and s["measured"] == 3 and s["trials_with_dropout"] == 0
     print("self-test OK")
 
 
