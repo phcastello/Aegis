@@ -1856,14 +1856,14 @@ internal class HandsFreeRuntime(private val context:Context) {
                             it.mark("primary_candidate_observed",candidateObservedAt)
                         }
                         // Once per candidate; a platform without a timestamp records nothing.
-                        if(electWake) {
+                        if(electWake) try {
                             val timestamp=AudioTimestamp()
                             if(audio.getTimestamp(timestamp,AudioTimestamp.TIMEBASE_MONOTONIC)==AudioRecord.SUCCESS) {
                                 val nanoNow=System.nanoTime();val elapsedNow=SystemClock.elapsedRealtime()
                                 wakeLatency?.capture(HandsFreeCaptureAge.framesAheadOfRead(timestamp.framePosition,framesRead),
                                     HandsFreeCaptureAge.ageAtReadReturnMs(nanoNow,timestamp.nanoTime,elapsedNow,now))
                             }
-                        }
+                        }catch(_:RuntimeException){}
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
                         if(wakeVerifier!=null)metrics.add("wake_verifier_candidates")
