@@ -5,6 +5,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** One bounded asynchronous candidate, while the capture thread keeps reading.
  * Only the verifier copy crosses to the worker. The original decision and all
@@ -21,7 +22,8 @@ internal class HandsFreePendingWakeVerification(
     private val timeoutMs:Long=2000L,
     private val threshold:Float=HandsFreeWakeCandidate.THRESHOLD,
     val election:HandsFreeWakeElection?=null,
-    withLookahead:Boolean=true
+    withLookahead:Boolean=true,
+    private val prefixVerification:AutoCloseable?=null
 ):AutoCloseable {
     enum class Status { WAITING,ACCEPTED,REJECTED,TIMED_OUT,CANCELLED,FAILED,LIMIT_EXCEEDED,SUPPRESSED,COORDINATOR_UNAVAILABLE }
     data class Outcome(val status:Status,val score:Float?=null,val verifiedAtMs:Long?=null,val finishedAtMs:Long?=null)
@@ -53,10 +55,10 @@ internal class HandsFreePendingWakeVerification(
                     val verifiedAt=clock()
                     val ownership=if(score>=threshold && !stopped.get())election?.claim(window,score) else null
                     Completed(score,verifiedAt,clock(),ownership)
-                } finally { window.samples.fill(0) }
+                } finally { window.samples.fill(0);prefixVerification?.close() }
             })
         } catch(error:Throwable) {
-            stopped.set(true);window.samples.fill(0);prefix.fill(0);command.fill(0)
+            stopped.set(true);window.samples.fill(0);prefix.fill(0);command.fill(0);prefixVerification?.close()
             throw error
         }
     }
@@ -123,10 +125,56 @@ internal class HandsFreePendingWakeVerification(
         // native call cannot leave expired candidates occupying the one queue slot.
         (executor as? ThreadPoolExecutor)?.purge()
         if(windowClaimed.compareAndSet(false,true))window.samples.fill(0)
+        prefixVerification?.close()
     }
 
     override fun close() {
         if(terminal==null)terminal=Outcome(Status.CANCELLED)
         cancelWorker();prefix.fill(0);command.fill(0);length=0
+    }
+}
+
+/** Scores the captured part of a wake window on the verifier executor while the lookahead arrives.
+ * The worker owns the prefix PCM until a result exists; the result then owns it (T.close wipes it). */
+internal class HandsFreeWakePrefixVerification<T:AutoCloseable>(candidate:HandsFreeWakeCandidate,ring:HandsFreeRing,
+    streamSamples:Long,private val executor:ExecutorService,prepare:(HandsFreeVerificationPrefix,()->Boolean)->T?):AutoCloseable {
+    private val stopped=AtomicBoolean(false)
+    private val claimed=AtomicBoolean(false)
+    private val result=AtomicReference<T?>()
+    internal val prefix=candidate.verificationPrefix(ring,streamSamples)
+    private val future:Future<*>
+
+    init {
+        try {
+            future=executor.submit(Runnable {
+                if(claimed.compareAndSet(false,true)) {
+                    val replay=if(stopped.get()) null else try {
+                        prepare(prefix){stopped.get() || Thread.currentThread().isInterrupted}
+                    } catch(_:Exception) { null }
+                    if(replay==null) prefix.samples.fill(0) else result.set(replay)
+                    if(stopped.get())result.getAndSet(null)?.close()
+                }
+            })
+        } catch(error:Throwable) {
+            prefix.samples.fill(0)
+            throw error
+        }
+    }
+
+    val started:Boolean get()=claimed.get()
+
+    /** Worker-side handoff: the caller owns a non-null result and must close it. */
+    fun take():T? {
+        val done=runCatching{future.get()}.isSuccess
+        return if(stopped.get() || !done) null else result.getAndSet(null)
+    }
+
+    override fun close() {
+        stopped.set(true)
+        future.cancel(true)
+        // Same queue purge as the wake verification: a queued prefix must not hold the single slot.
+        (executor as? ThreadPoolExecutor)?.purge()
+        if(claimed.compareAndSet(false,true))prefix.samples.fill(0)
+        result.getAndSet(null)?.close()
     }
 }

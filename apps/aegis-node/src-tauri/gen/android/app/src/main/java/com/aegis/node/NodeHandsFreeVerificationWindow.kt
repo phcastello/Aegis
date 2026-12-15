@@ -2,6 +2,9 @@ package com.aegis.node
 
 internal data class HandsFreeVerificationWindow(val samples:ShortArray,val candidateSample:Int)
 
+/** The final-size window with only its first [available] samples captured; the rest stay zero. */
+internal class HandsFreeVerificationPrefix(val samples:ShortArray,val available:Int,val candidateSample:Int)
+
 /** Keep the economical idle microphone cadence. Once a normal automatic
  * candidate exists, poll the verifier/coordinator and its exact lookahead at
  * 40ms cadence (80ms if the media reference may wait up to 45ms per read),
@@ -24,6 +27,17 @@ internal class HandsFreeWakeCandidate(val decisionSample:Long,val blockOffset:In
         val begin=maxOf(0L,decisionSample-LOOKBACK_SAMPLES)
         val end=if(withLookahead)decisionSample+LOOKAHEAD_SAMPLES else decisionSample
         return HandsFreeVerificationWindow(copy(ring,streamSamples,begin,end),(decisionSample-begin).toInt())
+    }
+    fun verificationPrefix(ring:HandsFreeRing,streamSamples:Long):HandsFreeVerificationPrefix {
+        require(streamSamples>=decisionSample)
+        val begin=maxOf(0L,decisionSample-LOOKBACK_SAMPLES)
+        val end=decisionSample+LOOKAHEAD_SAMPLES
+        val available=minOf(streamSamples,end)-begin
+        val retainedStart=streamSamples-ring.size
+        require(retainedStart>=0 && begin>=retainedStart && available>=0)
+        val samples=ShortArray((end-begin).toInt())
+        ring.copyRangeTo(samples,(begin-retainedStart).toInt(),available.toInt())
+        return HandsFreeVerificationPrefix(samples,available.toInt(),(decisionSample-begin).toInt())
     }
     fun context(ring:HandsFreeRing,streamSamples:Long):ShortArray =
         copy(ring,streamSamples,maxOf(0L,decisionSample-32000),minOf(streamSamples,decisionSample+3200))

@@ -120,13 +120,21 @@ internal class HandsFreeWakeVerifier(
 
     private fun frameScoresLocked(samples:ShortArray,count:Int,cancelled:()->Boolean,
                                   scored:IntRange?=null):FloatArray {
+        val state=frameState(count,scored)
+        advance(state,samples,state.scores.size,cancelled)
+        return state.scores
+    }
+
+    private fun frameState(count:Int,scored:IntRange?)=FrameState(FloatArray(76*32){1f},initialState.copyOf(),
+        FloatArray(count/BLOCK_SAMPLES),scored)
+
+    // Frames are scored strictly in order; frame f reads only samples before (f+1)*BLOCK_SAMPLES.
+    private fun advance(state:FrameState,samples:ShortArray,until:Int,cancelled:()->Boolean) {
         if(cancelled())throw InterruptedException("wake_verifier_cancelled")
-        val melHistory=FloatArray(76*32){1f}
-        val featureHistory=initialState.copyOf()
-        val scores=FloatArray(count/BLOCK_SAMPLES)
-        val firstEmbedding=scored?.let(::firstRequiredEmbedding)?:0
-        for(frame in scores.indices) {
+        val scored=state.scored
+        for(frame in state.next until until) {
             if(cancelled())throw InterruptedException("wake_verifier_cancelled")
+            state.next=frame+1
             val end=(frame+1)*BLOCK_SAMPLES
             val start=maxOf(0,end-BLOCK_SAMPLES-480)
             // The upstream model expects raw signed16-bit amplitudes as float.
@@ -134,22 +142,63 @@ internal class HandsFreeWakeVerifier(
             val mel=run(sessions[0],"input",raw,longArrayOf(1,raw.size.toLong()))
             require(mel.isNotEmpty() && mel.size%32==0 && mel.size<=8*32){"wake_verifier_invalid_mel_shape"}
             for(i in mel.indices)mel[i]=mel[i]/10f+2f
-            append(melHistory,mel)
+            append(state.melHistory,mel)
             // Earlier embeddings have fallen out of the 16-entry history at
             // the first used prediction. Always advance the mel history.
-            if(scored!=null && (scored.isEmpty() || frame<firstEmbedding || frame>scored.last))continue
-            val embedding=run(sessions[1],"input_1",melHistory,longArrayOf(1,76,32,1))
+            if(scored!=null && (scored.isEmpty() || frame<state.firstEmbedding || frame>scored.last))continue
+            val embedding=run(sessions[1],"input_1",state.melHistory,longArrayOf(1,76,32,1))
             require(embedding.size==96){"wake_verifier_invalid_embedding_shape"}
-            append(featureHistory,embedding)
+            append(state.featureHistory,embedding)
             // Predictions never update either history. For the verified
             // feed-forward graph, omit only those that cannot affect maximumScore.
             if(scored!=null && frame !in scored)continue
-            val prediction=run(sessions[2],"features",featureHistory,longArrayOf(1,16,96))
+            val prediction=run(sessions[2],"features",state.featureHistory,longArrayOf(1,16,96))
             require(prediction.size==1 && prediction[0] in 0f..1f){"wake_verifier_invalid_prediction"}
             // Upstream suppresses the first five model predictions after reset.
-            scores[frame]=if(frame<SUPPRESSED_FRAMES)0f else prediction[0]
+            state.scores[frame]=if(frame<SUPPRESSED_FRAMES)0f else prediction[0]
         }
-        return scores
+    }
+
+    /** Frames already fully captured are scored while the lookahead is still arriving. */
+    @Synchronized
+    fun prepare(prefix:ShortArray,available:Int,count:Int,candidateSample:Int,cancelled:()->Boolean):Replay? {
+        check(!closed){"wake_verifier_closed"}
+        validateWindow(prefix.size,count,candidateSample)
+        require(available in 0..count)
+        if(!boundedReplay)return null
+        val replay=Replay(prefix,available,count,candidateSample,frameState(count,scoredFrames(count,candidateSample)))
+        try { advance(replay.frames,prefix,available/BLOCK_SAMPLES,cancelled) }
+        catch(error:Throwable) { replay.close();throw error }
+        return replay
+    }
+
+    /** Null means the caller must run score(): the replay no longer matches the window. */
+    @Synchronized
+    fun complete(replay:Replay,samples:ShortArray,count:Int,candidateSample:Int,cancelled:()->Boolean):Float? {
+        check(!closed){"wake_verifier_closed"}
+        validateWindow(samples.size,count,candidateSample)
+        if(replay.closed || count!=replay.count || candidateSample!=replay.candidateSample)return null
+        for(i in 0 until replay.available) if(samples[i]!=replay.prefix[i])return null
+        advance(replay.frames,samples,replay.frames.scores.size,cancelled)
+        return maximumScore(replay.frames.scores,candidateSample)
+    }
+
+    internal class FrameState(internal val melHistory:FloatArray,internal val featureHistory:FloatArray,
+                              internal val scores:FloatArray,internal val scored:IntRange?) {
+        internal val firstEmbedding=scored?.let{firstRequiredEmbedding(it)}?:0
+        internal var next=0
+    }
+
+    internal class Replay internal constructor(internal val prefix:ShortArray,internal val available:Int,
+                                              internal val count:Int,internal val candidateSample:Int,
+                                              internal val frames:FrameState):AutoCloseable {
+        internal var closed=false
+            private set
+        override fun close() {
+            if(closed)return
+            closed=true
+            prefix.fill(0);frames.melHistory.fill(0f);frames.featureHistory.fill(0f);frames.scores.fill(0f)
+        }
     }
 
     private fun append(history:FloatArray,values:FloatArray) {
