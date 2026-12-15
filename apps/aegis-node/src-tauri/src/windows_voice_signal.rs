@@ -320,6 +320,8 @@ pub(crate) struct Endpoint {
     voiced_run: usize,
     trailing: usize,
     started: bool,
+    // Blocks pushed before the voiced onset run; telemetry only, never read by a decision.
+    onset_frames: Option<usize>,
     lead: VecDeque<i16>,
     audio: Vec<i16>,
 }
@@ -340,6 +342,7 @@ impl Endpoint {
             voiced_run: 0,
             trailing: 0,
             started: false,
+            onset_frames: None,
             lead: VecDeque::with_capacity(BLOCK * ENDPOINT_LEAD_FRAMES),
             audio: Vec::new(),
         }
@@ -355,6 +358,10 @@ impl Endpoint {
     /// Silent blocks counted after the last voiced block; read once at closure for telemetry.
     pub fn trailing_silence_frames(&self) -> usize {
         self.trailing
+    }
+    /// Blocks pushed before the voiced onset run; None while no speech has started.
+    pub fn blocks_before_speech(&self) -> Option<usize> {
+        self.onset_frames
     }
     // The barge-in classifier has already qualified this onset. Do not require
     // a second voiced run, nor discard the beginning of a very short command.
@@ -430,6 +437,7 @@ impl Endpoint {
             self.lead.extend(samples);
             if self.voiced_run >= ENDPOINT_ONSET_FRAMES {
                 self.started = true;
+                self.onset_frames = Some(self.frames - self.voiced_run);
                 if self.sustained_speech_floor.is_some() {
                     let retain = BLOCK * (6 + ENDPOINT_ONSET_FRAMES);
                     self.lead.drain(..self.lead.len().saturating_sub(retain));
@@ -782,6 +790,21 @@ mod tests {
         };
         assert_eq!(s.iter().filter(|&&x| x.abs() == 420).count(), BLOCK * 8);
         assert_eq!(&wav(&s)[..4], b"RIFF");
+    }
+    #[test]
+    fn onset_reports_blocks_before_the_voiced_run_read_only() {
+        let mut ep = Endpoint::new(30., 6);
+        for _ in 0..250 {
+            assert!(matches!(ep.push(&[0; BLOCK]), Capture::More));
+        }
+        assert_eq!(ep.blocks_before_speech(), None);
+        let speech = std::array::from_fn::<_, BLOCK, _>(|i| if i % 2 == 0 { 420 } else { -420 });
+        for _ in 0..3 {
+            assert!(matches!(ep.push_classified(&speech, 0.9), Capture::More));
+        }
+        // Onset is confirmed on the third voiced block, so 250 silent blocks came before it.
+        assert_eq!(ep.blocks_before_speech(), Some(250));
+        assert!(ep.started);
     }
     #[test]
     fn silent_continuation_never_yields_audio() {

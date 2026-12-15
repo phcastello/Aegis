@@ -468,7 +468,9 @@ fn converse(
         let mut endpoint = Endpoint::new(background.noise(), if first { 6 } else { 2 })
             .prefer_near_speech(background.sustained_speech_floor());
         if first {
-            endpoint.after_cue(queued_blocks(&input));
+            let queued = queued_blocks(&input);
+            turn.queued_at_cue = Some(queued);
+            endpoint.after_cue(queued);
         }
         let mut waveform = Waveform::default();
         let samples = loop {
@@ -496,6 +498,7 @@ fn converse(
             }
         };
         turn.trailing = Some(endpoint.trailing_silence_frames());
+        turn.blocks_before_speech = endpoint.blocks_before_speech();
         turn.captured_blocks = samples.len() / BLOCK;
         // Stop capture while speaking so the assistant cannot trigger its own listener.
         drop(input);
