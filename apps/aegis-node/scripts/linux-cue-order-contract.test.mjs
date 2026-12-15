@@ -22,3 +22,19 @@ test('the Linux cue hands housekeeping over only after its PCM is submitted', ()
   const cue = audio.slice(audio.indexOf('pub(crate) fn play_cue('));
   assert.match(cue, /mark\("cue_pcm_submitted", Instant::now\(\)\);\s*submitted\(\);\s*output\.finish\(cancel\)\?;/);
 });
+
+test('a Linux cue failure before submission runs the cue effects once, unless the session is cancelled', () => {
+  const cycle = hands.slice(hands.indexOf('fn cycle('), hands.indexOf('fn converse('));
+  const helper = hands.slice(hands.indexOf('fn cue_with_effects<'), hands.indexOf('fn queued_blocks('));
+  for (const effect of ['drop(detector)', 'shared.publish("capturing")', '"aegis-linux-voice-conversation"']) {
+    assert.equal(cycle.split(effect).length - 1, 1, `${effect} is written once`);
+  }
+  const played = helper.indexOf('let cue = play(&mut');
+  const fallback = helper.indexOf('if cue.is_err() && !cancel.is_cancelled()');
+  assert.ok(played >= 0 && fallback > played, 'the fallback runs after the cue returns');
+  assert.ok(helper.indexOf('effects.take()', fallback) > fallback, 'the fallback runs the effects only when still pending');
+  const call = cycle.indexOf('cue_with_effects(');
+  const record = cycle.indexOf('record_cue(');
+  const returned = cycle.indexOf('cue?;');
+  assert.ok(cycle.indexOf('play_cue(') > call && call < record && record < returned, 'the fallback sits between play_cue and the cue error return');
+});
