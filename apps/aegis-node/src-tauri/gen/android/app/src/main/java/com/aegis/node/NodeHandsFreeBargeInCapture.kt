@@ -219,7 +219,8 @@ internal class HandsFreeBargeInCapture internal constructor(
     // Before the response starts, there is no assistant PCM to align or cancel.
     // The ordinary VAD and calibrated level gate still have to qualify speech.
     private val beforePlayback: Boolean = false,
-    private val sustainedSpeechFloor: Double? = null
+    private val sustainedSpeechFloor: Double? = null,
+    private val turnMarkLimit: Int = 36
 ):AutoCloseable {
     constructor(
         audio:AudioRecord,
@@ -236,7 +237,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         releaseAudio: () -> Unit = { audio.release() },
         onInputFailure: () -> Unit = {},
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
-        sustainedSpeechFloor: Double? = null
+        sustainedSpeechFloor: Double? = null,
+        turnMarkLimit: Int = 36
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -255,7 +257,7 @@ internal class HandsFreeBargeInCapture internal constructor(
         clearOnsetVotes = { processor.clearOnsetVotes },
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
-        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor)
+        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit)
 
     constructor(
         audio:AudioRecord,
@@ -267,7 +269,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {},
         inputUsable: () -> Boolean = { true },
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
-        sustainedSpeechFloor: Double? = null
+        sustainedSpeechFloor: Double? = null,
+        turnMarkLimit: Int = 36
     ):this(AndroidInput(audio,inputUsable,{audio.release()},onMediaFilterClosed),
         {_,_,_->HandsFreeBargeInEvidence.INDEPENDENT},{null},{0},{},
         stillCurrent,onSpeech,{
@@ -278,7 +281,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 override fun close()=native.close()
             }
         },onProbeResult=onProbeResult,onAvailabilityChanged=onAvailabilityChanged,voicePathReady={true},onCommandFrame=onCommandFrame,
-        onCaptureSummary=onCaptureSummary,beforePlayback=true,sustainedSpeechFloor=sustainedSpeechFloor)
+        onCaptureSummary=onCaptureSummary,beforePlayback=true,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit)
     private val lifecycle=AtomicInteger(0) // new, started, closing, released
     private val stopping=AtomicBoolean(false)
     private val accepted=AtomicBoolean(false)
@@ -550,7 +553,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                         state=HandsFreeCommandCapture(pcm,prefix.size,vad,initialSpeechConfirmed=true,
                             initialNoiseRms=if(beforePlayback)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor)
-                        trace=HandsFreeTurnLatency(clock=clock,kind="barge_in").also{it.markAt("barge_in_accepted",now)}
+                        trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         state.lastActiveEndSample?.let{lastActiveAt=now-(state.length-it)*1000L/16000}
                     } finally {
                         prefix.fill(0)

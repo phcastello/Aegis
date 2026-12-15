@@ -1,13 +1,19 @@
 package com.aegis.node
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.SystemClock
+import android.app.KeyguardManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.ZonedDateTime
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ThreadLocalRandom
 import java.security.MessageDigest
 
 /** No command text, audio, per-frame events, app usage or device screenshots. */
@@ -17,12 +23,16 @@ internal class HandsFreeMetrics internal constructor(
     private val elapsedClock:()->Long={SystemClock.elapsedRealtime()},
     private val wallClock:()->Long={System.currentTimeMillis()},
     private val zone:()->ZoneId={ZoneId.systemDefault()},
-    private val detailedTurnLatency:Boolean=false
+    val preview:Boolean=false,
+    private val detailedTurnLatency:Boolean=preview,
+    private val wakeRecordLimit:Int=if(preview)64 else WAKE_ACTIVATION_LIMIT,
+    private val eventLimit:Int=if(preview)256 else 128,
+    val turnMarkLimit:Int=if(preview)64 else 36
 ) {
     constructor(context:Context):this(
         context.getSharedPreferences("aegis-hands-free-metrics-v1",Context.MODE_PRIVATE).getString("aggregate",null),
         {value->context.getSharedPreferences("aegis-hands-free-metrics-v1",Context.MODE_PRIVATE).edit().putString("aggregate",value).apply()},
-        detailedTurnLatency=BuildConfig.DEBUG
+        preview=handsFreePreviewBuild(BuildConfig.VERSION_NAME,BuildConfig.DEBUG)
     )
     private val root=try{JSONObject(saved?:"{}")}catch(_:Exception){JSONObject()}
     private val days=root.optJSONObject("days")?:JSONObject().also{root.put("days",it)}
@@ -173,15 +183,15 @@ internal class HandsFreeMetrics internal constructor(
     @Synchronized fun event(name:String,details:JSONObject=JSONObject()) {
         val event=JSONObject().put("at",now().toString()).put("elapsedMs",elapsedClock()).put("name",name).put("details",details)
         events.put(event)
-        while(events.length()>128)events.remove(0)
+        while(events.length()>eventLimit)events.remove(0)
     }
     @Synchronized fun retainWakeActivation(trace:HandsFreeWakeLatency,outcome:String) {
-        if(wakeActivations.size==WAKE_ACTIVATION_LIMIT)wakeActivations.removeFirst()
+        if(wakeActivations.size==wakeRecordLimit)wakeActivations.removeFirst()
         wakeActivations.addLast(WakeActivationEntry(trace,outcome,root.optString("appVersion","unknown"),root.optString("build","unknown")))
     }
     private fun snapshotWakeActivations():JSONArray {
         val report=JSONArray()
-        val retainedPrevious=(WAKE_ACTIVATION_LIMIT-wakeActivations.size).coerceAtMost(previousWakeActivations.length())
+        val retainedPrevious=(wakeRecordLimit-wakeActivations.size).coerceAtMost(previousWakeActivations.length())
         for(index in previousWakeActivations.length()-retainedPrevious until previousWakeActivations.length()) {
             previousWakeActivations.optJSONObject(index)?.let{report.put(it)}
         }
@@ -218,6 +228,7 @@ internal class HandsFreeMetrics internal constructor(
         tick()
         if(root.has("assistantSelected") && (root.optBoolean("assistantSelected")!=role || root.optBoolean("permissionGranted")!=permission))event("prerequisites_changed",JSONObject().put("assistantSelected",role).put("permissionGranted",permission))
         val config=JSONObject(detectorConfig.toString()).put("turnLatencyDetails",detailedTurnLatency)
+        if(preview)config.put("previewDiagnostics",true).put("wakeRecordLimit",wakeRecordLimit).put("eventLimit",eventLimit).put("turnMarkLimit",turnMarkLimit)
         observedIdentity=JSONObject().put("appVersion",version).put("build",build).put("modelVersion",modelVersion?:JSONObject.NULL)
             .put("modelSha256",modelSha256?:JSONObject.NULL).put("config",JSONObject(config.toString()))
         root.put("appVersion",version).put("build",build).put("modelVersion",modelVersion?:JSONObject.NULL).put("modelSha256",modelSha256?:JSONObject.NULL)
@@ -274,17 +285,38 @@ internal class HandsFreeMetrics internal constructor(
 
 /** Local observations for one candidate. Markers use Android's elapsed realtime clock. */
 internal class HandsFreeWakeLatency(
-    private val decisionEstimateMs:Long,
+    internal val decisionEstimateMs:Long,
     private val readSamples:Int,
     private val decisionOffsetSamples:Int,
-    private val observedWallMs:Long
+    private val observedWallMs:Long,
+    /** Preview-only diagnostics; a non-preview candidate collects none of them. */
+    internal val diagnostics:Boolean=false,
+    private val primaryScores:FloatArray?=null
 ) {
+    internal val wakeId:String?=if(diagnostics)"%016x".format(ThreadLocalRandom.current().nextLong()) else null
     private val milestones=linkedMapOf<String,Long>()
     private var coordinator:HandsFreeWakeElection.CoordinatorTiming?=null
     private var transport:HandsFreeWakeElection.TransportTiming?=null
     private var cueResult:String?=null
+    private var cueRoute:String?=null
     private var captureAgeMs:Long?=null
     private var captureFramesAhead=0L
+    private var verifierScore:Float?=null
+    private var verifierThreshold:Float?=null
+    private var verificationCpuNs:Long?=null
+    private var verificationPrefixCpuNs:Long?=null
+    private var device:JSONObject?=null
+
+    /** Verifier score of a terminal outcome; null when no verifier score was produced. */
+    @Synchronized fun verifierScore(score:Float?){verifierScore=score}
+    /** Threshold in use by this candidate's pending verification; null when there is none. */
+    @Synchronized fun verifierThreshold(threshold:Float?){verifierThreshold=threshold}
+    /** Thread CPU of the verification task, measured on its worker; null when unavailable or negative. */
+    @Synchronized fun verificationCpu(nanos:Long?){verificationCpuNs=nanos?.takeIf{it>=0}}
+    /** Thread CPU of the prefix verification task, which runs on the same worker before the final task. */
+    @Synchronized fun verificationPrefixCpu(nanos:Long?){verificationPrefixCpuNs=nanos?.takeIf{it>=0}}
+    /** Closed tokens and booleans only; see HandsFreeDeviceState. */
+    @Synchronized fun device(state:JSONObject){device=state}
 
     @Synchronized fun mark(stage:String,atMs:Long?=SystemClock.elapsedRealtime()) {
         if(atMs!=null && !milestones.containsKey(stage))milestones[stage]=atMs-decisionEstimateMs
@@ -298,13 +330,14 @@ internal class HandsFreeWakeLatency(
         captureFramesAhead=framesAheadOfRead;captureAgeMs=timestampAgeAtReadReturnMs
     }
     /** presentedAtMs is a platform estimate of the first cue frame, not a measurement of sound. */
-    @Synchronized fun cueFinished(result:String,workerAtMs:Long,playAtMs:Long?,headAtMs:Long?,finishedAtMs:Long,presentedAtMs:Long?=null) {
+    @Synchronized fun cueFinished(result:String,workerAtMs:Long,playAtMs:Long?,headAtMs:Long?,finishedAtMs:Long,presentedAtMs:Long?=null,route:String?=null) {
         mark("cue_worker_started",workerAtMs)
         mark("cue_play_returned",playAtMs)
         mark("cue_first_head_observed",headAtMs)
         mark("cue_finished",finishedAtMs)
         mark("cue_first_frame_presented_estimate",presentedAtMs)
         cueResult=result
+        cueRoute=route
     }
     @Synchronized fun report():JSONObject {
         val times=JSONObject()
@@ -329,9 +362,74 @@ internal class HandsFreeWakeLatency(
                 if(network.length()>0)put("coordinator",network)
                 cueResult?.let{put("cueResult",it)}
                 captureAgeMs?.let{put("capture",JSONObject().put("timestampAgeAtReadReturnMs",it).put("framesAheadOfRead",captureFramesAhead))}
+                if(diagnostics) {
+                    wakeId?.let{put("wakeId",it)}
+                    val scores=JSONObject()
+                    verifierThreshold?.let{scores.put("verifierThreshold",score(it))}
+                    primaryScores?.let{s->scores.put("primary",JSONArray(s.map{score(it)}))}
+                    verifierScore?.let{scores.put("verifier",score(it))}
+                    put("scores",scores)
+                    // verificationCpuMs covers the final verification task; verificationPrefixCpuMs covers the prefix task.
+                    verificationCpuNs?.let{put("verificationCpuMs",it/1_000_000.0)}
+                    verificationPrefixCpuNs?.let{put("verificationPrefixCpuMs",it/1_000_000.0)}
+                    device?.let{put("device",it)}
+                    cueRoute?.let{put("cueRoute",it)}
+                }
             }
     }
+    private fun score(value:Float):Any=if(value.isFinite())value else JSONObject.NULL
 }
+
+/** Thread CPU time of one task on its worker. The clock is injected; a failed read or a negative span gives null. */
+internal class HandsFreeThreadCpu(private val clock:()->Long) {
+    private var startedNs=-1L
+    fun start() { startedNs=try{clock()}catch(_:RuntimeException){-1L} }
+    fun stop():Long? {
+        val begin=startedNs
+        if(begin<0)return null
+        val end=try{clock()}catch(_:RuntimeException){return null}
+        return (end-begin).takeIf{it>=0}
+    }
+}
+
+/** Platform state for a preview wake record. Each query that fails or is unavailable leaves its key out. */
+internal object HandsFreeDeviceState {
+    /** interactive and locked come from the activation snapshot when it exists; otherwise they are read now. */
+    fun read(context:Context,interactive:Boolean?,locked:Boolean?):JSONObject {
+        val started=SystemClock.elapsedRealtimeNanos()
+        val out=JSONObject()
+        fun key(name:String,query:()->Any?) {
+            try{query()?.let{out.put(name,it)}}catch(_:RuntimeException){}
+        }
+        val power=context.getSystemService(PowerManager::class.java)
+        val connectivity=context.getSystemService(ConnectivityManager::class.java)
+        fun caps():NetworkCapabilities? = connectivity?.let{cm->cm.activeNetwork?.let{cm.getNetworkCapabilities(it)}}
+        key("interactive"){interactive ?: power?.isInteractive}
+        key("locked"){locked ?: context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked}
+        key("charging"){context.getSystemService(BatteryManager::class.java)?.isCharging}
+        key("powerSave"){power?.isPowerSaveMode}
+        key("deviceIdle"){power?.isDeviceIdleMode}
+        key("network"){
+            val c=caps()
+            if(c==null)"none" else when {
+                c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)->"wifi"
+                c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)->"cellular"
+                c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)->"ethernet"
+                c.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)->"bluetooth"
+                else->"other"
+            }
+        }
+        key("vpn"){caps()?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}
+        key("metered"){connectivity?.isActiveNetworkMetered}
+        // Cost of this read on the capture thread; not unit-tested (needs a Context), so the on-device value is the evidence.
+        out.put("readMs",(SystemClock.elapsedRealtimeNanos()-started)/1_000_000.0)
+        return out
+    }
+}
+
+/** Preview = a debug build, or a version name X.Y.Z-unstable.N (NodeUpdateContract.supportedVersion). */
+internal fun handsFreePreviewBuild(versionName:String?,debug:Boolean):Boolean =
+    debug || (versionName!=null && NodeUpdateContract.supportedVersion(versionName) && versionName.substringAfter('-',"").startsWith("unstable."))
 
 /** Platform capture timestamp at a candidate. Both results stay unclamped: negative values are evidence for the offline tool. */
 internal object HandsFreeCaptureAge {
@@ -348,9 +446,13 @@ internal object HandsFreeCaptureAge {
 internal class HandsFreeTurnLatency(
     val turnId:String=UUID.randomUUID().toString(),
     private val clock:()->Long={now()},
-    private val kind:String?=null
+    private val kind:String?=null,
+    private val markLimit:Int=36
 ) {
     private val points=linkedMapOf<String,Long>()
+    private val refusedMarks=linkedSetOf<String>()
+    private var wake:Pair<String,Long>?=null
+    private var endpointElapsedMs:Long?=null
     private var transcriptionId:String?=null
     private var speechId:String?=null
     private val speechRequests=linkedSetOf<String>()
@@ -368,8 +470,15 @@ internal class HandsFreeTurnLatency(
     @Synchronized fun sttProvider(header:String?){if(sttProviderRoute==null)sttProviderRoute=HandsFreeSttTelemetry.providerRoute(header)}
     /** Recorded once per stage: the first request of the stage, from the per-request event listener. */
     @Synchronized fun connection(stage:String,reused:Boolean,protocol:okhttp3.Protocol){if(!connections.containsKey(stage))connections[stage]=reused to HandsFreeSttTelemetry.protocol(protocol)}
-    // 36: a played single-segment turn marks about 35 distinct points (counted from the call sites, not measured).
-    @Synchronized fun markAt(name:String,at:Long){if(!points.containsKey(name) && points.size<36)points[name]=at}
+    // Default 36: a played single-segment turn marks about 35 distinct points (counted from the call sites, not measured).
+    @Synchronized fun markAt(name:String,at:Long){
+        if(points.containsKey(name))return
+        if(points.size<markLimit)points[name]=at else refusedMarks.add(name)
+    }
+    /** Set only for the turn of a granted wake activation; the decision is on the same elapsed-realtime clock as endpointElapsed. */
+    @Synchronized fun wakeActivation(wakeId:String,decisionElapsedMs:Long){wake=wakeId to decisionElapsedMs}
+    /** Read only for a turn with a wake activation, right after its endpoint mark. */
+    @Synchronized fun endpointElapsed(elapsedMs:()->Long){if(wake!=null)endpointElapsedMs=elapsedMs()}
     @Synchronized fun transcription(id:String){transcriptionId=id}
     @Synchronized fun speech(id:String){if(speechId==null)speechId=id;if(speechRequests.size<128)speechRequests.add(id)}
     @Synchronized fun usefulFrame(index:Long){if(firstUsefulFrame==null)firstUsefulFrame=index}
@@ -421,6 +530,11 @@ internal class HandsFreeTurnLatency(
             result.put("${stage}ConnectionReused",seen?.first?:JSONObject.NULL).put("${stage}Protocol",seen?.second?:JSONObject.NULL)
         }
         if(includeMilestones)result.put("milestonesFromEndpointMs",relative).put("speechRequestIds",JSONArray(speechRequests.toList()))
+        wake?.let{(id,decision)->
+            result.put("wakeId",id)
+            endpointElapsedMs?.let{result.put("wakeDecisionToEndpointMs",it-decision)}
+        }
+        if(refusedMarks.isNotEmpty())result.put("marksDropped",refusedMarks.size)
         return result
     }
     companion object {fun now()=System.nanoTime()/1_000_000L}

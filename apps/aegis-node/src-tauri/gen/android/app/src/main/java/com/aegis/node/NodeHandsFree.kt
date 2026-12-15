@@ -1037,6 +1037,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                     lateinit var listener:HandsFreeBargeInCapture
                     listener=try{HandsFreeBargeInCapture(audio,
+                        turnMarkLimit=metrics.turnMarkLimit,
                         stillCurrent={ownsSession(generation,session) && responseCapture===listener},
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
@@ -1186,6 +1187,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         listener = HandsFreeBargeInCapture(
             audio, processor, playedFrames,
+            turnMarkLimit = metrics.turnMarkLimit,
             mediaVolume = ::outputVolume,
             sustainedSpeechFloor = response.sustainedSpeechFloor,
             inputUsable = ::nativeUsable,
@@ -1623,8 +1625,18 @@ internal class HandsFreeRuntime(private val context:Context) {
         var candidateDeadline=0L
         var candidateEpoch=0
         var wakeLatency:HandsFreeWakeLatency?=null
+        var cueRequested=false
+        var verifierScoreObserved:Float?=null
         fun finishWakeLatency(outcome:String) {
-            wakeLatency?.let{metrics.retainWakeActivation(it,outcome)}
+            wakeLatency?.let{
+                if(it.diagnostics) {
+                    it.verifierScore(verifierScoreObserved)
+                    // On a granted activation this read runs after the cue and the panel were already requested; keep the activation_requested call after the cue request.
+                    // A granted activation reads the screen state snapshotted before its panel; other records read it now.
+                    it.device(HandsFreeDeviceState.read(context,if(cueRequested)initialInteractive else null,if(cueRequested)initialLocked else null))
+                }
+                metrics.retainWakeActivation(it,outcome)
+            }
             wakeLatency=null
         }
         val verificationExecutor=if(candidateWorker)java.util.concurrent.ThreadPoolExecutor(
@@ -1783,6 +1795,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val activeTrace=checkNotNull(trace)
                         lastVadFrameAtMs?.let{activeTrace.markAt("last_vad_active_frame_estimated",it)}
                         activeTrace.markAt("endpoint_completed",endpointAt)
+                        activeTrace.endpointElapsed{SystemClock.elapsedRealtime()}
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
                         val wav=handsFreeWav(command,commandState.transcriptionLength,commandState.transcriptionStart)
@@ -1849,8 +1862,10 @@ internal class HandsFreeRuntime(private val context:Context) {
                         candidateObservedAt=SystemClock.elapsedRealtime()
                         // Sample boundary mapped from read return; not a physical wake timestamp.
                         candidateDecisionEstimatedAt=now-(streamSamples-event).coerceAtLeast(0)/16
+                        verifierScoreObserved=null
                         if(electWake)wakeLatency=HandsFreeWakeLatency(candidateDecisionEstimatedAt,count,
-                            checkNotNull(wakeCandidate).blockOffset,System.currentTimeMillis()).also {
+                            checkNotNull(wakeCandidate).blockOffset,System.currentTimeMillis(),
+                            diagnostics=metrics.preview,primaryScores=checkNotNull(wakeCandidate).scores).also {
                             it.mark("candidate_read_started",wakeReadStartedAt)
                             it.mark("candidate_read_returned",now)
                             it.mark("primary_candidate_observed",candidateObservedAt)
@@ -1874,9 +1889,12 @@ internal class HandsFreeRuntime(private val context:Context) {
                             wakePrefix=runCatching{startWakePrefixVerification<HandsFreeWakeVerifier.Replay>(prefixVerifier.boundedReplay,checkNotNull(wakeCandidate),ring,streamSamples,
                                 checkNotNull(verificationExecutor),{prefix,cancelled->
                                     prefixLatency?.mark("verification_prefix_started")
+                                    // Preview only: thread CPU of the prefix task on the same worker thread.
+                                    val previewPrefixCpu=prefixLatency?.takeIf{it.diagnostics}?.let{HandsFreeThreadCpu{Debug.threadCpuTimeNanos()}.also{c->c.start()}}
                                     val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
                                     val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                     val replay=prefixVerifier.prepare(prefix.samples,prefix.available,prefix.samples.size,prefix.candidateSample){cancelled() || !current(generation)}
+                                    previewPrefixCpu?.let{prefixLatency?.verificationPrefixCpu(it.stop())}
                                     if(batteryStudy) {
                                         val end=Debug.threadCpuTimeNanos()
                                         prefix.wallNanos=SystemClock.elapsedRealtimeNanos()-wall
@@ -1906,6 +1924,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                             checkNotNull(verificationExecutor),verificationStartedAt,{SystemClock.elapsedRealtime()},
                             {window,cancelled->
                                 candidateLatency?.mark("verification_worker_started")
+                                // Preview only: thread CPU of this task on its own worker thread.
+                                val previewCpu=candidateLatency?.takeIf{it.diagnostics}?.let{HandsFreeThreadCpu{Debug.threadCpuTimeNanos()}.also{c->c.start()}}
                                 val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
                                 val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                 val traced=batteryStudy && Build.VERSION.SDK_INT>=29 && android.os.Trace.isEnabled()
@@ -1920,6 +1940,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 }
                                 finally{
                                     if(traced)android.os.Trace.endSection()
+                                    previewCpu?.let{candidateLatency?.verificationCpu(it.stop())}
                                     if(batteryStudy) {
                                     val end=Debug.threadCpuTimeNanos()
                                     // One report per verification: its prefix (already run) is included here; a discarded prefix has no verification and is not reported.
@@ -1927,6 +1948,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     batteryDiagnostics.component("verifier",window.samples.size,cost.first,cost.second)
                                 }}
                             },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null,prefixVerification=prefix)
+                        candidateLatency?.takeIf{it.diagnostics}?.verifierThreshold(pendingVerification?.threshold)
                         wakeCandidate=null
                     }
                     val pending=pendingVerification
@@ -1934,6 +1956,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val outcome=pending.poll(SystemClock.elapsedRealtime())
                         if(outcome.status!=HandsFreePendingWakeVerification.Status.WAITING) {
                             val terminalObservedAt=SystemClock.elapsedRealtime()
+                            verifierScoreObserved=outcome.score.takeIf{wakeVerifier!=null}
                             wakeLatency?.let {
                                 it.mark("verification_finished",outcome.verifiedAtMs)
                                 it.mark("verification_and_claim_finished",outcome.finishedAtMs)
@@ -2080,7 +2103,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                         commandCapture?.lastActiveEndSample?.let{last->
                             lastVadSample=last;lastVadFrameAtMs=readReturnedAtMs-(length-last)*1000L/16000
                         }
-                        val activeTrace=HandsFreeTurnLatency(kind=HandsFreeTurnKind.activation(continuation,assistantActivation)).also{it.mark("wake_accepted")};trace=activeTrace
+                        val activeTrace=HandsFreeTurnLatency(kind=HandsFreeTurnKind.activation(continuation,assistantActivation),markLimit=metrics.turnMarkLimit).also{it.mark("wake_accepted")};trace=activeTrace
+                        if(!continuation && !assistantActivation)wakeLatency?.let{w->w.wakeId?.let{activeTrace.wakeActivation(it,w.decisionEstimateMs)}}
                         val session=checkNotNull(sessionId)
                         wakeLatency?.mark("media_focus_requested")
                         if(!continuation && sessionMediaFocus.acquire(session)==HandsFreeSessionFocusResult.LOST) {
@@ -2094,7 +2118,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         setState("capturing","Escutando pedido…", recordMetrics=false)
                         showSession(wakeLatency)
                         val cueRequestedAt=if(continuation) null else SystemClock.elapsedRealtime()
-                        if(cueRequestedAt!=null)cueCompletion=beep(wakeLatency)
+                        if(cueRequestedAt!=null){cueRequested=true;cueCompletion=beep(wakeLatency)}
                         finishWakeLatency("activation_requested")
                         // State checkpointing serializes the entire metrics history. Let the
                         // already-authorized panel and cue start independently of that work.
