@@ -330,7 +330,8 @@ internal class HandsFreeWakeLatency(
  */
 internal class HandsFreeTurnLatency(
     val turnId:String=UUID.randomUUID().toString(),
-    private val clock:()->Long={now()}
+    private val clock:()->Long={now()},
+    private val kind:String?=null
 ) {
     private val points=linkedMapOf<String,Long>()
     private var transcriptionId:String?=null
@@ -392,6 +393,7 @@ internal class HandsFreeTurnLatency(
             .put("speakerAcousticsMeasured",false).put("firstUsefulPcmThreshold",64)
             .put("firstUsefulPcmFrame",firstUsefulFrame?:JSONObject.NULL)
             .put("detailProfiling",includeMilestones).put("durationsMs",JSONObject(durations()))
+            .put("turnKind",HandsFreeTurnKind.token(kind))
         // Absent route means the turn ended before any transcription decision (cancelled or interrupted).
         val route=sttRoute?:"interrupted"
         result.put("sttRoute",route)
@@ -405,6 +407,18 @@ internal class HandsFreeTurnLatency(
         return result
     }
     companion object {fun now()=System.nanoTime()/1_000_000L}
+}
+
+/** How a turn started; the creation path passes one token. Absent or unlisted reports unknown. */
+internal object HandsFreeTurnKind {
+    val kinds=setOf("after_cue","continuation","assistant_activation","barge_in")
+    fun token(kind:String?):String = kind?.takeIf{it in kinds} ?: "unknown"
+    /** Wake-word path: a continuation has no wake word or cue; the assistant path is activateFromAssistant. */
+    fun activation(continuation:Boolean,assistantActivation:Boolean):String = when {
+        continuation -> "continuation"
+        assistantActivation -> "assistant_activation"
+        else -> "after_cue"
+    }
 }
 
 /** Closed tokens only: raw causes, header values and transcript text never reach turn telemetry. */

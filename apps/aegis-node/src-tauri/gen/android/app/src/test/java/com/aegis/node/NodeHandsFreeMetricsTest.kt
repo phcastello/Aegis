@@ -71,6 +71,17 @@ class NodeHandsFreeMetricsTest {
         assertFalse(trace.report("played",includeMilestones=false).has("speechRequestIds"))
     }
 
+    @Test fun turnKindIsAClosedTokenAndAnUnkindedTraceReportsUnknown() {
+        assertEquals(setOf("after_cue","continuation","assistant_activation","barge_in"),HandsFreeTurnKind.kinds)
+        assertEquals("unknown",HandsFreeTurnLatency().report("played").getString("turnKind"))
+        assertEquals("unknown",HandsFreeTurnLatency(kind="wake_word").report("played").getString("turnKind"))
+        assertEquals("continuation",HandsFreeTurnLatency(kind="continuation").report("played").getString("turnKind"))
+        assertEquals("continuation",HandsFreeTurnKind.activation(continuation=true,assistantActivation=false))
+        assertEquals("assistant_activation",HandsFreeTurnKind.activation(continuation=false,assistantActivation=true))
+        assertEquals("after_cue",HandsFreeTurnKind.activation(continuation=false,assistantActivation=false))
+        assertEquals("played",HandsFreeTurnLatency(kind="after_cue").report("played").getString("outcome"))
+    }
+
     private val zone=ZoneId.of("America/Sao_Paulo")
     @Test fun turnLatencyIncludesEndpointingAndKeepsClockAndAcousticLimitsExplicit() {
         var mono=1000L

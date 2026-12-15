@@ -2069,7 +2069,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         commandCapture?.lastActiveEndSample?.let{last->
                             lastVadSample=last;lastVadFrameAtMs=readReturnedAtMs-(length-last)*1000L/16000
                         }
-                        val activeTrace=HandsFreeTurnLatency().also{it.mark("wake_accepted")};trace=activeTrace
+                        val activeTrace=HandsFreeTurnLatency(kind=HandsFreeTurnKind.activation(continuation,assistantActivation)).also{it.mark("wake_accepted")};trace=activeTrace
                         val session=checkNotNull(sessionId)
                         wakeLatency?.mark("media_focus_requested")
                         if(!continuation && sessionMediaFocus.acquire(session)==HandsFreeSessionFocusResult.LOST) {
