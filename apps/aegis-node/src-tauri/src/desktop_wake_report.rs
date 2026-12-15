@@ -282,6 +282,7 @@ pub(crate) struct TurnRecorder<'a> {
     pub trailing: Option<usize>,
     pub captured_blocks: usize,
     pub path: Option<TurnPath>,
+    pub output_early_opened: bool,
 }
 
 impl<'a> TurnRecorder<'a> {
@@ -295,6 +296,7 @@ impl<'a> TurnRecorder<'a> {
             trailing: None,
             captured_blocks: 0,
             path: None,
+            output_early_opened: false,
         }
     }
 
@@ -316,7 +318,7 @@ impl Drop for TurnRecorder<'_> {
         });
         let mut marks = std::mem::take(self.marks.get_mut().unwrap());
         marks.push(("turn_finished", Instant::now()));
-        let report = turn_report(
+        let mut report = turn_report(
             self.kind,
             outcome,
             self.path,
@@ -324,6 +326,7 @@ impl Drop for TurnRecorder<'_> {
             self.captured_blocks,
             &marks,
         );
+        report["outputEarlyOpened"] = json!(self.output_early_opened);
         self.history.record_turn(report);
     }
 }
@@ -529,6 +532,20 @@ mod tests {
     }
 
     #[test]
+    fn turn_record_reports_whether_the_output_opened_early() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let mut turn = TurnRecorder::new(&history, &cancel, "after_cue");
+        turn.output_early_opened = true;
+        drop(turn);
+        drop(TurnRecorder::new(&history, &cancel, "after_cue"));
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows[0]["outputEarlyOpened"], true);
+        assert_eq!(rows[1]["outputEarlyOpened"], false);
+    }
+
+    #[test]
     fn export_keeps_pre_existing_keys_and_adds_turns() {
         let history = WakeHistory::default();
         let report = history.export("linux", "0.10.0-test");
@@ -600,6 +617,7 @@ mod tests {
                 "firstUsefulPcmThreshold",
                 "kind",
                 "outcome",
+                "outputEarlyOpened",
                 "sttProviderRoute",
                 "sttRoute",
             ]

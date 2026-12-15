@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -499,7 +502,18 @@ fn converse(
         turn.mark("capture_released", Instant::now());
         shared.publish("processing");
         turn.mark("processing_published", Instant::now());
-        let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| turn.mark(stage, at);
+        let early = EarlyOutput::new();
+        let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| {
+            turn.mark(stage, at);
+            early.on_stage(stage, || {
+                turn.mark("output_open_started", Instant::now());
+                let output = Output::open();
+                if output.is_ok() {
+                    turn.mark("output_opened", Instant::now());
+                }
+                output
+            });
+        };
         let (report, facts) = backend.run_controlled_turn_marked(
             VoiceTurnRequest {
                 session,
@@ -523,13 +537,14 @@ fn converse(
                     .emit_to("main", "aegis-linux-voice-chat-stream", event);
             },
             || {
-                let output = Output::open()?;
+                let output = early.take_or_open(Output::open)?;
                 shared.publish("speaking");
                 turn.mark("speaking_published", Instant::now());
                 Ok(output)
             },
             Some(observe),
         );
+        turn.output_early_opened = early.opened.load(Ordering::Acquire);
         turn.path = Some(TurnPath {
             first_useful_frame: facts.first_useful_frame,
             first_segment_sequence: facts.first_final_sequence,
@@ -560,6 +575,43 @@ fn converse(
     }
 }
 
+/// Response output opened at the first synthesis request, so the shared runner's
+/// later open call takes it instead of spawning pw-play at the first PCM. An
+/// unused output is dropped with its process killed: nothing is written or awaited.
+struct EarlyOutput<O> {
+    slot: Mutex<Option<O>>,
+    opened: AtomicBool,
+}
+
+impl<O> EarlyOutput<O> {
+    fn new() -> Self {
+        Self {
+            slot: Mutex::new(None),
+            opened: AtomicBool::new(false),
+        }
+    }
+
+    /// Opens only when synthesis is requested; a failed open leaves the slot empty.
+    fn on_stage(&self, stage: &str, open: impl FnOnce() -> Result<O>) {
+        if stage != "tts_request_started" {
+            return;
+        }
+        if let Ok(output) = open() {
+            *self.slot.lock().unwrap() = Some(output);
+            self.opened.store(true, Ordering::Release);
+        }
+    }
+
+    /// Hands over the early output, or opens one now exactly as before.
+    fn take_or_open(&self, open: impl FnOnce() -> Result<O>) -> Result<O> {
+        let early = self.slot.lock().unwrap().take();
+        match early {
+            Some(output) => Ok(output),
+            None => open(),
+        }
+    }
+}
+
 fn queued_blocks(input: &Input) -> usize {
     (input.pending() / BLOCK).min(125)
 }
@@ -569,5 +621,76 @@ fn provider_route(route: SttRoute) -> &'static str {
         SttRoute::Primary => "primary",
         SttRoute::Fallback => "fallback",
         SttRoute::Unknown => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fake output that logs its drop; the log is the only observable effect.
+    struct Fake<'a>(&'a Mutex<Vec<&'static str>>);
+
+    impl Drop for Fake<'_> {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push("dropped");
+        }
+    }
+
+    fn fake<'a>(log: &'a Mutex<Vec<&'static str>>) -> Result<Fake<'a>> {
+        log.lock().unwrap().push("open");
+        Ok(Fake(log))
+    }
+
+    #[test]
+    fn synthesis_request_opens_once_before_first_pcm_and_hands_over() {
+        let log = Mutex::new(Vec::new());
+        let early = EarlyOutput::new();
+        early.on_stage("tts_request_started", || fake(&log));
+        log.lock().unwrap().push("first_pcm");
+        let output = early
+            .take_or_open(|| {
+                log.lock().unwrap().push("reopened");
+                fake(&log)
+            })
+            .unwrap();
+        log.lock().unwrap().push("speaking");
+        assert!(early.opened.load(Ordering::Acquire));
+        assert_eq!(*log.lock().unwrap(), ["open", "first_pcm", "speaking"]);
+        drop(output);
+        assert_eq!(log.lock().unwrap().last(), Some(&"dropped"));
+    }
+
+    #[test]
+    fn turn_cancelled_after_request_drops_output_unused() {
+        let log = Mutex::new(Vec::new());
+        let early = EarlyOutput::new();
+        early.on_stage("tts_request_started", || fake(&log));
+        drop(early);
+        assert_eq!(*log.lock().unwrap(), ["open", "dropped"]);
+    }
+
+    #[test]
+    fn failed_early_open_falls_back_to_opening_at_first_pcm() {
+        let log = Mutex::new(Vec::new());
+        let early: EarlyOutput<Fake<'_>> = EarlyOutput::new();
+        early.on_stage("tts_request_started", || Err("speaker_unavailable"));
+        assert!(!early.opened.load(Ordering::Acquire));
+        let output = early.take_or_open(|| fake(&log)).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["open"]);
+        drop(output);
+        let failing = early.take_or_open(|| Err("speaker_unavailable"));
+        assert!(matches!(failing, Err("speaker_unavailable")));
+    }
+
+    #[test]
+    fn turn_without_synthesis_request_opens_nothing() {
+        let log = Mutex::new(Vec::new());
+        let early = EarlyOutput::new();
+        early.on_stage("stt_request_started", || fake(&log));
+        early.on_stage("chat_request_started", || fake(&log));
+        assert!(!early.opened.load(Ordering::Acquire));
+        drop(early);
+        assert!(log.lock().unwrap().is_empty());
     }
 }
