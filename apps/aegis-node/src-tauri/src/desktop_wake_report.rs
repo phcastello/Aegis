@@ -8,8 +8,72 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
 const RETAINED_ATTEMPTS: usize = 24;
+const RETAINED_TURNS: usize = 24;
+const MAX_TURN_MARKS: usize = 32;
+/// Spans between two turn marks: (exported name, start mark, end mark). Names
+/// that also exist on Android keep the Android meaning; the others differ on purpose.
+const TURN_SPANS: &[(&str, &str, &str)] = &[
+    (
+        "stt_request_to_response",
+        "stt_request_started",
+        "stt_response_received",
+    ),
+    (
+        "capture_released_to_stt_request",
+        "capture_released",
+        "stt_request_started",
+    ),
+    (
+        "stt_response_to_chat_request",
+        "stt_response_received",
+        "chat_request_started",
+    ),
+    (
+        "chat_headers",
+        "chat_request_started",
+        "chat_headers_received",
+    ),
+    (
+        "first_final_segment",
+        "chat_request_started",
+        "first_final_segment_received",
+    ),
+    (
+        "first_segment_to_tts_request",
+        "first_final_segment_received",
+        "tts_request_started",
+    ),
+    ("tts_first_byte", "tts_request_started", "tts_first_byte"),
+    (
+        "tts_first_pcm_available",
+        "tts_request_started",
+        "tts_first_pcm_available",
+    ),
+    (
+        "tts_first_useful_pcm_available",
+        "tts_request_started",
+        "tts_first_useful_pcm_available",
+    ),
+    (
+        "tts_first_useful_pcm_delivered",
+        "tts_request_started",
+        "first_useful_pcm_written",
+    ),
+    ("output_open", "output_open_started", "output_opened"),
+    (
+        "endpoint_to_capture_released",
+        "endpoint_detected",
+        "capture_released",
+    ),
+    (
+        "endpoint_to_first_useful_pcm_delivered",
+        "endpoint_detected",
+        "first_useful_pcm_written",
+    ),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,7 +177,7 @@ impl WakeAttempt {
 }
 
 #[derive(Default)]
-pub(crate) struct WakeHistory(Mutex<VecDeque<WakeEntry>>);
+pub(crate) struct WakeHistory(Mutex<VecDeque<WakeEntry>>, Mutex<VecDeque<Value>>);
 
 struct WakeEntry {
     attempt: WakeAttempt,
@@ -139,6 +203,14 @@ impl WakeHistory {
         });
     }
 
+    fn record_turn(&self, turn: Value) {
+        let mut turns = self.1.lock().unwrap();
+        if turns.len() == RETAINED_TURNS {
+            turns.pop_front();
+        }
+        turns.push_back(turn);
+    }
+
     pub(crate) fn export(&self, platform: &str, version: &str) -> Value {
         let entries = self.0.lock().unwrap();
         let attempts: Vec<_> = entries
@@ -149,6 +221,7 @@ impl WakeHistory {
                     .report(version, entry.outcome, entry.cue_result)
             })
             .collect();
+        let turns: Vec<_> = self.1.lock().unwrap().iter().cloned().collect();
         json!({
             "schema": 2,
             "platform": platform,
@@ -156,6 +229,7 @@ impl WakeHistory {
             "detector": "aegis_open_v2",
             "captureSampleRate": 16000,
             "wakeActivations": attempts,
+            "turnActivations": turns,
         })
     }
 
@@ -176,6 +250,140 @@ pub(crate) fn claim_skip_outcome(error: Option<&str>, cancelled: bool) -> &'stat
         (_, Some(_)) => "coordinator_unavailable",
         (_, None) => "suppressed",
     }
+}
+
+/// Outcome of one answer-path turn from its reply: `Ok(ignored)` or the backend error.
+pub(crate) fn turn_outcome(reply: Result<bool, &'static str>) -> &'static str {
+    match reply {
+        Ok(true) => "ignored",
+        Ok(false) => "played",
+        Err("cancelled") => "cancelled",
+        Err(_) => "failed",
+    }
+}
+
+/// Closed-set facts of a turn, copied from the backend's first-occurrence facts.
+#[derive(Clone, Copy)]
+pub(crate) struct TurnPath {
+    pub first_useful_frame: Option<u64>,
+    pub first_segment_sequence: Option<usize>,
+    pub stt_provider_route: &'static str,
+}
+
+/// Writes one turn record when dropped, so every exit path yields exactly one
+/// record, and only this turn's marks can ever reach it. Marks are taken by
+/// the answer path only; the passive wake-word loop never touches a recorder.
+pub(crate) struct TurnRecorder<'a> {
+    history: &'a WakeHistory,
+    cancel: CancellationToken,
+    kind: &'static str,
+    marks: Mutex<Vec<(&'static str, Instant)>>,
+    pub outcome: Option<&'static str>,
+    pub trailing: Option<usize>,
+    pub captured_blocks: usize,
+    pub path: Option<TurnPath>,
+}
+
+impl<'a> TurnRecorder<'a> {
+    pub fn new(history: &'a WakeHistory, cancel: &CancellationToken, kind: &'static str) -> Self {
+        Self {
+            history,
+            cancel: cancel.clone(),
+            kind,
+            marks: Mutex::new(Vec::with_capacity(MAX_TURN_MARKS)),
+            outcome: None,
+            trailing: None,
+            captured_blocks: 0,
+            path: None,
+        }
+    }
+
+    /// Keeps the first instant of each name; the cap bounds memory per turn.
+    pub fn mark(&self, name: &'static str, at: Instant) {
+        let mut marks = self.marks.lock().unwrap();
+        if marks.len() < MAX_TURN_MARKS && marks.iter().all(|(stage, _)| *stage != name) {
+            marks.push((name, at));
+        }
+    }
+}
+
+impl Drop for TurnRecorder<'_> {
+    fn drop(&mut self) {
+        let outcome = self.outcome.unwrap_or(if self.cancel.is_cancelled() {
+            "cancelled"
+        } else {
+            "failed"
+        });
+        let mut marks = std::mem::take(self.marks.get_mut().unwrap());
+        marks.push(("turn_finished", Instant::now()));
+        let report = turn_report(
+            self.kind,
+            outcome,
+            self.path,
+            self.trailing,
+            self.captured_blocks,
+            &marks,
+        );
+        self.history.record_turn(report);
+    }
+}
+
+fn turn_durations(
+    marks: &[(&str, Instant)],
+    trailing: Option<usize>,
+) -> BTreeMap<&'static str, u64> {
+    let at = |name: &str| {
+        marks
+            .iter()
+            .find(|(stage, _)| *stage == name)
+            .map(|(_, instant)| *instant)
+    };
+    let mut durations = BTreeMap::new();
+    for &(name, start, end) in TURN_SPANS {
+        if let (Some(start), Some(end)) = (at(start), at(end)) {
+            if end >= start {
+                durations.insert(name, (end - start).as_millis() as u64);
+            }
+        }
+    }
+    if let Some(frames) = trailing {
+        // Each capture block is 20 ms; the endpoint closed after this many silent blocks.
+        let estimate = frames as u64 * 20;
+        durations.insert("vad_endpoint_estimate", estimate);
+        if let Some(tail) = durations
+            .get("endpoint_to_first_useful_pcm_delivered")
+            .copied()
+        {
+            durations.insert(
+                "vad_frame_to_first_useful_pcm_delivered_estimate",
+                estimate + tail,
+            );
+        }
+    }
+    durations
+}
+
+fn turn_report(
+    kind: &'static str,
+    outcome: &'static str,
+    path: Option<TurnPath>,
+    trailing: Option<usize>,
+    captured_blocks: usize,
+    marks: &[(&str, Instant)],
+) -> Value {
+    json!({
+        "outcome": outcome,
+        "kind": kind,
+        "sttRoute": "batch_direct",
+        "sttProviderRoute": path.map_or("unknown", |path| path.stt_provider_route),
+        "clock": "monotonic",
+        "firstUsefulPcmFrame": path.and_then(|path| path.first_useful_frame),
+        "firstUsefulPcmThreshold": 64,
+        "firstSegmentSequence": path.and_then(|path| path.first_segment_sequence),
+        "endpointSilenceFrames": trailing,
+        "capturedBlocks": captured_blocks,
+        "durationsMs": turn_durations(marks, trailing),
+    })
 }
 
 #[cfg(test)]
@@ -229,5 +437,177 @@ mod tests {
         assert_eq!(timing.server_authentication_ms, Some(3));
         headers.append("x-aegis-election-wait-ms", "1".parse().unwrap());
         assert_eq!(CoordinatorTiming::from_headers(&headers, round_trip), None);
+    }
+
+    fn scripted(at: Instant, marks: &[(&'static str, u64)]) -> Vec<(&'static str, Instant)> {
+        marks
+            .iter()
+            .map(|&(name, ms)| (name, at + Duration::from_millis(ms)))
+            .collect()
+    }
+
+    #[test]
+    fn turn_spans_omit_missing_and_reversed_marks() {
+        let at = Instant::now();
+        let marks = scripted(
+            at,
+            &[
+                ("endpoint_detected", 0),
+                ("capture_released", 10),
+                ("stt_request_started", 12),
+                ("stt_response_received", 100),
+                ("chat_request_started", 90), // before the response: reversed, omitted
+                ("chat_headers_received", 150),
+                ("first_final_segment_received", 120),
+                ("tts_request_started", 160),
+                ("first_useful_pcm_written", 200),
+            ],
+        );
+        let durations = turn_durations(&marks, Some(70));
+        let expected: BTreeMap<&str, u64> = [
+            ("endpoint_to_capture_released", 10),
+            ("capture_released_to_stt_request", 2),
+            ("stt_request_to_response", 88),
+            ("chat_headers", 60),
+            ("first_final_segment", 30),
+            ("first_segment_to_tts_request", 40),
+            ("tts_first_useful_pcm_delivered", 40),
+            ("endpoint_to_first_useful_pcm_delivered", 200),
+            ("vad_endpoint_estimate", 1400),
+            ("vad_frame_to_first_useful_pcm_delivered_estimate", 1600),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(durations, expected);
+        // Without a closed endpoint there is no trailing estimate at all.
+        let open = turn_durations(&marks, None);
+        assert!(!open.contains_key("vad_endpoint_estimate"));
+        assert!(!open.contains_key("vad_frame_to_first_useful_pcm_delivered_estimate"));
+    }
+
+    #[test]
+    fn turn_outcomes_map_from_reply_and_error() {
+        assert_eq!(turn_outcome(Ok(true)), "ignored");
+        assert_eq!(turn_outcome(Ok(false)), "played");
+        assert_eq!(turn_outcome(Err("cancelled")), "cancelled");
+        assert_eq!(turn_outcome(Err("backend_response")), "failed");
+    }
+
+    #[test]
+    fn turn_record_is_written_once_and_the_ring_keeps_24() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        for count in 0..30 {
+            let mut turn = TurnRecorder::new(&history, &cancel, "continuation");
+            turn.outcome = Some("played");
+            turn.captured_blocks = count;
+            turn.mark("endpoint_detected", Instant::now());
+            drop(turn);
+        }
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows.len(), 24);
+        assert_eq!(rows[0]["capturedBlocks"], 6);
+        assert_eq!(rows[23]["capturedBlocks"], 29);
+    }
+
+    #[test]
+    fn cancelled_or_failed_turns_still_write_one_record() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let turn = TurnRecorder::new(&history, &cancel, "after_cue");
+        cancel.cancel();
+        drop(turn);
+        let live = CancellationToken::new();
+        let turn = TurnRecorder::new(&history, &live, "after_cue");
+        drop(turn);
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["outcome"], "cancelled");
+        assert_eq!(rows[1]["outcome"], "failed");
+    }
+
+    #[test]
+    fn export_keeps_pre_existing_keys_and_adds_turns() {
+        let history = WakeHistory::default();
+        let report = history.export("linux", "0.10.0-test");
+        let mut keys: Vec<_> = report.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "appVersion",
+                "captureSampleRate",
+                "detector",
+                "platform",
+                "schema",
+                "turnActivations",
+                "wakeActivations"
+            ]
+        );
+        assert_eq!(report["schema"], 2);
+        assert_eq!(report["platform"], "linux");
+        assert_eq!(report["appVersion"], "0.10.0-test");
+        assert_eq!(report["detector"], "aegis_open_v2");
+        assert_eq!(report["captureSampleRate"], 16000);
+        assert_eq!(report["wakeActivations"], json!([]));
+        assert_eq!(report["turnActivations"], json!([]));
+    }
+
+    #[test]
+    fn turn_records_hold_only_closed_tokens_and_numbers() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let mut turn = TurnRecorder::new(&history, &cancel, "after_cue");
+        turn.outcome = Some("played");
+        turn.trailing = Some(70);
+        turn.captured_blocks = 90;
+        turn.path = Some(TurnPath {
+            first_useful_frame: Some(4_800),
+            first_segment_sequence: Some(0),
+            stt_provider_route: "primary",
+        });
+        turn.mark("endpoint_detected", Instant::now());
+        drop(turn);
+        let report = history.export("linux", "0.10.0-test");
+        let row = &report["turnActivations"][0];
+        // Every string value is a closed token; the record has no field for text or audio.
+        for (key, value) in [
+            ("outcome", "played"),
+            ("kind", "after_cue"),
+            ("sttRoute", "batch_direct"),
+            ("sttProviderRoute", "primary"),
+            ("clock", "monotonic"),
+        ] {
+            assert_eq!(row[key], value);
+        }
+        let keys: Vec<_> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "capturedBlocks",
+                "clock",
+                "durationsMs",
+                "endpointSilenceFrames",
+                "firstSegmentSequence",
+                "firstUsefulPcmFrame",
+                "firstUsefulPcmThreshold",
+                "kind",
+                "outcome",
+                "sttProviderRoute",
+                "sttRoute",
+            ]
+        );
+        assert_eq!(row["endpointSilenceFrames"], 70);
+        assert_eq!(row["firstUsefulPcmThreshold"], 64);
+        assert_eq!(row["firstUsefulPcmFrame"], 4_800);
+        // Only one mark was taken, so the sole span is the trailing estimate.
+        assert_eq!(row["durationsMs"], json!({"vad_endpoint_estimate": 1400}));
     }
 }
