@@ -35,6 +35,8 @@ pub(crate) struct TurnReply {
     pub continuation: bool,
 }
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
+/// Upper bound of one turn's transcription request; the only definition of this budget.
+const TURN_TRANSCRIPTION_SECONDS: u64 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WakeClaim {
@@ -814,14 +816,10 @@ impl Backend {
             let _ = request.send().await;
         });
     }
-    pub fn transcribe(&self, samples: &[i16]) -> Result<String> {
-        self.transcribe_with_timeout(samples, 90)
-    }
+    // Only the Windows hands-free worker calls this; Linux builds would warn it is dead.
+    #[cfg(all(feature = "native-runtime", windows))]
     pub fn transcribe_candidate(&self, samples: &[i16]) -> Result<String> {
-        self.transcribe_with_timeout(samples, 12)
-    }
-    fn transcribe_with_timeout(&self, samples: &[i16], seconds: u64) -> Result<String> {
-        self.transcribe_routed(samples, seconds, &TurnMarks::new(None))
+        self.transcribe_routed(samples, 12, &TurnMarks::new(None))
             .map(|(text, _)| text)
     }
     fn transcribe_routed(
@@ -928,6 +926,8 @@ impl Backend {
         )
     }
 
+    // Linux answers through run_controlled_turn_marked; this unmarked form is Windows and test only.
+    #[cfg(any(windows, test))]
     pub fn run_controlled_turn<A: TurnAudio>(
         &mut self,
         request: VoiceTurnRequest<'_>,
@@ -971,7 +971,7 @@ impl Backend {
         };
         let (text, stt_route) = match replacement
             .map(|candidate| Ok((candidate.content.clone(), SttRoute::Unknown)))
-            .unwrap_or_else(|| self.transcribe_routed(samples, 90, &marks))
+            .unwrap_or_else(|| self.transcribe_routed(samples, TURN_TRANSCRIPTION_SECONDS, &marks))
         {
             Ok(text) => text,
             Err(error) => {

@@ -176,8 +176,19 @@ impl WakeAttempt {
     }
 }
 
+/// Empty captures are counted here instead of entering the turn ring.
+#[derive(Clone, Copy, Default)]
+struct EmptyTurns {
+    after_cue: u64,
+    continuation: u64,
+}
+
 #[derive(Default)]
-pub(crate) struct WakeHistory(Mutex<VecDeque<WakeEntry>>, Mutex<VecDeque<Value>>);
+pub(crate) struct WakeHistory(
+    Mutex<VecDeque<WakeEntry>>,
+    Mutex<VecDeque<Value>>,
+    Mutex<EmptyTurns>,
+);
 
 struct WakeEntry {
     attempt: WakeAttempt,
@@ -211,6 +222,15 @@ impl WakeHistory {
         turns.push_back(turn);
     }
 
+    fn count_empty(&self, kind: &str) {
+        let mut empty = self.2.lock().unwrap();
+        if kind == "after_cue" {
+            empty.after_cue += 1;
+        } else {
+            empty.continuation += 1;
+        }
+    }
+
     pub(crate) fn export(&self, platform: &str, version: &str) -> Value {
         let entries = self.0.lock().unwrap();
         let attempts: Vec<_> = entries
@@ -222,6 +242,7 @@ impl WakeHistory {
             })
             .collect();
         let turns: Vec<_> = self.1.lock().unwrap().iter().cloned().collect();
+        let empty = *self.2.lock().unwrap();
         json!({
             "schema": 2,
             "platform": platform,
@@ -230,6 +251,10 @@ impl WakeHistory {
             "captureSampleRate": 16000,
             "wakeActivations": attempts,
             "turnActivations": turns,
+            "turnCounters": {
+                "emptyAfterCue": empty.after_cue,
+                "emptyContinuation": empty.continuation,
+            },
         })
     }
 
@@ -283,6 +308,9 @@ pub(crate) struct TurnRecorder<'a> {
     pub captured_blocks: usize,
     pub path: Option<TurnPath>,
     pub output_early_opened: bool,
+    /// Blocks queued at the cue; only the first turn of a wake has them.
+    pub queued_at_cue: Option<usize>,
+    pub blocks_before_speech: Option<usize>,
 }
 
 impl<'a> TurnRecorder<'a> {
@@ -297,6 +325,8 @@ impl<'a> TurnRecorder<'a> {
             captured_blocks: 0,
             path: None,
             output_early_opened: false,
+            queued_at_cue: None,
+            blocks_before_speech: None,
         }
     }
 
@@ -316,6 +346,11 @@ impl Drop for TurnRecorder<'_> {
         } else {
             "failed"
         });
+        if outcome == "empty" {
+            // Empty captures are counted, not retained, so they cannot crowd out played turns.
+            self.history.count_empty(self.kind);
+            return;
+        }
         let mut marks = std::mem::take(self.marks.get_mut().unwrap());
         marks.push(("turn_finished", Instant::now()));
         let mut report = turn_report(
@@ -327,6 +362,8 @@ impl Drop for TurnRecorder<'_> {
             &marks,
         );
         report["outputEarlyOpened"] = json!(self.output_early_opened);
+        report["queuedBlocksAtCue"] = json!(self.queued_at_cue);
+        report["blocksBeforeSpeechEstimate"] = json!(self.blocks_before_speech);
         self.history.record_turn(report);
     }
 }
@@ -374,10 +411,19 @@ fn turn_report(
     captured_blocks: usize,
     marks: &[(&str, Instant)],
 ) -> Value {
+    // Without a request the turn never reached speech-to-text, so no route was used.
+    let stt_route = if marks
+        .iter()
+        .any(|(stage, _)| *stage == "stt_request_started")
+    {
+        "batch_direct"
+    } else {
+        "not_requested"
+    };
     json!({
         "outcome": outcome,
         "kind": kind,
-        "sttRoute": "batch_direct",
+        "sttRoute": stt_route,
         "sttProviderRoute": path.map_or("unknown", |path| path.stt_provider_route),
         "clock": "monotonic",
         "firstUsefulPcmFrame": path.and_then(|path| path.first_useful_frame),
@@ -560,6 +606,7 @@ mod tests {
                 "platform",
                 "schema",
                 "turnActivations",
+                "turnCounters",
                 "wakeActivations"
             ]
         );
@@ -570,6 +617,83 @@ mod tests {
         assert_eq!(report["captureSampleRate"], 16000);
         assert_eq!(report["wakeActivations"], json!([]));
         assert_eq!(report["turnActivations"], json!([]));
+        assert_eq!(
+            report["turnCounters"],
+            json!({"emptyAfterCue": 0, "emptyContinuation": 0})
+        );
+    }
+
+    #[test]
+    fn empty_turns_are_counted_and_never_enter_the_ring() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let mut played = TurnRecorder::new(&history, &cancel, "after_cue");
+        played.outcome = Some("played");
+        drop(played);
+        let before = history.export("linux", "0.10.0-test")["turnActivations"].clone();
+        for count in 0..30 {
+            let kind = if count % 3 == 0 {
+                "after_cue"
+            } else {
+                "continuation"
+            };
+            let mut empty = TurnRecorder::new(&history, &cancel, kind);
+            empty.outcome = Some("empty");
+            drop(empty);
+        }
+        let report = history.export("linux", "0.10.0-test");
+        assert_eq!(report["turnActivations"], before);
+        assert_eq!(
+            report["turnCounters"],
+            json!({"emptyAfterCue": 10, "emptyContinuation": 20})
+        );
+        let mut later = TurnRecorder::new(&history, &cancel, "continuation");
+        later.outcome = Some("played");
+        drop(later);
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["outcome"], "played");
+        assert_eq!(report["turnCounters"]["emptyAfterCue"], 10);
+    }
+
+    #[test]
+    fn stt_route_is_named_only_when_a_request_was_started() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let mut cancelled = TurnRecorder::new(&history, &cancel, "after_cue");
+        cancelled.outcome = Some("cancelled");
+        cancelled.mark("endpoint_detected", Instant::now());
+        drop(cancelled);
+        let mut sent = TurnRecorder::new(&history, &cancel, "after_cue");
+        sent.outcome = Some("played");
+        sent.mark("stt_request_started", Instant::now());
+        drop(sent);
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows[0]["sttRoute"], "not_requested");
+        assert_eq!(rows[1]["sttRoute"], "batch_direct");
+    }
+
+    #[test]
+    fn queued_blocks_and_speech_onset_are_recorded_per_turn() {
+        let history = WakeHistory::default();
+        let cancel = CancellationToken::new();
+        let mut first = TurnRecorder::new(&history, &cancel, "after_cue");
+        first.outcome = Some("played");
+        first.queued_at_cue = Some(4);
+        first.blocks_before_speech = Some(250);
+        drop(first);
+        let mut continuation = TurnRecorder::new(&history, &cancel, "continuation");
+        continuation.outcome = Some("played");
+        continuation.blocks_before_speech = Some(7);
+        drop(continuation);
+        let report = history.export("linux", "0.10.0-test");
+        let rows = report["turnActivations"].as_array().unwrap();
+        assert_eq!(rows[0]["queuedBlocksAtCue"], 4);
+        assert_eq!(rows[0]["blocksBeforeSpeechEstimate"], 250);
+        assert!(rows[1]["queuedBlocksAtCue"].is_null());
+        assert_eq!(rows[1]["blocksBeforeSpeechEstimate"], 7);
     }
 
     #[test]
@@ -580,12 +704,15 @@ mod tests {
         turn.outcome = Some("played");
         turn.trailing = Some(70);
         turn.captured_blocks = 90;
+        turn.queued_at_cue = Some(3);
+        turn.blocks_before_speech = Some(120);
         turn.path = Some(TurnPath {
             first_useful_frame: Some(4_800),
             first_segment_sequence: Some(0),
             stt_provider_route: "primary",
         });
         turn.mark("endpoint_detected", Instant::now());
+        turn.mark("stt_request_started", Instant::now());
         drop(turn);
         let report = history.export("linux", "0.10.0-test");
         let row = &report["turnActivations"][0];
@@ -608,6 +735,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "blocksBeforeSpeechEstimate",
                 "capturedBlocks",
                 "clock",
                 "durationsMs",
@@ -618,10 +746,14 @@ mod tests {
                 "kind",
                 "outcome",
                 "outputEarlyOpened",
+                "queuedBlocksAtCue",
                 "sttProviderRoute",
                 "sttRoute",
             ]
         );
+        assert_eq!(row["queuedBlocksAtCue"], 3);
+        assert_eq!(row["blocksBeforeSpeechEstimate"], 120);
+        assert_eq!(row["sttRoute"], "batch_direct");
         assert_eq!(row["endpointSilenceFrames"], 70);
         assert_eq!(row["firstUsefulPcmThreshold"], 64);
         assert_eq!(row["firstUsefulPcmFrame"], 4_800);
