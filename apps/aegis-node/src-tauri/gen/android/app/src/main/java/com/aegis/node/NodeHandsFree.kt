@@ -1614,6 +1614,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         val ring=HandsFreeRing(if(candidateWorker)HandsFreeWakeCandidate.RING_CAPACITY else 40000)
         var wakeCandidate:HandsFreeWakeCandidate?=null
         var pendingVerification:HandsFreePendingWakeVerification?=null
+        var wakePrefix:HandsFreeWakePrefixVerification<HandsFreeWakeVerifier.Replay>?=null
         var verificationStartedAt=0L
         var candidateObservedAt=0L
         var candidateDecisionEstimatedAt=0L
@@ -1735,7 +1736,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val diagnosticCancelled=diagnosticCancelGeneration!=cancellationGeneration
                 diagnosticCancelGeneration=cancellationGeneration
                 if(diagnosticCancelled) {
-                    closePendingVerification();wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
                     finishWakeLatency("candidate_cancelled")
                 }
                 while(pendingDiagnostics.hasNext()) {
@@ -1854,6 +1855,18 @@ internal class HandsFreeRuntime(private val context:Context) {
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
                         if(wakeVerifier!=null)metrics.add("wake_verifier_candidates")
+                        // Score the already captured frames while the lookahead arrives; a rejected submit only loses this head start.
+                        val prefixVerifier=wakeVerifier
+                        if(prefixVerifier!=null && !checkNotNull(wakeCandidate).ready(streamSamples)) {
+                            val prefixLatency=wakeLatency
+                            wakePrefix=runCatching{HandsFreeWakePrefixVerification<HandsFreeWakeVerifier.Replay>(checkNotNull(wakeCandidate),ring,streamSamples,
+                                checkNotNull(verificationExecutor),{prefix,cancelled->
+                                    prefixLatency?.mark("verification_prefix_started")
+                                    val replay=prefixVerifier.prepare(prefix.samples,prefix.available,prefix.samples.size,prefix.candidateSample){cancelled() || !current(generation)}
+                                    if(replay!=null)prefixLatency?.mark("verification_prefix_finished")
+                                    replay
+                                })}.getOrNull()
+                        }
                     }
                     event=-1L
                     val candidate=wakeCandidate
@@ -1865,6 +1878,11 @@ internal class HandsFreeRuntime(private val context:Context) {
                         verificationStartedAt=SystemClock.elapsedRealtime()
                         val candidateLatency=wakeLatency
                         candidateLatency?.mark("verification_preparation_started",verificationStartedAt)
+                        // A still-queued prefix is cancelled and purged, freeing the single executor slot as before.
+                        val prefix=wakePrefix?.takeIf{it.started}
+                        if(prefix==null)wakePrefix?.close()
+                        wakePrefix=null
+                        val verifier=wakeVerifier
                         pendingVerification=HandsFreePendingWakeVerification(candidate,ring,streamSamples,
                             checkNotNull(verificationExecutor),verificationStartedAt,{SystemClock.elapsedRealtime()},
                             {window,cancelled->
@@ -1873,14 +1891,21 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                 val traced=batteryStudy && Build.VERSION.SDK_INT>=29 && android.os.Trace.isEnabled()
                                 if(traced)android.os.Trace.beginSection("AegisWakeVerifier")
-                                try{wakeVerifier?.score(window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)} ?: 1f}
+                                try{
+                                    if(verifier==null) 1f else {
+                                        val replay=prefix?.take()
+                                        try{replay?.let{verifier.complete(it,window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)}}
+                                            ?: verifier.score(window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)}}
+                                        finally{replay?.close()}
+                                    }
+                                }
                                 finally{
                                     if(traced)android.os.Trace.endSection()
                                     if(batteryStudy) {
                                     val end=Debug.threadCpuTimeNanos()
                                     batteryDiagnostics.component("verifier",window.samples.size,SystemClock.elapsedRealtimeNanos()-wall,if(cpu>=0 && end>=cpu)end-cpu else -1L)
                                 }}
-                            },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null)
+                            },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null,prefixVerification=prefix)
                         wakeCandidate=null
                     }
                     val pending=pendingVerification
@@ -1931,7 +1956,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }
                     }
                 } else if(pendingVerification!=null || wakeCandidate!=null) {
-                    closePendingVerification();wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
                     finishWakeLatency("candidate_displaced")
                 }
                 if(batteryStudy) {
@@ -2023,7 +2048,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             buffer.copyInto(command,0,offset,count);count-offset
                         }
                         verifiedPending?.close();if(verifiedPending!=null)pendingVerification=null
-                        wakeCandidate=null
+                        wakeCandidate=null;wakePrefix?.close();wakePrefix=null
                         captured=true;commandStarted=now
                         HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                         if(!continuation)collection.appendPost(captureEvent,command,0,length)
@@ -2125,6 +2150,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 realtime?.close();backend?.abortCapture()
                 synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout")"empty" else "failed",endReason?:captureExit)}
             }
+            wakePrefix?.close();wakePrefix=null
             verificationExecutor?.shutdownNow()
             trace=null
             captureConfirmed=false;recorder=null

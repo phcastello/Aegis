@@ -5,6 +5,7 @@ import org.junit.Test
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -163,6 +164,85 @@ class NodeHandsFreePendingWakeVerificationTest {
             assertEquals(HandsFreePendingWakeVerification.Status.ACCEPTED,third.poll(1200).status)
             assertEquals(1,laterCalls.get())
         } finally { releaseFirst.countDown();first.close();second?.close();third?.close();executor.shutdownNow() }
+    }
+
+    private class FakeReplay(val prefix:ShortArray):AutoCloseable {
+        var closes=0
+        override fun close() { closes++ }
+    }
+    private fun ringTo(stream:Int)=HandsFreeRing(HandsFreeWakeCandidate.RING_CAPACITY).apply{append(pcm(stream),stream)}
+    private fun realExecutor()=ThreadPoolExecutor(0,1,30,TimeUnit.SECONDS,LinkedBlockingQueue<Runnable>(1))
+
+    @Test fun prefixCloseBeforeStartWipesPcmAndFreesTheQueueSlot() {
+        val executor=realExecutor();val gate=CountDownLatch(1);var prepared=0
+        try {
+            val started=CountDownLatch(1)
+            executor.execute{started.countDown();gate.await()}
+            started.await()
+            val wrapper=HandsFreeWakePrefixVerification(candidate(),ringTo(40400),40400L,executor){p,_->prepared++;FakeReplay(p.samples)}
+            assertEquals(1,executor.queue.size)
+            assertTrue(wrapper.prefix.samples.any{it!=0.toShort()})
+            wrapper.close();wrapper.close()
+            assertEquals(0,executor.queue.size)
+            assertTrue(wrapper.prefix.samples.all{it==0.toShort()})
+            executor.execute{}
+            assertEquals(1,executor.queue.size)
+            gate.countDown()
+            executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))
+            assertEquals(0,prepared)
+            assertNull(wrapper.take())
+        } finally { gate.countDown();executor.shutdownNow() }
+    }
+
+    @Test fun prefixCloseAfterProducedResultClosesItOnce() {
+        val executor=realExecutor();var replay:FakeReplay?=null
+        val wrapper=HandsFreeWakePrefixVerification(candidate(),ringTo(40400),40400L,executor){p,_->FakeReplay(p.samples).also{replay=it}}
+        executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))
+        assertTrue(wrapper.started)
+        wrapper.close();wrapper.close()
+        assertEquals(1,checkNotNull(replay).closes)
+    }
+
+    @Test fun prefixTakeTransfersOwnershipAndLaterCloseLeavesItAlone() {
+        val executor=realExecutor()
+        val wrapper=HandsFreeWakePrefixVerification(candidate(),ringTo(40400),40400L,executor){p,_->FakeReplay(p.samples)}
+        executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))
+        val taken=checkNotNull(wrapper.take())
+        wrapper.close()
+        assertEquals(0,taken.closes)
+        taken.close();assertEquals(1,taken.closes)
+        assertNull(wrapper.take())
+    }
+
+    @Test fun prefixPrepareFailureGivesNullAndWipedPcm() {
+        val executor=realExecutor()
+        val wrapper=HandsFreeWakePrefixVerification<FakeReplay>(candidate(),ringTo(40400),40400L,executor){_,_->error("fake_prepare_failure")}
+        executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))
+        assertNull(wrapper.take())
+        assertTrue(wrapper.prefix.samples.all{it==0.toShort()})
+    }
+
+    @Test fun prefixTakeAfterCloseGivesNull() {
+        val executor=realExecutor()
+        val wrapper=HandsFreeWakePrefixVerification(candidate(),ringTo(40400),40400L,executor){p,_->FakeReplay(p.samples)}
+        wrapper.close()
+        assertNull(wrapper.take())
+        executor.shutdownNow()
+    }
+
+    @Test fun pendingVerificationClosesItsPrefixOnCloseCancelAndAfterWorker() {
+        val closed=BooleanArray(3)
+        fun pending(index:Int,executor:ExecutorService)=HandsFreePendingWakeVerification(candidate(),ring(),44800L,executor,0L,{0L},{_,_->0f},
+            prefixVerification=AutoCloseable{closed[index]=true})
+        pending(0,ManualExecutor()).close()
+        assertTrue(closed[0])
+        pending(1,ManualExecutor()).poll(2000L)
+        assertTrue(closed[1])
+        val executor=ManualExecutor()
+        val worked=pending(2,executor)
+        executor.run()
+        assertTrue(closed[2])
+        assertEquals(HandsFreePendingWakeVerification.Status.REJECTED,worked.poll(1L).status)
     }
 
 }
