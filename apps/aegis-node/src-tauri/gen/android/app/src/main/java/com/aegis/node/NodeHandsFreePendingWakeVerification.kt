@@ -178,3 +178,15 @@ internal class HandsFreeWakePrefixVerification<T:AutoCloseable>(candidate:HandsF
         result.getAndSet(null)?.close()
     }
 }
+
+/** Without bounded replay there is no prefix: nothing is copied and no task is submitted. */
+internal fun <T:AutoCloseable> startWakePrefixVerification(boundedReplay:Boolean,candidate:HandsFreeWakeCandidate,ring:HandsFreeRing,
+    streamSamples:Long,executor:ExecutorService,
+    prepare:(HandsFreeVerificationPrefix,()->Boolean)->T?):HandsFreeWakePrefixVerification<T>? =
+    if(boundedReplay) HandsFreeWakePrefixVerification(candidate,ring,streamSamples,executor,prepare) else null
+
+/** One verifier report covers a verification: the prefix's wall and CPU add to the completion's; unknown CPU (-1) stays unknown. */
+internal fun verifierCost(wallNanos:Long,cpuNanos:Long,prefix:HandsFreeVerificationPrefix?):Pair<Long,Long> {
+    val prefixCpu=prefix?.cpuNanos?:0L
+    return Pair(wallNanos+(prefix?.wallNanos?:0L),if(cpuNanos>=0 && prefixCpu>=0) cpuNanos+prefixCpu else -1L)
+}

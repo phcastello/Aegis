@@ -69,7 +69,7 @@ internal class HandsFreeWakeVerifier(
     }
 
     private val initialState=decodeInitialState(seedEmbedding)
-    private val boundedReplay=supportsBoundedReplay(melModel,embeddingModel,keywordModel)
+    internal val boundedReplay=supportsBoundedReplay(melModel,embeddingModel,keywordModel)
     private val environment=OrtEnvironment.getEnvironment()
     // Options must outlive all sessions using them (ORT Java API contract).
     private val options=OrtSession.SessionOptions()

@@ -245,4 +245,31 @@ class NodeHandsFreePendingWakeVerificationTest {
         assertEquals(HandsFreePendingWakeVerification.Status.REJECTED,worked.poll(1L).status)
     }
 
+    @Test fun withoutBoundedReplayNothingIsCopiedOrSubmitted() {
+        var submitted=0;var prepared=0
+        val counting=object:AbstractExecutorService() {
+            override fun execute(command:Runnable){submitted++}
+            override fun shutdown(){}
+            override fun shutdownNow()=mutableListOf<Runnable>()
+            override fun isShutdown()=false
+            override fun isTerminated()=false
+            override fun awaitTermination(timeout:Long,unit:TimeUnit)=true
+        }
+        assertNull(startWakePrefixVerification(false,candidate(),ringTo(40400),40400L,counting){p,_->prepared++;FakeReplay(p.samples)})
+        assertEquals(0,submitted)
+        val wrapper=checkNotNull(startWakePrefixVerification(true,candidate(),ringTo(40400),40400L,counting){p,_->prepared++;FakeReplay(p.samples)})
+        assertEquals(1,submitted)
+        wrapper.close()
+        assertEquals(0,prepared)
+    }
+
+    @Test fun verifierReportAddsThePrefixCostOnceAndKeepsUnknownCpuUnknown() {
+        val prefix=HandsFreeVerificationPrefix(ShortArray(4),4,2).apply{wallNanos=300L;cpuNanos=70L}
+        assertEquals(Pair(1000L,170L),verifierCost(700L,100L,prefix))
+        assertEquals(Pair(700L,100L),verifierCost(700L,100L,null))
+        assertEquals(Pair(1000L,-1L),verifierCost(700L,-1L,prefix))
+        prefix.cpuNanos=-1L
+        assertEquals(Pair(1000L,-1L),verifierCost(700L,100L,prefix))
+    }
+
 }

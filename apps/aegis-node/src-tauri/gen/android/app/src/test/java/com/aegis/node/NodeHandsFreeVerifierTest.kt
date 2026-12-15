@@ -1,7 +1,6 @@
 package com.aegis.node
 
 import org.junit.Assert.*
-import org.junit.Assume.assumeNotNull
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -11,6 +10,7 @@ import java.util.Properties
 import kotlin.math.abs
 
 class NodeHandsFreeVerifierTest {
+    private val REPLAY_SKIP="Replay equivalence runs only with the pinned graphs: set AEGIS_WAKE_VERIFIER_MODELS to the pinned model directory (package models keep full replay)"
     private fun floats(bytes:ByteArray):FloatArray {
         require(bytes.size%4==0)
         val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
@@ -132,6 +132,7 @@ class NodeHandsFreeVerifierTest {
         val root=fixtureRoot();val names=File(root,"cases.txt").readLines().filter(String::isNotBlank)
         var compared=0;var mismatches=0;var firstMismatch="none"
         verifier(root).use { detector->
+            assumeTrue(REPLAY_SKIP,detector.boundedReplay)
             for(name in names) {
                 val samples=pcm(File(root,"$name.pcm"));val count=samples.size
                 val candidate=properties(root,name).getProperty("candidateSample").toInt()
@@ -139,8 +140,7 @@ class NodeHandsFreeVerifierTest {
                 for(extra in intArrayOf(0,640,960,1280,2240,2560)) {
                     val available=minOf(count,candidate+extra)
                     val prefix=ShortArray(count).also{samples.copyInto(it,0,0,available)}
-                    // Models outside the pinned graph set keep full replay by design; that case is a skip, not a pass.
-                    val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false}.also{assumeNotNull(it)})
+                    val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false})
                     replay.use {
                         val actual=detector.complete(replay,samples,count,candidate){false}?.toRawBits()
                         compared++
@@ -159,8 +159,9 @@ class NodeHandsFreeVerifierTest {
         val candidate=properties(root,name).getProperty("candidateSample").toInt()
         val available=minOf(count,candidate+2560)
         verifier(root).use { detector->
+            assumeTrue(REPLAY_SKIP,detector.boundedReplay)
             val prefix=ShortArray(count).also{samples.copyInto(it,0,0,available)}
-            val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false}.also{assumeNotNull(it)})
+            val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false})
             val changed=samples.copyOf().also{it[0]=(it[0]+1).toShort()}
             assertNull(detector.complete(replay,changed,count,candidate){false})
             assertNull(detector.complete(replay,samples,count-1,candidate){false})
