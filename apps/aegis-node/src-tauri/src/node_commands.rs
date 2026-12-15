@@ -186,8 +186,19 @@ impl NodeRuntime {
     /// before delivering each authenticated request or streaming audio.
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn voice_credential(&self) -> Option<String> {
+        self.voice_credential_timed().await.0
+    }
+    /// Also reports how long the identity lock was awaited, for wake diagnostics.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn voice_credential_timed(&self) -> (Option<String>, std::time::Duration) {
+        let waited = std::time::Instant::now();
         let guard = self.identity.lock().await;
-        guard.as_ref().ok()?.voice_credential().ok().flatten()
+        let wait = waited.elapsed();
+        let credential = guard
+            .as_ref()
+            .ok()
+            .and_then(|identity| identity.voice_credential().ok().flatten());
+        (credential, wait)
     }
     pub fn shutdown(&self) {
         self.cancel.cancel();
