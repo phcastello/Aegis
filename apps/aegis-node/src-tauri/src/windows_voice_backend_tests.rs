@@ -11,6 +11,7 @@ fn fixture() -> (Backend, TcpListener) {
     let backend = Backend {
         origin,
         current_credential: Arc::new(|| Some("fixture".into())),
+        credential_lock_wait: Arc::new(AtomicU64::new(0)),
         credential: "fixture".into(),
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -757,6 +758,76 @@ fn wake_claim_reads_an_optional_episode_independently_of_the_activation_id() {
         );
     }
     worker.join().unwrap();
+}
+
+#[test]
+fn wake_claim_marks_each_step_in_time_order() {
+    let (backend, server) = fixture();
+    let id = Uuid::new_v4();
+    let worker = thread::spawn(move || {
+        let (socket, payload) = request(&server, "/api/nodes/me/voice-activations/claim");
+        let payload: Value = serde_json::from_slice(&payload).unwrap();
+        answer(
+            socket,
+            json!({"activationId":payload["activationId"],"decision":"granted"}),
+        );
+    });
+    let mut marks = Vec::new();
+    let claim = backend.claim_marked(id, Instant::now(), 0.8, None, &mut |stage, at| {
+        marks.push((stage, at))
+    });
+    assert_eq!(
+        claim,
+        Ok(WakeClaim {
+            granted: true,
+            episode_id: None,
+            coordinator: None,
+        })
+    );
+    worker.join().unwrap();
+    let stages: Vec<&str> = marks.iter().map(|mark| mark.0).collect();
+    assert_eq!(
+        stages,
+        [
+            "claim_identity_lock_acquired",
+            "claim_identity_checked",
+            "claim_request_started",
+            "claim_headers_received",
+            "claim_body_read",
+            "claim_identity_recheck_lock_acquired",
+            "claim_identity_rechecked",
+        ]
+    );
+    assert!(marks.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+}
+
+#[test]
+fn wake_claim_marks_stop_at_a_failed_http_step() {
+    let (backend, server) = fixture();
+    let worker = thread::spawn(move || {
+        let (mut socket, _) = request(&server, "/api/nodes/me/voice-activations/claim");
+        socket
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    let mut stages = Vec::new();
+    let claim = backend.claim_marked(
+        Uuid::new_v4(),
+        Instant::now(),
+        0.8,
+        None,
+        &mut |stage, _| stages.push(stage),
+    );
+    assert_eq!(claim, Err("backend_unavailable"));
+    worker.join().unwrap();
+    assert_eq!(
+        stages,
+        [
+            "claim_identity_lock_acquired",
+            "claim_identity_checked",
+            "claim_request_started",
+        ]
+    );
 }
 
 #[test]

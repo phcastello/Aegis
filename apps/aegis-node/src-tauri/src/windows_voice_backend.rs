@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 pub(crate) struct Backend {
     current_credential: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    // Nanoseconds the latest credential read waited for the identity lock.
+    credential_lock_wait: Arc<AtomicU64>,
     origin: String,
     credential: String,
     client: Client,
@@ -416,12 +418,18 @@ impl Backend {
             .map_err(|_| "backend_unavailable")?
             .base_url();
         let app = app.clone();
+        let credential_lock_wait = Arc::new(AtomicU64::new(0));
+        let lock_wait = credential_lock_wait.clone();
         let current_credential = Arc::new(move || {
-            tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential())
+            let (credential, wait) =
+                tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential_timed());
+            lock_wait.store(wait.as_nanos() as u64, Ordering::Relaxed);
+            credential
         });
         let credential = current_credential().ok_or("pairing_required")?;
         Ok(Self {
             current_credential,
+            credential_lock_wait,
             origin,
             credential,
             client: client.clone(),
@@ -433,6 +441,7 @@ impl Backend {
     pub fn fork(&self, cancel: &CancellationToken) -> Self {
         Self {
             current_credential: self.current_credential.clone(),
+            credential_lock_wait: self.credential_lock_wait.clone(),
             origin: self.origin.clone(),
             credential: self.credential.clone(),
             client: self.client.clone(),
@@ -600,11 +609,27 @@ impl Backend {
         confidence: f32,
         snr: Option<f64>,
     ) -> Result<WakeClaim> {
+        self.claim_marked(id, detected, confidence, snr, &mut |_, _| {})
+    }
+    pub(crate) fn claim_marked(
+        &self,
+        id: Uuid,
+        detected: Instant,
+        confidence: f32,
+        snr: Option<f64>,
+        mark: &mut dyn FnMut(&'static str, Instant),
+    ) -> Result<WakeClaim> {
         let mut payload = json!({"activationId":id,"confidence":confidence});
         if let Some(value) = snr {
             payload["snrDb"] = json!(value);
         }
+        let before = Instant::now();
         self.current()?;
+        mark(
+            "claim_identity_lock_acquired",
+            before + Duration::from_nanos(self.credential_lock_wait.load(Ordering::Relaxed)),
+        );
+        mark("claim_identity_checked", Instant::now());
         let budget = Duration::from_secs(2)
             .checked_sub(detected.elapsed())
             .ok_or("election_timeout")?;
@@ -613,10 +638,17 @@ impl Backend {
             .timeout(budget)
             .json(&payload);
         let sent_at = Instant::now();
+        mark("claim_request_started", sent_at);
         let response = self.send_checked(request).and_then(|response| {
-            let coordinator =
-                CoordinatorTiming::from_headers(response.headers(), sent_at.elapsed());
-            self.json_response(response).map(|body| (body, coordinator))
+            let headers_at = Instant::now();
+            mark("claim_headers_received", headers_at);
+            let coordinator = CoordinatorTiming::from_headers(
+                response.headers(),
+                headers_at.duration_since(sent_at),
+            );
+            let body = self.json_response(response)?;
+            mark("claim_body_read", Instant::now());
+            Ok((body, coordinator))
         });
         if response.is_err() || self.cancel.is_cancelled() {
             self.cleanup(format!("/api/nodes/me/voice-activations/{id}"));
@@ -625,7 +657,13 @@ impl Backend {
         if detected.elapsed() > Duration::from_secs(2) {
             return Err("election_timeout");
         }
+        let before = Instant::now();
         self.current()?;
+        mark(
+            "claim_identity_recheck_lock_acquired",
+            before + Duration::from_nanos(self.credential_lock_wait.load(Ordering::Relaxed)),
+        );
+        mark("claim_identity_rechecked", Instant::now());
         if parse_uuid(&response["activationId"])? != id {
             return Err("backend_response");
         }

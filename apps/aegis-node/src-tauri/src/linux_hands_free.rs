@@ -384,7 +384,13 @@ fn cycle(
         BLOCK,
     );
     wake.mark("claim_started", Instant::now());
-    let claim = backend.claim(session, detected, confidence, background.snr());
+    let claim = backend.claim_marked(
+        session,
+        detected,
+        confidence,
+        background.snr(),
+        &mut |stage, at| wake.mark(stage, at),
+    );
     wake.mark("claim_finished", Instant::now());
     wake.coordinator = claim.ok().and_then(|claim| claim.coordinator);
     if !claim.is_ok_and(|claim| claim.granted) {
