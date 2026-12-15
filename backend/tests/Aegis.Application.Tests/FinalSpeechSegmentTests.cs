@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Aegis.Application.Chat;
 using Aegis.Application.Llm;
 using Aegis.Application.Memory;
@@ -519,6 +520,91 @@ public sealed class FinalSpeechSegmentTests
         if (handsFree) Assert.Contains("memory_search", fixture.Model.Requests[0].Request.InputItems!.Last().GetRawText());
     }
 
+    [Fact]
+    public async Task LatencyDetailAddsStageTimingsOnlyToTheDoneEvent()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var text = await StreamOverHttp(fixture.Chat, fixture.Voice, fixture.Request(), "1");
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(lines, line => line.Contains("\"type\":\"done\""));
+        using var done = JsonDocument.Parse(lines[^1]);
+        Assert.Equal("done", done.RootElement.GetProperty("type").GetString());
+        var stages = LatencyStages(done.RootElement);
+        Assert.InRange(stages.Count, 1, 64);
+        Assert.All(stages, stage => Assert.Matches("^[a-z][a-z_.]{0,47}$", stage.Name));
+        Assert.Equal(stages.Count, stages.Select(stage => stage.Name).Distinct().Count());
+        var ordered = new[] { "chat.enter", "chat.prepare", "model.request_start", "chat.final_segment" }
+            .Select(name => stages.Single(stage => stage.Name == name)).ToList();
+        Assert.All(ordered, stage => Assert.True(stage.N >= 1));
+        for (var i = 1; i < ordered.Count; i++) Assert.True(ordered[i - 1].EndMs <= ordered[i].EndMs);
+    }
+
+    [Fact]
+    public async Task ToolNamesStayOutOfTheLatencyReport()
+    {
+        using var fixture = new Fixture();
+        var tool = new ProbeTool();
+        var chat = fixture.CreateChat(tool: tool);
+        fixture.Model.ToolCall = new("probe-1", tool.Name, JsonSerializer.SerializeToElement(new { }));
+        fixture.Model.Release.TrySetResult();
+        var text = await StreamOverHttp(chat, fixture.Voice, fixture.Request(), "1");
+        Assert.Equal(2, fixture.Model.Requests.Count);
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using var done = JsonDocument.Parse(lines[^1]);
+        Assert.Equal("done", done.RootElement.GetProperty("type").GetString());
+        Assert.DoesNotContain(tool.Name, done.RootElement.GetProperty("latency").GetRawText());
+        var tools = LatencyStages(done.RootElement).Where(stage => stage.Name == "tool").ToList();
+        Assert.Single(tools);
+        Assert.True(tools[0].N >= 1);
+    }
+
+    [Fact]
+    public async Task WithoutTheDetailHeaderTheStreamIsUnchanged()
+    {
+        var plain = await RunScriptedVoiceTurn(null);
+        var other = await RunScriptedVoiceTurn("0");
+        Assert.DoesNotContain("latency", plain);
+        Assert.DoesNotContain("latency", other);
+        // Only the generated turn, message and conversation ids differ between runs.
+        Assert.Equal(
+            Regex.Replace(plain, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<guid>"),
+            Regex.Replace(other, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<guid>"));
+    }
+
+    private static async Task<string> RunScriptedVoiceTurn(string? latencyDetail)
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        return await StreamOverHttp(fixture.Chat, fixture.Voice, fixture.Request(), latencyDetail);
+    }
+
+    private static async Task<string> StreamOverHttp(ChatService chat, VoiceService voice, SendMessageRequest request, string? latencyDetail)
+    {
+        var controller = new ChatController(chat, voice, NullLogger<ChatController>.Instance)
+        { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        if (latencyDetail is not null) controller.Request.Headers["X-Aegis-Latency-Detail"] = latencyDetail;
+        await using var body = new MemoryStream();
+        controller.Response.Body = body;
+        await controller.StreamMessage(request, default);
+        return System.Text.Encoding.UTF8.GetString(body.ToArray());
+    }
+
+    private static List<(string Name, int EndMs, int N)> LatencyStages(JsonElement done) =>
+        done.GetProperty("latency").GetProperty("stages").EnumerateArray()
+            .Select(stage => (Name: stage.GetProperty("stage").GetString()!, EndMs: stage.GetProperty("endMs").GetInt32(),
+                N: stage.GetProperty("n").GetInt32()))
+            .ToList();
+
+    private sealed class ProbeTool : IAegisTool
+    {
+        public string Name => "zz_latency_probe_tool";
+        public string Description => "Leitura sintética";
+        public JsonElement ParametersSchema => JsonSerializer.SerializeToElement(new { type = "object" });
+        public Task<AegisToolResult> ExecuteAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AegisToolResult(true, "{}"));
+    }
+
     private sealed class Fixture : IDisposable
     {
         public AegisDbContext Db { get; } = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -538,8 +624,8 @@ public sealed class FinalSpeechSegmentTests
             Chat = CreateChat();
         }
         public ChatService CreateChat(MemoryHybridRetriever? hybrid = null, MemoryAutomaticOptions? automatic = null,
-            WebSearchOptions? webSearch = null, IResearchDelegationQueue? researchQueue = null) => new(Db, new PromptBuilder(new Runtime()),
-            new AegisToolLoop(Model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, Metrics, webSearch), titles, Registry, Voice,
+            WebSearchOptions? webSearch = null, IResearchDelegationQueue? researchQueue = null, IAegisTool? tool = null) => new(Db, new PromptBuilder(new Runtime()),
+            new AegisToolLoop(Model, new AegisToolRegistry(tool is null ? new IAegisTool[] { } : new[] { tool }), NullLogger<AegisToolLoop>.Instance, Metrics, webSearch), titles, Registry, Voice,
             hybrid: hybrid, automaticMemory: automatic, researchQueue: researchQueue);
         public SendMessageRequest Request(bool includeProgress = false) => new() { TurnId = Guid.NewGuid(), Content = "Como vai?", Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, IncludeWebResearchSources = includeProgress };
         public void Dispose() { Db.Dispose(); Registry.Dispose(); Metrics.Dispose(); }
@@ -574,11 +660,19 @@ public sealed class FinalSpeechSegmentTests
         public IReadOnlyList<JsonElement> ResearchOutputs { get; set; } = [];
         public ModelToolCall? ResearchDelegation { get; set; }
         private static readonly LlmRequestAuditData Audit = new("test", "test", true, 1, "{}", 200, "{}", null, null);
+        public ModelToolCall? ToolCall { get; set; }
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         { Requests.Add(request); return Task.FromResult(new ModelToolResponse(Answer, "test", "test", ModelPurpose.Chat, [], ResearchOutputs, null, null, Audit)); }
         public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+            // Stands in for the provider client, which writes this mark when its request starts.
+            TurnLatencyProfile.Mark("model.request_start");
+            if (ToolCall is { } call && Requests.Count == 1)
+            {
+                yield return new(null, true, [call], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                yield break;
+            }
             if (ResearchDelegation is { } delegated)
             {
                 Assert.Contains(request.Tools, tool => tool.Name == delegated.Name);
