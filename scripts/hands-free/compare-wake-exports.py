@@ -85,7 +85,9 @@ KNOWN_MARKS = set(OFFSET_MARKS) | {m for row in DURATIONS for m in row[1:3]} | {
     "panel_dispatched", "panel_first_draw", "result_observed", "verification_preparation_started",
     "verification_worker_started", "cue_worker_started", "cue_play_returned", "cue_first_head_observed",
     "detector_released", "conversation_event_emitted", "cue_track_built", "cue_pcm_written",
-    "verification_prefix_started", "verification_prefix_finished", "claim_identity_recheck_lock_acquired"}
+    "verification_prefix_started", "verification_prefix_finished", "claim_identity_recheck_lock_acquired",
+    "cue_first_frame_presented_estimate"}
+CAPTURE_FRAMES_PER_MS = 16  # 16000 Hz capture
 
 
 class ExportError(Exception):
@@ -187,6 +189,13 @@ def parse_export(data):
         offsets = _ints(raw.get("offsetsMs"))
         skipped += len(_dict(raw.get("offsetsMs"))) - len(offsets)
         coord = {k: _int(_dict(raw.get("coordinator")).get(k)) for k in COORDINATOR}
+        capture = None
+        if "capture" in raw:
+            fields = _dict(raw.get("capture"))
+            age, ahead = _int(fields.get("timestampAgeAtReadReturnMs")), _int(fields.get("framesAheadOfRead"))
+            # malformed capture fields are skipped like malformed offsets, never turned into 0
+            skipped += (2 - ((age is not None) + (ahead is not None))) if isinstance(raw["capture"], dict) else 1
+            capture = None if age is None or ahead is None else {"ageMs": age, "framesAhead": ahead}
         observed = raw.get("candidateObservedAt")
         outcome, cue = _token(raw.get("outcome")) or "unrecognized", raw.get("cueResult")
         records.append({
@@ -201,6 +210,7 @@ def parse_export(data):
             "offsetBasis": _token(raw.get("offsetBasis")),
             "offsetsMs": offsets,
             "coordinator": {k: v for k, v in coord.items() if v is not None} or None,
+            "capture": capture,
         })
     if platform == "android":
         events = data.get("events") if isinstance(data.get("events"), list) else []
@@ -250,6 +260,7 @@ def _day_events(stages):
 def analyse(exports, days_since=None, days_until=None):
     seen, agg, impossible = set(), defaultdict(lambda: defaultdict(list)), Counter()
     outcomes, unknown, basis = defaultdict(Counter), Counter(), defaultdict(set)
+    capture = defaultdict(lambda: {"ages": [], "frames": [], "impossible": 0})
     counts = Counter(dict.fromkeys(("read", "duplicates_dropped", "kept", "skipped_fields", "days_kept",
                                     "days_superseded", "days_outside_window"), 0))
     for ex in exports:
@@ -266,6 +277,15 @@ def analyse(exports, days_since=None, days_until=None):
             if rec["offsetBasis"]:
                 basis[rec["platform"]].add(rec["offsetBasis"])
             unknown.update(m for m in rec["offsetsMs"] if m not in KNOWN_MARKS)
+            if rec["capture"]:
+                cap, ahead = capture[g], rec["capture"]["framesAhead"]
+                cap["frames"].append(ahead)
+                age_ms = rec["capture"]["ageMs"] + ahead / CAPTURE_FRAMES_PER_MS
+                # a frame cannot be read before it is captured: a negative age is counted, not plotted
+                if age_ms < 0:
+                    cap["impossible"] += 1
+                else:
+                    cap["ages"].append(age_ms)
             if rec["outcome"] != SUCCESS or rec["cueResult"] != CUE_OK:
                 outcomes[g][rec["outcome"] if rec["outcome"] != SUCCESS else "cue_" + (rec["cueResult"] or "result_missing")] += 1
                 continue
@@ -314,7 +334,7 @@ def analyse(exports, days_since=None, days_until=None):
     empty = [{"input": i, "platform": ex["platform"], "appVersion": ex["appVersion"], "build": ex["build"], **ex["empty"]}
              for i, ex in enumerate(exports, 1) if ex["empty"]]
     return {"agg": agg, "impossible": impossible, "outcomes": outcomes, "unknown": unknown, "basis": basis,
-            "counts": counts, "days": days, "days_window": {"since": days_since, "until": days_until},
+            "capture": capture, "counts": counts, "days": days, "days_window": {"since": days_since, "until": days_until},
             "turn_groups": turn_groups, "inputs": len(exports), "empty": empty}
 
 
@@ -523,6 +543,21 @@ def telemetry_rows(a):
     return {"groups": groups, "empty_captures": empties}
 
 
+def capture_rows(a):
+    # only groups whose wake records carry a 'capture' object; framesAheadOfRead covers every such record
+    rows = []
+    for g in _groups(a, records_only=True):
+        c = a["capture"].get(g)
+        if not c or not c["frames"]:
+            continue
+        ages = c["ages"]
+        rows.append({"platform": g[0], "appVersion": g[1], "build": g[2], "n": len(c["frames"]),
+                     "captureAgeMs": {**summarize(ages), "min": min(ages) if ages else None},
+                     "impossible": c["impossible"],
+                     "framesAheadOfRead": {"min": min(c["frames"]), "max": max(c["frames"])}})
+    return rows
+
+
 def build_report(a):
     rep = {
         "method": METHOD, "caveat": CAVEAT, "inputs": a["inputs"], "records": dict(a["counts"]),
@@ -538,6 +573,9 @@ def build_report(a):
     tel = telemetry_rows(a)
     if tel is not None:
         rep["turn_telemetry"] = tel
+    cap = capture_rows(a)
+    if cap:
+        rep["capture"] = cap
     return rep
 
 
@@ -577,6 +615,14 @@ def render(rep):
     for r in rep["metrics"]:
         L.append(f"{r['platform']} {_s(r['appVersion'], '(missing)')} {_s(r['build'])} {r['metric']} "
                  f"n={r['n']} p50={_f(r['p50'])} p95={_p95(r)} max={_f(r['max'])} impossible={r['impossible']}")
+    if rep.get("capture"):
+        L += ["", "== capture age at read (wake records with a capture object; ms; captureAgeMs = timestampAgeAtReadReturnMs "
+              "+ framesAheadOfRead / 16; negative = impossible, counted and excluded from the percentiles) =="]
+        for r in rep["capture"]:
+            c, f = r["captureAgeMs"], r["framesAheadOfRead"]
+            L.append(f"{r['platform']} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])} n={r['n']} "
+                     f"captureAgeMs min={_f(c['min'])} p50={_f(c['p50'])} p95={_p95(c)} max={_f(c['max'])} "
+                     f"impossible={r['impossible']} framesAheadOfRead min={f['min']} max={f['max']}")
     da = rep["day_aggregates"]
     L += ["", "== day aggregates (android; side by side with per-attempt rows above, not added to them) ==",
           f"day window: {_window(da['window'])} ({da['window_note']})",

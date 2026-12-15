@@ -75,6 +75,55 @@ def metric(a, platform, name, version=VERSION, build=None):
     return None
 
 
+def with_capture(i, capture):
+    raw = completed(i)
+    raw["capture"] = capture
+    return raw
+
+
+class CaptureSectionTests(unittest.TestCase):
+    def test_present_capture_reports_percentiles_frames_and_counts_impossible_values(self):
+        records = [with_capture(1, {"timestampAgeAtReadReturnMs": 38, "framesAheadOfRead": 320}),
+                   with_capture(2, {"timestampAgeAtReadReturnMs": 10, "framesAheadOfRead": 0}),
+                   with_capture(3, {"timestampAgeAtReadReturnMs": -30, "framesAheadOfRead": -160})]
+        a = analyse_one(android(records=records))
+        rep = cmp_mod.build_report(a)
+        (row,) = rep["capture"]
+        self.assertEqual(row["n"], 3)
+        self.assertEqual(row["impossible"], 1)
+        self.assertEqual(row["captureAgeMs"]["n"], 2)
+        self.assertEqual(row["captureAgeMs"]["min"], 10)
+        self.assertEqual(row["captureAgeMs"]["max"], 58)
+        self.assertEqual(row["captureAgeMs"]["p50"], 34)
+        self.assertEqual(row["framesAheadOfRead"], {"min": -160, "max": 320})
+        self.assertIn("n=3 captureAgeMs min=10.0 p50=34.0", text_of(a))
+        self.assertIn("impossible=1 framesAheadOfRead min=-160 max=320", text_of(a))
+
+    def test_only_impossible_values_leave_empty_percentiles_and_still_count(self):
+        a = analyse_one(android(records=[with_capture(1, {"timestampAgeAtReadReturnMs": -5, "framesAheadOfRead": 0})]))
+        (row,) = cmp_mod.capture_rows(a)
+        self.assertEqual((row["captureAgeMs"]["n"], row["captureAgeMs"]["p50"], row["impossible"]), (0, None, 1))
+
+    def test_absent_capture_leaves_the_report_without_the_section(self):
+        a = analyse_one(android(records=[completed(1)]))
+        rep = cmp_mod.build_report(a)
+        self.assertNotIn("capture", rep)
+        self.assertNotIn("capture age", "\n".join(cmp_mod.render(rep)))
+
+    def test_malformed_capture_fields_are_skipped_and_counted_never_zeroed(self):
+        cases = [({"timestampAgeAtReadReturnMs": "5", "framesAheadOfRead": 16}, 1),
+                 ("bad", 1),
+                 ({"timestampAgeAtReadReturnMs": True, "framesAheadOfRead": 1.5}, 2)]
+        for capture, skipped in cases:
+            a = analyse_one(android(records=[with_capture(1, capture)]))
+            self.assertEqual(cmp_mod.capture_rows(a), [], capture)
+            self.assertEqual(a["counts"]["skipped_fields"], skipped, capture)
+
+    def test_cue_first_frame_presented_estimate_is_a_known_mark(self):
+        a = analyse_one(desktop([record("x1", {"cue_enqueued": 10, "cue_first_frame_presented_estimate": 40})]))
+        self.assertEqual(a["unknown"], {})
+
+
 class CompareWakeExportsTests(unittest.TestCase):
     def test_duplicates_within_and_across_files_are_dropped_and_counted(self):
         same = completed(1)
