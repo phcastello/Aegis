@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering},
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -104,6 +104,125 @@ pub(crate) struct TurnReport {
     pub chat_started: bool,
     pub playback: Option<PlaybackInterruption>,
     pub research_job: Option<Uuid>,
+}
+
+/// Telemetry-only observer of one turn. The chat reader, speech downloader and
+/// caller threads all call it, so it must be `Sync`. It receives stage names and
+/// instants only: never text, audio or headers.
+pub(crate) type TurnObserver<'a> = &'a (dyn Fn(&'static str, Instant) + Sync);
+
+/// Transcription provider from the X-Aegis-Stt-Route header. Telemetry only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SttRoute {
+    Primary,
+    Fallback,
+    Unknown,
+}
+
+/// First-occurrence facts of one turn. They are filled only when an observer is attached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TurnFacts {
+    /// Index of the first audible sample across the turn's played PCM stream.
+    pub first_useful_frame: Option<u64>,
+    pub first_final_sequence: Option<usize>,
+    pub stt_route: SttRoute,
+}
+
+fn parse_stt_route(value: Option<&str>) -> SttRoute {
+    match value {
+        Some("primary") => SttRoute::Primary,
+        Some("fallback") => SttRoute::Fallback,
+        _ => SttRoute::Unknown,
+    }
+}
+
+/// Telemetry only: marks the first sample with magnitude >= 64 (the Android
+/// useful-PCM threshold). It is not a playback decision.
+fn first_audible_sample(samples: &[i16]) -> Option<usize> {
+    samples
+        .iter()
+        .position(|sample| sample.unsigned_abs() >= 64)
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    SttRequestStarted,
+    SttResponseReceived,
+    ChatRequestStarted,
+    ChatHeadersReceived,
+    FirstFinalSegmentReceived,
+    TtsRequestStarted,
+    TtsFirstByte,
+    TtsFirstPcmAvailable,
+    TtsFirstUsefulPcmAvailable,
+    OutputOpenStarted,
+    OutputOpened,
+    FirstPcmWritten,
+    FirstUsefulPcmWritten,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SttRequestStarted => "stt_request_started",
+            Self::SttResponseReceived => "stt_response_received",
+            Self::ChatRequestStarted => "chat_request_started",
+            Self::ChatHeadersReceived => "chat_headers_received",
+            Self::FirstFinalSegmentReceived => "first_final_segment_received",
+            Self::TtsRequestStarted => "tts_request_started",
+            Self::TtsFirstByte => "tts_first_byte",
+            Self::TtsFirstPcmAvailable => "tts_first_pcm_available",
+            Self::TtsFirstUsefulPcmAvailable => "tts_first_useful_pcm_available",
+            Self::OutputOpenStarted => "output_open_started",
+            Self::OutputOpened => "output_opened",
+            Self::FirstPcmWritten => "first_pcm_written",
+            Self::FirstUsefulPcmWritten => "first_useful_pcm_written",
+        }
+    }
+    fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+}
+
+/// Stage marks and facts of one turn. Without an observer every method returns at once.
+struct TurnMarks<'a> {
+    observer: Option<TurnObserver<'a>>,
+    seen: AtomicU32,
+    first_useful_frame: OnceLock<u64>,
+    first_final_sequence: OnceLock<usize>,
+}
+
+impl<'a> TurnMarks<'a> {
+    fn new(observer: Option<TurnObserver<'a>>) -> Self {
+        Self {
+            observer,
+            seen: AtomicU32::new(0),
+            first_useful_frame: OnceLock::new(),
+            first_final_sequence: OnceLock::new(),
+        }
+    }
+    /// Reports a stage once per turn. Returns true only for that first report.
+    fn mark(&self, stage: Stage, at: Instant) -> bool {
+        let Some(observer) = self.observer else {
+            return false;
+        };
+        if self.seen.fetch_or(stage.bit(), Ordering::AcqRel) & stage.bit() != 0 {
+            return false;
+        }
+        observer(stage.name(), at);
+        true
+    }
+    /// True while an observer is attached and the stage has not been reported yet.
+    fn pending(&self, stage: Stage) -> bool {
+        self.observer.is_some() && self.seen.load(Ordering::Acquire) & stage.bit() == 0
+    }
+    fn facts(&self, stt_route: SttRoute) -> TurnFacts {
+        TurnFacts {
+            first_useful_frame: self.first_useful_frame.get().copied(),
+            first_final_sequence: self.first_final_sequence.get().copied(),
+            stt_route,
+        }
+    }
 }
 
 pub(crate) enum ResearchSpeechStatus {
@@ -593,13 +712,19 @@ impl Backend {
         )?;
         let mut open = Some(open);
         let mut output: Option<A> = None;
-        self.read_pcm(response, None, None, |frames| {
-            let device = match output.as_mut() {
-                Some(device) => device,
-                None => output.insert(open.take().ok_or("backend_response")?()?),
-            };
-            device.write(frames, &self.cancel)
-        })?;
+        self.read_pcm(
+            response,
+            None,
+            None,
+            |frames| {
+                let device = match output.as_mut() {
+                    Some(device) => device,
+                    None => output.insert(open.take().ok_or("backend_response")?()?),
+                };
+                device.write(frames, &self.cancel)
+            },
+            || {},
+        )?;
         output.ok_or("backend_response")?.finish(&self.cancel)
     }
     pub fn claim(
@@ -696,12 +821,22 @@ impl Backend {
         self.transcribe_with_timeout(samples, 12)
     }
     fn transcribe_with_timeout(&self, samples: &[i16], seconds: u64) -> Result<String> {
+        self.transcribe_routed(samples, seconds, &TurnMarks::new(None))
+            .map(|(text, _)| text)
+    }
+    fn transcribe_routed(
+        &self,
+        samples: &[i16],
+        seconds: u64,
+        marks: &TurnMarks<'_>,
+    ) -> Result<(String, SttRoute)> {
         let id = Uuid::new_v4();
         let boundary = format!("aegis-{}", Uuid::new_v4());
         let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"transcriptionRequestId\"\r\n\r\n{id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"clientDurationMilliseconds\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n",samples.len()/16).into_bytes();
         body.extend(wav(samples));
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let result = self.json(
+        marks.mark(Stage::SttRequestStarted, Instant::now());
+        let response = self.send(
             self.post("/api/voice/transcriptions", seconds)
                 .header(
                     "Content-Type",
@@ -709,6 +844,14 @@ impl Backend {
                 )
                 .body(body),
         )?;
+        let route = parse_stt_route(
+            response
+                .headers()
+                .get("X-Aegis-Stt-Route")
+                .and_then(|value| value.to_str().ok()),
+        );
+        let result = self.json_response(response)?;
+        marks.mark(Stage::SttResponseReceived, Instant::now());
         if parse_uuid(&result["transcriptionRequestId"])? != id {
             return Err("backend_response");
         }
@@ -716,12 +859,12 @@ impl Backend {
         let end = text
             .find(|c: char| !c.is_alphanumeric())
             .unwrap_or(text.len());
-        Ok(if text[..end].eq_ignore_ascii_case("aegis") {
+        let text = if text[..end].eq_ignore_ascii_case("aegis") {
             text[end..].trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         } else {
             text
-        }
-        .to_owned())
+        };
+        Ok((text.to_owned(), route))
     }
 
     pub fn classify_interruption(
@@ -792,6 +935,20 @@ impl Backend {
         on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
         open: impl FnOnce() -> Result<A>,
     ) -> TurnReport {
+        self.run_controlled_turn_marked(request, on_conversation, on_stream, open, None)
+            .0
+    }
+
+    /// `observer` None is the no-op observer: no stage is reported and no PCM is scanned.
+    pub(crate) fn run_controlled_turn_marked<A: TurnAudio>(
+        &mut self,
+        request: VoiceTurnRequest<'_>,
+        on_conversation: impl Fn(Uuid) + Send,
+        on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
+        open: impl FnOnce() -> Result<A>,
+        observer: Option<TurnObserver<'_>>,
+    ) -> (TurnReport, TurnFacts) {
+        let marks = TurnMarks::new(observer);
         let VoiceTurnRequest {
             session,
             destination,
@@ -812,9 +969,9 @@ impl Backend {
             playback: None,
             research_job: None,
         };
-        let text = match replacement
-            .map(|candidate| Ok(candidate.content.clone()))
-            .unwrap_or_else(|| self.transcribe(samples))
+        let (text, stt_route) = match replacement
+            .map(|candidate| Ok((candidate.content.clone(), SttRoute::Unknown)))
+            .unwrap_or_else(|| self.transcribe_routed(samples, 90, &marks))
         {
             Ok(text) => text,
             Err(error) => {
@@ -829,7 +986,7 @@ impl Backend {
                     None,
                     None,
                 ));
-                return report;
+                return (report, marks.facts(SttRoute::Unknown));
             }
         };
         if text.is_empty()
@@ -842,7 +999,7 @@ impl Backend {
                 continuation: false,
             });
             on_stream(VoiceChatStreamEvent::new("ignored", turn_id, None, None));
-            return report;
+            return (report, marks.facts(stt_route));
         }
         report.transcript = Some(text.clone());
         *inspection.transcript.lock().unwrap() = Some(text.clone());
@@ -896,6 +1053,7 @@ impl Backend {
                 }
             }
         });
+        let marks = &marks;
         report.result = thread::scope(|scope| {
             let on_stream = &on_stream;
             let read = scope.spawn(move || {
@@ -907,15 +1065,18 @@ impl Backend {
                     send,
                     on_conversation,
                     on_stream,
+                    marks,
                 );
                 if result.is_err() {
                     reader.cancel.cancel();
                 }
                 result
             });
-            let schedule =
-                scope.spawn(move || scheduler.schedule_speech(turn_id, receive, unit_send, audio));
-            let result = self.consume_segments(&mut units, playback, &mut output, open, audio);
+            let schedule = scope.spawn(move || {
+                scheduler.schedule_speech(turn_id, receive, unit_send, audio, marks)
+            });
+            let result =
+                self.consume_segments(&mut units, playback, &mut output, open, audio, marks);
             if result.is_err() {
                 self.cancel.cancel();
             }
@@ -972,7 +1133,7 @@ impl Backend {
             self.turn = None;
             self.speech = None;
         }
-        report
+        (report, marks.facts(stt_route))
     }
 
     fn complete_turn(&self, id: Uuid) {
@@ -993,8 +1154,11 @@ impl Backend {
         send: tokio::sync::mpsc::Sender<ChatEvent>,
         on_conversation: impl Fn(Uuid),
         on_stream: &impl Fn(VoiceChatStreamEvent),
+        marks: &TurnMarks<'_>,
     ) -> Result<()> {
+        marks.mark(Stage::ChatRequestStarted, Instant::now());
         let mut response = self.send(self.post("/api/chat/messages/stream", 180).json(&payload))?;
+        marks.mark(Stage::ChatHeadersReceived, Instant::now());
         let mut pending = Vec::new();
         let mut total = 0usize;
         let mut sequence = 0usize;
@@ -1122,6 +1286,9 @@ impl Backend {
                             terminal = Some(validated);
                         } else {
                             if let ChatEvent::Segment(segment) = &validated {
+                                if marks.mark(Stage::FirstFinalSegmentReceived, Instant::now()) {
+                                    let _ = marks.first_final_sequence.set(segment.sequence);
+                                }
                                 // Only text belonging to a validated committed
                                 // segment is visible. Never expose speculative
                                 // tokens or unaccepted false activations.
@@ -1189,6 +1356,7 @@ impl Backend {
         mut receive: tokio::sync::mpsc::Receiver<ChatEvent>,
         send: tokio::sync::mpsc::Sender<SpeechEvent>,
         audio: &CancellationToken,
+        marks: &TurnMarks<'_>,
     ) -> Result<()> {
         let slots = Arc::new(tokio::sync::Semaphore::new(2));
         let failure = Arc::new(Mutex::new(None));
@@ -1244,9 +1412,18 @@ impl Backend {
                             scope.spawn(move || {
                                 let mut started = Some(started);
                                 let result = downloader
-                                    .segment_pcm(turn, &speech_segment, |frames| {
+                                    .segment_pcm(turn, &speech_segment, marks, |frames| {
                                         if let Some(signal) = started.take() {
                                             let _ = signal.send(());
+                                        }
+                                        marks.mark(Stage::TtsFirstPcmAvailable, Instant::now());
+                                        if marks.pending(Stage::TtsFirstUsefulPcmAvailable)
+                                            && first_audible_sample(frames).is_some()
+                                        {
+                                            marks.mark(
+                                                Stage::TtsFirstUsefulPcmAvailable,
+                                                Instant::now(),
+                                            );
                                         }
                                         send_event(
                                             &pcm_send,
@@ -1305,6 +1482,7 @@ impl Backend {
         output: &mut Option<A>,
         open: impl FnOnce() -> Result<A>,
         audio: &CancellationToken,
+        marks: &TurnMarks<'_>,
     ) -> Result<TurnReply> {
         let cancel = self.cancel.clone();
         let mut open = Some(open);
@@ -1355,14 +1533,35 @@ impl Backend {
                                     if cancel.is_cancelled() {
                                         return Err("cancelled");
                                     }
+                                    marks.mark(Stage::OutputOpenStarted, Instant::now());
                                     match open.take().ok_or("backend_response")?() {
-                                        Ok(device) => *output = Some(device),
+                                        Ok(device) => {
+                                            *output = Some(device);
+                                            marks.mark(Stage::OutputOpened, Instant::now());
+                                        }
                                         Err("playback_stopped") => continue,
                                         Err(error) => return Err(error),
                                     }
                                 }
+                                // Scan only until the first audible sample of the turn.
+                                let useful = marks
+                                    .pending(Stage::FirstUsefulPcmWritten)
+                                    .then(|| first_audible_sample(&pcm))
+                                    .flatten();
                                 match output.as_mut().unwrap().write(&pcm, &cancel) {
-                                    Ok(()) => submitted = next,
+                                    Ok(()) => {
+                                        marks.mark(Stage::FirstPcmWritten, Instant::now());
+                                        if let Some(index) = useful {
+                                            if marks
+                                                .mark(Stage::FirstUsefulPcmWritten, Instant::now())
+                                            {
+                                                let _ = marks
+                                                    .first_useful_frame
+                                                    .set(submitted + index as u64);
+                                            }
+                                        }
+                                        submitted = next
+                                    }
                                     Err("playback_stopped") => {
                                         output.take();
                                     }
@@ -1388,15 +1587,25 @@ impl Backend {
         &mut self,
         turn: Uuid,
         segment: &Segment,
+        marks: &TurnMarks<'_>,
         deliver: impl FnMut(&[i16]) -> Result<()>,
     ) -> Result<u64> {
         let id = Uuid::new_v4();
         self.speech = Some(id);
+        marks.mark(Stage::TtsRequestStarted, Instant::now());
         let response = self.send(self.post("/api/voice/speech/segments", 300).json(&json!({
             "turnId":turn,"speechRequestId":id,"assistantMessageId":segment.assistant,
             "conversationId":segment.conversation,"segmentId":segment.id,"sequence":segment.sequence,
         })))?;
-        let frames = self.read_pcm(response, Some(id), Some(MAX_PLAYBACK_FRAMES), deliver)?;
+        let frames = self.read_pcm(
+            response,
+            Some(id),
+            Some(MAX_PLAYBACK_FRAMES),
+            deliver,
+            || {
+                marks.mark(Stage::TtsFirstByte, Instant::now());
+            },
+        )?;
         self.speech = None;
         Ok(frames)
     }
@@ -1413,7 +1622,7 @@ impl Backend {
         let response = self.send(self.post("/api/voice/speech", 40).json(&json!({
             "turnId": turn, "speechRequestId": speech, "assistantMessageId": assistant
         })))?;
-        self.read_pcm(response, Some(speech), Some(max_frames), deliver)?;
+        self.read_pcm(response, Some(speech), Some(max_frames), deliver, || {})?;
         self.speech = None;
         Ok(())
     }
@@ -1424,6 +1633,7 @@ impl Backend {
         expected_id: Option<Uuid>,
         max_frames: Option<u64>,
         mut deliver: impl FnMut(&[i16]) -> Result<()>,
+        mut on_first_byte: impl FnMut(),
     ) -> Result<u64> {
         for (key, value) in [
             ("X-Aegis-Audio-Format", "pcm_s16le"),
@@ -1448,7 +1658,11 @@ impl Backend {
         let mut odd = None;
         let mut total = 0u64;
         let mut last_identity = Instant::now();
+        let mut first_chunk = true;
         while let Some(mut chunk) = self.next(&mut response)? {
+            if std::mem::take(&mut first_chunk) {
+                on_first_byte();
+            }
             total = total
                 .checked_add(chunk.len() as u64)
                 .ok_or("backend_response")?;
