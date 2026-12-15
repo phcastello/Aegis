@@ -49,10 +49,12 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
             var phase=HandsFreeCueFailure.SETUP
             var failureReason:HandsFreeCueFailure?=null
             // Platform estimate of when frame 0 was presented, relative to play(); not a measurement of sound.
+            // The last successful platform timestamp wins; a null result keeps the earlier estimate.
             fun presentedDelay(track:AudioTrack):Long? {
                 if(wakeLatency==null)return null
                 val timestamp=AudioTimestamp()
-                if(!track.getTimestamp(timestamp))return null
+                val ok=try{track.getTimestamp(timestamp)}catch(_:RuntimeException){return null}
+                if(!ok)return null
                 return timestamp.nanoTime-timestamp.framePosition*1_000_000_000L/HandsFreeCueSignal.SAMPLE_RATE-playedNanos
             }
             fun observePlaybackHead(track:AudioTrack):Int {
@@ -103,9 +105,9 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                         finished=true
                         break
                     }
-                    if(presentedDelayNs==null)presentedDelayNs=presentedDelay(track)
+                    presentedDelay(track)?.let{presentedDelayNs=it}
                 }
-                if(presentedDelayNs==null)presentedDelayNs=presentedDelay(track)
+                presentedDelay(track)?.let{presentedDelayNs=it}
                 synchronized(lock) {
                     if(token!=generation.get())return@execute
                     if(!finished && observePlaybackHead(track)<pcm.size)failureReason=HandsFreeCueFailure.MARKER_TIMEOUT
