@@ -283,6 +283,8 @@ internal class HandsFreeWakeLatency(
     private var coordinator:HandsFreeWakeElection.CoordinatorTiming?=null
     private var transport:HandsFreeWakeElection.TransportTiming?=null
     private var cueResult:String?=null
+    private var captureAgeMs:Long?=null
+    private var captureFramesAhead=0L
 
     @Synchronized fun mark(stage:String,atMs:Long?=SystemClock.elapsedRealtime()) {
         if(atMs!=null && !milestones.containsKey(stage))milestones[stage]=atMs-decisionEstimateMs
@@ -291,11 +293,17 @@ internal class HandsFreeWakeLatency(
         coordinator=election?.coordinatorTiming
         transport=election?.transportTiming
     }
-    @Synchronized fun cueFinished(result:String,workerAtMs:Long,playAtMs:Long?,headAtMs:Long?,finishedAtMs:Long) {
+    /** Age of the audio the platform had captured when the app read it; both values are optional telemetry. */
+    @Synchronized fun capture(framesAheadOfRead:Long,timestampAgeAtReadReturnMs:Long) {
+        captureFramesAhead=framesAheadOfRead;captureAgeMs=timestampAgeAtReadReturnMs
+    }
+    /** presentedAtMs is a platform estimate of the first cue frame, not a measurement of sound. */
+    @Synchronized fun cueFinished(result:String,workerAtMs:Long,playAtMs:Long?,headAtMs:Long?,finishedAtMs:Long,presentedAtMs:Long?=null) {
         mark("cue_worker_started",workerAtMs)
         mark("cue_play_returned",playAtMs)
         mark("cue_first_head_observed",headAtMs)
         mark("cue_finished",finishedAtMs)
+        mark("cue_first_frame_presented_estimate",presentedAtMs)
         cueResult=result
     }
     @Synchronized fun report():JSONObject {
@@ -320,8 +328,17 @@ internal class HandsFreeWakeLatency(
             .put("offsetsMs",times).apply {
                 if(network.length()>0)put("coordinator",network)
                 cueResult?.let{put("cueResult",it)}
+                captureAgeMs?.let{put("capture",JSONObject().put("timestampAgeAtReadReturnMs",it).put("framesAheadOfRead",captureFramesAhead))}
             }
     }
+}
+
+/** Platform capture timestamp at a candidate. Both results stay unclamped: negative values are evidence for the offline tool. */
+internal object HandsFreeCaptureAge {
+    fun framesAheadOfRead(timestampFramePosition:Long,framesRead:Long):Long=timestampFramePosition-framesRead
+    /** nanoNow and timestampNanos are one clock; elapsedNowMs and readReturnedMs are the other. */
+    fun ageAtReadReturnMs(nanoNow:Long,timestampNanos:Long,elapsedNowMs:Long,readReturnedMs:Long):Long =
+        (nanoNow-timestampNanos)/1_000_000L-(elapsedNowMs-readReturnedMs)
 }
 
 /** One bounded record per active turn; all points use this process's nanoTime clock.

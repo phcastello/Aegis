@@ -2,6 +2,7 @@ package com.aegis.node
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
@@ -42,9 +43,18 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
             var startedDelay:Long?=null
             var firstHeadDelay:Long?=null
             var playAtMs:Long?=null
+            var playedNanos=0L
+            var presentedDelayNs:Long?=null
             var headAtMs:Long?=null
             var phase=HandsFreeCueFailure.SETUP
             var failureReason:HandsFreeCueFailure?=null
+            // Platform estimate of when frame 0 was presented, relative to play(); not a measurement of sound.
+            fun presentedDelay(track:AudioTrack):Long? {
+                if(wakeLatency==null)return null
+                val timestamp=AudioTimestamp()
+                if(!track.getTimestamp(timestamp))return null
+                return timestamp.nanoTime-timestamp.framePosition*1_000_000_000L/HandsFreeCueSignal.SAMPLE_RATE-playedNanos
+            }
             fun observePlaybackHead(track:AudioTrack):Int {
                 val head=track.playbackHeadPosition
                 if(head>0 && firstHeadDelay==null) {
@@ -81,7 +91,8 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 val started=synchronized(lock){if(token!=generation.get())false else {track.play();true}}
                 if(!started)return@execute
                 // This is the local AudioTrack start call, not a measurement of acoustic output.
-                startedDelay=(System.nanoTime()-requestedAt)/1_000_000L
+                playedNanos=System.nanoTime()
+                startedDelay=(playedNanos-requestedAt)/1_000_000L
                 if(wakeLatency!=null)playAtMs=SystemClock.elapsedRealtime()
                 val deadline=System.nanoTime()+500_000_000L
                 var finished=false
@@ -92,7 +103,9 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                         finished=true
                         break
                     }
+                    if(presentedDelayNs==null)presentedDelayNs=presentedDelay(track)
                 }
+                if(presentedDelayNs==null)presentedDelayNs=presentedDelay(track)
                 synchronized(lock) {
                     if(token!=generation.get())return@execute
                     if(!finished && observePlaybackHead(track)<pcm.size)failureReason=HandsFreeCueFailure.MARKER_TIMEOUT
@@ -112,7 +125,8 @@ internal class HandsFreeActivationCue(private val failure:(HandsFreeCueFailure)-
                 if(token==generation.get())failureReason?.let{try{failure(it)}catch(_:RuntimeException){}}
                 wakeLatency?.cueFinished(
                     if(cancelled)"cancelled" else failureReason?.name?.lowercase() ?: "completed",
-                    workerAtMs,playAtMs,headAtMs,finishedAtMs
+                    workerAtMs,playAtMs,headAtMs,finishedAtMs,
+                    presentedDelayNs?.let{d->playAtMs?.let{p->p+d/1_000_000L}}
                 )
             }
         }
