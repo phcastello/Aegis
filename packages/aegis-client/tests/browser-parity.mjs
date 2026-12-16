@@ -332,7 +332,7 @@ try {
      assert.doesNotMatch(await pc.innerText(), /Abra a Aegis nele para reconectar/);
      // Exercise the Android peer branch separately from the Windows peer above.
      await page.evaluate(() => window.setPeerPlatform('android'));
-     await panel.getByRole('button', {name:'Atualizar lista',exact:true}).click();
+     await panel.page().evaluate(()=>window.dispatchEvent(new Event('focus')));
      await pc.getByRole('button', {name:'Desativar',exact:true}).click();
      await pc.getByRole('button', {name:'Confirmar',exact:true}).click();
      await pc.getByRole('button', {name:'Reativar',exact:true}).click();
@@ -416,18 +416,20 @@ try {
      await panel.getByText('Aguardando condição inicial',{exact:true}).waitFor();
      assert.equal(await panel.getByText('Ativo — aguardando sua saída',{exact:true}).count(),0,'Installation alone does not arm the desired transition');
      await page.evaluate(()=>window.fixtureGeoArmed=true);
-     await panel.getByRole('button',{name:'Atualizar',exact:true}).click();
+     await panel.page().evaluate(()=>window.dispatchEvent(new Event('focus')));
      await panel.getByText('Ativo — aguardando sua saída',{exact:true}).waitFor();
      const geographicRule=panel.locator('article').filter({hasText:'Evento sintético'});
      // Rare actions of an item sit under its "Mais" expander.
-     await geographicRule.locator('details.reminder-more > summary').click();
+     await geographicRule.getByRole('button',{name:/^Mostrar opções de /}).click();
      await geographicRule.getByRole('button',{name:'Pausar',exact:true}).click();
      await geographicRule.getByText('Pausa pendente no celular',{exact:true}).waitFor();
      await geographicRule.getByText('O celular offline pode conservar e executar a regra anterior até sincronizar ou até a validade local expirar.',{exact:true}).waitFor();
      assert.equal(await page.getByRole('dialog').count(),1);
      if(process.env.PARITY_SCREENSHOT_DIR)await page.screenshot({path:`${process.env.PARITY_SCREENSHOT_DIR}/native-settings-mobile.png`});
      await page.evaluate(()=>window.enableReminderPaging());
-     await panel.getByRole('button',{name:'Atualizar',exact:true}).click();
+      await panel.page().waitForTimeout(1100); // the panel ignores repeated foreground events within one second
+     await panel.page().evaluate(()=>window.dispatchEvent(new Event('focus')));
+     // A foreground reload keeps the loaded pages: only page 1 was loaded, so page 101 stays absent until "Carregar mais séries".
      await panel.getByRole('heading',{name:'Série paginada 1',exact:true}).waitFor();
      assert.equal(await panel.getByRole('heading',{name:'Série paginada 101',exact:true}).count(),0);
      const seriesMore=panel.getByRole('button',{name:'Carregar mais séries',exact:true});

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { nodeServices, notificationDiagnosticCodes, notificationServices, transportServices, type TransportStatus, type NodeView, type NotificationSettings } from '../services/nodes';
 import { locationApi, placesApi, type LocationSettings, type Place, type NodeLocation } from '../services/domains';
 import { useNodes } from '../composables/useNodes';
+import { useForegroundReload } from '../composables/useForegroundReload';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import { mergeActionSettings } from '../services/reminderActions';
 import type { Platform } from '../services/runtime';
@@ -42,6 +43,8 @@ async function loadLocationSettings() {
 async function updateTransport() { try { transport.value = await transportServices.status(); } catch { /* Keep the last known state. */ } }
 async function reload() { actionNodeId.value = null; await refresh(); await Promise.all([updateTransport(), loadSettings(), loadLocationSettings()]); }
 onMounted(() => { void reload(); });
+const editing = computed(() => !!editingId.value || !!profile.value || !!code.value || !!priorityId.value || !!confirmation.value || !!notificationNodeId.value || !!actionNodeId.value);
+useForegroundReload(() => { if (!editing.value && !busy.value && !settingsBusy.value && !profileBusy.value) void reload(); });
 function reachability(node: NodeView) {
   if (!node.enabled) return 'Desativado';
   return node.availability === 'online' ? 'Sessão conectada' : node.availability === 'backgroundReachable' ? 'Rota de notificação disponível' : 'Sem rota conhecida';
@@ -102,11 +105,10 @@ async function autostart(enabled: boolean) { if (settingsBusy.value) return; set
   <section aria-labelledby="devices-title">
     <div class="settings-section-header">
       <h2 id="devices-title">Seus dispositivos</h2>
-      <button type="button" class="settings-icon-button" aria-label="Atualizar lista" :title="busy ? 'Atualizando…' : 'Atualizar lista'" :disabled="busy" @click="reload"><SettingsIcon name="refresh" /></button>
       <button v-if="identity.state === 'paired'" type="button" class="settings-primary" :disabled="busy" @click="createCode"><SettingsIcon name="plus" />Adicionar dispositivo</button>
     </div>
     <details class="settings-help"><summary>Saiba mais</summary><p>Escolha onde receber lembretes e qual celular fornece sua localização e confirma o Wi-Fi de casa. Uma rota disponível não garante que o aparelho esteja acordado.</p></details>
-    <p v-if="error && (!actionNodeId || !visibleNodes.some(node => node.id === actionNodeId))" class="settings-error" role="alert">{{ error }}</p>
+    <p v-if="error && (!actionNodeId || !visibleNodes.some(node => node.id === actionNodeId))" class="settings-error" role="alert">{{ error }}<button v-if="!busy" type="button" class="settings-primary" @click="reload">Tentar novamente</button></p>
     <div v-if="pairingCode" class="settings-card"><h3>Código para o novo dispositivo</h3><p><code class="pairing-code">{{ pairingCode.code }}</code></p><small>Uso único. Expira às {{ new Date(pairingCode.expiresAt).toLocaleTimeString('pt-BR') }}.</small></div>
     <div v-if="showThisDevice" class="settings-group">
       <h3 class="settings-group-title">Este dispositivo</h3>
@@ -121,7 +123,7 @@ async function autostart(enabled: boolean) { if (settingsBusy.value) return; set
       <div v-if="platform === 'windows'" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="power" /></span><div class="settings-row-text"><label class="settings-row-title" for="autostart">Iniciar Aegis com o Windows</label><span class="settings-row-subtitle">Permite receber lembretes no tray.</span></div><input id="autostart" type="checkbox" class="settings-switch" :checked="settings.autostart" :disabled="settingsBusy" @change="autostart(($event.target as HTMLInputElement).checked)" /></div>
       <div v-if="platform === 'android' && !settings.granted" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="bell" /></span><div class="settings-row-text"><span class="settings-row-title">Permita os lembretes no Android</span><span class="settings-row-subtitle">As notificações precisam de sua permissão para aparecer no sistema.</span></div><button type="button" :disabled="settingsBusy" @click="permission">Permitir notificações</button></div>
     </div>
-    <p v-if="identity.state === 'paired' && !visibleNodes.length && !busy" class="settings-empty"><SettingsIcon name="devices" />Nenhum dispositivo na lista. Atualize para verificar.</p>
+    <p v-if="identity.state === 'paired' && !visibleNodes.length && !busy" class="settings-empty"><SettingsIcon name="devices" />Nenhum dispositivo na lista.</p>
     <h3 v-if="visibleNodes.length" class="settings-group-title device-list-title">Dispositivos</h3>
     <article v-for="node in visibleNodes" :key="node.id" class="settings-card device-card" :data-node-id="node.id">
       <details class="settings-expander" :open="isCurrent(node)">

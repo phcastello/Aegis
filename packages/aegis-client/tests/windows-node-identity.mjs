@@ -174,9 +174,9 @@ try {
   // the production controller -> live dispatcher -> native command/result.
   const pcRow = panel.locator(`[data-node-id="${pcId}"]`);
   // Pairing lists the device before its asynchronous hello has advertised native
-  // capabilities. The panel deliberately has no polling: refresh as the user
-  // would after the direct IPC operations exercised above.
-  await panel.getByRole('button',{name:'Atualizar lista',exact:true}).click();
+  // capabilities. The panel deliberately has no polling: focus as the user
+  // would after the direct IPC operations exercised above (the panel reloads on focus).
+  await panel.page().evaluate(()=>window.dispatchEvent(new Event('focus')));
   // Devices are folded rows; only this one starts open, but open it if not.
   if (!(await pcRow.getByText('Detalhes técnicos e diagnóstico',{exact:true}).isVisible())) await pcRow.locator('summary').first().click();
   await pcRow.getByText('Detalhes técnicos e diagnóstico',{exact:true}).click();

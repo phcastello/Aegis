@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import { nodeServices } from '../services/nodes';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
+import { useForegroundReload } from '../composables/useForegroundReload';
 
 interface Sample {
   nodeId: string;
@@ -92,11 +93,10 @@ async function load(at: number) {
   const current = selected.value;
   choose(current ? next.samples.find(item => item.nodeId === current.nodeId && item.eventId === current.eventId) ?? null : null);
 }
-async function perform(action: () => Promise<void>) {
+async function perform(action: () => Promise<void>, keepMessages = false) {
   if (busy.value) return;
   busy.value = true;
-  error.value = '';
-  notice.value = '';
+  if (!keepMessages) { error.value = ''; notice.value = ''; }
   try { await action(); }
   catch (reason) { error.value = typeof reason === 'string' ? reason : 'Não foi possível consultar as amostras.'; }
   finally { busy.value = false; }
@@ -142,6 +142,8 @@ function remove() {
     await load(offset.value);
   });
 }
+// Reloads the page the owner is on, keeping any message on screen.
+useForegroundReload(() => { if (!busy.value && !selected.value) void perform(() => load(offset.value), true); });
 onMounted(() => {
   void refresh();
   void nodeServices.list().then(nodes => {
@@ -187,11 +189,10 @@ onBeforeUnmount(() => { alive = false; closeAudio(); });
           <option v-for="item in filters" :key="item.value" :value="item.value">{{ item.label }}</option>
         </select>
       </div>
-      <button type="button" class="settings-icon-button" title="Atualizar acervo" :disabled="busy" @click="refresh()"><SettingsIcon name="refresh" /><span class="sr-only">Atualizar acervo</span></button>
     </div>
     <p v-if="busy" role="status" class="settings-muted">Consultando o acervo…</p>
     <p v-else-if="notice" role="status" class="settings-muted">{{ notice }}</p>
-    <p v-if="error" role="alert" class="settings-error">{{ error }}</p>
+    <p v-if="error" role="alert" class="settings-error">{{ error }}<button v-if="!busy" type="button" class="settings-primary" @click="refresh(offset)">Tentar novamente</button></p>
     <p v-if="page && !page.samples.length && !busy" class="settings-empty"><SettingsIcon name="search" />Nenhuma amostra para este filtro.</p>
     <div v-if="page?.samples.length" class="settings-group">
       <h4 class="settings-group-title">Amostras</h4>

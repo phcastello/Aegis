@@ -1906,7 +1906,7 @@ button:disabled {
   .settings-nav-item--current, .settings-nav-item--current:hover { color: var(--accent-strong); background: var(--surface-raised); }
   .settings-nav-item--current button { font-weight: 600; }
 }
-.settings-content { min-width: 0; padding: 28px var(--settings-gutter) 32px; overflow-y: auto; overscroll-behavior: contain; font-size: .9375rem; }
+.settings-content { --settings-bottom: 32px; min-width: 0; padding: 28px var(--settings-gutter) var(--settings-bottom); overflow-y: auto; overscroll-behavior: contain; font-size: .9375rem; }
 .settings-content:focus { outline: 0; }
 .settings-content > * { max-width: 720px; }
 
@@ -1941,7 +1941,8 @@ button:disabled {
 .settings-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .settings-toolbar > * { flex: 1 1 0; min-width: min(100%, 5.75rem); }
 .settings-toolbar > .settings-icon-button { flex: none; min-width: 0; margin-left: auto; }
-.settings-sticky-actions { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; padding-block: 12px; border-top: 1px solid var(--line); background: var(--surface); }
+/* Extends into the scroll container's bottom padding so it stays flush with the scroller's edge. */
+.settings-sticky-actions { position: sticky; bottom: calc(-1 * var(--settings-bottom)); z-index: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; margin-bottom: calc(-1 * var(--settings-bottom)); padding-block: 12px calc(12px + var(--settings-bottom)); border-top: 1px solid var(--line); background: var(--surface); }
 
 /* Form controls. */
 .settings-content :where(input, select, textarea) { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; color: var(--text); background: var(--canvas); font: inherit; font-size: .9375rem; }
@@ -2002,7 +2003,7 @@ button:disabled {
 
 /* Status, badges, cards. */
 .settings-badge { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 9px; border-radius: 999px; color: var(--accent-strong); background: var(--surface-raised); font-size: .75rem; font-weight: 500; line-height: 1.4; }
-.settings-dot { display: inline-block; flex: none; width: 8px; height: 8px; margin-inline-end: .5em; border-radius: 50%; background: var(--quiet); vertical-align: .06em; }
+.settings-dot { display: inline-block; flex: none; width: 8px; height: 8px; margin-inline-end: .5em; border-radius: 50%; background: var(--quiet); vertical-align: .09em; }
 .settings-dot--ok { background: var(--settings-ok); }
 .settings-dot--warn { background: var(--settings-attention); }
 .settings-dot--error { background: #ff8f85; }
@@ -2058,7 +2059,7 @@ button:disabled {
   .settings-navigation button .settings-icon { top: calc(50% - 18px); left: 13px; box-sizing: border-box; width: 36px; height: 36px; padding: 8px; border-radius: 10px; color: var(--accent-strong); background: var(--settings-tint); }
   .settings-nav-value { overflow: visible; color: var(--muted); font-size: min(.8125rem, 5.6vw); white-space: normal; overflow-wrap: anywhere; }
   .settings-nav-chevron { display: block; grid-column: 2; grid-row: 1 / span 2; width: 18px; height: 18px; color: var(--quiet); }
-  .settings-content { padding: 16px var(--settings-gutter) max(24px, env(safe-area-inset-bottom)); }
+  .settings-content { --settings-bottom: max(24px, env(safe-area-inset-bottom)); padding: 16px var(--settings-gutter) var(--settings-bottom); }
   /* The shell header already shows the section name: its own <h2> stays for assistive technology only. */
   .settings-content > section > h2:first-child, .settings-section-header > h2 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .settings-section-header { justify-content: flex-end; min-height: 0; }

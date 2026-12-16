@@ -127,7 +127,11 @@ try {
           { kind: 'audioinput', deviceId: 'synthetic-a', label: 'Entrada sintética A', groupId: 'synthetic' },
           { kind: 'audioinput', deviceId: 'synthetic-b', label: 'Entrada sintética B', groupId: 'synthetic' }
         ];
-        Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { value: async () => devices });
+        window.syntheticDevices = { failOnce: false, named: true };
+        Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { value: async () => {
+          if (window.syntheticDevices.failOnce) { window.syntheticDevices.failOnce = false; throw Error('synthetic enumerate failure'); }
+          return window.syntheticDevices.named ? devices : devices.map(device => ({ ...device, label: '' }));
+        } });
         Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async constraints => {
           if (platform === 'android' && !window.syntheticHandsFree.lease) throw Error('Native audio lease required before recording');
           window.syntheticAudio.constraints.push(constraints);
@@ -332,14 +336,26 @@ try {
           await settings.getByRole('checkbox', { name: 'Diagnóstico: detectar chamadas sem enviar comandos', exact: true }).check();
           await expand('Amostras e coleta');
           await settings.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)', exact: true }).click();
-          await settings.getByRole('button', { name: 'Cancelar interação', exact: true }).click();
           assert.equal(await page.evaluate(() => window.syntheticHandsFree.diagnostic), true);
           assert.equal(uploads, 1, 'hands-free configuration never uploads audio');
           assert.equal(prompts.length, 0, 'hands-free configuration never sends typed drafts');
         } else assert.equal(await settings.getByRole('region', { name: 'Hands-free', exact: true }).count(), 1);
         // The microphone is a group that is always open in audio settings.
-        await settings.getByRole('group', { name: 'Microfone', exact: true }).getByRole('button', { name: 'Atualizar entradas', exact: true }).click();
+        // The input list reloads on devicechange; there is no refresh control.
+        await page.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
+        // Listing can fail once: the error offers a retry; a foreground return lists again and keeps the selection.
+        const inputStatus = settings.locator('.voice-input-status');
+        await page.evaluate(() => Object.assign(window.syntheticDevices, { named: false, failOnce: true }));
+        await page.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
+        await inputStatus.getByText('Não foi possível listar as entradas.', { exact: false }).waitFor();
+        await inputStatus.getByRole('button', { name: 'Tentar novamente', exact: true }).click();
+        await page.waitForFunction(() => [...document.querySelectorAll('#voice-input-device option')].some(option => option.textContent === 'Microfone 2'));
+        assert.equal(await inputStatus.getByRole('button', { name: 'Tentar novamente', exact: true }).count(), 0, 'retry clears the failure');
         await settings.getByLabel('Entrada de áudio', { exact: true }).selectOption('synthetic-b');
+        await page.evaluate(() => Object.assign(window.syntheticDevices, { named: true }));
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await page.waitForFunction(() => [...document.querySelectorAll('#voice-input-device option')].some(option => option.textContent === 'Entrada sintética A'));
+        assert.equal(await settings.getByLabel('Entrada de áudio', { exact: true }).inputValue(), 'synthetic-b', 'foreground listing keeps the selected input');
         await settings.getByRole('button', { name: 'Fechar configurações', exact: true }).click();
         await page.evaluate(() => { window.syntheticAudio.silence = false; });
         await record.click();

@@ -3,8 +3,10 @@ import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
 import { placesApi, locationApi, dateLabel, type Place, type Circle, type MapConfig, type SearchResult, type LocationPermissions, type LocationObservation } from '../services/domains';
 import { suggestedMonitoringPadding, previewMonitoringEnvelope, placeAreaLabel, proximityLabel, inheritedPlaceCircles } from '../services/monitoringEnvelope';
+import { placeTreeRows } from '../services/placeTree';
 import type { Platform } from '../services/runtime';
 import { useLocationPermissionRefresh } from '../composables/useLocationPermissionRefresh';
+import { useForegroundReload } from '../composables/useForegroundReload';
 const PlaceMap = defineAsyncComponent(() => import('./PlaceMap.vue'));
 const props = defineProps<{ platform: Platform }>();
 const emit = defineEmits<{ dirty: [value: boolean] }>();
@@ -31,11 +33,7 @@ function snapshot() { return JSON.stringify({ name: name.value.trim(), type: typ
 const dirty = computed(() => editing.value && (mapDraftDirty.value || snapshot() !== baseline.value));
 watch(dirty, value => emit('dirty', value));
 watch(circles, () => { areaConfirmed.value = false; proximityConfirmed.value = false; }, { deep: true, flush: 'sync' });
-const orderedPlaces = computed(() => {
-  const result: { place: Place; depth: number }[] = []; const visited = new Set<string>();
-  function add(parent: string | null, depth: number) { places.value.filter(place => place.parentId === parent).sort((a,b) => a.name.localeCompare(b.name)).forEach(place => { if (visited.has(place.id)) return; visited.add(place.id); result.push({ place, depth }); add(place.id, depth + 1); }); }
-  add(null, 0); places.value.filter(place => !visited.has(place.id)).forEach(place => result.push({place, depth: 0})); return result;
-});
+const orderedPlaces = computed(() => placeTreeRows(places.value));
 const parentOptions = computed(() => {
   const excluded = new Set<string>(target.value ? [target.value.id] : []); let changed = true;
   while (changed) { changed = false; places.value.forEach(place => { if (place.parentId && excluded.has(place.parentId) && !excluded.has(place.id)) { excluded.add(place.id); changed = true; } }); }
@@ -44,6 +42,7 @@ const parentOptions = computed(() => {
 async function load() { const result = await placesApi<Place[] | { places: Place[] }>('list'); places.value = Array.isArray(result) ? result : result.places; loaded.value = true; }
 async function showError(message: string) { error.value = message; await nextTick(); if (editing.value) editor.value?.querySelector('[data-place-error]')?.scrollIntoView({ block: 'nearest' }); }
 async function operation(action: () => Promise<unknown>) { if (busy.value) return; busy.value = true; error.value = null; notice.value = null; try { await action(); } catch { await showError('Não foi possível concluir. Confira a conexão e tente novamente. Se o lugar mudou em outro dispositivo, reabra sua versão atual antes de salvar. Suas mudanças continuam neste formulário.'); } finally { busy.value = false; } }
+useForegroundReload(() => { if (!editing.value && !busy.value) void operation(load); });
 onMounted(() => { void operation(async () => { await load(); try { mapConfig.value = await placesApi<MapConfig>('config'); } catch { /* Saved places remain available without maps. */ } if (props.platform === 'android') { try { permissions.value = await locationApi<LocationPermissions>('permissions'); } catch { /* Optional native location. */ } } }); });
 async function open(place?: Place) {
   originPlaceId = place?.id ?? null; target.value = place ?? null; name.value = place?.name ?? ''; type.value = place?.type ?? 'property'; parentId.value = place?.parentId ?? null; aliases.value = place?.aliases.join(', ') ?? ''; circles.value = place ? place.circles.map(circle => ({ ...circle })) : [];
@@ -126,12 +125,11 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
   <section ref="panel" aria-labelledby="places-title">
     <div class="settings-section-header place-header"><h2 id="places-title">Lugares</h2>
       <template v-if="!editing">
-        <button type="button" class="settings-icon-button" :aria-label="busy ? 'Atualizando…' : 'Atualizar'" :title="busy ? 'Atualizando…' : 'Atualizar'" :disabled="busy" @click="operation(load)"><SettingsIcon name="refresh" /></button>
         <button data-new-place class="settings-primary" :disabled="busy" @click="open()"><SettingsIcon name="plus" />Novo lugar</button>
       </template>
     </div>
     <template v-if="!editing">
-      <p v-if="error" class="settings-error" role="alert">{{ error }}</p><p v-if="notice && !resultPlaceId" class="settings-status" role="status">{{ notice }}</p>
+      <p v-if="error" class="settings-error" role="alert">{{ error }}<button v-if="!busy" type="button" class="settings-primary" @click="operation(load)">Tentar novamente</button></p><p v-if="notice && !resultPlaceId" class="settings-status" role="status">{{ notice }}</p>
     </template>
     <form v-if="editing" ref="editor" :inert="busy" class="place-editor" @submit.prevent="save">
       <h3 class="place-editor-title">{{ target ? 'Editar lugar' : 'Novo lugar' }}</h3>
@@ -174,11 +172,13 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
     <p v-if="!loaded && busy" role="status">Carregando lugares…</p>
     <div v-if="loaded && !places.length && !editing" class="settings-empty"><SettingsIcon name="map-pin" />Nenhum lugar cadastrado.</div>
     <div v-if="!editing && orderedPlaces.length" class="settings-group place-list">
-      <article v-for="item in orderedPlaces" :key="item.place.id" class="settings-row place-row" :class="{'place-card-child': item.depth > 0}" :style="{ '--depth': item.depth }">
+      <article v-for="item in orderedPlaces" :key="item.place.id" class="settings-row place-row" :class="{'place-row--child': item.depth > 0}" :aria-label="item.depth > 0 ? `${item.place.name}, dentro de ${places.find(place => place.id === item.place.parentId)?.name}` : undefined">
+        <span v-for="(guide, index) in item.guides" :key="index" class="place-tree-cell" :class="{'place-tree-cell--line': guide}" aria-hidden="true"></span>
+        <span v-if="item.depth > 0" class="place-tree-cell place-tree-cell--elbow" :class="{'place-tree-cell--line': !item.last}" aria-hidden="true"></span>
         <span class="settings-row-icon"><SettingsIcon :name="typeIcons[item.place.type]" /></span>
         <div class="settings-row-text">
           <h3 class="settings-row-title">{{ item.place.name }}</h3>
-          <span class="settings-row-subtitle">{{ typeLabels[item.place.type] }}<span v-if="item.place.parentId"> · {{ places.find(place => place.id === item.place.parentId)?.name }}</span> · <span class="settings-badge">{{ item.place.circles.length ? `${item.place.circles.length} círculo${item.place.circles.length > 1 ? 's' : ''}` : item.place.parentId ? 'Área herdada' : 'Sem área' }}</span></span>
+          <span class="settings-row-subtitle">{{ typeLabels[item.place.type] }} · <span class="settings-badge">{{ item.place.circles.length ? `${item.place.circles.length} círculo${item.place.circles.length > 1 ? 's' : ''}` : item.place.parentId ? 'Área herdada' : 'Sem área' }}</span></span>
           <span v-if="item.place.circles.length" class="settings-row-subtitle">Área real: {{ placeAreaLabel(item.place.circles) }} · Proximidade: {{ proximityLabel(item.place) }}</span>
           <span v-if="item.place.aliases.length" class="settings-row-subtitle">Apelidos: {{ item.place.aliases.join(', ') }}</span>
         </div>
@@ -208,7 +208,20 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
 .place-search .settings-icon-button.place-search-go { width: 44px; height: 44px; border-radius: var(--radius-sm); color: var(--accent-ink); background: var(--accent); }
 .place-search .settings-icon-button.place-search-go:disabled { opacity: .45; }
 .place-search .settings-icon-button.place-search-go:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-strong); }
-.place-list .place-row { padding-left: calc(16px + var(--depth, 0) * 20px); }
+/* Tree guides: one cell per ancestor level plus the elbow. A cell is one icon slot (36 px icon + 12 px gap) wide and its line sits under the icon centre (18 px). */
+.place-tree-cell { position: relative; flex: none; align-self: stretch; width: 36px; margin-block: -10px; }
+.place-tree-cell--line::before, .place-tree-cell--elbow::before { content: ""; position: absolute; top: 0; bottom: 0; left: 18px; width: 1.5px; transform: translateX(-50%); background: var(--line-strong); }
+.place-tree-cell--elbow::before { bottom: 50%; }
+.place-tree-cell--elbow.place-tree-cell--line::before { bottom: 0; }
+.place-tree-cell--elbow::after { content: ""; position: absolute; top: 50%; left: 18px; right: -12px; height: 1.5px; margin-top: -0.75px; background: var(--line-strong); }
+/* Child rows stay on one line: a wrapped row would cut the guide lines short. */
+.place-row--child { flex-wrap: nowrap; }
+.place-row--child .settings-row-text { min-width: 0; }
+@media (max-width: 620px) {
+  .place-row { column-gap: 8px; }
+  .place-tree-cell { width: 28px; margin-inline-end: 8px; }
+  .place-tree-cell--elbow::after { right: -16px; }
+}
 .place-row .settings-badge { vertical-align: 1px; }
 .place-row-actions { display: flex; flex: none; gap: 0; margin-left: auto; }
 .place-row-note { flex: 1 1 100%; margin: 0; }
