@@ -205,6 +205,12 @@ public sealed class AegisDbContext(
 
     IQueryable<ToolContextEntry> IAegisDbContext.ToolContextEntries => ToolContextEntries;
 
+    public async Task SaveMessageMetadataAsync(ChatMessage message, CancellationToken ct) {
+        if (!Database.IsRelational()) { await SaveChangesAsync(ct); return; }
+        await ChatMessages.Where(m => m.Id == message.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.MetadataJson, message.MetadataJson), ct);
+    }
+
     public async Task<bool> SetGeneratedTitleIfEligibleAsync(Guid id, string title, string? raw, CancellationToken ct) {
         var now = DateTimeOffset.UtcNow;
         if (!Database.IsRelational()) {
