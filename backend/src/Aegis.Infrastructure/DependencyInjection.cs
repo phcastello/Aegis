@@ -231,6 +231,10 @@ public static class DependencyInjection
         {
             client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
         });
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.ISentinelDigestWriter, Aegis.Infrastructure.Sentinels.SentinelDigestWriter>((provider, client) =>
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+        });
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelProcessor>();
         services.AddHostedService<Aegis.Infrastructure.Sentinels.SentinelWorker>();
         services.AddOptions<GoogleCalendarOptions>()
