@@ -318,19 +318,25 @@ try {
         await openSection('Áudio e voz');
         if (platform === 'android') {
           assert.equal(await settings.getByRole('region', { name: 'Redes Wi-Fi de casa' }).count(), 0, 'home Wi-Fi no longer sits in audio settings');
-          await settings.getByRole('heading', { name: 'Hands-free', exact: true }).waitFor();
+          // The group is titled "Palavra de ativação"; its region keeps the name "Hands-free".
+          const handsFree = settings.getByRole('region', { name: 'Hands-free', exact: true });
+          await handsFree.waitFor();
+          // Collection and diagnostics are folded areas of the group: open one by its title.
+          const expand = title => handsFree.locator('details.settings-expander > summary').filter({ hasText: title }).click();
           await settings.getByRole('button', { name: 'Permitir microfone', exact: true }).click();
           await settings.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).click();
           await settings.getByRole('button', { name: 'Importar modelo privado', exact: true }).click();
           await settings.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).check();
           await settings.getByText('Escutando “Aegis”.', { exact: true }).waitFor();
+          await expand('Diagnóstico');
           await settings.getByRole('checkbox', { name: 'Diagnóstico: detectar chamadas sem enviar comandos', exact: true }).check();
+          await expand('Amostras e coleta');
           await settings.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)', exact: true }).click();
           await settings.getByRole('button', { name: 'Cancelar interação', exact: true }).click();
           assert.equal(await page.evaluate(() => window.syntheticHandsFree.diagnostic), true);
           assert.equal(uploads, 1, 'hands-free configuration never uploads audio');
           assert.equal(prompts.length, 0, 'hands-free configuration never sends typed drafts');
-        } else assert.equal(await settings.getByRole('heading', { name: 'Hands-free', exact: true }).count(), 1);
+        } else assert.equal(await settings.getByRole('region', { name: 'Hands-free', exact: true }).count(), 1);
         // The microphone is a group that is always open in audio settings.
         await settings.getByRole('group', { name: 'Microfone', exact: true }).getByRole('button', { name: 'Atualizar entradas', exact: true }).click();
         await settings.getByLabel('Entrada de áudio', { exact: true }).selectOption('synthetic-b');
