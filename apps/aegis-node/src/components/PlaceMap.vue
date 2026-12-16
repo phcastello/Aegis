@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { sanitizeMapAttribution } from '@aegis/client/services/mapAttribution';
 import { openClientLink } from '@aegis/client/services/clientEnvironment';
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import type * as Leaflet from 'leaflet';
 import type { Circle, LocationObservation, MapConfig } from '../services/domains';
 import { placeAccuracyGuidance } from '../services/placeMapGuidance';
@@ -97,16 +98,21 @@ onBeforeUnmount(() => { disposed = true; resize?.disconnect(); map?.remove(); })
 </script>
 <template>
   <section class="place-map-editor" aria-label="Área do lugar">
-    <p v-if="error" class="settings-error" role="status">{{ error }}</p><p v-if="loading" role="status">Abrindo mapa…</p>
+    <p v-if="error" class="settings-error" role="status">{{ error }}</p><p v-if="loading" class="settings-muted" role="status">Abrindo mapa…</p>
+    <div class="place-map-bar">
+      <p class="map-legend"><span>● Área real</span><span v-if="monitoringCircles?.length" class="map-monitoring-legend">┄ Proximidade: inicia a verificação</span><span v-if="currentPosition" class="map-position-legend">● Verde: celular e precisão estimada</span></p>
+      <div class="place-map-actions"><button type="button" class="settings-icon-button map-tool" :class="{ 'map-tool--on': adding }" :aria-pressed="adding" :aria-label="adding ? 'Cancelar adição de círculo' : 'Adicionar círculo no mapa'" :title="adding ? 'Cancelar adição de círculo' : 'Adicionar círculo no mapa'" :disabled="loading" @click="adding = !adding"><SettingsIcon :name="adding ? 'x' : 'plus'" /></button><button type="button" class="settings-icon-button map-tool" aria-label="Adicionar no centro do mapa" title="Adicionar no centro do mapa" :disabled="loading" @click="addAtCenter"><SettingsIcon name="crosshair" /></button></div>
+    </div>
     <div ref="container" class="place-map" @click="openAttribution" aria-label="Mapa interativo para ajustar a área" />
-    <p class="map-legend"><span>● Área real</span><span v-if="monitoringCircles?.length" class="map-monitoring-legend">┄ Proximidade: inicia a verificação</span><span v-if="currentPosition" class="map-position-legend">● Verde: celular e precisão estimada</span></p>
-    <div class="settings-actions"><button type="button" :aria-pressed="adding" :disabled="loading" @click="adding = !adding">{{ adding ? 'Cancelar adição de círculo' : 'Adicionar círculo no mapa' }}</button><button type="button" :disabled="loading" @click="addAtCenter">Adicionar no centro do mapa</button></div>
-    <p v-if="adding" class="settings-status" role="status">Toque no mapa para criar um círculo de 50 m. Depois ajuste o raio.</p>
+    <p v-if="adding" class="settings-status" role="status"><span class="settings-dot settings-dot--ok" />Toque no mapa para criar um círculo de 50 m. Depois ajuste o raio.</p>
     <p v-if="!modelValue.length && !inheritedCircles?.length" class="settings-muted">Nenhuma área definida. Adicione um círculo no ponto escolhido.</p>
-    <div v-for="(circle,index) in modelValue" :key="circle.id" class="map-circle-row" role="group" :aria-label="`Círculo ${index + 1}`"><strong>Círculo {{ index + 1 }}</strong><label :for="`radius-${circle.id}`">Raio em metros</label><input :id="`radius-${circle.id}`" type="number" min="50" max="5000" :value="radiusDrafts[circle.id] ?? circle.radiusMeters" required @input="setRadiusInput(circle.id, ($event.target as HTMLInputElement).value)" /><button type="button" @click="selected=circle.id; map?.setView([circle.latitude,circle.longitude],16)">Ver no mapa</button><button type="button" @click="moveToCenter(circle.id)">Mover para o centro do mapa</button><button type="button" class="settings-danger" @click="emit('update:modelValue', modelValue.filter(item => item.id !== circle.id))">Remover círculo</button></div>
-    <p v-if="accuracyGuidance?.exceedsNativeAccuracyLimit" class="settings-status" role="status">A leitura atual está imprecisa demais para confirmar uma transição. A área real continua preservada.</p>
-    <p v-else-if="insufficientArea" class="settings-status" role="status">A precisão atual pode dificultar a confirmação de presença. Eventos do Android e o histórico também participam da decisão.</p>
-    <details><summary>Como ajustar a área</summary><p>Arraste os centros numerados para mover e os pontos na borda para ajustar o raio. Os círculos juntos formam a área real do lugar, inclusive suas interseções.</p><p>O contorno amarelo tracejado inicia a detecção de proximidade. O lembrete usa a área real. Ajuste a proximidade no campo abaixo, sem alterar o tamanho da casa.</p><p>A posição verde mostra uma leitura e sua precisão estimada. Essa estimativa não é uma fronteira física nem uma probabilidade de confiança comprovada.</p></details>
+    <div v-if="modelValue.length" class="map-circle-list">
+      <div v-for="(circle,index) in modelValue" :key="circle.id" class="settings-row map-circle-row" role="group" :aria-label="`Círculo ${index + 1}`"><span class="settings-row-icon map-circle-number" aria-hidden="true">{{ index + 1 }}</span><div class="settings-row-text"><strong class="settings-row-title">Círculo {{ index + 1 }}</strong><div class="map-radius"><label class="sr-only" :for="`radius-${circle.id}`">Raio em metros</label><input :id="`radius-${circle.id}`" type="number" min="50" max="5000" :value="radiusDrafts[circle.id] ?? circle.radiusMeters" required @input="setRadiusInput(circle.id, ($event.target as HTMLInputElement).value)" /><span class="settings-muted" aria-hidden="true">m</span></div></div>
+        <div class="map-circle-actions"><button type="button" class="settings-icon-button" aria-label="Ver no mapa" title="Ver no mapa" @click="selected=circle.id; map?.setView([circle.latitude,circle.longitude],16)"><SettingsIcon name="search" /></button><button type="button" class="settings-icon-button" aria-label="Mover para o centro do mapa" title="Mover para o centro do mapa" @click="moveToCenter(circle.id)"><SettingsIcon name="crosshair" /></button><button type="button" class="settings-icon-button settings-danger" aria-label="Remover círculo" title="Remover círculo" @click="emit('update:modelValue', modelValue.filter(item => item.id !== circle.id))"><SettingsIcon name="trash" /></button></div></div>
+    </div>
+    <p v-if="accuracyGuidance?.exceedsNativeAccuracyLimit" class="settings-status" role="status"><span class="settings-dot settings-dot--warn" />A leitura atual está imprecisa demais para confirmar uma transição. A área real continua preservada.</p>
+    <p v-else-if="insufficientArea" class="settings-status" role="status"><span class="settings-dot settings-dot--warn" />A precisão atual pode dificultar a confirmação de presença. Eventos do Android e o histórico também participam da decisão.</p>
+    <details class="settings-help"><summary>Como ajustar a área</summary><p>Arraste os centros numerados para mover e os pontos na borda para ajustar o raio. Os círculos juntos formam a área real do lugar, inclusive suas interseções.</p><p>O contorno amarelo tracejado inicia a detecção de proximidade. O lembrete usa a área real. Ajuste a proximidade no campo abaixo, sem alterar o tamanho da casa.</p><p>A posição verde mostra uma leitura e sua precisão estimada. Essa estimativa não é uma fronteira física nem uma probabilidade de confiança comprovada.</p></details>
   </section>
 </template>
 <style>
@@ -114,16 +120,25 @@ onBeforeUnmount(() => { disposed = true; resize?.disconnect(); map?.remove(); })
 .place-map .leaflet-tile-pane { filter: brightness(.74) saturate(.7); }
 .place-map .place-map-center { display: grid; place-items: center; border: 2px solid #172132; border-radius: 50%; color: #172132; background: #bdcbf6; font: bold 13px/1 system-ui; cursor: move; }
 .place-map .place-map-radius { display: grid; place-items: center; background: transparent; cursor: ew-resize; }.place-map .place-map-radius::before { display: block; content: ''; width: 18px; height: 18px; border: 2px solid #172132; border-radius: 50%; background: #91a9ee; }
-.map-circle-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
-.map-circle-row input { width: 100px; min-width: 0; max-width: 100%; }
-.place-map-editor { min-width: 0; }
-.map-circle-row > strong { flex-basis: 100%; }
-.map-circle-row button { max-width: 100%; overflow-wrap: anywhere; }
-.map-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; color: #bdcbf6; font-size: .8rem; }
+.place-map-editor { display: grid; gap: 10px; min-width: 0; }
+.place-map-editor > p { margin: 0; }
+.place-map-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.place-map-actions { display: flex; gap: 6px; margin-left: auto; }
+.place-map-editor .settings-icon-button.map-tool { border: 1px solid var(--line-strong); background: var(--surface-raised); color: var(--text); }
+.place-map-editor .settings-icon-button.map-tool--on { border-color: transparent; color: var(--accent-ink); background: var(--accent); }
+.place-map-editor .settings-icon-button.map-tool:disabled { opacity: .45; }
+.map-circle-list { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.map-circle-row { background: var(--surface-raised); }
+.map-circle-row + .map-circle-row { border-top: 1px solid var(--line); }
+.map-circle-number { font-size: .875rem; font-weight: 600; }
+.map-radius { display: flex; align-items: center; gap: 6px; }
+.map-radius input { width: 6.5rem; min-width: 0; max-width: 100%; }
+.map-circle-actions { display: flex; flex: none; margin-left: auto; }
+.place-map-editor .settings-help { margin-top: 0; }
+.map-legend { display: flex; flex: 1 1 12rem; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: #bdcbf6; font-size: .8rem; }
 .map-monitoring-legend { color: #e6c578; }
 .map-position-legend { color: #6de3b2; }
 .map-larger-area { margin-top: 12px; }
-.map-circle-row label { font-size: .82rem; color: var(--muted); }
 .place-map .leaflet-control-attribution { color: #26344a; }
 @media (max-width: 620px) { .place-map { height: 300px; } }
 </style>
