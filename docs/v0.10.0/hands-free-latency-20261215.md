@@ -13,8 +13,10 @@ a fala que responde.
   `f378029` (branch `codex/v010-android-assistant-recovery`). Este documento
   descreve a branch até o commit `a0f8e52`, inclusive o
   [build de medição](#build-de-medição), que começa em `9d5bcee` e foi publicado
-  a partir de `cbed65f`. Os números de campo deste documento são os da revisão
-  `d1c1383`; o build de medição não os altera.
+  a partir de `cbed65f`. Os números de campo deste documento vêm das exportações dos
+  aplicativos instalados (versão `0.10.0-unstable.18`, exportadas em 15/12/2026,
+  descritas no terceiro item desta lista). São os mesmos que o documento já tinha
+  quando a branch estava em `d1c1383`; o build de medição não os altera.
 - Alterações de desempenho no Android e no Linux, telemetria de etapas nos dois
   clientes e no desktop, um cabeçalho de rota de transcrição no backend e
   ferramentas offline para comparar exportações e analisar gravações. A lista
@@ -38,7 +40,8 @@ a fala que responde.
   “amostra insuficiente”, e este documento não atribui percentis a esses grupos.
   Só sucessos entram nos percentis. Falhas ficam em distribuição separada.
 - **Populações.** Os agregados de ativação do Android têm 56 ativações concedidas
-  (02 a 15/12). A janela recente tem 5 ativações (11 a 15/12). No Linux, há 18
+  (02 a 15/12). A janela recente tem 5 ativações (11 a 15/12), dos mesmos agregados diários;
+  só uma das cinco aparece entre os 24 registros detalhados. No Linux, há 18
   ativações concedidas em 24 registros, com 6 `coordinator_unavailable`.
 - **Offsets não são comparáveis entre plataformas.** Android e Linux usam origens
   e detectores diferentes. Compare tendências dentro de cada plataforma.
@@ -158,6 +161,8 @@ telefone.
 - Android (JVM de servidor, classes de teste de depuração): uma marca de turno custa
   141,8 ns por ponto (mediana de 5 rodadas, com 200.016 chamadas por rodada). Montar
   um registro de 36 pontos com campos de detalhe custa de 5,6 a 8,9 µs por evento.
+  Trinta e seis pontos é o limite dos builds estáveis; as prévias guardam até 64
+  pontos por turno, e esse tamanho não foi medido.
   O caminho completo do registro de turno não foi medido: a gravação regrava o JSON
   inteiro do histórico a cada chamada, e esse tempo domina a medição. O custo por
   evento no aparelho não está coberto por estes números.
@@ -166,11 +171,18 @@ telefone.
   desligado foi de −0,97 ms e +0,75 ms no p50, com média de −0,11 ms. A variação entre
   execuções idênticas, de 1 a 2 ms, é maior que o efeito. Isso não prova que o custo
   é zero.
-- Escuta passiva: nenhuma linha nova roda a cada bloco de áudio enquanto o aplicativo
-  só espera a palavra, nem no Android nem no Linux. No Android, o trabalho novo roda
-  uma vez por candidato, na verificação, fora da thread de captura. No Linux, o laço
-  de espera não ganhou linha; a única linha nova do caminho de comando roda uma vez
-  por início de fala.
+- Escuta passiva no Android: há uma operação nova por leitura de áudio, uma soma
+  inteira em um contador de quadros (`framesRead`; cinco leituras por segundo),
+  acrescentada pelas marcas de idade de captura (`d747efb`). Nada mais foi
+  acrescentado por leitura: nenhuma alocação nem chamada ao sistema. Por candidato,
+  na thread de captura: a consulta de horário da plataforma para a idade de captura
+  (só quando a eleição está ligada); a criação da eleição e o início da conexão
+  antecipada (o trabalho de rede roda no executor HTTP); e, nas prévias, a leitura
+  do estado do aparelho (seu custo fica em `device.readMs`, ver a nota 10 da
+  revisão). A verificação local roda fora da thread de captura.
+- Escuta passiva no Linux: nenhuma linha nova roda a cada bloco de áudio enquanto o
+  aplicativo só espera a palavra. O laço de espera não ganhou linha; a única linha
+  nova do caminho de comando roda uma vez por início de fala.
 
 ## Trechos fora da telemetria
 
@@ -232,8 +244,10 @@ uma medição: são populações diferentes.
   o player forneceu. Não é medição de som.
 - Os dois são opcionais: ficam ausentes quando a plataforma não fornece o carimbo
   (para um bipe de 40 ms o do player pode nunca ficar disponível). Nunca viram zero.
-- Custo na escuta passiva: uma soma inteira por leitura (cinco por segundo). As
-  consultas à plataforma acontecem só por candidato e só durante o bipe.
+- Custo na escuta passiva: uma soma inteira por leitura (cinco por segundo). Há
+  duas consultas à plataforma: uma por candidato, no candidato, para a idade de
+  captura; e uma durante o bipe, para a estimativa de apresentação do primeiro
+  quadro.
 - Não validados em aparelho: se o telefone devolve carimbos válidos e o custo das
   duas consultas no aparelho não foram medidos.
 - O comparador (`scripts/hands-free/compare-wake-exports.py`) mostra a idade de
@@ -311,7 +325,7 @@ Build de medição (cada linha é uma chave ou marca; a unidade está no fim):
 - **Candidato, prévia:** `verificationCpuMs` e `verificationPrefixCpuMs`, CPU da thread da verificação final e do prefixo; ausentes se a leitura falha ou é negativa. `9d5bcee`.
 - **Candidato, prévia:** `device`, com `interactive`, `locked`, `charging`, `powerSave`, `deviceIdle`, `network` (`wifi`, `cellular`, `ethernet`, `bluetooth`, `other`, `none`), `vpn`, `metered` e `readMs` (custo da leitura, na thread de captura). `9d5bcee`.
 - **Candidato, prévia:** `cueRoute`, saída do bipe (`speaker`, `earpiece`, `wired`, `bluetooth`, `usb`, `hearing_aid`, `other`, `unknown`), lida depois que o bipe começa a tocar. `9d5bcee`.
-- **Candidato, todas as versões:** `coordinator.claimTransport` (`direct`, `preconnected_ready`, `preconnected_waited`, `preconnect_failed`), também em claims não concedidos. `971c607`, `cbed65f`.
+- **Candidato, todas as versões:** `coordinator.claimTransport` (`direct`, `preconnected_ready`, `preconnected_waited`, `preconnect_failed`), também em claims não concedidos. A chave nasce em `971c607`; `cbed65f` só corrige a posse da eleição antecipada e acrescenta testes. Se `claim()` retorna antes de tentar qualquer requisição (sem sessão ou candidato velho demais), a chave não é gravada e fica ausente do registro.
 - **Marcas de candidato, todas as versões (em `offsetsMs`):** `claim_preconnect_started` e `claim_preconnect_connected`, início da conexão antecipada e conexão pronta, em ms desde a decisão. `971c607`.
 - **Configuração, prévia:** `previewDiagnostics`, `wakeRecordLimit`, `eventLimit` e `turnMarkLimit`. `9d5bcee`.
 - **Configuração, todas as prévias:** `turnLatencyDetails` passa a ser verdadeiro (antes, só em depuração). `9d5bcee`.
@@ -332,8 +346,12 @@ Medido com provedores falsos, em processo (não com provedores reais):
   p50 0,31 a 0,52 ms. N=200 após 20 de aquecimento. O valor não cresce com o atraso
   do provedor (0, 40 e 200 ms).
 - Banco: 8 a 9 leituras e 2 escritas em série até o primeiro segmento; 1 leitura no
-  pedido de síntese. Cada ida ao PostgreSQL custa cerca de 0,26 a 0,37 ms no mesmo
-  host (pgbench), o que dá 2,6 a 5,6 ms por turno como piso. Leituras independentes
+  pedido de síntese. Cada ida ao PostgreSQL custa cerca de 0,26 a 0,37 ms (pgbench contra um
+  PostgreSQL local em contêiner, no mesmo host; não é o banco de produção). Com uma
+  ida por gravação, um turno depois do primeiro faz de 10 a 11 idas (8 a 9
+  leituras e 2 gravações): 2,6 a 4,1 ms. Supondo três idas por gravação (BEGIN, lote
+  e COMMIT; é uma suposição, não foi medido), são 14 a 15 idas: 3,6 a 5,6 ms. O piso
+  é, portanto, de 2,6 a 5,6 ms por turno, conforme a suposição. Leituras independentes
   sobrepostas renderiam no máximo 1,0 a 2,2 ms e exigiriam outro DbContext; o ganho
   não compensa.
 - Cópias e serialização: bem abaixo de 1 ms por turno.
@@ -343,9 +361,17 @@ Medido com provedores falsos, em processo (não com provedores reais):
   no primeiro item). No mesmo turno e com o mesmo relógio, os bytes são idênticos.
 - Pedido simples e pedido com ferramenta montam o mesmo contexto, as mesmas
   instruções e o mesmo esquema de ferramentas antes do provedor. Não há roteador.
-- Proxy: com nginx padrão, o buffer não atrasa o primeiro byte nem os 7.680 bytes do
-  limiar de partida do Android (diferença de até 0,05 ms). Por isso
-  `X-Accel-Buffering` não foi acrescentado ao stream de voz.
+- Proxy: `POST /api/voice/speech/segments` e o fluxo de chat já enviam
+  `X-Accel-Buffering: no`, e já enviavam na base `f378029`; `POST /api/voice/speech`
+  não envia. No banco de ensaio (nginx 1.27 padrão em contêiner local, cadências
+  sintéticas; não é o proxy de produção, cuja configuração é desconhecida), o buffer
+  não atrasa o primeiro byte nem os 7.680 bytes do limiar de partida do Android
+  (diferença de até 0,05 ms). Por isso o cabeçalho não foi acrescentado a esse
+  endpoint. O mesmo ensaio mostra algo que este documento omitia: até 16.384 bytes,
+  com blocos de 4.800 bytes, o caminho com buffer entregou um intervalo de bloco
+  depois (100,0 ms a 1x, 49,9 ms a 2x, 25,0 ms a 4x), e nenhuma diferença com blocos
+  de 960 bytes. Isso é depois do limiar de partida, então não muda o tempo até o
+  primeiro som; o efeito sobre falhas no meio da fala não foi investigado.
 - A síntese fica no serviço `aegis-tts`, fora deste repositório. O piso de 1,43 s do
   primeiro byte não está no controlador, que repassa e descarrega a cada leitura.
 
@@ -373,6 +399,7 @@ implementado em `0b49903` (todas as versões).
 | Handover de reprodução do Android em paralelo com a espera da síntese | 0,25 a 0,97 s por resposta | Só código | Antecipa o modo de áudio e muda a janela de interrupção; possível artefato audível | Aparelho; marcos `playback_*`; testes de interrupção |
 | Fechamento do Linux alinhado ao do Android | Cerca de 0,6 s por turno | Nenhum (constante) | Cortar pausas e correções no meio | Bateria de pausas e correções no notebook |
 | Leitura de captura do Android em blocos de 20 ms na fase de comando | 0 a 200 ms (média perto de 100 ms) | Mais despertares de CPU durante o comando; nada em repouso | A tolerância efetiva a pausas, hoje entre 0,8 e 1,0 s, cairia para 0,8 s | Bateria de pausas |
+| Enviar `X-Accel-Buffering: no` também em `POST /api/voice/speech` | Remove a retenção de até um intervalo de bloco depois dos primeiros 16 KB atrás de um proxy com buffer padrão; nada no primeiro som | Uma linha no backend | Toca o fluxo de voz do backend, onde há outro trabalho em andamento; o proxy real pode já desligar o buffer | O mesmo ensaio contra a configuração do proxy real e a gravação de uma resposta longa |
 | Memo de DNS do claim no processo, com invalidação em falha e em troca de rede | Até 98 ms médios por ativação no Android (61% de conexões novas × 161,2 ms) e a cauda de DNS de até 1 s | Só código; nenhum tráfego novo | Endereço velho depois de troca de rede custa uma ativação muda, porque o claim não tenta de novo. Se o tempo contado como DNS for o túnel privado acordando, o custo só muda de lugar | Aparelho: 30 ativações frias por variante, com perda e troca de rede |
 | Conexão antecipada no candidato primário, com o claim só depois da verificação | De cerca de 145 a 178 ms médios por ativação no Android (a conexão se abre durante os 236 ms médios de lookahead e verificação) | Uma conexão por candidato, sem requisição e sem credencial (342 candidatos em 14 dias, perto de 24 por dia); nada em repouso. Antes vedada pelo contrato “sem conexão preventiva por candidato”; autorizada em 15/12/2026 e no build de medição | Tráfego gerado por candidato que a verificação rejeita (265 de 342); conexão ociosa até expirar | Decisão do dono; aparelho: 30 ativações frias por variante |
 | Keep-alive do claim enquanto a escuta está ligada | Até 178 ms médios por ativação e a cauda de DNS | Cerca de uma requisição por minuto em repouso (perto de 1.440 por dia), vedada pelos contratos atuais e por teste fixado | Bateria; rádio acordado em rede móvel | Decisão do dono; aparelho com medição de bateria |
@@ -383,7 +410,7 @@ implementado em `0b49903` (todas as versões).
 | Montar o `AudioTrack` do bipe e gravar o PCM durante o claim, com `play()` só depois da concessão | Parte dos 76,0 ms médios entre enfileirar o bipe e o retorno de `play()`; a divisão só existe a partir dos marcos `cue_track_built` e `cue_pcm_written` | Um player parado por candidato que chega ao claim, por no máximo 2 s | Recurso de áudio antes da concessão; o perdedor precisa liberar sem som; rota e foco não podem mudar | Aparelho: os dois marcos; teste de perdedor silencioso, cancelamento e sessão antiga |
 | Prioridade da thread da verificação local e duas threads no ONNX | Não medido. A verificação leva 240 ms de mediana nos 24 candidatos recentes e roda com uma thread e prioridade padrão | Rajada de CPU maior por candidato (perto de 24 por dia) | Duas threads só valem com scores idênticos bit a bit no runtime do aparelho; prioridade alta pode disputar CPU com a captura | Aparelho: scores bit a bit nas fixtures e tempo de verificação antes e depois |
 | Leitura passiva do Android menor que 200 ms | Até cerca de 100 ms médios: o candidato só é observado quando a leitura de 200 ms retorna (de 24 a 202 ms nos 24 candidatos recentes) | Mais despertares de CPU em repouso; a leitura de 200 ms foi escolhida por bateria e é fixada por teste | Bateria em repouso | Decisão do dono; medição de bateria em repouso |
-| Tirar do caminho da resposta o checkpoint de métricas do Android | Não medido no aparelho. Implementado em `0b49903`. A única medição é o teste JVM cuja linha `CHECKPOINT_TIMING` está citada acima (uma execução); o custo no telefone não foi medido. O checkpoint serializa o histórico inteiro de métricas no mesmo passo em que o estado muda para “processando” (antes de preparar o backend do turno) e para “respondendo” (no primeiro áudio). A gravação em disco já é assíncrona e o caminho do bipe já adia esse trabalho | Só código | Ordem dos eventos de telemetria e disputa pela trava das métricas | Perfil no aparelho: tempo de serialização por turno; equivalência do JSON persistido |
+| Tirar do caminho da resposta o checkpoint de métricas do Android | Não medido no aparelho. Implementado em `0b49903`. A única medição é o teste JVM cuja linha `CHECKPOINT_TIMING` está citada na seção [Build de medição](#build-de-medição) (uma execução); o custo no telefone não foi medido. O checkpoint serializa o histórico inteiro de métricas no mesmo passo em que o estado muda para “processando” (antes de preparar o backend do turno) e para “falando” (no primeiro áudio). A gravação em disco já é assíncrona e o caminho do bipe já adia esse trabalho | Só código | Ordem dos eventos de telemetria e disputa pela trava das métricas | Perfil no aparelho: tempo de serialização por turno; equivalência do JSON persistido |
 
 Duas opções ficam registradas como descartadas, fora da tabela: tocar o bipe antes da
 resposta do servidor (o perdedor ficaria audível; contraria
@@ -746,7 +773,7 @@ Ordem recomendada:
 
 1. Sessão de medição no celular, de cerca de 20 minutos do dono: o build de
    desenvolvimento `0.10.0-unstable.19`, que já existe e tem os marcos novos, um gravador externo, 30 ativações com a tela
-   bloqueada e 30 com a tela ligada, exportando o arquivo ao fim de cada bloco de 30 ensaios, conforme a [sessão com o build de medição](hands-free-latency-protocol.md#sessão-com-o-build-de-medição).
+   bloqueada e 30 com a tela ligada, exportando o arquivo ao fim de cada bloco de 30 ensaios (regra do celular com `0.10.0-unstable.19`; a de cada aparelho está no passo 4 da seção), conforme a [sessão com o build de medição](hands-free-latency-protocol.md#sessão-com-o-build-de-medição).
    Saída:
    uma tabela com quatro trechos (fim da palavra até a decisão; idade do áudio na
    leitura; decisão até o primeiro avanço do player; player até o som) e a contagem de
@@ -760,7 +787,8 @@ Ordem recomendada:
    sem resposta do servidor não será feito (decisão de 15/12/2026, ver abaixo).
 
 Expectativa, da decisão do detector até o pedido do bipe, em médias de 14 dias. São
-tetos calculados, não medições:
+tetos calculados, não medições. Cada uma das duas últimas linhas parte da linha de
+554,2 ms (554,2 menos 98 e 554,2 menos 178); são alternativas, não uma soma:
 
 | Situação | Tempo |
 |---|---|
@@ -793,8 +821,10 @@ continua como alternativa não habilitada. O roteiro da sessão está em
 - Os limiares do analisador acústico vêm de áudio sintético e não foram validados em
   gravações reais. Calibre com um arquivo curto antes de cada sessão longa, conforme
   o [protocolo](hands-free-latency-protocol.md).
-- Exportar a telemetria em lotes de até 24 ativações e antes de fechar o aplicativo
-  desktop.
+- Exportar a telemetria em lotes e antes de fechar o aplicativo. O limite é 24 no
+  notebook e no celular com versão estável ou anterior ao build de medição; o celular
+  com `0.10.0-unstable.19` guarda 64 candidatos. A cadência de cada aparelho está no
+  passo 4 da [sessão com o build de medição](hands-free-latency-protocol.md#sessão-com-o-build-de-medição).
 - Medir os marcos `playback_*` e `claim_*` no aparelho, para fechar os ganhos ainda
   em “a medir”.
 - Validar a saída antecipada no notebook, se ela for reaberta: falhas de áudio no início

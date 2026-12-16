@@ -125,10 +125,13 @@ Casos de falha e ruído:
    também exclui por clipe no próprio arquivo e por estímulo não localizado.
 3. Cada revisão e cada aparelho precisam de pelo menos 30 ensaios válidos no
    cenário principal. Se o p95 não estabilizar com 30, amplie a amostra.
-4. A telemetria do produto é exportada em lotes antes de 24 ativações e antes de
-   fechar o aplicativo de desktop, para que nenhum registro seja perdido pelo
-   limite do buffer. Cada exportação é comparada com
-   `scripts/hands-free/compare-wake-exports.py`.
+4. A telemetria do produto é exportada em lotes, para que nenhum registro seja
+   perdido pelo limite do buffer, e antes de fechar o aplicativo. O limite é 24
+   no notebook e no celular com versão estável ou anterior ao build de medição;
+   o celular com o build de medição guarda mais (64 candidatos). A cadência exata
+   de cada aparelho está no passo 4 da
+   [sessão com o build de medição](#sessão-com-o-build-de-medição). Cada
+   exportação é comparada com `scripts/hands-free/compare-wake-exports.py`.
 5. Os materiais de ensaio são apenas de teste. Não há conteúdo privado nas
    gravações, nos arquivos de estímulo nem nos manifestos.
 6. Operador marca `answer_start_ms` e `datum_start_ms` por ouvido, em um editor
@@ -176,7 +179,10 @@ menos `--wave-min`. Sem candidato aceito, o trial é `stimulus_not_found`.
 Limiares padrão e medidas sintéticas: correlação de forma de onda 1,000 para o
 estímulo verdadeiro (com e sem pausa interna) e no máximo 0,071 para o ruído de
 envelope parecido. O limiar de 0,50 fica no meio dessa folga. Esses números vêm
-de áudio sintético e não foram validados em gravações reais.
+de áudio sintético e não foram validados em gravações reais. Os testes só
+afirmam que o escore do ruído fica abaixo do limiar; os dois números foram
+reproduzidos com os sinais sintéticos dos testes (`acoustic_latency_test.py`) e
+não são afirmados por nenhum teste.
 
 Depois de localizar o estímulo, o analisador busca o bipe com a correlação do
 modelo sobre as amostras (`--cue-min`, padrão 0,5), e mede A. O primeiro som
@@ -258,8 +264,9 @@ um aparelho por vez.
 - Do player ao som: `cue_first_frame_presented_estimate` quando o aparelho fornece;
   senão, o que sobrar do A acústico depois dos outros trechos, marcado como estimativa
   porque mistura uma mediana offline com valores por tentativa.
-- Exporte o JSON conforme o passo 4 da [sessão com o build de medição](#sessão-com-o-build-de-medição): o registro guarda os 24 candidatos mais recentes
-  e os rejeitados também ocupam lugar.
+- Exporte o JSON conforme o passo 4 da [sessão com o build de medição](#sessão-com-o-build-de-medição).
+  O número de candidatos guardados depende do build (64 no build de medição, 24 nos
+  builds estáveis e anteriores) e os candidatos rejeitados também ocupam lugar.
 - Conte como falha de ativação cada chamada sem bipe e anote quantas vezes foi preciso
   repetir a palavra.
 
@@ -273,18 +280,39 @@ passos nesta ordem.
 
 1. Antes de atualizar, registre cerca de 10 ativações com a versão atual
    (`0.10.0-unstable.18`), com a montagem acústica deste protocolo, e exporte o
-   JSON de telemetria. Guarde o arquivo com a versão e a data no nome.
+   JSON de telemetria. Guarde o arquivo com a versão e a data no nome. As 10
+   ativações cabem nos 24 registros dessa versão; uma exportação no fim basta.
 2. Atualize o aplicativo para `0.10.0-unstable.19` e confirme a versão instalada
    antes do primeiro ensaio. Não misture versões dentro de um bloco.
 3. Rode os blocos do cenário principal, um bloco por revisão e aparelho, como na
    seção de blocos. O protocolo não define qual é o cenário principal: escolha
-   antes do primeiro ensaio e registre a escolha na ficha. Cada bloco precisa de
-   pelo menos 30 ensaios válidos no cenário escolhido.
-4. Exporte em blocos. A prévia guarda os últimos 64 candidatos e até 256 eventos,
-   e os registros de turno ocupam no máximo metade desses eventos (128). Exporte ao
-   fim de cada bloco de 30 ensaios. Se um bloco passar de 50 tentativas de ativação
-   (contando as que falharam), exporte também no meio do bloco. Exporte pelo menos a
-   cada 100 turnos e sempre antes de fechar o aplicativo.
+   antes do primeiro ensaio e registre a escolha na ficha. Sugestão, não regra:
+   tela bloqueada, alto-falante do próprio aparelho, um pedido simples feito
+   depois do bipe, um aparelho por vez. A escolha é do dono e deve ser escrita
+   na ficha. Cada bloco precisa de pelo menos 30 ensaios válidos no cenário
+   escolhido.
+4. Exporte em blocos, com a regra do aparelho. Em todos, exporte antes de fechar o
+   aplicativo.
+   - Celular com `0.10.0-unstable.19`: a prévia guarda os últimos 64 candidatos e
+     até 256 eventos, e os registros de turno ocupam no máximo metade desses
+     eventos (128). Exporte ao fim de cada bloco de 30 ensaios. Se um bloco passar
+     de 50 tentativas de ativação (contando as que falharam), exporte também no
+     meio do bloco. Exporte pelo menos a cada 100 turnos.
+   - Notebook (qualquer versão): só as últimas 24 tentativas de ativação e os
+     últimos 24 turnos ficam guardados. Exporte depois do 15º ensaio de um bloco e
+     de novo no fim do bloco; nunca deixe passar mais de 20 tentativas de ativação
+     (contando as que falharam) nem mais de 20 turnos entre duas exportações. Nada
+     é exportado sozinho quando o aplicativo fecha.
+   - Celular com versão estável ou anterior a `0.10.0-unstable.19`: ficam os
+     últimos 24 candidatos (os rejeitados também ocupam lugar) e um único anel de
+     128 eventos, dividido entre mudanças de estado e registros de turno, sem
+     proteção para os de turno; eles saem antes do que no build de medição. Um
+     ensaio escreve cerca de 5 mudanças de estado (capturando, processando,
+     falando e a volta à escuta) mais o registro do turno; contando repetições, até
+     8 eventos, o que mantém cerca de 16 turnos. Exporte a cada 8 ensaios (margem de
+     duas vezes) e nunca deixe passar mais de 12 tentativas de ativação entre duas
+     exportações. A contagem de eventos por ensaio é uma estimativa lida no código,
+     não uma medida.
 5. Rode os comandos a partir da raiz do repositório. O comparador lê os arquivos
    exportados; o analisador acústico lê a gravação e o manifesto da sessão acústica.
 
