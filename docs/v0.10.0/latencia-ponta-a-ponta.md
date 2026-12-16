@@ -300,7 +300,7 @@ Feito no servidor 47 e já em produção. O modelo, os pesos, a semente e o núm
 | 18 a 41 palavras | 1,40 s | 1,10 a 1,19 s |
 
 - **O som não é idêntico byte a byte.** A diferença medida entre o áudio antigo e o novo é de 0,2 a 1,1 dB, a mesma ordem do ruído de arredondamento que o motor já tinha (0,1 a 0,9 dB). Outra "tomada" da mesma frase difere de 12 a 24 dB.
-- **Ninguém ouviu ainda.** Os pares para comparar estão no servidor 47, em `~/aegis-latency-lab/ab/` (`N-atual.wav` e `N-compilado.wav`).
+- **Conferido de ouvido.** Em 2026-12-16 o proprietário ouviu cinco pares de comparação, a mesma frase na versão anterior e na compilada, de 1 a 17 palavras, e não percebeu diferença.
 - A partida do serviço ficou cerca de 23 s mais lenta (compilação).
 - Voltar atrás, no servidor 47: `python3 ~/.local/share/aegis-tts-f5/activate_version.py rollback`.
 
