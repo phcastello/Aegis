@@ -1619,6 +1619,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         var wakeCandidate:HandsFreeWakeCandidate?=null
         var pendingVerification:HandsFreePendingWakeVerification?=null
         var wakePrefix:HandsFreeWakePrefixVerification<HandsFreeWakeVerifier.Replay>?=null
+        var wakeElection:HandsFreeWakeElection?=null
         var verificationStartedAt=0L
         var candidateObservedAt=0L
         var candidateDecisionEstimatedAt=0L
@@ -1752,6 +1753,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 diagnosticCancelGeneration=cancellationGeneration
                 if(diagnosticCancelled) {
                     closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
+                    wakeLatency?.coordinator(wakeElection);wakeElection?.close();wakeElection=null
                     finishWakeLatency("candidate_cancelled")
                 }
                 while(pendingDiagnostics.hasNext()) {
@@ -1881,6 +1883,11 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }catch(_:RuntimeException){}
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
+                        val expectedEpoch=candidateEpoch
+                        // Opens the claim connection during verification; closing this election before hand-off sends nothing.
+                        wakeElection=if(electWake)HandsFreeWakeElection({NodeNativeSession.read(context)},
+                            {SystemClock.elapsedRealtime()},candidateDeadline,
+                            {current(generation) && electionEpoch.get()==expectedEpoch && !pendingActivation},wakeVerifier!=null).also{it.preconnect()} else null
                         if(wakeVerifier!=null)metrics.add("wake_verifier_candidates")
                         // Score the already captured frames while the lookahead arrives; a rejected submit only loses this head start.
                         val prefixVerifier=wakeVerifier
@@ -1908,10 +1915,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     event=-1L
                     val candidate=wakeCandidate
                     if(candidate!=null && (wakeVerifier==null || candidate.ready(streamSamples))) {
-                        val expectedEpoch=candidateEpoch
-                        val election=if(electWake)HandsFreeWakeElection({NodeNativeSession.read(context)},
-                            {SystemClock.elapsedRealtime()},candidateDeadline,
-                            {current(generation) && electionEpoch.get()==expectedEpoch && !pendingActivation},wakeVerifier!=null) else null
+                        val election=wakeElection;wakeElection=null
                         verificationStartedAt=SystemClock.elapsedRealtime()
                         val candidateLatency=wakeLatency
                         candidateLatency?.mark("verification_preparation_started",verificationStartedAt)
@@ -2001,6 +2005,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                 } else if(pendingVerification!=null || wakeCandidate!=null) {
                     closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
+                    wakeLatency?.coordinator(wakeElection);wakeElection?.close();wakeElection=null
                     finishWakeLatency("candidate_displaced")
                 }
                 if(batteryStudy) {
@@ -2092,7 +2097,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             buffer.copyInto(command,0,offset,count);count-offset
                         }
                         verifiedPending?.close();if(verifiedPending!=null)pendingVerification=null
-                        wakeCandidate=null;wakePrefix?.close();wakePrefix=null
+                        wakeCandidate=null;wakePrefix?.close();wakePrefix=null;wakeElection?.close();wakeElection=null
                         captured=true;commandStarted=now
                         HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                         if(!continuation)collection.appendPost(captureEvent,command,0,length)
@@ -2195,7 +2200,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 realtime?.close();backend?.abortCapture()
                 synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout")"empty" else "failed",endReason?:captureExit)}
             }
-            wakePrefix?.close();wakePrefix=null
+            wakePrefix?.close();wakePrefix=null;wakeElection?.close();wakeElection=null
             verificationExecutor?.shutdownNow()
             trace=null
             captureConfirmed=false;recorder=null

@@ -306,6 +306,7 @@ internal class HandsFreeWakeLatency(
     private var verificationCpuNs:Long?=null
     private var verificationPrefixCpuNs:Long?=null
     private var device:JSONObject?=null
+    private var claimTransport:String?=null
 
     /** Verifier score of a terminal outcome; null when no verifier score was produced. */
     @Synchronized fun verifierScore(score:Float?){verifierScore=score}
@@ -324,6 +325,9 @@ internal class HandsFreeWakeLatency(
     @Synchronized fun coordinator(election:HandsFreeWakeElection?) {
         coordinator=election?.coordinatorTiming
         transport=election?.transportTiming
+        claimTransport=election?.claimTransport
+        election?.preconnectStartedAtMs?.let{mark("claim_preconnect_started",it)}
+        election?.preconnectConnectedAtMs?.let{mark("claim_preconnect_connected",it)}
     }
     /** Age of the audio the platform had captured when the app read it; both values are optional telemetry. */
     @Synchronized fun capture(framesAheadOfRead:Long,timestampAgeAtReadReturnMs:Long) {
@@ -355,6 +359,7 @@ internal class HandsFreeWakeLatency(
             it.responseBodyMs?.let{ms->network.put("responseBodyMs",ms)}
             it.reused?.let{reused->network.put("connectionReused",reused)}
         }
+        claimTransport?.let{network.put("claimTransport",it)}
         return JSONObject().put("candidateObservedAt",Instant.ofEpochMilli(observedWallMs).toString())
             .put("candidateReadSamples",readSamples).put("candidateOffsetSamples",decisionOffsetSamples)
             .put("offsetBasis","primary_decision_sample_estimated_from_read_return")
