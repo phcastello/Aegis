@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
 import { placesApi, locationApi, dateLabel, type Place, type Circle, type MapConfig, type SearchResult, type LocationPermissions, type LocationObservation } from '../services/domains';
 import { suggestedMonitoringPadding, previewMonitoringEnvelope, placeAreaLabel, proximityLabel, inheritedPlaceCircles } from '../services/monitoringEnvelope';
@@ -25,6 +26,7 @@ watch(realCircles, () => { proximityConfirmed.value = false; }, { deep: true, fl
 watch([proximityEnabled, proximityPadding], () => { proximityConfirmed.value = false; }, { flush: 'sync' });
 useLocationPermissionRefresh(props.platform, permissions);
 const typeLabels: Record<Place['type'], string> = { property: 'Propriedade', room: 'Cômodo', outdoor: 'Área externa', other: 'Outro lugar' };
+const typeIcons = { property: 'home', room: 'door', outdoor: 'tree', other: 'map-pin' } as const;
 function snapshot() { return JSON.stringify({ name: name.value.trim(), type: type.value, parentId: parentId.value, aliases: [...new Set(aliases.value.split(',').map(alias => alias.trim()).filter(Boolean))], circles: circles.value, proximityEnabled: proximityEnabled.value, proximityPadding: proximityPadding.value }); }
 const dirty = computed(() => editing.value && (mapDraftDirty.value || snapshot() !== baseline.value));
 watch(dirty, value => emit('dirty', value));
@@ -121,63 +123,98 @@ async function permission() { await operation(async () => { await locationApi('r
 async function remove() { if (!deleteTarget.value) return; const item = deleteTarget.value; await operation(async () => { await placesApi('remove', { expectedRevision: item.revision }, item.id); deleteTarget.value = null; resultPlaceId.value = null; await load(); notice.value = 'Lugar removido.'; }); }
 </script>
 <template>
-  <section ref="panel" aria-labelledby="places-title"><h2 id="places-title">Lugares</h2>
+  <section ref="panel" aria-labelledby="places-title">
+    <div class="settings-section-header place-header"><h2 id="places-title">Lugares</h2>
+      <template v-if="!editing">
+        <button type="button" class="settings-icon-button" :aria-label="busy ? 'Atualizando…' : 'Atualizar'" :title="busy ? 'Atualizando…' : 'Atualizar'" :disabled="busy" @click="operation(load)"><SettingsIcon name="refresh" /></button>
+        <button data-new-place class="settings-primary" :disabled="busy" @click="open()"><SettingsIcon name="plus" />Novo lugar</button>
+      </template>
+    </div>
     <template v-if="!editing">
-      <div class="settings-actions"><button data-new-place class="settings-primary" :disabled="busy" @click="open()">Novo lugar</button><button :disabled="busy" @click="operation(load)">{{ busy ? 'Atualizando…' : 'Atualizar' }}</button></div>
       <p v-if="error" class="settings-error" role="alert">{{ error }}</p><p v-if="notice && !resultPlaceId" class="settings-status" role="status">{{ notice }}</p>
     </template>
-    <form v-if="editing" ref="editor" :inert="busy" class="settings-card settings-form place-editor" @submit.prevent="save">
-      <h3>{{ target ? 'Editar lugar' : 'Novo lugar' }}</h3>
-      <fieldset class="place-group"><legend>Identificação</legend>
-        <label>Nome<input ref="nameInput" v-model="name" maxlength="100" required autocomplete="off" placeholder="Ex.: Casa" /></label>
-        <div class="settings-grid"><label>Tipo<select v-model="type"><option v-for="(label,key) in typeLabels" :key="key" :value="key">{{ label }}</option></select></label><label>Faz parte de<select v-model="parentId"><option :value="null">Lugar independente</option><option v-for="item in parentOptions" :key="item.place.id" :value="item.place.id">{{ '— '.repeat(item.depth) }}{{ item.place.name }}</option></select></label></div>
-        <label>Apelidos, separados por vírgula<input v-model="aliases" placeholder="Ex.: minha casa, residência" /></label>
-      </fieldset>
-      <fieldset v-if="type !== 'room' || circles.length" class="place-group place-location"><legend>Localização e área</legend>
+    <form v-if="editing" ref="editor" :inert="busy" class="place-editor" @submit.prevent="save">
+      <h3 class="place-editor-title">{{ target ? 'Editar lugar' : 'Novo lugar' }}</h3>
+      <div class="settings-group place-group" role="group" aria-labelledby="place-identity-title"><h3 id="place-identity-title" class="settings-group-title">Identificação</h3>
+        <label class="place-field"><span>Nome</span><input ref="nameInput" v-model="name" maxlength="100" required autocomplete="off" placeholder="Ex.: Casa" /></label>
+        <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="home" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-type">Tipo</label></div><select id="place-type" v-model="type"><option v-for="(label,key) in typeLabels" :key="key" :value="key">{{ label }}</option></select></div>
+        <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="tree" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-parent">Faz parte de</label></div><select id="place-parent" v-model="parentId"><option :value="null">Lugar independente</option><option v-for="item in parentOptions" :key="item.place.id" :value="item.place.id">{{ '— '.repeat(item.depth) }}{{ item.place.name }}</option></select></div>
+        <label class="place-field"><span>Apelidos, separados por vírgula</span><input v-model="aliases" placeholder="Ex.: minha casa, residência" /></label>
+      </div>
+      <div v-if="type !== 'room' || circles.length" class="settings-group place-group place-location" role="group" aria-labelledby="place-area-title"><h3 id="place-area-title" class="settings-group-title">Área no mapa</h3>
         <div class="place-map-tools">
-          <label>Buscar endereço<input v-model="query" :disabled="!mapConfig.geocodingConfigured || searchBusy" placeholder="Rua, número e cidade" @keydown.enter.prevent="search" /></label>
-          <div class="settings-actions"><button type="button" :disabled="!mapConfig.geocodingConfigured || searchBusy || !query.trim()" @click="search">{{ searchBusy ? 'Buscando…' : 'Buscar endereço' }}</button><button v-if="platform === 'android' && !permissions?.foreground" type="button" :disabled="busy" @click="permission">Permitir localização</button><button type="button" :disabled="locationBusy || (platform === 'android' && !permissions?.foreground)" @click="current">{{ locationBusy ? 'Localizando…' : 'Minha localização' }}</button></div>
+          <div class="place-search">
+            <label class="place-search-field"><span class="sr-only">Buscar endereço</span><input v-model="query" :disabled="!mapConfig.geocodingConfigured || searchBusy" placeholder="Rua, número e cidade" @keydown.enter.prevent="search" /></label>
+            <button type="button" class="settings-icon-button place-search-go" title="Buscar endereço" :disabled="!mapConfig.geocodingConfigured || searchBusy || !query.trim()" @click="search"><SettingsIcon name="search" /><span class="sr-only">{{ searchBusy ? 'Buscando…' : 'Buscar endereço' }}</span></button>
+          </div>
+          <div class="settings-toolbar"><button v-if="platform === 'android' && !permissions?.foreground" type="button" :disabled="busy" @click="permission"><SettingsIcon name="shield" />Permitir localização</button><button type="button" :disabled="locationBusy || (platform === 'android' && !permissions?.foreground)" @click="current"><SettingsIcon name="crosshair" />{{ locationBusy ? 'Localizando…' : 'Minha localização' }}</button></div>
           <small v-if="!mapConfig.geocodingConfigured">Busca indisponível. Você pode ajustar a área pelo mapa.</small>
           <p v-if="searchMessage" :class="searchError ? 'settings-error' : 'settings-status'" :role="searchError ? 'alert' : 'status'">{{ searchMessage }}</p>
-          <ul v-if="searchResults.length" class="place-search-results" aria-label="Sugestões de endereço"><li v-for="(result,index) in searchResults" :key="index"><button type="button" @click="choosePoint(result)"><strong>{{ result.name }}</strong><small>Ver no mapa · mantém a área atual</small></button></li></ul>
+          <ul v-if="searchResults.length" class="place-search-results" aria-label="Sugestões de endereço"><li v-for="(result,index) in searchResults" :key="index"><button type="button" @click="choosePoint(result)"><SettingsIcon name="map-pin" /><span><strong>{{ result.name }}</strong><small>Ver no mapa · mantém a área atual</small></span></button></li></ul>
           <p v-if="locationMessage" :class="locationError ? 'settings-error' : 'settings-status'" :role="locationError ? 'alert' : 'status'">{{ locationMessage }}</p>
           <small v-if="currentPosition">Precisão estimada: {{ Math.round(currentPosition.accuracyMeters) }} m · {{ dateLabel(currentPosition.capturedAt) }}</small>
         </div>
         <PlaceMap v-model="circles" :config="mapConfig" :center="mapCenter" :current-position="currentPosition" :monitoring-circles="monitoringCircles" :inherited-circles="inheritedCircles" @draft-dirty="mapDraftDirty = $event" />
         <small v-if="inheritedCircles.length">Área real herdada do lugar pai. Edite o pai para modificar seus círculos.</small>
-        <label v-if="circles.length" class="area-confirm"><input v-model="areaConfirmed" type="checkbox" />Conferi a área que representa este lugar.</label>
-      </fieldset>
-      <fieldset v-if="type !== 'room' && realCircles.length" class="place-group">
-        <legend>Detecção de proximidade</legend>
-        <label class="area-confirm"><input v-model="proximityEnabled" type="checkbox" />Usar uma região de proximidade</label>
-        <small>Esta área inicia a detecção. O lembrete usa a área real.</small>
-        <template v-if="proximityEnabled"><label>Extensão além de cada círculo real, em metros<input v-model.number="proximityPadding" type="number" min="50" max="1000" required /></label><small>Área real: {{ placeAreaLabel(realCircles) }} · Proximidade: {{ placeAreaLabel(monitoringCircles) }}</small></template>
-        <label v-if="proximityEnabled || proximityChanged" class="area-confirm"><input v-model="proximityConfirmed" type="checkbox" />Confiro e aprovo {{ proximityEnabled ? 'esta região de proximidade' : 'desativar a região de proximidade' }}.</label>
-        <small v-if="proximityEnabled && !proximityConfirmed">Após uma mudança da área real, a proximidade aguarda sua aprovação. As geofences reais continuam válidas.</small>
-      </fieldset>
-      <small v-if="type === 'room' && !circles.length">Este cômodo usa a área do lugar pai. GPS não identifica cômodos.</small>
-      <details><summary>Saiba mais sobre lugares e precisão</summary><p>Círculos sobrepostos formam uma única área. A posição do celular, marcada em verde, é uma observação separada: buscar um endereço ou usar “Minha localização” apenas move o mapa.</p><p>A precisão é uma estimativa. Economia de bateria pode limitar e atrasar observações. O histórico, os eventos nativos e leituras temporárias auxiliam a decisão, sem garantir a detecção de uma residência pequena.</p><p>Os círculos salvos definem o lugar e continuam registrados no Android. A região operacional tem identidade e aprovação independentes: ela auxilia a aproximação, sem representar uma chegada ou saída da área real.</p><p>Cômodos podem usar a área do lugar pai; apelidos ajudam a reconhecer os nomes usados por você.</p><p v-if="mapConfig.geocodingConfigured">Ao tocar em Buscar endereço, o texto digitado é enviado a {{ mapConfig.geocoderProvider === 'photon' ? 'Photon/Komoot, com dados do OpenStreetMap' : mapConfig.geocoderProvider || 'seu provedor de busca configurado' }}.</p></details>
-      <div class="settings-actions"><button class="settings-primary" :disabled="busy" type="submit">{{ busy ? 'Salvando…' : 'Salvar lugar' }}</button><button type="button" :disabled="busy" @click="cancel">Cancelar</button></div>
+        <div v-if="circles.length" class="settings-row area-confirm"><span class="settings-row-icon"><SettingsIcon name="check" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-area-confirmed">Conferi a área que representa este lugar.</label></div><input id="place-area-confirmed" v-model="areaConfirmed" type="checkbox" class="settings-switch" /></div>
+      </div>
+      <div v-if="type !== 'room' && realCircles.length" class="settings-group place-group" role="group" aria-labelledby="place-proximity-title">
+        <h3 id="place-proximity-title" class="settings-group-title">Detecção de proximidade</h3>
+        <div class="settings-row area-confirm"><span class="settings-row-icon"><SettingsIcon name="activity" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-proximity">Usar uma região de proximidade</label><span class="settings-row-subtitle">Esta área inicia a detecção. O lembrete usa a área real.</span></div><input id="place-proximity" v-model="proximityEnabled" type="checkbox" class="settings-switch" /></div>
+        <div v-if="proximityEnabled" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="circle" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-padding">Extensão além de cada círculo real, em metros</label><span class="settings-row-subtitle">Área real: {{ placeAreaLabel(realCircles) }} · Proximidade: {{ placeAreaLabel(monitoringCircles) }}</span></div><input id="place-padding" v-model.number="proximityPadding" class="place-number" type="number" min="50" max="1000" required /></div>
+        <div v-if="proximityEnabled || proximityChanged" class="settings-row area-confirm"><span class="settings-row-icon"><SettingsIcon name="check" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-proximity-confirmed">Confiro e aprovo {{ proximityEnabled ? 'esta região de proximidade' : 'desativar a região de proximidade' }}.</label></div><input id="place-proximity-confirmed" v-model="proximityConfirmed" type="checkbox" class="settings-switch" /></div>
+        <small v-if="proximityEnabled && !proximityConfirmed"><span class="settings-dot settings-dot--warn" />Após uma mudança da área real, a proximidade aguarda sua aprovação. As geofences reais continuam válidas.</small>
+      </div>
+      <div v-if="type === 'room' && !circles.length" class="settings-group"><div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="door" /></span><div class="settings-row-text"><span class="settings-row-title">Este cômodo usa a área do lugar pai. GPS não identifica cômodos.</span></div></div></div>
+      <details class="settings-help"><summary>Saiba mais sobre lugares e precisão</summary><p>Círculos sobrepostos formam uma única área. A posição do celular, marcada em verde, é uma observação separada: buscar um endereço ou usar “Minha localização” apenas move o mapa.</p><p>A precisão é uma estimativa. Economia de bateria pode limitar e atrasar observações. O histórico, os eventos nativos e leituras temporárias auxiliam a decisão, sem garantir a detecção de uma residência pequena.</p><p>Os círculos salvos definem o lugar e continuam registrados no Android. A região operacional tem identidade e aprovação independentes: ela auxilia a aproximação, sem representar uma chegada ou saída da área real.</p><p>Cômodos podem usar a área do lugar pai; apelidos ajudam a reconhecer os nomes usados por você.</p><p v-if="mapConfig.geocodingConfigured">Ao tocar em Buscar endereço, o texto digitado é enviado a {{ mapConfig.geocoderProvider === 'photon' ? 'Photon/Komoot, com dados do OpenStreetMap' : mapConfig.geocoderProvider || 'seu provedor de busca configurado' }}.</p></details>
       <p v-if="error" data-place-error class="settings-error" role="alert">{{ error }}</p>
       <div v-if="discard" data-place-discard class="settings-error" role="alertdialog" aria-label="Descartar alterações do lugar?"><p>Descartar alterações do lugar?</p><div class="settings-actions"><button type="button" @click="discard = false">Continuar editando</button><button type="button" class="settings-danger" @click="returnToList()">Descartar alterações</button></div></div>
+      <div class="settings-sticky-actions"><button type="button" :disabled="busy" @click="cancel"><SettingsIcon name="x" />Cancelar</button><button class="settings-primary" :disabled="busy" type="submit"><SettingsIcon name="check" />{{ busy ? 'Salvando…' : 'Salvar lugar' }}</button></div>
     </form>
-    <p v-if="!loaded && busy" role="status">Carregando lugares…</p><div v-if="loaded && !places.length && !editing" class="settings-empty">Nenhum lugar cadastrado.</div>
-    <template v-if="!editing"><article v-for="item in orderedPlaces" :key="item.place.id" class="settings-card" :class="{'place-card-child': item.depth > 0}"><div class="settings-card-header"><div><h3>{{ item.place.name }}</h3><small>{{ typeLabels[item.place.type] }}<span v-if="item.place.parentId"> · {{ places.find(place => place.id === item.place.parentId)?.name }}</span></small></div><span class="settings-badge">{{ item.place.circles.length ? `${item.place.circles.length} círculo${item.place.circles.length > 1 ? 's' : ''}` : item.place.parentId ? 'Área herdada' : 'Sem área' }}</span></div><small v-if="item.place.circles.length">Área real: {{ placeAreaLabel(item.place.circles) }} · Proximidade: {{ proximityLabel(item.place) }}</small><p v-if="item.place.aliases.length" class="settings-muted">Apelidos: {{ item.place.aliases.join(', ') }}</p><div class="settings-actions"><button :data-edit-place="item.place.id" :disabled="busy" @click="open(item.place)">Editar</button><button class="settings-danger" :disabled="busy" @click="deleteTarget = item.place">Excluir</button></div><p v-if="notice && resultPlaceId === item.place.id" class="settings-status" role="status">{{ notice }}</p><div v-if="deleteTarget?.id === item.place.id" class="settings-error" role="alertdialog" aria-label="Excluir lugar"><p>Excluir {{ item.place.name }}?</p><small>Lugares usados por regras ou com filhos precisam ser reorganizados antes da exclusão.</small><div class="settings-actions"><button class="settings-danger" :disabled="busy" @click="remove">Excluir lugar</button><button :disabled="busy" @click="deleteTarget = null">Cancelar</button></div></div></article></template>
+    <p v-if="!loaded && busy" role="status">Carregando lugares…</p>
+    <div v-if="loaded && !places.length && !editing" class="settings-empty"><SettingsIcon name="map-pin" />Nenhum lugar cadastrado.</div>
+    <div v-if="!editing && orderedPlaces.length" class="settings-group place-list">
+      <article v-for="item in orderedPlaces" :key="item.place.id" class="settings-row place-row" :class="{'place-card-child': item.depth > 0}" :style="{ '--depth': item.depth }">
+        <span class="settings-row-icon"><SettingsIcon :name="typeIcons[item.place.type]" /></span>
+        <div class="settings-row-text">
+          <h3 class="settings-row-title">{{ item.place.name }}</h3>
+          <span class="settings-row-subtitle">{{ typeLabels[item.place.type] }}<span v-if="item.place.parentId"> · {{ places.find(place => place.id === item.place.parentId)?.name }}</span> · <span class="settings-badge">{{ item.place.circles.length ? `${item.place.circles.length} círculo${item.place.circles.length > 1 ? 's' : ''}` : item.place.parentId ? 'Área herdada' : 'Sem área' }}</span></span>
+          <span v-if="item.place.circles.length" class="settings-row-subtitle">Área real: {{ placeAreaLabel(item.place.circles) }} · Proximidade: {{ proximityLabel(item.place) }}</span>
+          <span v-if="item.place.aliases.length" class="settings-row-subtitle">Apelidos: {{ item.place.aliases.join(', ') }}</span>
+        </div>
+        <div class="place-row-actions"><button type="button" class="settings-icon-button" :data-edit-place="item.place.id" aria-label="Editar" title="Editar" :disabled="busy" @click="open(item.place)"><SettingsIcon name="pencil" /></button><button type="button" class="settings-icon-button settings-danger" aria-label="Excluir" title="Excluir" :disabled="busy" @click="deleteTarget = item.place"><SettingsIcon name="trash" /></button></div>
+        <p v-if="notice && resultPlaceId === item.place.id" class="settings-status place-row-note" role="status">{{ notice }}</p>
+        <div v-if="deleteTarget?.id === item.place.id" class="settings-error place-row-note" role="alertdialog" aria-label="Excluir lugar"><p>Excluir {{ item.place.name }}?</p><small>Lugares usados por regras ou com filhos precisam ser reorganizados antes da exclusão.</small><div class="settings-actions"><button type="button" class="settings-danger" :disabled="busy" @click="remove">Excluir lugar</button><button type="button" :disabled="busy" @click="deleteTarget = null">Cancelar</button></div></div>
+      </article>
+    </div>
     <slot v-if="!editing" name="after-list" />
   </section>
 </template>
 <style scoped>
-.place-group { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.place-group legend { margin-bottom: 14px; color: var(--text); font-weight: 600; }
-.place-editor .settings-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
-.place-editor :is(input, select) { min-width: 0; max-width: 100%; }
-.place-map-tools { display: grid; gap: 8px; min-width: 0; }
-.place-map-tools .settings-actions { margin-top: 0; }
+.place-header { flex-wrap: wrap; }
+.place-editor { display: block; min-width: 0; }
+.place-editor-title { margin: 16px 0 0; font-size: 1.125rem; }
+.place-group { min-width: 0; }
+.place-field { display: grid; gap: 6px; color: var(--muted); font-size: .8125rem; }
+.place-field input { min-width: 0; max-width: 100%; }
+.place-group .settings-row > select { flex: 1 1 9rem; min-width: 0; max-width: 100%; }
+.place-group .settings-row > .place-number { width: 6.5rem; max-width: 100%; }
+.place-group small { display: block; }
+.place-map-tools { display: grid; gap: 10px; min-width: 0; }
 .place-map-tools p { margin: 0; }
-.place-card-child { margin-left: 12px; }
-.place-editor .area-confirm { display: flex; align-items: start; gap: 10px; }
-.area-confirm input { flex-shrink: 0; }
-.place-search-results { list-style: none; margin: 0; padding: 0; }
-.place-search-results li + li { margin-top: 8px; }
-.place-search-results button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.place-map-tools .settings-toolbar { margin-top: 0; }
+.place-search { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.place-search-field { display: block; flex: 1 1 0; min-width: 0; }
+.place-search .settings-icon-button.place-search-go { width: 44px; height: 44px; border-radius: var(--radius-sm); color: var(--accent-ink); background: var(--accent); }
+.place-search .settings-icon-button.place-search-go:disabled { opacity: .45; }
+.place-search .settings-icon-button.place-search-go:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-strong); }
+.place-list .place-row { padding-left: calc(16px + var(--depth, 0) * 20px); }
+.place-row .settings-badge { vertical-align: 1px; }
+.place-row-actions { display: flex; flex: none; gap: 0; margin-left: auto; }
+.place-row-note { flex: 1 1 100%; margin: 0; }
+.place-row-note .settings-actions { margin-top: 8px; }
+.place-search-results { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.place-search-results li + li { border-top: 1px solid var(--line); }
+.place-search-results button { justify-content: flex-start; width: 100%; padding-block: 10px; border: 0; border-radius: 0; text-align: left; overflow-wrap: anywhere; background: var(--surface-raised); }
+.place-search-results button > span { display: grid; gap: 2px; min-width: 0; }
 </style>
