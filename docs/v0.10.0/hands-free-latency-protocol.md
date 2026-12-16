@@ -258,7 +258,7 @@ um aparelho por vez.
 - Do player ao som: `cue_first_frame_presented_estimate` quando o aparelho fornece;
   senão, o que sobrar do A acústico depois dos outros trechos, marcado como estimativa
   porque mistura uma mediana offline com valores por tentativa.
-- Exporte o JSON a cada 20 ativações: o registro guarda os 24 candidatos mais recentes
+- Exporte o JSON conforme o passo 4 da [sessão com o build de medição](#sessão-com-o-build-de-medição): o registro guarda os 24 candidatos mais recentes
   e os rejeitados também ocupam lugar.
 - Conte como falha de ativação cada chamada sem bipe e anote quantas vezes foi preciso
   repetir a palavra.
@@ -281,17 +281,19 @@ passos nesta ordem.
    antes do primeiro ensaio e registre a escolha na ficha. Cada bloco precisa de
    pelo menos 30 ensaios válidos no cenário escolhido.
 4. Exporte em blocos. A prévia guarda os últimos 64 candidatos e até 256 eventos,
-   e os registros de turno ocupam no máximo metade desses eventos (128). Por isso,
-   exporte pelo menos a cada 50 ativações ou a cada 100 turnos, o que vier
-   primeiro, e antes de fechar o aplicativo.
-5. Rode os comandos a partir da raiz do repositório. Os dois primeiros recebem os
-   arquivos exportados; o terceiro, a gravação e o manifesto da sessão acústica.
+   e os registros de turno ocupam no máximo metade desses eventos (128). Exporte ao
+   fim de cada bloco de 30 ensaios. Se um bloco passar de 50 tentativas de ativação
+   (contando as que falharam), exporte também no meio do bloco. Exporte pelo menos a
+   cada 100 turnos e sempre antes de fechar o aplicativo.
+5. Rode os comandos a partir da raiz do repositório. O comparador lê os arquivos
+   exportados; o analisador acústico lê a gravação e o manifesto da sessão acústica.
 
    ```
    python3 -I scripts/hands-free/compare-wake-exports.py --before ANTES.json --after DEPOIS.json [--json]
-   python3 -I scripts/hands-free/wake-end-to-decision.py <pasta-das-fixtures> --out-dir <pasta-de-saída>
    python3 -I scripts/hands-free/acoustic-latency.py --recording REC.wav --manifest TRIALS.json [--json]
    ```
+
+   O script `wake-end-to-decision.py` faz uma medição offline sobre uma pasta de fixtures (fim da palavra até a amostra de decisão); ele não lê dados da sessão e não faz parte dela.
 
    O comparador mostra as seções novas só quando as chaves existem: claim
    transport, conexão antecipada, turno ligado à ativação (pelo `wakeId`, sem
@@ -299,7 +301,7 @@ passos nesta ordem.
    aparelho. Exportações sem essas chaves saem como antes.
 6. Envie de volta: os JSON exportados, de cada bloco, com a versão no nome; a
    ficha da sessão (distância, volume, cenário e a lista de ensaios); o manifesto
-   `TRIALS.json` com as marcas do operador; a saída dos três comandos, em texto e
+   `TRIALS.json` com as marcas do operador; a saída dos dois comandos, em texto e
    com `--json`; e a lista de falhas de ativação, com o número de vezes em que a
    palavra foi repetida. Os arquivos de estímulo e as gravações só têm material
    de teste; não inclua outro conteúdo.
