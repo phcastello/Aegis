@@ -18,12 +18,16 @@ internal static class AnthropicMessage
         var text = new System.Text.StringBuilder();
         var calls = new List<ModelToolCall>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var joint = new TextJoint();
         foreach (var block in content.EnumerateArray())
         {
-            switch (Required(block, "type"))
+            var type = Required(block, "type");
+            if (type != "text") joint.Break();
+            switch (type)
             {
                 case "text":
-                    text.Append(String(block, "text") ?? throw Invalid());
+                    var value = String(block, "text") ?? throw Invalid();
+                    text.Append(joint.Before(value)).Append(value);
                     break;
                 case "tool_use":
                     var id = Required(block, "id");
@@ -52,8 +56,10 @@ internal static class AnthropicMessage
         var actions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var parts = new List<JsonElement>();
         var documents = new List<(string? Title, string? Url)>();
+        var joint = new TextJoint();
         foreach (var block in Content(response).EnumerateArray())
         {
+            if (String(block, "type") != "text") joint.Break();
             if (WebItem(block) is { } item)
             {
                 actions[Required(item, "id")] = item;
@@ -66,6 +72,9 @@ internal static class AnthropicMessage
             else if (String(block, "type") == "text")
             {
                 var text = String(block, "text") ?? throw Invalid();
+                // A part of its own keeps the citation positions of the blocks around it.
+                if (joint.Before(text) is { Length: > 0 } separator)
+                    parts.Add(JsonSerializer.SerializeToElement(new { type = "output_text", text = separator, annotations = Array.Empty<object>() }));
                 var annotations = new List<object>();
                 if (block.TryGetProperty("citations", out var citations) && citations.ValueKind == JsonValueKind.Array)
                 {
@@ -151,4 +160,26 @@ internal static class AnthropicMessage
         String(element, key) is { Length: > 0 } value ? value : throw Invalid();
 
     internal static InvalidOperationException Invalid() => new("Invalid Claude response.");
+}
+
+/// <summary>
+/// Text blocks split by a search, a fetch or a thinking block arrive with no whitespace between them
+/// ("…para você.A capital…"). Blocks split only by citations are consecutive and stay joined as sent.
+/// </summary>
+internal sealed class TextJoint
+{
+    private bool broken;
+    private char? last;
+
+    internal void Break() => broken = true;
+
+    /// <summary>The separator to write before <paramref name="next"/>. Call once per piece of text, in order.</summary>
+    internal string Before(string next)
+    {
+        if (next.Length == 0) return "";
+        var separator = broken && last is { } end && !char.IsWhiteSpace(end) && !char.IsWhiteSpace(next[0]) ? "\n\n" : "";
+        broken = false;
+        last = next[^1];
+        return separator;
+    }
 }

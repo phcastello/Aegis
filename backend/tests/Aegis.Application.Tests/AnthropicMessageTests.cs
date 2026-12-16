@@ -81,6 +81,70 @@ public sealed class AnthropicMessageTests
     }
 
     [Fact]
+    public void SeparatesTextAroundASearchAndKeepsCitedBlocksJoined()
+    {
+        var stream = Start(new ModelToolRequest(new ModelRequest("", "Pesquisar"), [], NativeSearchActionBudget: 1));
+        var chunks = new List<ModelToolStreamChunk>();
+        void Send(object evt) => chunks.AddRange(stream.Accept(JsonSerializer.SerializeToElement(evt)));
+        void Block(int index, object content_block)
+        {
+            Send(new { type = "content_block_start", index, content_block });
+            Send(new { type = "content_block_stop", index });
+        }
+
+        const string url = "https://example.org/a";
+        Send(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
+        Send(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = "Vou pesquisar isso " } });
+        Send(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = "para você." } });
+        Send(new { type = "content_block_stop", index = 0 });
+        Block(1, new { type = "server_tool_use", id = "s1", name = "web_search", input = new { } });
+        Block(2, new { type = "web_search_tool_result", tool_use_id = "s1",
+            content = new[] { new { type = "web_search_result", url, title = "Fonte", encrypted_content = "opaque" } } });
+        Block(3, new { type = "text", text = "A capital é " });
+        Send(new { type = "content_block_start", index = 4, content_block = new { type = "text", text = "" } });
+        Send(new { type = "content_block_delta", index = 4, delta = new { type = "text_delta", text = "Brasília" } });
+        Send(new { type = "content_block_delta", index = 4, delta = new { type = "citations_delta",
+            citation = new { type = "web_search_result_location", url, title = "Fonte", encrypted_index = "index" } } });
+        Send(new { type = "content_block_stop", index = 4 });
+        // Citations split one sentence into consecutive blocks: these stay joined as sent.
+        Block(5, new { type = "text", text = "." });
+        Send(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = 12 } });
+        Send(new { type = "message_stop" });
+
+        const string uncited = "Vou pesquisar isso para você.\n\nA capital é ";
+        Assert.Equal(uncited + "Brasília.", string.Concat(chunks.Select(c => c.Content)));
+        var result = AnthropicMessage.Parse(stream.Completed!.Value, Audit, null);
+        Assert.Equal(uncited + "Brasília.", result.Content);
+        // The blocks sent back to Claude stay exactly as received.
+        var replay = Assert.Single(result.OutputItems, item => item.GetProperty("type").GetString() == "anthropic_message");
+        Assert.Equal("Vou pesquisar isso para você.", replay.GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal("A capital é ", replay.GetProperty("content")[3].GetProperty("text").GetString());
+        var evidence = WebResearchMetadata.Read(result.MetadataJson, result.Content)!;
+        Assert.Equal(new WebResearchCitation(url, "Fonte", uncited.Length, uncited.Length + "Brasília".Length),
+            Assert.Single(evidence.Citations));
+    }
+
+    [Theory]
+    [InlineData("Pronto. ", "Segue.", "Pronto. Segue.")]
+    [InlineData("Pronto.", "\nSegue.", "Pronto.\nSegue.")]
+    [InlineData("", "Segue.", "Segue.")]
+    public void AddsNoSeparatorWhereWhitespaceOrNothingIsAlreadyThere(string before, string after, string expected)
+    {
+        var message = JsonSerializer.SerializeToElement(new
+        {
+            id = "m3", stop_reason = "end_turn",
+            content = new object[]
+            {
+                new { type = "text", text = before },
+                new { type = "thinking", thinking = "", signature = "opaque" },
+                new { type = "text", text = after }
+            }
+        });
+
+        Assert.Equal(expected, AnthropicMessage.Parse(message, Audit, null).Content);
+    }
+
+    [Fact]
     public void OnlyCompletedFetchesCountAsOpenedAndFailedSearchesRemainAuditable()
     {
         var message = JsonSerializer.SerializeToElement(new

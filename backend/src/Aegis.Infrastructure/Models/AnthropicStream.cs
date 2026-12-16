@@ -25,6 +25,7 @@ internal sealed class AnthropicStream(ModelToolRequest request)
     private int clientCalls;
     private bool firstText;
     private bool firstArguments;
+    private readonly TextJoint joint = new();
 
     internal JsonElement? Completed { get; private set; }
     internal JsonElement? WebObservation { get; private set; }
@@ -55,6 +56,7 @@ internal sealed class AnthropicStream(ModelToolRequest request)
                 var initial = evt.GetProperty("content_block");
                 kind = Required(initial, "type");
                 block = ObjectNode(initial);
+                if (kind != "text") joint.Break();
                 if (kind == "tool_use")
                 {
                     if (segmented && ++clientCalls > 1) throw Invalid();
@@ -180,6 +182,8 @@ internal sealed class AnthropicStream(ModelToolRequest request)
     private void EmitText(string text, List<ModelToolStreamChunk> chunks)
     {
         if (text.Length == 0) return;
+        // Same joint as the stored answer, so the live text and the saved message match.
+        text = joint.Before(text) + text;
         if (!firstText && !string.IsNullOrWhiteSpace(text))
         {
             firstText = true;
