@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { suggestedMonitoringPadding, previewMonitoringEnvelope, proximityLabel, inheritedPlaceCircles } from '../.test-build/services/monitoringEnvelope.js';
+import { suggestedMonitoringPadding, previewMonitoringEnvelope, proximityLabel, proximityNeedsApproval, inheritedPlaceCircles } from '../.test-build/services/monitoringEnvelope.js';
 const circle = { id: 'real-id', latitude: 0, longitude: 0, radiusMeters: 50 };
 
 test('small-home suggestion reviews 200 m without changing the real house', () => {
@@ -24,6 +24,15 @@ test('the whole real union gets independent preview regions and explicit bounded
   assert.deepEqual(operational.map(item => item.longitude), [0, .01]);
   for (const invalid of [NaN, Infinity, 0, 49, 1001]) assert.deepEqual(previewMonitoringEnvelope(circles, true, invalid), []);
   assert.equal(proximityLabel({ monitoringEnvelope: { enabled: true, approvalRequired: true, circles: [] } }), 'Confirme a área atual');
+});
+
+test('a place asks for approval only when there is something to approve', () => {
+  // Proximity never turned on: nothing to approve, so the list must stay quiet.
+  assert.equal(proximityNeedsApproval({ circles: [circle] }), false);
+  assert.equal(proximityNeedsApproval({ circles: [circle], monitoringEnvelope: { enabled: false, circles: [] } }), false);
+  assert.equal(proximityNeedsApproval({ monitoringEnvelope: { enabled: true, approvedAt: '2026-12-01T00:00:00Z', circles: [] } }), false);
+  assert.equal(proximityNeedsApproval({ monitoringEnvelope: { enabled: true, circles: [] } }), true);
+  assert.equal(proximityNeedsApproval({ monitoringEnvelope: { enabled: true, approvedAt: '2026-12-01T00:00:00Z', approvalRequired: true, circles: [] } }), true);
 });
 
 test('inherited geometry remains on its original parent and cycles stop safely', () => {

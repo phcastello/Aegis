@@ -40,13 +40,14 @@ try {
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
     await context.addInitScript(() => {
       const places = Array.from({ length: 30 }, (_, index) => ({ id: `place-${index}`, name: `Lugar ${String(index).padStart(2,'0')}`, type: 'property', parentId: null, aliases: [], revision: 1, circles: [{ id: `circle-${index}`, latitude: -23.55, longitude: -46.63, radiusMeters: 65 }, { id: `circle-b-${index}`, latitude: -23.5503, longitude: -46.63, radiusMeters: 65 }] }));
-      window.fixture = { accuracy: 13, age: 0, unavailable: false, searchFailure: false, conflict: false, calls: [], saved: [] };
+      places.push({ id: 'child-a', name: 'Quarto A', type: 'room', parentId: 'place-0', aliases: [], revision: 1, circles: [] }, { id: 'child-b', name: 'Quarto B', type: 'room', parentId: 'place-0', aliases: [], revision: 1, circles: [] }); window.fixture = { accuracy: 13, age: 0, unavailable: false, searchFailure: false, conflict: false, calls: [], saved: [] };
       window.__TAURI_INTERNALS__ = { invoke: async (command,args) => {
         const payload = JSON.parse(JSON.stringify(args ?? {})); window.fixture.calls.push({command,...payload});
         if (command === 'node_places') {
           if (args.operation === 'list') {if(window.fixture.failNextList){window.fixture.failNextList=false;throw Error('offline-after-write');}return structuredClone(places);}
           if (args.operation === 'config') return { tileUrl: null, attribution: '', geocodingConfigured: true, geocoderProvider: 'photon' };
           if (args.operation === 'search') { if (window.fixture.searchFailure) throw Error('raw-private-error'); return { configured: true, results: [{ name: 'Endereço sintético', latitude: -23.56, longitude: -46.64 }] }; }
+          if (args.operation === 'remove') { const index = places.findIndex(item => item.id === args.id); if (index >= 0) places.splice(index, 1); return {}; }
           if (['update','create'].includes(args.operation)) { if(window.fixture.saveDelay) await new Promise(done=>setTimeout(done,window.fixture.saveDelay)); if (window.fixture.conflict) throw Error('revision_conflict internal-private-detail'); const previous = places.find(item=>item.id===args.id); const saved = { ...args.payload, id: args.id ?? crypto.randomUUID(), revision: (previous?.revision ?? 0)+1 }; if (args.payload.monitoringEnvelope) { const envelope=args.payload.monitoringEnvelope; saved.monitoringEnvelope={enabled:envelope.enabled,paddingMeters:envelope.paddingMeters,revision:(previous?.monitoringEnvelope?.revision??0)+1,approvedAt:new Date().toISOString(),approvalRequired:false,circles:envelope.enabled?saved.circles.map(circle=>({...circle,id:'operational-'+circle.id,radiusMeters:circle.radiusMeters+envelope.paddingMeters})):[]}; } else if(previous?.monitoringEnvelope) saved.monitoringEnvelope=structuredClone(previous.monitoringEnvelope); if (previous) Object.assign(previous,saved); else places.push(saved); window.fixture.saved.push(structuredClone(saved)); return structuredClone(saved); }
         }
         if (command === 'node_location') {
@@ -60,9 +61,9 @@ try {
     await page.goto(`${base}/__places_browser__`); await page.evaluate(scale => document.documentElement.style.fontSize = `${16*scale}px`, fontScale);
     const panel = page.getByRole('dialog', { name: 'Configurações', exact: true }); await panel.waitFor();
     const last = panel.locator('article').last();
-    await last.getByRole('button',{name:'Editar',exact:true}).scrollIntoViewIfNeeded();
+    await last.locator('[data-edit-place]').scrollIntoViewIfNeeded();
     assert.ok(await panel.locator('.settings-content').evaluate(el=>el.scrollTop)>1000, 'Real edit begins in a scrolled long list');
-    await last.getByRole('button',{name:'Editar',exact:true}).click();
+    await last.locator('[data-edit-place]').click();
     const name = panel.getByLabel('Nome',{exact:true}); await name.waitFor();
     assert.equal(await name.evaluate(el=>document.activeElement===el),true,'Editor immediately receives focus');
     const nameBounds = await name.boundingBox(); assert.ok(nameBounds.y>=0 && nameBounds.y+nameBounds.height<844,'Editor is in the viewport after bottom-list click');
@@ -96,7 +97,7 @@ try {
     await name.fill('Nome temporário'); await name.fill('Lugar 29');
     await panel.getByLabel('Raio em metros',{exact:true}).first().fill('6');
     await page.evaluate(()=>window.dispatchEvent(new Event('aegis-back')));
-    await panel.getByRole('alertdialog',{name:'Descartar alterações do lugar?'}).waitFor();
+    await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();
     await panel.getByRole('button',{name:'Continuar editando',exact:true}).click();
     await panel.getByLabel('Raio em metros',{exact:true}).first().fill('65');
     await panel.getByRole('button',{name:'Minha localização',exact:true}).click();
@@ -143,10 +144,10 @@ try {
     await name.fill('Lugar alterado');
     await page.setViewportSize({width,height:500}); // Mobile keyboard reduces the visual area.
     await panel.getByRole('button',{name:'Cancelar',exact:true}).click();
-    await panel.getByRole('alertdialog',{name:'Descartar alterações do lugar?'}).waitFor();
+    await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();
     await panel.getByRole('button',{name:'Continuar editando',exact:true}).click();
     await page.evaluate(()=>window.dispatchEvent(new Event('aegis-back')));
-    await panel.getByRole('alertdialog',{name:'Descartar alterações do lugar?'}).waitFor();
+    await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();
     await panel.getByRole('button',{name:'Continuar editando',exact:true}).click();
     await panel.getByRole('button',{name:'Fechar configurações',exact:true}).click();
     await panel.getByRole('alertdialog',{name:'Descartar alterações?',exact:true}).waitFor();
@@ -189,7 +190,7 @@ try {
     assert.equal(await page.evaluate(()=>window.fixture.saved.at(-1).monitoringEnvelope.circles[0].radiusMeters),200);
     assert.equal(await page.evaluate(()=>window.fixture.saved.at(-1).monitoringEnvelope.enabled),true);
     await panel.locator('[data-edit-place="place-29"]').click();
-    await name.fill('Descartar este nome'); await panel.getByRole('button',{name:'Cancelar',exact:true}).click(); await panel.getByRole('button',{name:'Descartar alterações',exact:true}).click();
+    await name.fill('Descartar este nome'); await panel.getByRole('button',{name:'Cancelar',exact:true}).click(); await panel.getByRole('button',{name:'Descartar',exact:true}).click();
     await panel.locator('article').filter({hasText:'Lugar alterado'}).waitFor();
     await panel.getByRole('button',{name:'Novo lugar',exact:true}).click();
     await name.fill('Novo lugar explícito');
@@ -206,6 +207,46 @@ try {
     assert.equal(await page.evaluate(()=>window.fixture.saved.at(-1).circles.length),2);
     assert.equal(await panel.getByLabel('Nome',{exact:true}).count(),0,'Accepted create closes the editor even if refreshing the list fails');
     assert.equal(await page.evaluate(()=>window.fixture.saved.filter(item=>item.name==='Novo lugar explícito').length),1,'Refresh failure cannot ask the user to submit a duplicate create');
+    // Cancelar at once closes a place with no change; a changed place shows the prompt inside the bottom bar.
+    await panel.locator('[data-edit-place="place-28"]').click(); await name.waitFor();
+    await panel.getByRole('button',{name:'Cancelar',exact:true}).click();
+    await panel.locator('[data-edit-place="place-28"]').waitFor();
+    assert.equal(await name.count(),0,'Cancelar with no change closes the place page at once');
+    assert.equal(await panel.getByRole('alertdialog').count(),0,'Cancelar with no change shows no confirmation');
+    await panel.locator('[data-edit-place="place-28"]').click(); await name.waitFor();
+    await name.fill('Mudança temporária');
+    await panel.getByRole('button',{name:'Cancelar',exact:true}).click();
+    const prompt = panel.getByRole('alertdialog',{name:'Descartar alterações?',exact:true}); await prompt.waitFor();
+    const promptBox = await prompt.boundingBox(), barBox = await panel.locator('.settings-sticky-actions').boundingBox(), viewport = page.viewportSize();
+    assert.ok(promptBox && barBox && promptBox.y >= barBox.y - 1 && promptBox.y + promptBox.height <= barBox.y + barBox.height + 1 && barBox.y + barBox.height <= viewport.height, 'Discard prompt sits inside the visible bottom bar: ' + JSON.stringify({promptBox, barBox}));
+    await panel.getByRole('button',{name:'Continuar editando',exact:true}).click();
+    assert.equal(await name.inputValue(),'Mudança temporária','Continuar editando keeps the typed name');
+    await panel.getByRole('button',{name:'Cancelar',exact:true}).click(); await prompt.waitFor();
+    await panel.getByRole('button',{name:'Descartar',exact:true}).click();
+    await panel.locator('[data-edit-place="place-28"]').waitFor();
+    assert.equal(await panel.getByText('Mudança temporária',{exact:true}).count(),0,'Descartar drops the changes');
+    assert.match(await panel.locator('[data-edit-place="place-28"]').innerText(),/Lugar 28/,'Descartar returns to the list with the old name');
+    // One button per row that opens the place page, titled with its name.
+    const row28 = panel.locator('article:has([data-edit-place="place-28"])');
+    assert.equal(await row28.getByRole('button').count(),1,'the whole row is one button');
+    assert.equal(await row28.locator('[data-edit-place]').getAttribute('aria-label'),'Lugar 28, Propriedade');
+    await row28.locator('[data-edit-place]').click();
+    await panel.getByRole('heading',{name:'Lugar 28',exact:true}).waitFor();
+    await panel.getByRole('button',{name:'Cancelar',exact:true}).click(); await panel.locator('[data-edit-place="place-28"]').waitFor();
+    const listText = await panel.locator('.place-list').innerText();
+    for (const word of ['círculo','Área real','Apelidos','Proximidade:']) assert.ok(!listText.includes(word), `list row still shows "${word}"`);
+    // Children: connector element on every child row; the last child has the last variant.
+    assert.equal(await panel.locator('.place-row--child .place-tree-cell--elbow').count(), await panel.locator('.place-row--child').count(), 'every child row has its connector');
+    assert.equal(await panel.locator('article:has([data-edit-place="child-a"]) .place-tree-cell--elbow.place-tree-cell--through').count(), 1, 'middle child keeps the line running to its next sibling');
+    assert.equal(await panel.locator('article:has([data-edit-place="child-b"]) .place-tree-cell--elbow.place-tree-cell--last').count(), 1, 'last child has the last variant');
+    // Deleting happens on the place page, after its confirmation.
+    await panel.locator('[data-edit-place="place-27"]').click(); await name.waitFor();
+    await panel.getByRole('button',{name:'Excluir lugar',exact:true}).click();
+    const confirmDelete = panel.getByRole('alertdialog',{name:'Excluir lugar',exact:true}); await confirmDelete.waitFor();
+    await confirmDelete.getByRole('button',{name:'Excluir lugar',exact:true}).click();
+    await panel.getByText('Lugar removido.',{exact:true}).waitFor();
+    assert.equal(await panel.locator('[data-edit-place="place-27"]').count(),0,'Excluir lugar removes the place');
+    assert.equal(await page.evaluate(()=>window.fixture.calls.some(call=>call.command==='node_places'&&call.operation==='remove'&&call.id==='place-27')),true,'delete calls the remove operation');
     await panel.getByRole('button',{name:'Fechar configurações',exact:true}).click(); await panel.waitFor({state:'hidden'});
     report.cases.push({width,fontScale,status:'pass',checks:['scrolled edit focus and return','view-only current position and search','distinct position and geometry markers','accuracy13/30/65/100/200/201','stale and unavailable','search failure safe feedback','independent dashed operational envelope and explicit approval','dirty close/back/cancel/revert','revision conflict preserves values','save feedback and list return','actual map click adds second circle','no horizontal overflow','reduced viewport keyboard simulation']});
     assert.deepEqual(errors,[]); console.log(`Places ${width}px, font ${fontScale}: real scrolled clicks, map/marker/search, accuracy/stale/unavailable, explicit area, save/conflict/cancel/dirty/back/keyboard PASS (native IPC fixture)`);

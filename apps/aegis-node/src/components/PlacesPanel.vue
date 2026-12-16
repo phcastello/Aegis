@@ -2,7 +2,7 @@
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
 import { placesApi, locationApi, dateLabel, type Place, type Circle, type MapConfig, type SearchResult, type LocationPermissions, type LocationObservation } from '../services/domains';
-import { suggestedMonitoringPadding, previewMonitoringEnvelope, placeAreaLabel, proximityLabel, inheritedPlaceCircles } from '../services/monitoringEnvelope';
+import { suggestedMonitoringPadding, previewMonitoringEnvelope, placeAreaLabel, proximityNeedsApproval, inheritedPlaceCircles } from '../services/monitoringEnvelope';
 import { placeTreeRows } from '../services/placeTree';
 import type { Platform } from '../services/runtime';
 import { useLocationPermissionRefresh } from '../composables/useLocationPermissionRefresh';
@@ -49,12 +49,12 @@ async function open(place?: Place) {
   proximityEnabled.value = place?.monitoringEnvelope?.enabled ?? false;
   proximityPadding.value = place?.monitoringEnvelope?.paddingMeters ?? suggestedMonitoringPadding(realCircles.value);
   proximityConfirmed.value = !!place?.monitoringEnvelope?.approvedAt && !place?.monitoringEnvelope?.approvalRequired;
-  mapCenter.value = null; currentPosition.value = null; areaConfirmed.value = !!place?.circles.length; query.value = ''; searchResults.value = []; searchMessage.value = null; locationMessage.value = null; error.value = null; notice.value = null; resultPlaceId.value = null; discard.value = false;
+  mapCenter.value = null; currentPosition.value = null; areaConfirmed.value = !!place?.circles.length; query.value = ''; searchResults.value = []; searchMessage.value = null; locationMessage.value = null; error.value = null; notice.value = null; resultPlaceId.value = null; discard.value = false; deleteTarget.value = null;
   mapDraftDirty.value = false; baseline.value = snapshot(); editing.value = true;
   await nextTick(); editor.value?.scrollIntoView({ block: 'start' }); nameInput.value?.focus({ preventScroll: true });
 }
 async function returnToList(id = originPlaceId) {
-  editing.value = false; discard.value = false; await nextTick();
+  editing.value = false; discard.value = false; deleteTarget.value = null; await nextTick();
   const button = id ? Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('[data-edit-place]') ?? []).find(item => item.dataset.editPlace === id) : panel.value?.querySelector<HTMLButtonElement>('[data-new-place]');
   button?.scrollIntoView({ block: 'nearest' });
   if (notice.value && resultPlaceId.value === id) button?.closest('article')?.querySelector('[role="status"]')?.scrollIntoView({ block: 'nearest' });
@@ -63,7 +63,7 @@ async function returnToList(id = originPlaceId) {
 async function cancel() {
   if (busy.value) return;
   if (!dirty.value) { await returnToList(); return; }
-  discard.value = true; await nextTick(); const confirmation = editor.value?.querySelector<HTMLElement>('[data-place-discard]'); confirmation?.scrollIntoView({ block: 'nearest' }); confirmation?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+  discard.value = true; await nextTick(); editor.value?.querySelector<HTMLButtonElement>('[data-place-discard] button')?.focus({ preventScroll: true });
 }
 function requestBack() { if (!editing.value) return false; if (busy.value) return true; if (discard.value) discard.value = false; else void cancel(); return true; }
 defineExpose({ requestBack });
@@ -119,7 +119,7 @@ async function current() {
   finally { locationBusy.value = false; }
 }
 async function permission() { await operation(async () => { await locationApi('requestPermission', { background: false, precise: true }); permissions.value = await locationApi<LocationPermissions>('permissions'); }); }
-async function remove() { if (!deleteTarget.value) return; const item = deleteTarget.value; await operation(async () => { await placesApi('remove', { expectedRevision: item.revision }, item.id); deleteTarget.value = null; resultPlaceId.value = null; await load(); notice.value = 'Lugar removido.'; }); }
+async function remove() { if (!deleteTarget.value) return; const item = deleteTarget.value; let removed = false; await operation(async () => { await placesApi('remove', { expectedRevision: item.revision }, item.id); removed = true; deleteTarget.value = null; resultPlaceId.value = null; await load(); notice.value = 'Lugar removido.'; }); if (removed) await returnToList(null); }
 </script>
 <template>
   <section ref="panel" aria-labelledby="places-title">
@@ -132,7 +132,7 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
       <p v-if="error" class="settings-error" role="alert">{{ error }}<button v-if="!busy" type="button" class="settings-primary" @click="operation(load)">Tentar novamente</button></p><p v-if="notice && !resultPlaceId" class="settings-status" role="status">{{ notice }}</p>
     </template>
     <form v-if="editing" ref="editor" :inert="busy" class="place-editor" @submit.prevent="save">
-      <h3 class="place-editor-title">{{ target ? 'Editar lugar' : 'Novo lugar' }}</h3>
+      <h3 class="place-editor-title">{{ target ? target.name : 'Novo lugar' }}</h3>
       <div class="settings-group place-group" role="group" aria-labelledby="place-identity-title"><h3 id="place-identity-title" class="settings-group-title">Identificação</h3>
         <label class="place-field"><span>Nome</span><input ref="nameInput" v-model="name" maxlength="100" required autocomplete="off" placeholder="Ex.: Casa" /></label>
         <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="home" /></span><div class="settings-row-text"><label class="settings-row-title" for="place-type">Tipo</label></div><select id="place-type" v-model="type"><option v-for="(label,key) in typeLabels" :key="key" :value="key">{{ label }}</option></select></div>
@@ -164,27 +164,27 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
         <small v-if="proximityEnabled && !proximityConfirmed"><span class="settings-dot settings-dot--warn" />Após uma mudança da área real, a proximidade aguarda sua aprovação. As geofences reais continuam válidas.</small>
       </div>
       <div v-if="type === 'room' && !circles.length" class="settings-group"><div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="door" /></span><div class="settings-row-text"><span class="settings-row-title">Este cômodo usa a área do lugar pai. GPS não identifica cômodos.</span></div></div></div>
-      <details class="settings-help"><summary>Saiba mais sobre lugares e precisão</summary><p>Círculos sobrepostos formam uma única área. A posição do celular, marcada em verde, é uma observação separada: buscar um endereço ou usar “Minha localização” apenas move o mapa.</p><p>A precisão é uma estimativa. Economia de bateria pode limitar e atrasar observações. O histórico, os eventos nativos e leituras temporárias auxiliam a decisão, sem garantir a detecção de uma residência pequena.</p><p>Os círculos salvos definem o lugar e continuam registrados no Android. A região operacional tem identidade e aprovação independentes: ela auxilia a aproximação, sem representar uma chegada ou saída da área real.</p><p>Cômodos podem usar a área do lugar pai; apelidos ajudam a reconhecer os nomes usados por você.</p><p v-if="mapConfig.geocodingConfigured">Ao tocar em Buscar endereço, o texto digitado é enviado a {{ mapConfig.geocoderProvider === 'photon' ? 'Photon/Komoot, com dados do OpenStreetMap' : mapConfig.geocoderProvider || 'seu provedor de busca configurado' }}.</p></details>
+      <details class="settings-help"><summary>Saiba mais sobre lugares e precisão</summary><p>A posição do celular, marcada em verde, é uma observação separada: buscar um endereço ou usar “Minha localização” apenas move o mapa.</p><p>A precisão é uma estimativa. Economia de bateria pode limitar e atrasar observações. O histórico, os eventos nativos e leituras temporárias auxiliam a decisão, sem garantir a detecção de uma residência pequena.</p><p>Os círculos salvos definem o lugar e continuam registrados no Android. A região operacional tem identidade e aprovação independentes: ela auxilia a aproximação, sem representar uma chegada ou saída da área real.</p><p v-if="mapConfig.geocodingConfigured">Ao tocar em Buscar endereço, o texto digitado é enviado a {{ mapConfig.geocoderProvider === 'photon' ? 'Photon/Komoot, com dados do OpenStreetMap' : mapConfig.geocoderProvider || 'seu provedor de busca configurado' }}.</p></details>
+      <div v-if="target" class="settings-group place-group">
+        <div v-if="deleteTarget" class="place-delete-confirm" role="alertdialog" aria-label="Excluir lugar"><p>Excluir {{ target.name }}?</p><small>Lugares usados por regras ou com filhos precisam ser reorganizados antes da exclusão.</small><div class="settings-actions"><button type="button" class="settings-danger" :disabled="busy" @click="remove">Excluir lugar</button><button type="button" :disabled="busy" @click="deleteTarget = null">Cancelar</button></div></div>
+        <div v-else class="settings-row"><button type="button" class="settings-danger" :disabled="busy" @click="deleteTarget = target">Excluir lugar</button></div>
+      </div>
       <p v-if="error" data-place-error class="settings-error" role="alert">{{ error }}</p>
-      <div v-if="discard" data-place-discard class="settings-error" role="alertdialog" aria-label="Descartar alterações do lugar?"><p>Descartar alterações do lugar?</p><div class="settings-actions"><button type="button" @click="discard = false">Continuar editando</button><button type="button" class="settings-danger" @click="returnToList()">Descartar alterações</button></div></div>
-      <div class="settings-sticky-actions"><button type="button" :disabled="busy" @click="cancel"><SettingsIcon name="x" />Cancelar</button><button class="settings-primary" :disabled="busy" type="submit"><SettingsIcon name="check" />{{ busy ? 'Salvando…' : 'Salvar lugar' }}</button></div>
+      <div class="settings-sticky-actions">
+        <div v-if="discard" class="place-discard" role="alertdialog" aria-label="Descartar alterações?" data-place-discard @keydown.esc.stop.prevent="discard = false"><span>Descartar alterações?</span><button type="button" @click="discard = false">Continuar editando</button><button type="button" class="settings-danger" @click="returnToList()">Descartar</button></div>
+        <template v-else><button type="button" :disabled="busy" @click="cancel"><SettingsIcon name="x" />Cancelar</button><button class="settings-primary" :disabled="busy" type="submit"><SettingsIcon name="check" />{{ busy ? 'Salvando…' : 'Salvar lugar' }}</button></template>
+      </div>
     </form>
     <p v-if="!loaded && busy" role="status">Carregando lugares…</p>
     <div v-if="loaded && !places.length && !editing" class="settings-empty"><SettingsIcon name="map-pin" />Nenhum lugar cadastrado.</div>
     <div v-if="!editing && orderedPlaces.length" class="settings-group place-list">
-      <article v-for="item in orderedPlaces" :key="item.place.id" class="settings-row place-row" :class="{'place-row--child': item.depth > 0}" :aria-label="item.depth > 0 ? `${item.place.name}, dentro de ${places.find(place => place.id === item.place.parentId)?.name}` : undefined">
+      <article v-for="(item, index) in orderedPlaces" :key="item.place.id" class="settings-row place-row" :class="{'place-row--child': item.depth > 0, 'place-row--first': item.depth > 0 && orderedPlaces[index - 1]?.place.id === item.place.parentId}">
         <span v-for="(guide, index) in item.guides" :key="index" class="place-tree-cell" :class="{'place-tree-cell--line': guide}" aria-hidden="true"></span>
-        <span v-if="item.depth > 0" class="place-tree-cell place-tree-cell--elbow" :class="{'place-tree-cell--line': !item.last}" aria-hidden="true"></span>
+        <span v-if="item.depth > 0" class="place-tree-cell place-tree-cell--elbow" :class="{'place-tree-cell--through': !item.last, 'place-tree-cell--last': item.last}" aria-hidden="true"></span>
         <span class="settings-row-icon"><SettingsIcon :name="typeIcons[item.place.type]" /></span>
-        <div class="settings-row-text">
-          <h3 class="settings-row-title">{{ item.place.name }}</h3>
-          <span class="settings-row-subtitle">{{ typeLabels[item.place.type] }} · <span class="settings-badge">{{ item.place.circles.length ? `${item.place.circles.length} círculo${item.place.circles.length > 1 ? 's' : ''}` : item.place.parentId ? 'Área herdada' : 'Sem área' }}</span></span>
-          <span v-if="item.place.circles.length" class="settings-row-subtitle">Área real: {{ placeAreaLabel(item.place.circles) }} · Proximidade: {{ proximityLabel(item.place) }}</span>
-          <span v-if="item.place.aliases.length" class="settings-row-subtitle">Apelidos: {{ item.place.aliases.join(', ') }}</span>
-        </div>
-        <div class="place-row-actions"><button type="button" class="settings-icon-button" :data-edit-place="item.place.id" aria-label="Editar" title="Editar" :disabled="busy" @click="open(item.place)"><SettingsIcon name="pencil" /></button><button type="button" class="settings-icon-button settings-danger" aria-label="Excluir" title="Excluir" :disabled="busy" @click="deleteTarget = item.place"><SettingsIcon name="trash" /></button></div>
+        <div class="settings-row-text"><button type="button" class="settings-row-action" :data-edit-place="item.place.id" :aria-label="`${item.place.name}, ${typeLabels[item.place.type]}${proximityNeedsApproval(item.place) ? ', aprovação pendente' : ''}`" :disabled="busy" @click="open(item.place)"><span class="settings-row-title place-row-name">{{ item.place.name }}</span><span class="settings-row-subtitle">{{ typeLabels[item.place.type] }}<span v-if="proximityNeedsApproval(item.place)" class="place-row-pending"> · aprovação pendente</span></span></button></div>
+        <SettingsIcon name="chevron-right" class="place-row-chevron" aria-hidden="true" />
         <p v-if="notice && resultPlaceId === item.place.id" class="settings-status place-row-note" role="status">{{ notice }}</p>
-        <div v-if="deleteTarget?.id === item.place.id" class="settings-error place-row-note" role="alertdialog" aria-label="Excluir lugar"><p>Excluir {{ item.place.name }}?</p><small>Lugares usados por regras ou com filhos precisam ser reorganizados antes da exclusão.</small><div class="settings-actions"><button type="button" class="settings-danger" :disabled="busy" @click="remove">Excluir lugar</button><button type="button" :disabled="busy" @click="deleteTarget = null">Cancelar</button></div></div>
       </article>
     </div>
     <slot v-if="!editing" name="after-list" />
@@ -208,22 +208,25 @@ async function remove() { if (!deleteTarget.value) return; const item = deleteTa
 .place-search .settings-icon-button.place-search-go { width: 44px; height: 44px; border-radius: var(--radius-sm); color: var(--accent-ink); background: var(--accent); }
 .place-search .settings-icon-button.place-search-go:disabled { opacity: .45; }
 .place-search .settings-icon-button.place-search-go:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-strong); }
-/* Tree guides: one cell per ancestor level plus the elbow. A cell is one icon slot (36 px icon + 12 px gap) wide and its line sits under the icon centre (18 px). */
+/* Tree connector: one icon column per level (36 px icon + --tree-gap). The line leaves the parent icon bottom centre (x 18 px of its cell) and bends into the child icon at its vertical centre; vertical offsets are % of the row, so they follow the font. */
+.place-list { --tree-gap: 12px; --tree-line: color-mix(in srgb, rgb(157 177 230) 30%, var(--surface-soft)); }
+@media (max-width: 620px) { .place-list { --tree-gap: 8px; } }
 .place-tree-cell { position: relative; flex: none; align-self: stretch; width: 36px; margin-block: -10px; }
-.place-tree-cell--line::before, .place-tree-cell--elbow::before { content: ""; position: absolute; top: 0; bottom: 0; left: 18px; width: 1.5px; transform: translateX(-50%); background: var(--line-strong); }
-.place-tree-cell--elbow::before { bottom: 50%; }
-.place-tree-cell--elbow.place-tree-cell--line::before { bottom: 0; }
-.place-tree-cell--elbow::after { content: ""; position: absolute; top: 50%; left: 18px; right: -12px; height: 1.5px; margin-top: -0.75px; background: var(--line-strong); }
-/* Child rows stay on one line: a wrapped row would cut the guide lines short. */
-.place-row--child { flex-wrap: nowrap; }
-.place-row--child .settings-row-text { min-width: 0; }
-@media (max-width: 620px) {
-  .place-row { column-gap: 8px; }
-  .place-tree-cell { width: 28px; margin-inline-end: 8px; }
-  .place-tree-cell--elbow::after { right: -16px; }
-}
-.place-row .settings-badge { vertical-align: 1px; }
-.place-row-actions { display: flex; flex: none; gap: 0; margin-left: auto; }
+/* Every segment is a border on a box with the same left edge, in one opaque colour, so segments that meet or overlap read as a single line. */
+.place-tree-cell::before, .place-tree-cell::after { position: absolute; left: calc(50% - 1px); box-sizing: border-box; border: 0 solid var(--tree-line); }
+.place-tree-cell--line::before { content: ""; top: -1px; bottom: -1px; border-left-width: 1.5px; }
+.place-tree-cell--elbow::before { content: ""; top: -1px; bottom: calc(50% - 1px); width: calc(19px + var(--tree-gap)); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 12px; }
+.place-row--first > .place-tree-cell--elbow::before { top: calc(18px - 50%); }
+.place-tree-cell--through::after { content: ""; top: calc(50% - 12px); bottom: -1px; border-left-width: 1.5px; }
+.place-list > .place-row--child { flex-wrap: nowrap; border-top-color: transparent; }
+.place-row { column-gap: var(--tree-gap); }
+.place-row .settings-row-text { min-width: 0; }
+.place-row .settings-row-title, .place-row .settings-row-subtitle { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.place-row-pending { color: var(--warn); }
+.place-row-chevron { flex: none; width: 20px; height: 20px; color: var(--muted); }
+.place-delete-confirm { padding: 12px 16px; }
+.place-discard { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.place-discard > span { flex: 1 1 100%; color: var(--text); font-weight: 500; }
 .place-row-note { flex: 1 1 100%; margin: 0; }
 .place-row-note .settings-actions { margin-top: 8px; }
 .place-search-results { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }

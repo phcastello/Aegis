@@ -396,7 +396,7 @@ try {
      await panel.getByText('Lugar sintético',{exact:true}).waitFor();
      const place=await page.evaluate(()=>window.placePayloads.at(-1));assert.equal(place.circles.length,1);assert.equal(place.circles[0].radiusMeters,50);assert.deepEqual(place.aliases,['referência sintética']);
      assert.deepEqual(place.monitoringEnvelope,{enabled:true,paddingMeters:150,confirmed:true,expectedRevision:0});
-     await panel.getByText('Área real: 50 m · Proximidade: 200 m',{exact:true}).waitFor();
+     await panel.locator('[data-edit-place]').filter({hasText:'Lugar sintético'}).waitFor();
      await openSection('Lembretes');
      await panel.getByRole('button',{name:'Por lugar',exact:true}).click();
      await panel.getByLabel('O que lembrar').fill('Evento sintético');
