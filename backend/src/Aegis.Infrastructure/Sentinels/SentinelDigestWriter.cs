@@ -113,6 +113,9 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
                 // The model may drop or move a number, never bring a new one (a count, for instance).
                 var known = items.SelectMany(number => Numbers().Matches(summaries[number - 1])).Select(match => match.Value).ToHashSet();
                 if (Numbers().Matches(text!).Any(match => !known.Contains(match.Value))) return null;
+                // Same rule for counts written in words ("quatro e-mails"), compared without case.
+                var knownWords = items.SelectMany(number => CountWords().Matches(summaries[number - 1])).Select(match => match.Value.ToLowerInvariant()).ToHashSet();
+                if (CountWords().Matches(text!).Any(match => !knownWords.Contains(match.Value.ToLowerInvariant()))) return null;
                 var labels = new string[items.Count];
                 for (var index = 0; index < labels.Length; index++)
                 {
@@ -132,4 +135,7 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
 
     [GeneratedRegex(@"\d+", RegexOptions.CultureInvariant)]
     private static partial Regex Numbers();
+
+    [GeneratedRegex(@"\b(dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CountWords();
 }
