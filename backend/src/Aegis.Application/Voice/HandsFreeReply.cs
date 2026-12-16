@@ -75,7 +75,7 @@ public static class HandsFreeReply
         if (request.AllowSilentIgnore && request.InterruptionReceipt is null) context += " " + HandsFreeDirection.Guidance;
         if (request.InterruptionReceipt.HasValue) context += " A nova fala já foi aceita como dirigida à Aegis.";
         if (request.InterruptedGeneration is not null)
-            context += " O usuário interrompeu a geração anterior antes de ouvir uma resposta. Considere o pedido anterior e a nova fala em conjunto, priorizando a correção mais recente. Não suponha que uma ação externa foi ou não executada apenas porque a geração foi interrompida.";
+            context += " O usuário interrompeu a geração anterior antes de ouvir uma resposta. Considere o pedido anterior e a nova fala em conjunto, priorizando a correção mais recente. Não suponha que uma ação externa foi ou não executada apenas porque a geração foi interrompida. O registro do sistema no histórico confirma a ação anterior; sem registro, confira com a ferramenta de listagem antes de afirmar.";
         var item = JsonSerializer.SerializeToElement(new { role = "developer", content = context });
         return prompt with
         {

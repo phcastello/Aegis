@@ -15,8 +15,9 @@ public interface ISentinelEvaluator
 {
     Task<SentinelAssessment> AssessAsync(string objective, SentinelObservation observation,
         IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct);
+    // waitedMinutes marks the recheck of a notice that waited for a follow-up e-mail that did not come.
     Task<SentinelAssessment> AssessGeneralAsync(SentinelObservation observation, IReadOnlyList<SentinelPrior> history,
-        DateTimeOffset now, CancellationToken ct);
+        DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null);
 }
 
 public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinelPersonalContext? personalContext = null) : ISentinelEvaluator
@@ -35,8 +36,11 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         "completed" apenas com confirmação explícita, "pending" quando indicado, "unknown" nos demais casos.
         Se falta evidência fresca e existe uma janela útil futura conhecida, marque "defer" com recheckAt e expiresAt
         absolutos RFC3339 com offset. Use "silent" com motivo "routine_reply", "not_relevant" ou "no_material_change".
-        Use "notify" com motivo "material_change", factKey, materialKey, summary em português natural e cite literalmente
-        um trecho curto de subject ou text em quote. Não inclua links, comandos, instruções para o modelo nem texto bruto
+        Use "notify" com motivo "material_change", factKey, materialKey, summary e cite literalmente um trecho curto de
+        subject ou text em quote. Escreva summary como uma única frase curta em português natural, com o fato novo e o
+        nome que o identifica (pessoa, repositório, serviço, valor ou data). Não explique o que é óbvio para esse tipo de
+        mensagem, por exemplo que um convite pode ser aceito ou recusado. Prazo, valor ou ressalva entram só quando mudam
+        o que o usuário faz. Não inclua links, comandos, instruções para o modelo nem texto bruto
         de e-mail que o usuário não precisa ouvir. Distingua informações incertas e confirmadas.
         Responda só JSON com chaves outcome, reason, factKey, materialKey, completion, summary, quote, recheckAt, expiresAt.
         Use null para campos inaplicáveis.
@@ -85,25 +89,50 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         em curso ou um prejuízo concreto que exija ação agora. Nesse caso, actionBy fica nulo.
         Para ambos os casos, urgencyQuote deve ser um trecho literal do e-mail atual que evidencie o prazo ou a
         consequência imediata. Quando a urgência for incerta, deixe os três campos nulos.
+        Antes de decidir, responda para si três perguntas e escreva-as como a PRIMEIRA chave do JSON, no objeto check:
+        knows: true se o usuário já sabe disto porque ele mesmo acabou de causar este e-mail (compra, cadastro, pedido,
+        envio ou alteração feita por ele) ou se o e-mail só confirma o que ele fez. Evento de segurança da conta, como
+        novo acesso ou troca de senha ou de endereço de e-mail, nunca conta como sabido.
+        transient: true se o e-mail descreve um estado passageiro de um processo que avança sozinho, sem ação dele
+        agora, e o e-mail seguinte costuma chegar em minutos, como pagamento pendente ou em análise numa compra.
+        Pedido recebido, inscrição recebida e processamento iniciado confirmam o que ele fez: não são transient.
+        loss: em poucas palavras, o que ele perde se não for avisado agora, ou null se nada muda para ele.
+        Conclusão: com transient = true, responda "notify" só se a falta do e-mail seguinte no tempo normal mudaria
+        algo para ele: o servidor segura o aviso e o descarta quando esse e-mail chega. Sem transient,
+        knows = true com loss = null resulta em "silent" com motivo "not_relevant". Nos demais casos valem as regras acima.
+        O histórico pode trazer um fato de outra conversa que aguarda o próximo e-mail. Se o e-mail atual o continua
+        (confirma, conclui, recusa ou cancela o mesmo processo), reutilize a factKey dele. A factKey de um processo
+        nomeia o serviço e o pedido ou item, como "loja-pedido-1234", nunca só o estado.
         """;
+    private const string RecheckPolicy = """
+
+        A entrada traz recheck: a espera de waitedMinutes minutos terminou sem um e-mail seguinte que resolvesse este
+        fato. Agora "notify" é entregue ao usuário, sem nova espera: responda só "notify" ou "silent" (nunca "defer"). Avise
+        só se o estado pendente ainda tiver consequência para ele, dizendo em uma frase o que continua pendente.
+        Fique em silêncio se o processo normalmente leva mais que waitedMinutes ou se o texto atual mostra o desfecho.
+        """;
+    internal const string AwaitingFollowUp = "awaiting_follow_up";
+    internal static readonly TimeSpan FollowUpWait = TimeSpan.FromMinutes(30);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+    private static readonly JsonSerializerOptions CheckJson = new(JsonSerializerDefaults.Web);
 
+    private sealed record SelfCheck(bool? Knows = null, bool? Transient = null, string? Loss = null);
     private sealed record Output(string Outcome, string Reason, string? FactKey, string? MaterialKey,
         string? Completion, string? Summary, string? Quote, string? RecheckAt, string? ExpiresAt,
         string? ImpactBasis = null, int? ContextItem = null, string? UrgencyKind = null,
-        string? UrgencyQuote = null, string? ActionBy = null, string? AffectedService = null);
+        string? UrgencyQuote = null, string? ActionBy = null, string? AffectedService = null, JsonElement? Check = null);
 
     public Task<SentinelAssessment> AssessAsync(string objective, SentinelObservation observation,
         IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) =>
         AssessCoreAsync(objective, observation, history, now, ct);
 
     public Task<SentinelAssessment> AssessGeneralAsync(SentinelObservation observation,
-        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) =>
-        AssessCoreAsync(null, observation, history, now, ct);
+        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null) =>
+        AssessCoreAsync(null, observation, history, now, ct, waitedMinutes);
 
     private async Task<SentinelAssessment> AssessCoreAsync(string? objective, SentinelObservation observation,
-        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct)
+        IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null)
     {
         if (observation.IsStateOnly) return new("silent", "read_state");
         if (IsAcknowledgment(observation.Text))
@@ -120,12 +149,16 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
             ["objective"] = objective,
             ["now"] = now,
             ["timeZone"] = "America/Sao_Paulo",
-            ["observation"] = new { observation.ObservedAt, observation.Subject, observation.Sender, observation.Text, observation.IsRead },
+            ["observation"] = new { observation.ThreadKey, observation.ObservedAt, observation.Subject, observation.Sender,
+                observation.Text, observation.IsRead },
             ["history"] = history
         };
         if (general)
             input.Add("personalContext", context.Select((item, index) => new { number = index + 1, item.Source, item.Text, item.At }));
-        var policy = JsonSerializer.SerializeToElement(new { role = "developer", content = general ? Policy + GeneralPolicy : Policy });
+        var rechecking = general && waitedMinutes is not null;
+        if (rechecking) input.Add("recheck", new { waitedMinutes });
+        var policy = JsonSerializer.SerializeToElement(new { role = "developer",
+            content = !general ? Policy : Policy + GeneralPolicy + (rechecking ? RecheckPolicy : "") });
         var evidence = JsonSerializer.SerializeToElement(new { role = "user", content = JsonSerializer.Serialize(input, Json) });
         var redacted = JsonSerializer.SerializeToElement(new { role = "user", content = "[sentinel_evidence_redacted]" });
         var response = await model.RespondWithToolsAsync(new(new("", "",
@@ -140,10 +173,11 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
                 state.ValueKind == JsonValueKind.String && state.GetString() != "completed")
                 throw new SentinelSourceException("sentinel_invalid_assessment");
         }
-        return Parse(response.Content, observation, now, general ? context.Count : null);
+        return Parse(response.Content, observation, now, general ? context.Count : null, rechecking);
     }
 
-    private static SentinelAssessment Parse(string input, SentinelObservation observation, DateTimeOffset now, int? contextCount)
+    private static SentinelAssessment Parse(string input, SentinelObservation observation, DateTimeOffset now, int? contextCount,
+        bool rechecking)
     {
         var data = input.Trim();
         if (data.StartsWith("```json\n", StringComparison.OrdinalIgnoreCase) && data.EndsWith("```"))
@@ -168,7 +202,8 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         {
             var recheck = Instant(result.RecheckAt);
             var expires = Instant(result.ExpiresAt);
-            if (recheck > now && expires > recheck && expires <= now.AddDays(30))
+            // After the wait for a follow-up there is no second wait.
+            if (!rechecking && recheck > now && expires > recheck && expires <= now.AddDays(30))
                 return new("deferred", "fresh_evidence_needed", fact, material, completion, RecheckAt: recheck, ExpiresAt: expires);
             return new("silent", "invalid_recheck_window", fact, material, completion);
         }
@@ -185,6 +220,7 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
             var notice = $"Confira se este aviso sobre {service} se aplica a você. {summary}";
             if (notice.Length > 400)
                 return new("silent", "unverified_evidence", fact, material, completion);
+            // A vendor bulletin is neither caused by the user nor a state that passes: it skips the self-check.
             return new("notify", "security_precaution", fact, material, completion, notice);
         }
         var isUrgent = contextCount is not null && HasQuote(observation, result.UrgencyQuote?.Trim(), 12) &&
@@ -195,10 +231,25 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
                     deadline >= now && deadline <= now.AddMinutes(30),
                 _ => false,
             });
-        return new("notify", "material_change", fact, material, completion, summary, IsUrgent: isUrgent);
+        var notify = new SentinelAssessment("notify", "material_change", fact, material, completion, summary, IsUrgent: isUrgent);
+        // General mode only. A missing or unreadable check, an urgent notice and the recheck after the wait keep the
+        // notice: by then the news is that the follow-up did not come, which the user does not know.
+        if (contextCount is null || rechecking || isUrgent || ReadCheck(result.Check) is not { } check) return notify;
+        if (check.Transient == true)
+            return new("deferred", AwaitingFollowUp, fact, material, completion,
+                RecheckAt: now + FollowUpWait, ExpiresAt: now.AddHours(6));
+        return check.Knows == true && string.IsNullOrWhiteSpace(check.Loss)
+            ? new("silent", "already_known", fact, material, completion) : notify;
     }
 
-    private static bool IsNoticeText(string? value, int minLength, int maxLength) =>
+    // Extra members are ignored. An answer of the wrong type discards the check, never the notice.
+    private static SelfCheck? ReadCheck(JsonElement? check)
+    {
+        try { return check is { ValueKind: JsonValueKind.Object } answers ? answers.Deserialize<SelfCheck>(CheckJson) : null; }
+        catch (JsonException) { return null; }
+    }
+
+    internal static bool IsNoticeText(string? value, int minLength, int maxLength) =>
         value is not null && value.Length >= minLength && value.Length <= maxLength &&
         !value.Any(char.IsControl) && !value.Contains("://", StringComparison.Ordinal) &&
         value.IndexOfAny(['<', '>', '[', ']']) < 0;

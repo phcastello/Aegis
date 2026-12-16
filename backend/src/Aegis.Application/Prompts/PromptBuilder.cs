@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Aegis.Application.Runtime;
 using Aegis.Application.Observability;
+using Aegis.Application.Tools;
 using Aegis.Domain;
 using Aegis.Domain.Entities;
 
@@ -61,6 +62,8 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
             if (role is not null)
             {
                 input.Add(JsonSerializer.SerializeToElement(new { role, content = message.Content }));
+                if (ToolReceipts.Describe(message.MetadataJson) is { } receipt)
+                    input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = receipt }));
             }
         }
 

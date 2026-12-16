@@ -162,7 +162,7 @@ public sealed class AegisToolLoop(
                     var tool = FindRoundTool(round, call.Name);
                     result = tool is null
                         ? new AegisToolResult(false, "{\"error\":\"unknown_tool\"}", "unknown_tool")
-                        : await ExecuteToolSafelyAsync(tool, call, context, cancellationToken);
+                        : await ExecuteWithReceiptAsync(tool, call, context, cancellationToken);
                 }
                 executions.Add(new
                 {
@@ -394,7 +394,7 @@ public sealed class AegisToolLoop(
                 var tool = FindRoundTool(round, call.Name);
                 var result = tool is null
                     ? new AegisToolResult(false, "{\"error\":\"unknown_tool\"}", "unknown_tool")
-                    : await ExecuteToolSafelyAsync(tool, call, context, cancellationToken);
+                    : await ExecuteWithReceiptAsync(tool, call, context, cancellationToken);
                 executions.Add(new { iteration, tool = call.Name, result.Success, result.ErrorCode, result.AuditMetadataJson });
                 inputItems.Add(CreateFunctionCallOutputItem(call.Id,
                     result.ModelOutput is { } modelOutput ? modelOutput : result.Content));
@@ -674,6 +674,18 @@ public sealed class AegisToolLoop(
     {
         return !result.Success &&
             string.Equals(result.ErrorCode, "invalid_tool_arguments", StringComparison.Ordinal);
+    }
+
+    // Receipt is "started" until the result returns; a cancelled call keeps it so the model treats its outcome as unknown.
+    private async Task<AegisToolResult> ExecuteWithReceiptAsync(
+        IAegisTool tool, ModelToolCall call, ToolExecutionContext context, CancellationToken cancellationToken)
+    {
+        var receipt = new ToolReceipt { Tool = call.Name };
+        context.Receipts.Add(receipt);
+        var result = await ExecuteToolSafelyAsync(tool, call, context, cancellationToken);
+        receipt.State = result.Success ? "ok" : "failed";
+        receipt.ErrorCode = result.ErrorCode;
+        return result;
     }
 
     private async Task<AegisToolResult> ExecuteToolSafelyAsync(

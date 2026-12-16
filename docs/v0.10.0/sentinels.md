@@ -11,11 +11,14 @@ estado atual da caixa. O intervalo padrão é de cinco minutos.
 
 O acompanhamento geral reúne as mudanças relevantes em um resumo do Gmail.
 O primeiro item inicia uma janela de 15 minutos. Novos itens entram no mesmo
-resumo até o fim da janela, sem adiar a entrega. A conversa mostra os detalhes
-e um link por ocorrência. O push informa a quantidade de atualizações. Se o
-mesmo fato mudar mais de uma vez na janela, o resumo traz a atualização mais
-recente e o histórico preserva as decisões. Uma janela muito cheia pode
-gerar mais de um resumo para manter o tamanho das mensagens limitado.
+resumo até o fim da janela, sem adiar a entrega. O resumo diz o que
+aconteceu, sem cabeçalho e sem contar itens. Avisos do mesmo tipo viram uma
+frase que cita só o que muda entre eles, com um link por e-mail logo abaixo.
+O push e a voz usam essas mesmas frases. Se o mesmo fato mudar mais de uma
+vez na janela, o resumo traz a atualização mais recente e o histórico
+preserva as decisões. Uma janela muito cheia pode gerar mais de um resumo
+para manter o tamanho das mensagens limitado. Veja
+[Avisos curtos e que valem a interrupção](#avisos-curtos-e-que-valem-a-interrupção).
 
 Um risco já em curso ou uma ação com prazo confirmado nos próximos 30
 minutos gera aviso assim que a Aegis a detecta. O e-mail precisa trazer um
@@ -62,6 +65,92 @@ com verificação da origem feita pelo usuário no serviço quando necessário.
 O aviso aponta para a mensagem original no Gmail.
 [Boletins de segurança por produto e gravidade](https://www.microsoft.com/en-us/msrc/faqs-security-update-guide) ·
 [Alertas de segurança de conta](https://support.google.com/accounts/answer/6063333)
+
+## Avisos curtos e que valem a interrupção
+
+Cada aviso é uma frase curta com o fato novo e o nome que o identifica. O
+pedido ao modelo declara esse limite e proíbe explicar o que é óbvio naquele
+tipo de mensagem, como dizer que um convite pode ser aceito ou recusado.
+Prazo, valor e ressalva entram só quando mudam o que o proprietário faz. O
+código continua aceitando até 400 caracteres, para que um aviso mais longo
+não seja descartado.
+
+No acompanhamento geral, o modelo responde três perguntas antes de decidir:
+
+- O proprietário já sabe disso porque ele mesmo acabou de provocar o e-mail?
+  Compra, cadastro, pedido e confirmação do que ele fez contam. Evento de
+  segurança da conta nunca conta como sabido.
+- É um estado passageiro cujo próximo e-mail costuma chegar em minutos e cuja
+  falta importaria, como pagamento pendente ou em análise numa compra? Pedido
+  recebido, inscrição recebida e processamento iniciado confirmam o que ele
+  fez: não esperam, ficam em silêncio.
+- O que ele perde se não for avisado agora?
+
+Se ele já sabe e não perde nada, o e-mail fica em silêncio com o motivo
+`already_known`. Um aviso urgente e um aviso preventivo de segurança não passam por esse filtro. Se o modelo não
+devolver as respostas, vale a decisão que ele tomou. Os acompanhamentos
+específicos não usam as perguntas.
+
+Um estado passageiro espera 30 minutos pelo próximo e-mail, com o motivo
+`awaiting_follow_up`. O prazo é o critério dado pelo proprietário: avisar de
+um pagamento pendente só faz sentido se a confirmação não chegar. Enquanto a
+espera dura, o fato aparece no histórico que o modelo recebe ao avaliar um
+e-mail de outra conversa. Se esse e-mail continua o mesmo processo, o modelo
+reutiliza a chave do fato e a espera termina com `resolved_by_follow_up`, sem
+aviso. O e-mail novo é julgado pelas regras normais: a confirmação do que ele
+fez fica em silêncio e uma recusa é novidade. Ao fim da espera, a Aegis lê
+primeiro os e-mails novos, se já for hora de consultar a caixa. Se nada
+chegou, ela relê a conversa no Gmail e informa ao modelo quanto tempo esperou. O aviso só sai se
+o estado pendente ainda tiver consequência e o processo normalmente não levar
+mais que a espera, e entra no resumo seguinte; nessa chamada o modelo só
+responde avisar ou silêncio, sem nova espera. Um e-mail novo na mesma conversa
+encerra a espera sem nova chamada (`resolved_by_follow_up`). O aviso fica
+cancelável até ser entregue: uma confirmação lida em qualquer sondagem antes
+disso o substitui. O modelo usa uma chave de fato que nomeia o serviço e o
+pedido, e vê a conversa de cada e-mail. A espera vale por até seis horas. Uma conversa que não existe mais termina em
+silêncio.
+
+Ao fechar uma janela com 2 a 16 avisos, uma chamada a `gpt-6-luna` com
+`reasoning.effort=none` junta os avisos do mesmo tipo. Ela recebe só os
+textos já validados, numerados, e devolve as frases com um rótulo por item,
+como `abempet/docker`. O servidor recusa a resposta inteira se um item faltar
+ou se repetir, se uma frase tiver link, os caracteres `<`, `>`, `[`, `]` ou mais de 400 caracteres,
+ou se trouxer um número que não está nos avisos daquela frase. Os links vêm
+sempre da referência guardada pelo servidor. Uma frase que não traz o rótulo de um
+item a recusa; um rótulo que não aparece no próprio aviso vira **Abrir no
+Gmail**. Um aviso que fica sozinho mantém o texto original. A chamada acontece antes da gravação,
+fora do bloqueio do banco, e o texto só é usado se os avisos entregues forem
+exatamente os mesmos. Com um aviso só, com mais de 16 ou em qualquer falha,
+cada aviso mantém seu parágrafo e seu link.
+
+No caso que motivou a mudança, quatro convites viram uma frase: “Você foi
+convidado para colaborar nos repositórios abempet/docker, abempet/site,
+abempet/api e abempet/app.” Abaixo dela ficam os quatro links, cada um com o
+nome do repositório.
+
+A voz lê as frases que cabem em 400 caracteres, na ordem do resumo, e o push
+usa o título **Gmail** com o mesmo texto. O que não couber fica na conversa.
+Links e rótulos ficam fora da fala, também nos avisos imediatos.
+
+O que não foi verificado: o comportamento dos prompts foi testado apenas com
+respostas simuladas. Não houve execução contra o modelo real nem contra uma
+caixa de e-mail real. Falta observar em uso se o modelo responde bem às três
+perguntas, se reutiliza a chave do fato no e-mail seguinte e se junta os
+avisos como pedido.
+
+Referências e o que sustentam:
+
+- Frase curta e sem redundância. [Alexa: Be Brief](https://developer.amazon.com/en-US/alexa/alexa-haus/design-principles/be-brief) pede respostas que caibam em um ou dois fôlegos e sem informação redundante. [Google: Learn about conversation](https://developers.google.com/assistant/conversation-design/learn-about-conversation) afirma que falar demais é tão pouco cooperativo quanto falar de menos.
+- Citar só o que diferencia os itens. [Google: List](https://developers.google.com/assistant/conversation-design/list) pede títulos curtos, sem repetir palavras entre os itens, e desaconselha listas de um item só.
+- Um aviso por grupo de eventos iguais. [Android: grupo de notificações](https://developer.android.com/develop/ui/views/notifications/group) reúne os e-mails novos em um grupo cujo resumo traz parte do texto de cada um. [Apple: Notifications](https://developer.apple.com/design/human-interface-guidelines/notifications) pede para não enviar várias notificações sobre a mesma coisa.
+- Silêncio para o que ele já vê ou não exige ação. A mesma página da Apple cita o Mail, que não notifica a mensagem nova quando o app está em primeiro plano. [Android: Notifications](https://developer.android.com/design/ui/mobile/guides/home-screen/notifications) desaconselha notificar operações que não pedem envolvimento do usuário.
+- Urgência verdadeira decide o momento. [Apple: Managing notifications](https://developer.apple.com/design/human-interface-guidelines/managing-notifications) separa o que pode esperar um resumo do que exige atenção imediata.
+- O essencial na fala e o detalhe na tela. [Google: Informational statements](https://developers.google.com/assistant/conversation-design/informational-statements) pede o essencial na fala, o detalhe na parte visual e nenhuma redundância entre as duas.
+- O que já é curto não precisa de resumo. Os [resumos de notificações do Pixel](https://support.google.com/pixelphone/answer/16691280) não são gerados para mensagens breves.
+
+As páginas da Alexa sobre listas e a do Google sobre afirmações informativas
+sugerem dizer o tamanho de uma lista antes de lê-la. Aqui os nomes já mostram
+quantos são e o proprietário pediu que não houvesse contagem.
 
 ## Execução e avisos
 
@@ -115,11 +204,13 @@ que foi escrito. Isso também vale para lembretes proativos que aparecem no
 chat. A Apple associa a resposta ao conteúdo que acabou de ser anunciado.
 [Responder a anúncios da Siri](https://support.apple.com/en-ie/102536)
 
-O push traz um título específico e uma frase curta sobre o que mudou e o que
-importa agora. A Aegis usa `gpt-6-luna` com `reasoning.effort=none` para redigir
-a prévia a partir do resumo já validado pelo Sentinel. A prévia salva é
-reutilizada entre dispositivos e tentativas de entrega. Em caso de falha, o
-push usa o resumo validado. O link da fonte acompanha a mensagem no chat.
+Nos avisos imediatos, o push traz um título específico e uma frase curta sobre
+o que mudou e o que importa agora. A Aegis usa `gpt-6-luna` com
+`reasoning.effort=none` para redigir a prévia a partir do resumo já validado
+pelo Sentinel. A prévia salva é reutilizada entre dispositivos e tentativas de
+entrega. Em caso de falha, o push usa o resumo validado. No resumo do Gmail, o
+título é **Gmail** e o corpo é o texto lido pela voz. O link da fonte acompanha
+a mensagem no chat.
 
 No exemplo do Projeto Horizonte, o título é **Prazo do Projeto Horizonte mudou**.
 O corpo é **A entrega passou de 10 para 11 de dezembro, às 18h.**

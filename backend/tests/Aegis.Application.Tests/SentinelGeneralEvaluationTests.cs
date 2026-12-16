@@ -183,6 +183,199 @@ public sealed class SentinelGeneralEvaluationTests
         Assert.Equal(urgent, decision.IsUrgent);
     }
 
+    private const string PendingPayment = "O pagamento do seu ingresso do The Town está pendente.";
+    private static readonly object KnownTransient = new { knows = true, transient = true, loss = (string?)null };
+
+    [Fact]
+    public async Task PolicyStatesTheBrevityLimitInBothModesAndTheThreeQuestionsInGeneralMode()
+    {
+        var model = new TestModel(Alert("direct_action", null));
+        var evaluator = new SentinelEvaluator(model);
+
+        await evaluator.AssessGeneralAsync(Mail(), [], Now, default);
+        var general = model.Request!.Request.InputItems![0].GetProperty("content").GetString()!;
+        await evaluator.AssessAsync("Acompanhe os prazos de cálculo.", Mail(), [], Now, default);
+        var specific = model.Request!.Request.InputItems![0].GetProperty("content").GetString()!;
+
+        Assert.All(new[] { general, specific }, policy =>
+        {
+            Assert.Contains("uma única frase curta", policy);
+            Assert.Contains("Não explique o que é óbvio", policy);
+            Assert.Contains("Prazo, valor ou ressalva entram só quando mudam", policy);
+            Assert.DoesNotContain("A entrada traz recheck", policy);
+        });
+        Assert.Contains("PRIMEIRA chave do JSON, no objeto check", general);
+        Assert.All(new[] { "knows:", "transient:", "loss:", "nunca conta como sabido", "reutilize a factKey dele",
+                "costuma chegar em minutos", "inscrição recebida e processamento iniciado confirmam o que ele fez", "nunca só o estado" },
+            text => Assert.Contains(text, general));
+        Assert.DoesNotContain("objeto check", specific);
+    }
+
+    [Theory]
+    [InlineData(true, null, "silent", "already_known")]
+    [InlineData(true, " ", "silent", "already_known")]
+    [InlineData(true, "perde o desconto se não pagar hoje", "notify", "material_change")]
+    [InlineData(false, null, "notify", "material_change")]
+    public async Task SelfCheckSilencesOnlyWhatTheUserAlreadyKnowsAndLosesNothingBy(bool knows, string? loss,
+        string outcome, string reason)
+    {
+        var model = new TestModel(Alert("direct_action", null, check: new { knows, transient = false, loss }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(), [], Now, default);
+
+        Assert.Equal(outcome, decision.Outcome);
+        Assert.Equal(reason, decision.Reason);
+        Assert.Equal("calculo-vetorial", decision.FactKey);
+    }
+
+    [Fact]
+    public async Task AccountSecurityEventThatIsNotKnownStillNotifies()
+    {
+        const string body = "Detectamos um novo acesso à sua conta em um aparelho desconhecido.";
+        var model = new TestModel(Alert("direct_action", null, body, summary: body,
+            check: new { knows = false, transient = false, loss = "conta exposta" }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(body), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal(body, decision.Summary);
+    }
+
+    [Fact]
+    public async Task ANoticeWithoutTheCheckObjectIsKept()
+    {
+        var model = new TestModel(JsonSerializer.Serialize(new
+        {
+            outcome = "notify", reason = "material_change", factKey = "calculo-vetorial", materialKey = "avaliacao-quarta-20h",
+            summary = MailText, quote = MailText, impactBasis = "direct_action",
+        }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal(MailText, decision.Summary);
+    }
+
+    [Fact]
+    public async Task TransientStateWaitsThirtyMinutesForTheFollowUpInsteadOfNotifying()
+    {
+        var model = new TestModel(Alert("direct_action", null, PendingPayment, summary: PendingPayment, check: KnownTransient));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(PendingPayment), [], Now, default);
+
+        Assert.Equal("deferred", decision.Outcome);
+        Assert.Equal("awaiting_follow_up", decision.Reason);
+        Assert.Equal(Now.AddMinutes(30), decision.RecheckAt);
+        Assert.Equal(Now.AddHours(6), decision.ExpiresAt);
+        Assert.Equal("calculo-vetorial", decision.FactKey);
+        Assert.Equal("avaliacao-quarta-20h", decision.MaterialKey);
+        Assert.Null(decision.Summary);
+        using var input = JsonDocument.Parse(model.Request!.Request.InputItems![1].GetProperty("content").GetString()!);
+        Assert.False(input.RootElement.TryGetProperty("recheck", out _));
+        // The thread tells the model which entries of the history belong to another conversation.
+        Assert.Equal("class", input.RootElement.GetProperty("observation").GetProperty("threadKey").GetString());
+    }
+
+    [Fact]
+    public async Task TransientStateWithProvenUrgencyNotifiesAtOnce()
+    {
+        const string body = "O cartão está sendo usado sem autorização. Bloqueie agora.";
+        var model = new TestModel(Alert("direct_action", null, body, "immediate_risk", body, summary: body, check: KnownTransient));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(body), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.True(decision.IsUrgent);
+    }
+
+    [Fact]
+    public async Task RecheckAfterTheWaitIsMarkedForTheModelAndIsNotDeferredOrSilencedAgain()
+    {
+        var model = new TestModel(Alert("direct_action", null, PendingPayment, summary: PendingPayment, check: KnownTransient));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(PendingPayment), [], Now, default, waitedMinutes: 30);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal(PendingPayment, decision.Summary);
+        Assert.Null(decision.RecheckAt);
+        var items = model.Request!.Request.InputItems!;
+        var policy = items[0].GetProperty("content").GetString()!;
+        Assert.All(new[] { "A entrada traz recheck", "sem nova espera", "responda só \"notify\" ou \"silent\"",
+            "normalmente leva mais que waitedMinutes" }, text => Assert.Contains(text, policy));
+        using var input = JsonDocument.Parse(items[1].GetProperty("content").GetString()!);
+        Assert.Equal(30, input.RootElement.GetProperty("recheck").GetProperty("waitedMinutes").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(null, "deferred", "fresh_evidence_needed")]
+    [InlineData(30, "silent", "invalid_recheck_window")]
+    public async Task ASecondWaitIsNotAcceptedOnTheRecheckAfterTheWait(int? waitedMinutes, string outcome, string reason)
+    {
+        var model = new TestModel(JsonSerializer.Serialize(new
+        {
+            outcome = "defer", reason = "fresh_evidence_needed", factKey = "calculo-vetorial", materialKey = "avaliacao-quarta-20h",
+            recheckAt = Now.AddHours(1).ToString("O"), expiresAt = Now.AddHours(3).ToString("O"), impactBasis = "direct_action",
+        }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(PendingPayment), [], Now, default, waitedMinutes);
+
+        Assert.Equal(outcome, decision.Outcome);
+        Assert.Equal(reason, decision.Reason);
+    }
+
+    [Fact]
+    public async Task ACheckOfTheWrongTypeIsIgnoredAndTheNoticeIsKept()
+    {
+        object[] checks = ["sim", new { knows = "sim", transient = true, loss = (string?)null },
+            new { knows = true, transient = false, loss = 0 }];
+        foreach (var check in checks)
+        {
+            var decision = await new SentinelEvaluator(new TestModel(Alert("direct_action", null, check: check)))
+                .AssessGeneralAsync(Mail(), [], Now, default);
+
+            Assert.Equal("notify", decision.Outcome);
+            Assert.Equal(MailText, decision.Summary);
+        }
+    }
+
+    [Fact]
+    public async Task AnExtraAnswerInTheCheckDoesNotDiscardTheOtherThree()
+    {
+        var model = new TestModel(Alert("direct_action", null,
+            check: new { knows = true, transient = false, loss = (string?)null, why = "ele acabou de comprar" }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(Mail(), [], Now, default);
+
+        Assert.Equal("silent", decision.Outcome);
+        Assert.Equal("already_known", decision.Reason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VendorSecurityBulletinSkipsTheSelfCheck(bool transient)
+    {
+        var model = new TestModel(SecurityAlert("TeamViewer", SecurityRisk,
+            check: new { knows = true, transient, loss = (string?)null }));
+
+        var decision = await new SentinelEvaluator(model).AssessGeneralAsync(SecurityMail(), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Equal("security_precaution", decision.Reason);
+        Assert.Null(decision.RecheckAt);
+    }
+
+    [Fact]
+    public async Task SpecificSentinelIgnoresTheCheckObject()
+    {
+        var model = new TestModel(Alert(null, null, check: KnownTransient));
+
+        var decision = await new SentinelEvaluator(model).AssessAsync("Acompanhe os prazos de cálculo.", Mail(), [], Now, default);
+
+        Assert.Equal("notify", decision.Outcome);
+        Assert.Null(decision.RecheckAt);
+    }
+
     [Fact]
     public async Task SpecificSentinelKeepsItsExistingContractWithoutPersonalContext()
     {
@@ -268,9 +461,11 @@ public sealed class SentinelGeneralEvaluationTests
             "https://mail.google.com/mail/#all/test", readOnly);
 
     private static string Alert(string? basis, int? reference, string quote = MailText,
-        string? urgencyKind = null, string? urgencyQuote = null, string? actionBy = null, string summary = MailText) =>
+        string? urgencyKind = null, string? urgencyQuote = null, string? actionBy = null, string summary = MailText,
+        object? check = null) =>
         JsonSerializer.Serialize(new
         {
+            check,
             outcome = "notify",
             reason = "material_change",
             factKey = "calculo-vetorial",
@@ -288,8 +483,9 @@ public sealed class SentinelGeneralEvaluationTests
         });
 
     private static string SecurityAlert(string? service, string quote, string outcome = "notify",
-        int? reference = null, string? urgencyKind = null) => JsonSerializer.Serialize(new
+        int? reference = null, string? urgencyKind = null, object? check = null) => JsonSerializer.Serialize(new
         {
+            check,
             outcome,
             reason = "material_change",
             factKey = "boletim-seguranca-produto",
