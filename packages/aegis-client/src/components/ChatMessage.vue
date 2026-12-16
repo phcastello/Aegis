@@ -5,6 +5,7 @@ import WebResearchActivity from './WebResearchActivity.vue';
 import WebSourceStack from './WebSourceStack.vue';
 import { mergeResearchSites, topResearchSites, type ResearchSite } from '../services/researchSites';
 import { prepareWebResearch } from '../services/webResearchPresentation';
+import { prepareMailLinks } from '../services/mailLinks';
 import { clientEnvironment, openClientLink } from '../services/clientEnvironment';
 import { attachmentLinkUrl, attachmentSize, chatAttachmentUrl } from '../services/chatAttachments';
 import { copyVideoCitationLabels, type VideoCitation } from '../services/chatVideo';
@@ -53,6 +54,11 @@ const sources = computed(() => props.message.role === 'assistant' && !props.mess
   ? prepareWebResearch(props.message.content, props.message.webResearch).sources : []);
 const sourceSites = computed(() => topResearchSites(mergeResearchSites(new Map(),
   sources.value.map(source => ({ url: source.url, count: 1 })))));
+// Gmail thread links leave the text and become one icon in the footer.
+const mail = computed(() => props.message.role === 'assistant' && !props.message.streaming && !props.message.webResearch
+  ? prepareMailLinks(props.message.content) : { content: props.message.content, links: [] });
+const mailId = useId();
+const mailOpen = ref(false);
 const sourcesLabel = computed(() => `Fontes da pesquisa (${sources.value.length} ${sources.value.length === 1 ? 'link' : 'links'})`);
 
 async function followSource(event: MouseEvent, href: string): Promise<void> {
@@ -94,7 +100,7 @@ async function copy(): Promise<void> {
       <MemoryActivityDisclosure v-if="message.role === 'assistant' && message.memoryActivity?.sections.length"
         :activity="message.memoryActivity" />
       <div v-if="message.role === 'user' || message.content.trim() || message.attachments?.length || (message.streaming && !activityStatus)" class="message-bubble" :class="{ 'message-bubble--streaming': message.streaming }">
-        <MarkdownMessage v-if="message.role !== 'user'" :content="message.content" :animate-changes="message.streaming"
+        <MarkdownMessage v-if="message.role !== 'user'" :content="mail.content" :animate-changes="message.streaming"
           :web-research="message.streaming ? null : message.webResearch" :resolve-video="resolveVideo"
           @open-video="emit('openVideo', $event)" />
         <ul v-if="message.attachments?.length" class="attachment-list" :aria-label="message.role === 'assistant' ? 'Arquivos gerados' : 'Anexos'">
@@ -125,6 +131,16 @@ async function copy(): Promise<void> {
           <WebSourceStack v-if="sourceSites.length" :sites="sourceSites" compact />
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 4a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/></svg>
         </button>
+        <a v-if="mail.links.length === 1" class="message-action" :href="mail.links[0].url" target="_blank" rel="noopener noreferrer"
+          aria-label="Abrir no Gmail" title="Abrir no Gmail"
+          @click="followSource($event, mail.links[0].url)" @auxclick="followSource($event, mail.links[0].url)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+        </a>
+        <button v-else-if="mail.links.length" type="button" class="message-action message-action--mail"
+          aria-label="Abrir e-mails no Gmail" title="Abrir e-mails no Gmail" :aria-expanded="mailOpen" :aria-controls="mailId"
+          @click="mailOpen = !mailOpen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+        </button>
         <span v-if="showMessageActions && copyError" class="message-action-error" role="status">Não foi possível copiar.</span>
         <time v-if="timestamp" class="message-time" :datetime="timestamp.dateTime"><span class="sr-only">Hora da mensagem </span>{{ timestamp.label }}</time>
       </div>
@@ -137,6 +153,15 @@ async function copy(): Promise<void> {
           </li>
         </ul>
         <p v-if="sourceLinkError" class="message-action-error" role="status">Não foi possível abrir o navegador.</p>
+      </div>
+      <div v-if="mail.links.length" :id="mailId" class="message-research-sources" :hidden="mail.links.length > 1 && !mailOpen">
+        <ul v-if="mailOpen && mail.links.length > 1">
+          <li v-for="link in mail.links" :key="link.url">
+            <a :href="link.url" target="_blank" rel="noopener noreferrer"
+              @click="followSource($event, link.url)" @auxclick="followSource($event, link.url)">{{ link.label }}</a>
+          </li>
+        </ul>
+        <p v-if="sourceLinkError" class="message-action-error" role="status">Não foi possível abrir o Gmail.</p>
       </div>
     </div>
   </article>
@@ -156,7 +181,8 @@ async function copy(): Promise<void> {
   padding-inline: 5px;
   line-height: 1;
 }
-.message-action--sources[aria-expanded="true"] { background: var(--surface-soft); }
+.message-action--sources[aria-expanded="true"], .message-action--mail[aria-expanded="true"] { background: var(--surface-soft); }
+a.message-action { text-decoration: none; }
 .message-research-sources {
   min-inline-size: 0;
   color: var(--muted);
