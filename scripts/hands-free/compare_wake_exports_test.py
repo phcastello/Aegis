@@ -536,5 +536,168 @@ class TurnTelemetryTests(unittest.TestCase):
                                  {"n": 1, "with_speech_estimate": 1, "glued_to_wake_word_estimate": glued})
 
 
+def preview_wake(i, offsets_ms, *, outcome="activation_requested", cue="completed", **fields):
+    raw = record(f"2026-02-01T00:00:{i:02d}Z", offsets_ms, outcome=outcome, cue=cue)
+    raw.update(fields)
+    return raw
+
+
+def offsets(cue=300, primary=-20, **marks):
+    # candidate to cue request = cue - primary: 320 for the defaults
+    base = {"primary_candidate_observed": primary}
+    if cue is not None:
+        base["cue_enqueued"] = cue
+    return {**base, **marks}
+
+
+def coord(token):
+    raw = {"serverElectionMs": 5}
+    if token is not None:
+        raw["claimTransport"] = token
+    return raw
+
+
+class PreviewSectionTests(unittest.TestCase):
+    def test_claim_transport_per_file_and_token_hand_computed(self):
+        # candidate to cue request, ms: direct 320, 420, 520 (valid); 350 failed cue (reached only);
+        # -10 reversed (impossible); ready 120; waited suppressed before the cue; no key = absent 320
+        records = [preview_wake(1, offsets(300), coordinator=coord("direct")),
+                   preview_wake(2, offsets(400), coordinator=coord("direct")),
+                   preview_wake(3, offsets(500), coordinator=coord("direct")),
+                   preview_wake(4, offsets(350), cue="failed", coordinator=coord("direct")),
+                   preview_wake(5, offsets(-30), coordinator=coord("direct")),
+                   preview_wake(6, offsets(100), coordinator=coord("preconnected_ready")),
+                   preview_wake(7, offsets(None), outcome="suppressed", cue=None, coordinator=coord("preconnected_waited")),
+                   preview_wake(8, offsets(300))]
+        rep = report(android(records=records))
+        rows = {r["claimTransport"]: r for r in rep["claim_transport"]}
+        self.assertEqual(sorted(rows), ["absent", "direct", "preconnected_ready", "preconnected_waited"])
+        d = rows["direct"]
+        self.assertEqual((d["records"], d["reached"], d["impossible"], d["n"], d["p50"], d["p95"]), (5, 5, 1, 3, 420, 520))
+        self.assertEqual((rows["preconnected_ready"]["n"], rows["preconnected_ready"]["p50"]), (1, 120))
+        w = rows["preconnected_waited"]
+        self.assertEqual((w["records"], w["reached"], w["n"], w["p50"]), (1, 0, 0, None))
+        self.assertEqual((rows["absent"]["n"], rows["absent"]["p50"]), (1, 320))
+        self.assertIn("claimTransport=direct records=5 reached=5 impossible=1 n=3 p50=420", "\n".join(cmp_mod.render(rep)))
+
+    def test_claim_transport_mixed_old_and_new_files_stay_per_file(self):
+        new = android(records=[preview_wake(1, offsets(300), coordinator=coord("direct"))])
+        newer = android(records=[preview_wake(2, offsets(500), coordinator=coord("direct"))])
+        old = android(records=[completed(3)])
+        rep = report(new, newer, old)
+        self.assertEqual([(r["input"], r["claimTransport"], r["n"], r["p50"]) for r in rep["claim_transport"]],
+                         [(1, "direct", 1, 320), (2, "direct", 1, 520), (3, "absent", 1, 320)])
+
+    def test_early_connection_hand_computed(self):
+        # connected - started: 20, 30, 55 valid; one started only; one connected with a failed cue (not valid)
+        records = [preview_wake(1, offsets(300, claim_preconnect_started=-50, claim_preconnect_connected=-30)),
+                   preview_wake(2, offsets(300, claim_preconnect_started=-40, claim_preconnect_connected=-10)),
+                   preview_wake(3, offsets(300, claim_preconnect_started=-60, claim_preconnect_connected=-5)),
+                   preview_wake(4, offsets(None, claim_preconnect_started=-45), outcome="suppressed", cue=None),
+                   preview_wake(5, offsets(300, claim_preconnect_started=-50, claim_preconnect_connected=-30), cue="failed"),
+                   preview_wake(6, offsets(300))]
+        rep = report(android(records=records))
+        (row,) = rep["early_connection"]
+        self.assertEqual((row["records_with_both"], row["started_without_connected"], row["impossible"]), (4, 1, 0))
+        self.assertEqual((row["n"], row["p50"], row["p95"]), (3, 30, 55))
+        self.assertIn("started_without_connected=1", "\n".join(cmp_mod.render(rep)))
+
+    def test_turn_wake_join_by_wake_id_only(self):
+        wakes = [preview_wake(1, offsets(300), wakeId="aa"), preview_wake(2, offsets(300), wakeId="bb"),
+                 preview_wake(3, offsets(300), wakeId="bb"), preview_wake(4, offsets(300)),
+                 preview_wake(5, offsets(300), wakeId="dd"), preview_wake(6, offsets(300), wakeId="ee")]
+        turns = [turn("played", {}, wakeId="aa", wakeDecisionToEndpointMs=500),   # joins wake aa
+                 turn("played", {}, wakeId="bb", wakeDecisionToEndpointMs=700),   # two wake records: not joined
+                 turn("played", {}, wakeId="cc"),                                  # no wake record: not joined
+                 turn("played", {}),                                               # no wakeId: not joined
+                 turn("cancelled", {}, wakeId="dd", wakeDecisionToEndpointMs=900), # joins, not delivered
+                 turn("played", {}, wakeId="ee", wakeDecisionToEndpointMs=600)]   # joins
+        rep = report(android(records=wakes), android_turns(*turns))
+        j = rep["turn_wake_join"]
+        self.assertEqual((j["turns"], j["joined"], j["not_joined"], j["wake_records_with_wakeId"]), (6, 3, 3, 5))
+        self.assertEqual((j["wakeDecisionToEndpointMs"]["n"], j["wakeDecisionToEndpointMs"]["p50"],
+                          j["wakeDecisionToEndpointMs"]["p95"]), (2, 550, 600))
+
+    def test_server_stages_per_stage_and_malformed(self):
+        ok = [{"stage": "stt", "endMs": 100, "totalMs": 80, "n": 1},
+              {"stage": "chat", "endMs": 400, "totalMs": 250, "n": 2, "count": 2}]
+        # distinct durations: turns identical after normalisation are duplicates under the existing rule
+        turns = [turn("played", {"a": 1}, serverStages=ok),
+                 turn("played", {"a": 2}, serverStages=[{"stage": "stt", "endMs": 120, "totalMs": 90, "n": 1}]),
+                 turn("cancelled", {"a": 3}, serverStages=[{"stage": "stt", "endMs": 999, "totalMs": 999, "n": 1}]),
+                 turn("played", {"a": 4}, serverStages="bad"),
+                 turn("played", {"a": 5}, serverStages=[{"stage": "stt", "endMs": 1, "totalMs": 1}]),
+                 turn("played", {"a": 6}, serverStages=[{"stage": "tts", "endMs": 1, "totalMs": 1, "n": 1},
+                                                         {"stage": "tts", "endMs": 2, "totalMs": 2, "n": 1}]),
+                 turn("played", {"a": 7}, serverStages=[{"stage": "stt", "endMs": 200, "totalMs": 100, "n": 1}, "x"])]
+        ss = report(android_turns(*turns))["server_stages"]
+        self.assertEqual(ss["malformed"], 4)
+        stages = {s["stage"]: s for s in ss["stages"]}
+        self.assertEqual(sorted(stages), ["chat", "stt"])
+        self.assertEqual(stages["stt"]["turns"], 3)
+        self.assertEqual((stages["stt"]["totalMs"]["p50"], stages["stt"]["totalMs"]["p95"]), (85.0, 90))
+        self.assertEqual((stages["stt"]["endMs"]["p50"], stages["stt"]["endMs"]["p95"]), (110.0, 120))
+        self.assertEqual((stages["chat"]["turns"], stages["chat"]["totalMs"]["p50"]), (1, 250))
+
+    def test_marks_dropped_counts_valid_turns_and_sums(self):
+        # distinct durations: turns identical after normalisation are duplicates under the existing rule
+        turns = [turn("played", {"a": 1}, marksDropped=3), turn("played", {"a": 2}, marksDropped=0),
+                 turn("played", {"a": 3}, marksDropped="3"), turn("played", {"a": 4}, marksDropped=-1),
+                 turn("played", {"a": 5})]
+        self.assertEqual(report(android_turns(*turns))["marks_dropped"], {"turns": 2, "sum": 3, "malformed": 2})
+
+    def test_device_state_counts_only(self):
+        wakes = [preview_wake(1, offsets(300), device={"locked": True, "network": "wifi"}),
+                 preview_wake(2, offsets(300), device={"locked": False, "network": "cellular"}),
+                 preview_wake(3, offsets(300), device={"network": "carrier-pigeon"}),
+                 preview_wake(4, offsets(300)),
+                 preview_wake(5, offsets(300), device="bad")]
+        rep = report(android(records=wakes))
+        self.assertEqual(rep["device_state"], {"wake_records": 5, "with_device": 4,
+                                               "locked": {"absent": 3, "false": 1, "true": 1},
+                                               "network": {"absent": 2, "cellular": 1, "other": 1, "wifi": 1}})
+
+    def test_malformed_preview_values_never_raise(self):
+        wake = preview_wake(1, offsets(300), wakeId={"x": 1}, coordinator={"claimTransport": 5}, device=[1, 2])
+        turns = [turn("played", {}, wakeId=["x"], wakeDecisionToEndpointMs="5", marksDropped=None, serverStages=None),
+                 turn("played", {}, serverStages=[{"stage": "Bad Stage!", "endMs": 1, "totalMs": 1, "n": 1}])]
+        rep = report(android(records=[wake]), android_turns(*turns))
+        self.assertEqual(rep["turn_wake_join"]["joined"], 0)
+        self.assertEqual(rep["server_stages"]["malformed"], 2)
+        self.assertEqual(rep["marks_dropped"]["malformed"], 1)
+        self.assertEqual(rep["claim_transport"][0]["claimTransport"], "other")
+        self.assertEqual(rep["device_state"]["with_device"], 1)
+        "\n".join(cmp_mod.render(rep))
+
+    def test_old_shape_output_is_unchanged_when_preview_keys_are_removed(self):
+        wakes = [preview_wake(1, offsets(300, claim_preconnect_started=-50, claim_preconnect_connected=-30),
+                              wakeId="aa", coordinator=coord("direct"), device={"locked": True, "network": "wifi"}),
+                 preview_wake(2, offsets(400), coordinator=coord("preconnected_ready"))]
+        turns = [turn("played", {"stt_upload": 40}, turnKind="after_cue", sttRoute="realtime",
+                      wakeId="aa", wakeDecisionToEndpointMs=500, marksDropped=2, serverStages=[
+                          {"stage": "stt", "endMs": 100, "totalMs": 80, "n": 1}])]
+        new = android(records=wakes, events=[{"name": "turn_latency", "details": t} for t in turns])
+        old = json.loads(json.dumps(new))
+        for raw in old["wakeActivations"]:
+            for key in ("wakeId", "device"):
+                raw.pop(key, None)
+            raw.get("coordinator", {}).pop("claimTransport", None)
+            for mark in cmp_mod.PRECONNECT_MARKS:
+                raw["offsetsMs"].pop(mark, None)
+        for event in old["events"]:
+            for key in ("wakeId", "wakeDecisionToEndpointMs", "marksDropped", "serverStages"):
+                event["details"].pop(key, None)
+        new_rep, old_rep = report(new), report(old)
+        self.assertEqual(set(new_rep) - set(old_rep), {"claim_transport", "early_connection", "turn_wake_join",
+                                                       "server_stages", "marks_dropped", "device_state"})
+        for key in old_rep:
+            self.assertEqual(new_rep[key], old_rep[key], key)
+        new_lines, old_lines = cmp_mod.render(new_rep), cmp_mod.render(old_rep)
+        self.assertEqual(new_lines[:len(old_lines) - 1], old_lines[:-1])
+        self.assertEqual(new_lines[-1], old_lines[-1])
+        self.assertEqual(old_lines[-1], cmp_mod.CAVEAT)
+        self.assertGreater(len(new_lines), len(old_lines))
+
+
 if __name__ == "__main__":
     unittest.main()
