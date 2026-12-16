@@ -38,13 +38,14 @@ public sealed class SentinelWorker(IServiceScopeFactory scopes, TimeProvider clo
 
 public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionStore transactions,
     IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock,
-    ISentinelNotificationPreviewGenerator? previews = null)
+    ISentinelNotificationPreviewGenerator? previews = null, ISentinelDigestWriter? digests = null)
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan GmailDigestWindow = TimeSpan.FromMinutes(15);
     private const int MaximumDigestItems = 64;
     private const int MaximumWaitingFacts = 8;
+    private const int MaximumSpeechLength = 400;
     private readonly Dictionary<string, ISentinelSource> sources = connectors.ToDictionary(s => s.Kind, StringComparer.Ordinal);
 
     private sealed record Claim(Guid Id, Guid Token, string Objective, bool IsGeneral, bool Poll, bool FlushGmailDigest,
@@ -58,6 +59,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             { IsAbsoluteUri: true, Scheme: "https" or "http", UserInfo: "" } url ? url.AbsoluteUri : null;
     }
     private sealed record RecheckResult(Result? Result, string? Reason, bool Retry, SourceFailure? Failure = null);
+    private sealed record DigestDraft(Guid[] Ids, IReadOnlyList<SentinelDigestLine> Lines);
 
     public async Task<bool> ProcessNextAsync(CancellationToken ct)
     {
@@ -67,6 +69,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
         var polling = new List<SourceResult>();
         RecheckResult? recheck = null;
+        var drafts = new List<DigestDraft>();
         if (claim.Poll)
         {
             foreach (var source in claim.Sources)
@@ -76,7 +79,21 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         {
             recheck = await RecheckAsync(claim, pending, deadline.Token, ct);
         }
-        await CommitAsync(claim, polling, recheck, ct);
+        else if (claim.FlushGmailDigest && digests is not null)
+        {
+            // The text is written before the commit: no transaction or lock spans model I/O.
+            var deliver = await SelectGmailDigestAsync(claim.Id, clock.GetUtcNow(), track: false, deadline.Token);
+            foreach (var items in deliver.Chunk(MaximumDigestItems).Where(chunk => chunk.Length is >= 2 and <= SentinelDigestWriter.MaximumItems))
+            {
+                try
+                {
+                    if (await digests.WriteAsync(items.Select(item => item.PendingSummary!).ToArray(), deadline.Token) is { } lines)
+                        drafts.Add(new(items.Select(item => item.Id).ToArray(), lines));
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            }
+        }
+        await CommitAsync(claim, polling, recheck, drafts, ct);
         return true;
     }
 
@@ -247,7 +264,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             .Select(d => new SentinelPrior(d.ThreadKey, d.FactKey, d.MaterialKey, d.Completion, d.ObservedAt))
             .Take(24).ToArrayAsync(ct);
 
-    private Task CommitAsync(Claim claim, IReadOnlyList<SourceResult> polling, RecheckResult? recheck, CancellationToken ct) =>
+    private Task CommitAsync(Claim claim, IReadOnlyList<SourceResult> polling, RecheckResult? recheck,
+        IReadOnlyList<DigestDraft> drafts, CancellationToken ct) =>
         transactions.Locked(async () =>
         {
             var sentinel = await db.Sentinels.SingleOrDefaultAsync(s => s.Id == claim.Id, ct);
@@ -256,7 +274,14 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 sentinel.LeaseToken != claim.Token || sentinel.LeaseUntil <= now)
                 return false;
             if (claim.FlushGmailDigest)
-                await FlushGmailDigestAsync(sentinel, now, ct);
+            {
+                foreach (var items in (await SelectGmailDigestAsync(sentinel.Id, now, track: true, ct)).Chunk(MaximumDigestItems))
+                {
+                    // A merged text is used only for the exact items it was written for.
+                    var ids = items.Select(item => item.Id);
+                    await PublishGmailDigestAsync(sentinel, items, drafts.FirstOrDefault(draft => draft.Ids.SequenceEqual(ids))?.Lines, now, ct);
+                }
+            }
             var newDecisions = new List<SentinelDecision>();
             foreach (var result in polling)
             {
@@ -395,8 +420,9 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 var content = newsLinks.Length > 0 ? summary + "\n\n### Fontes\n\n" +
                     string.Join('\n', newsLinks.Select(link => $"- [{link.Publisher}](<{link.Url}>)")) :
                     GmailNoticeContent(summary, decision.ReferenceUrl);
+                // The link label stays out of the speech.
                 decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
-                    speechText: newsLinks.Length > 0 ? summary : null);
+                    speechText: summary);
                 decision.Outcome = "notified";
             }
         }
@@ -418,16 +444,18 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         return decision;
     }
 
-    private async Task FlushGmailDigestAsync(Sentinel sentinel, DateTimeOffset now, CancellationToken ct)
+    // Untracked, this only previews the items for the digest text: its changes to the other items are discarded.
+    private async Task<List<SentinelDecision>> SelectGmailDigestAsync(Guid sentinelId, DateTimeOffset now, bool track, CancellationToken ct)
     {
-        var ready = db.SentinelDecisions.Where(d => d.SentinelId == sentinel.Id && d.PendingSummary != null);
+        var ready = (track ? db.SentinelDecisions : db.SentinelDecisions.AsNoTracking())
+            .Where(d => d.SentinelId == sentinelId && d.PendingSummary != null);
         var first = await ready.MinAsync(d => (DateTimeOffset?)d.DecidedAt, ct);
-        if (first is null || first + GmailDigestWindow > now) return;
+        var deliver = new List<SentinelDecision>();
+        if (first is null || first + GmailDigestWindow > now) return deliver;
 
         var windowEnd = first.Value + GmailDigestWindow;
         var pending = await ready.Where(d => d.DecidedAt < windowEnd)
             .OrderBy(d => d.DecidedAt).ThenBy(d => d.ObservedAt).ThenBy(d => d.Id).ToListAsync(ct);
-        var deliver = new List<SentinelDecision>();
         foreach (var fact in pending.GroupBy(item => (item.SourceKind, item.ThreadKey, item.FactKey)))
         {
             var item = fact.OrderBy(d => d.ObservedAt).ThenBy(d => d.DecidedAt).ThenBy(d => d.Id).Last();
@@ -438,14 +466,14 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 older.PendingSummary = null;
             }
 
-            if (await HasNoticeAsync(sentinel.Id, item.SourceKind, item.ThreadKey,
+            if (await HasNoticeAsync(sentinelId, item.SourceKind, item.ThreadKey,
                 item.RecheckedObservationId ?? item.ObservationId, false, ct))
             {
                 item.Outcome = "silent";
                 item.Reason = "already_communicated";
                 item.PendingSummary = null;
             }
-            else if (await db.SentinelDecisions.AnyAsync(d => d.SentinelId == sentinel.Id &&
+            else if (await db.SentinelDecisions.AnyAsync(d => d.SentinelId == sentinelId &&
                 d.SourceKind == item.SourceKind && d.ThreadKey == item.ThreadKey && d.FactKey == item.FactKey &&
                 d.Outcome == "notified" && d.DecidedAt >= item.DecidedAt &&
                 (d.ObservedAt > item.ObservedAt || (d.ObservedAt == item.ObservedAt && d.MaterialKey == item.MaterialKey)), ct))
@@ -457,20 +485,31 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             else deliver.Add(item);
         }
 
-        foreach (var items in deliver.Chunk(MaximumDigestItems))
-            await PublishGmailDigestAsync(sentinel, items, now, ct);
+        return deliver;
     }
 
-    private async Task PublishGmailDigestAsync(Sentinel sentinel, SentinelDecision[] items, DateTimeOffset now, CancellationToken ct)
+    private async Task PublishGmailDigestAsync(Sentinel sentinel, SentinelDecision[] items,
+        IReadOnlyList<SentinelDigestLine>? lines, DateTimeOffset now, CancellationToken ct)
     {
-        var single = items.Length == 1 ? items[0] : null;
-        var count = single is not null ? "1 atualização" : $"{items.Length} atualizações";
-        var speech = $"Você tem {count} no Gmail. Os detalhes estão na conversa Aegis.";
-        var content = single is not null
-            ? GmailNoticeContent(single.PendingSummary!, single.ReferenceUrl)
-            : $"**Gmail: {count}**\n\n" + string.Join("\n", items.Select(item =>
-                item.ReferenceUrl is { } url ? $"- {item.PendingSummary} [Abrir no Gmail](<{url}>)" : $"- {item.PendingSummary}"));
-        var preview = SentinelNotificationPreview.FromHeadline("Resumo do Gmail", $"{count} na conversa Aegis.");
+        // Without a merged text each notice is its own line. Links come from ReferenceUrl, never from the model.
+        lines ??= items.Select((item, index) =>
+            new SentinelDigestLine([index + 1], item.PendingSummary!, [SentinelDigestWriter.GmailLabel])).ToArray();
+        var content = items.Length == 1 ? GmailNoticeContent(items[0].PendingSummary!, items[0].ReferenceUrl) :
+            string.Join("\n\n", lines.Select(line =>
+            {
+                var links = line.Items.Select((number, index) => items[number - 1].ReferenceUrl is { } url
+                    ? $"[{(line.Items.Count == 1 ? SentinelDigestWriter.GmailLabel : line.Labels[index])}](<{url}>)" : null)
+                    .OfType<string>().ToArray();
+                return links.Length == 0 ? line.Text : $"{line.Text}\n{string.Join(" · ", links)}";
+            }));
+        // Speech and push say what happened: the sentences that fit, never a count. The rest stays in the chat.
+        var speech = lines[0].Text;
+        foreach (var line in lines.Skip(1))
+        {
+            if (speech.Length + 1 + line.Text.Length > MaximumSpeechLength) break;
+            speech += " " + line.Text;
+        }
+        var preview = SentinelNotificationPreview.FromHeadline("Gmail", speech);
         var messageId = await NotifyAsync(sentinel, content, preview, now, ct, speech);
         foreach (var item in items)
         {

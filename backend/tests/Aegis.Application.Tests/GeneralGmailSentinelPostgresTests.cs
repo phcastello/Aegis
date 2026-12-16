@@ -237,7 +237,10 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Equal(notice.MessageId, message.Id);
             Assert.True(message.IsProactive);
             Assert.Equal(stored.ConversationId, message.ConversationId);
-            Assert.Contains(GmailUrl, message.Content, StringComparison.Ordinal);
+            Assert.Equal($"{DeadlineChange}\n\n[Abrir no Gmail]({GmailUrl})", message.Content);
+            Assert.Equal(DeadlineChange, SpeechText(message));
+            Assert.Equal(new SentinelNotificationPreview("Gmail", DeadlineChange),
+                SentinelNotificationPreview.ReadMetadata(message.MetadataJson));
             Assert.Equal(message.Id, (await db.Set<ProactiveNotification>().SingleAsync()).MessageId);
             Assert.Equal(2, await db.SentinelDecisions.CountAsync());
         });
@@ -333,11 +336,18 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.DoesNotContain(first, digest.Content, StringComparison.Ordinal);
             Assert.DoesNotContain(earlyRisk, digest.Content, StringComparison.Ordinal);
             Assert.DoesNotContain(currentRisk, digest.Content, StringComparison.Ordinal);
-            Assert.Contains(GmailUrl, digest.Content, StringComparison.Ordinal);
-            Assert.Contains(meeting.Url!, digest.Content, StringComparison.Ordinal);
-            Assert.Contains(renewal.Url!, digest.Content, StringComparison.Ordinal);
-            Assert.Equal(new SentinelNotificationPreview("Resumo do Gmail", "4 atualizações na conversa Aegis."),
+            // Without a merged text: one paragraph per notice with its link, no header and no count.
+            const string precaution = "Confira se este aviso sobre RemoteDesk se aplica a você. " +
+                "O boletim recomenda atualizar o programa se ele estiver instalado.";
+            Assert.Equal(string.Join("\n\n",
+                $"{latest}\n[Abrir no Gmail](<{GmailUrl}>)", $"{separate}\n[Abrir no Gmail](<{meeting.Url}>)",
+                $"{precaution}\n[Abrir no Gmail](<{GmailUrl}>)", $"{last}\n[Abrir no Gmail](<{renewal.Url}>)"), digest.Content);
+            var spoken = string.Join(' ', latest, separate, precaution, last);
+            Assert.Equal(spoken, SpeechText(digest));
+            Assert.Equal(new SentinelNotificationPreview("Gmail", spoken),
                 SentinelNotificationPreview.ReadMetadata(digest.MetadataJson));
+            // The immediate notice reads only its summary, not the link label.
+            Assert.Equal(currentRisk, SpeechText(await db.ChatMessages.SingleAsync(message => message.Id == urgent.MessageId)));
             var older = Assert.Single(decisions, decision => decision.Reason == "newer_notice_in_digest");
             Assert.Equal("thu", older.MaterialKey);
             Assert.Equal("deadline", older.FactKey);
@@ -477,8 +487,17 @@ public sealed class GeneralGmailSentinelPostgresTests
             }
 
             clock.Advance(TimeSpan.FromMinutes(3));
-            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var writer = new ScriptedWriter(_ => throw new InvalidOperationException("No message here has 2 to 16 notices."));
+            Assert.True(await RunAsync(create, source, evaluator, clock, writer));
+            Assert.Empty(writer.Calls);
             await using var finished = create();
+            Assert.All(await finished.ChatMessages.ToArrayAsync(), message =>
+            {
+                // What does not fit in the speech stays in the chat. No count replaces it.
+                Assert.StartsWith("O compromisso ", SpeechText(message));
+                Assert.InRange(SpeechText(message)!.Length, 3, 400);
+                Assert.DoesNotContain("atualizaç", message.Content + SpeechText(message));
+            });
             var decisions = await finished.SentinelDecisions.Where(d => d.SentinelId == general.Id).ToArrayAsync();
             Assert.All(decisions, decision =>
             {
@@ -489,6 +508,117 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Equal(new[] { 1, 64 }, decisions.GroupBy(d => d.MessageId).Select(g => g.Count()).Order().ToArray());
             Assert.Equal(2, await finished.Set<ProactiveNotification>().CountAsync());
             Assert.Equal(65, model.Requests.Count);
+        });
+
+    private static readonly string[] Repositories = ["abempet/docker", "abempet/site", "abempet/api", "abempet/app"];
+    private const string MergedInvitations =
+        "Você foi convidado para colaborar nos repositórios abempet/docker, abempet/site, abempet/api e abempet/app.";
+    private static string Invitation(string name) => $"Você foi convidado para colaborar no repositório {name}.";
+    private static string InvitationThread(string name) => "convite-" + name[(name.IndexOf('/') + 1)..];
+    private static string InvitationUrl(string name) => "https://mail.google.com/mail/#all/" + InvitationThread(name);
+    private static string OneParagraphPerNotice(IEnumerable<string> names) => string.Join("\n\n",
+        names.Select(name => $"{Invitation(name)}\n[Abrir no Gmail](<{InvitationUrl(name)}>)"));
+    private static Task<string?> MergedAnswer(IReadOnlyList<string> summaries) => Task.FromResult<string?>(
+        SentinelDigestWriterTests.Answer(SentinelDigestWriterTests.Line([1, 2, 3, 4], MergedInvitations, Repositories)));
+
+    // Four invitations in four threads wait in the digest. Returns the message published when the window ends.
+    private static async Task<ChatMessage> DeliverInvitationsAsync(Func<AegisDbContext> create, ISentinelDigestWriter? writer)
+    {
+        var clock = new TestClock();
+        var source = new ScriptedGmail();
+        var model = new TestModel();
+        var evaluator = new SentinelEvaluator(model);
+        await EnableAsync(create, source, clock);
+        source.OnRead("initial", "after-invitations", Repositories.Select((name, index) =>
+        {
+            model.Enqueue(Notify(Invitation(name), InvitationThread(name), "convite"));
+            return Observation(InvitationThread(name), clock, Invitation(name)) with
+            {
+                ThreadKey = InvitationThread(name), Url = InvitationUrl(name), ObservedAt = clock.GetUtcNow().AddSeconds(index),
+            };
+        }).ToArray());
+        Assert.True(await RunAsync(create, source, evaluator, clock, writer));
+        clock.Advance(TimeSpan.FromMinutes(15));
+        Assert.True(await RunAsync(create, source, evaluator, clock, writer));
+
+        await using var db = create();
+        var message = Assert.Single(await db.ChatMessages.ToArrayAsync());
+        Assert.Equal(message.Id, (await db.Set<ProactiveNotification>().SingleAsync()).MessageId);
+        Assert.Equal("Gmail", SentinelNotificationPreview.ReadMetadata(message.MetadataJson)!.Title);
+        Assert.Equal(SpeechText(message), SentinelNotificationPreview.ReadMetadata(message.MetadataJson)!.Body);
+        Assert.All(await db.SentinelDecisions.Where(d => d.MessageId == message.Id).ToArrayAsync(),
+            decision => Assert.Equal("notified", decision.Outcome));
+        Assert.DoesNotContain("atualizaç", message.Content + SpeechText(message));
+        Assert.DoesNotContain("**", message.Content);
+        Assert.DoesNotContain(message.Content + SpeechText(message), character => char.IsDigit(character));
+        return message;
+    }
+
+    [NodePostgresTests.PostgresFact]
+    public Task FourInvitationsBecomeOneSentenceNamingTheRepositoriesWithOneLinkEach() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var writer = new ScriptedWriter(MergedAnswer);
+
+            var message = await DeliverInvitationsAsync(create, writer);
+
+            Assert.Equal(Repositories.Select(Invitation), Assert.Single(writer.Calls));
+            Assert.Equal(MergedInvitations + "\n" + string.Join(" · ",
+                Repositories.Select(name => $"[{name}](<{InvitationUrl(name)}>)")), message.Content);
+            Assert.Equal(MergedInvitations, SpeechText(message));
+            await using var db = create();
+            Assert.Equal(4, await db.SentinelDecisions.CountAsync(d => d.MessageId == message.Id && d.PendingSummary == null));
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public async Task WithoutAValidMergedTextEachInvitationKeepsItsOwnParagraphAndLink()
+    {
+        string?[] answers =
+        [
+            null,
+            // An item is missing, the text brings a count, the text brings a link.
+            SentinelDigestWriterTests.Answer(SentinelDigestWriterTests.Line([1, 2, 3], MergedInvitations, Repositories[..3])),
+            SentinelDigestWriterTests.Answer(SentinelDigestWriterTests.Line([1, 2, 3, 4],
+                "Você recebeu 4 convites para colaborar em repositórios da abempet.", Repositories)),
+            SentinelDigestWriterTests.Answer(SentinelDigestWriterTests.Line([1, 2, 3, 4],
+                MergedInvitations + " https://example.invalid", Repositories)),
+        ];
+        // The first run has no writer at all.
+        ScriptedWriter?[] writers = [null, .. answers.Select(answer => new ScriptedWriter(_ => Task.FromResult(answer)))];
+        foreach (var writer in writers)
+        {
+            await NodePostgresTests.WithDatabase(async create =>
+            {
+                var message = await DeliverInvitationsAsync(create, writer);
+
+                Assert.Equal(OneParagraphPerNotice(Repositories), message.Content);
+                Assert.Equal(string.Join(' ', Repositories.Select(Invitation)), SpeechText(message));
+                Assert.True(writer is null || writer.Calls.Count == 1);
+            });
+        }
+    }
+
+    [NodePostgresTests.PostgresFact]
+    public Task AMergedTextWrittenForOtherItemsIsNotUsed() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            // One notice leaves the queue after the text was written and before the commit.
+            var thread = InvitationThread(Repositories[3]);
+            var writer = new ScriptedWriter(async summaries =>
+            {
+                await using var db = create();
+                var gone = await db.SentinelDecisions.SingleAsync(d => d.ThreadKey == thread);
+                gone.PendingSummary = null;
+                gone.Outcome = "superseded";
+                await db.SaveChangesAsync();
+                return await MergedAnswer(summaries);
+            });
+
+            var message = await DeliverInvitationsAsync(create, writer);
+
+            Assert.Single(writer.Calls);
+            Assert.Equal(OneParagraphPerNotice(Repositories[..3]), message.Content);
+            Assert.Equal(string.Join(' ', Repositories[..3].Select(Invitation)), SpeechText(message));
         });
 
     private const string PendingPayment = "O pagamento do seu ingresso do The Town está pendente.";
@@ -697,11 +827,29 @@ public sealed class GeneralGmailSentinelPostgresTests
     }
 
     private static async Task<bool> RunAsync(Func<AegisDbContext> create, ScriptedGmail source,
-        ISentinelEvaluator evaluator, TestClock clock)
+        ISentinelEvaluator evaluator, TestClock clock, ISentinelDigestWriter? writer = null)
     {
         await using var db = create();
-        return await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [source], evaluator, clock)
+        return await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [source], evaluator, clock, digests: writer)
             .ProcessNextAsync(default);
+    }
+
+    private static string? SpeechText(ChatMessage message)
+    {
+        using var metadata = JsonDocument.Parse(message.MetadataJson!);
+        return metadata.RootElement.GetProperty("speechText").GetString();
+    }
+
+    // Answers with the raw model text, so the real validation decides what the worker receives.
+    private sealed class ScriptedWriter(Func<IReadOnlyList<string>, Task<string?>> answer) : ISentinelDigestWriter
+    {
+        public List<IReadOnlyList<string>> Calls { get; } = [];
+
+        public async Task<IReadOnlyList<SentinelDigestLine>?> WriteAsync(IReadOnlyList<string> summaries, CancellationToken ct)
+        {
+            Calls.Add(summaries);
+            return await answer(summaries) is { } text ? SentinelDigestWriter.Parse(text, summaries) : null;
+        }
     }
 
     private static SentinelObservation Observation(string id, TestClock clock, string text) =>

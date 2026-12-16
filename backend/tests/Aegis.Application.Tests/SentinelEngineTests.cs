@@ -319,6 +319,10 @@ public sealed class SentinelEngineTests
             Assert.True(message.IsProactive);
             Assert.Equal(primary.Id, message.ConversationId);
             Assert.Contains($"[Abrir no Gmail]({GmailUrl})", message.Content);
+            // The voice reads the summary only, without the link label.
+            using var metadata = JsonDocument.Parse(message.MetadataJson!);
+            var spoken = metadata.RootElement.GetProperty("speechText").GetString();
+            Assert.Equal($"{spoken}\n\n[Abrir no Gmail]({GmailUrl})", message.Content);
         });
         Assert.All(outbox, item =>
         {
