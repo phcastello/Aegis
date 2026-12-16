@@ -491,6 +491,152 @@ public sealed class GeneralGmailSentinelPostgresTests
             Assert.Equal(65, model.Requests.Count);
         });
 
+    private const string PendingPayment = "O pagamento do seu ingresso do The Town está pendente.";
+    private const string ConfirmedPayment = "Pagamento aprovado: seu ingresso do The Town está confirmado.";
+    private static readonly object KnownTransient = new { knows = true, transient = true, loss = (string?)null };
+    private static readonly object KnownResult = new { knows = true, transient = false, loss = (string?)null };
+
+    [NodePostgresTests.PostgresFact]
+    public Task PendingPaymentWaitsAndItsConfirmationInAnotherThreadEndsTheWaitWithoutAnyNotice() =>
+        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, samePoll: false));
+
+    [NodePostgresTests.PostgresFact]
+    public Task ConfirmationReadInTheSamePollAsThePendingPaymentEndsTheWaitToo() =>
+        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, samePoll: true));
+
+    private static async Task ConfirmationEndsTheWaitAsync(Func<AegisDbContext> create, bool samePoll)
+    {
+        var clock = new TestClock();
+        var source = new ScriptedGmail();
+        var model = new TestModel();
+        var evaluator = new SentinelEvaluator(model);
+        var general = await EnableAsync(create, source, clock);
+        var started = clock.GetUtcNow();
+        var pending = Payment("pending", "pagamento", clock, PendingPayment);
+        var confirmed = Payment("confirmed", "confirmacao", clock, ConfirmedPayment) with { ObservedAt = started.AddMinutes(2) };
+        model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
+        model.Enqueue(Notify(ConfirmedPayment, "ingresso-the-town", "pagamento-aprovado", check: KnownResult));
+        if (samePoll)
+        {
+            source.OnRead("initial", "after-confirmation", pending, confirmed);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+        }
+        else
+        {
+            source.OnRead("initial", "after-pending", pending);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            var waiting = Assert.Single(await HistoryAsync(create, source, clock, general.Id));
+            Assert.Equal("deferred", waiting.Outcome);
+            Assert.Equal("awaiting_follow_up", waiting.Reason);
+            Assert.Equal(started.AddMinutes(30), waiting.RecheckAt);
+            await using (var db = create())
+                Assert.Empty(await db.ChatMessages.ToArrayAsync());
+
+            clock.Advance(TimeSpan.FromMinutes(5));
+            source.OnRead("after-pending", "after-confirmation", confirmed);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+        }
+
+        // The confirmation is judged knowing that another conversation waits for it.
+        using (var input = JsonDocument.Parse(model.Requests[1].Request.InputItems![1].GetProperty("content").GetString()!))
+        {
+            var prior = Assert.Single(input.RootElement.GetProperty("history").EnumerateArray());
+            Assert.Equal("pagamento", prior.GetProperty("threadKey").GetString());
+            Assert.Equal("ingresso-the-town", prior.GetProperty("factKey").GetString());
+            Assert.Equal("pending", prior.GetProperty("completion").GetString());
+        }
+        var history = await HistoryAsync(create, source, clock, general.Id);
+        Assert.Equal(2, history.Count);
+        var resolved = Assert.Single(history, item => item.Reason == "resolved_by_follow_up");
+        Assert.Equal("rechecked", resolved.Outcome);
+        Assert.Null(resolved.RecheckAt);
+        var confirmation = Assert.Single(history, item => item.Id != resolved.Id);
+        Assert.Equal("silent", confirmation.Outcome);
+        Assert.Equal("already_known", confirmation.Reason);
+
+        clock.Advance(TimeSpan.FromMinutes(45));
+        source.OnRead("after-confirmation", "idle");
+        Assert.True(await RunAsync(create, source, evaluator, clock));
+        Assert.False(await RunAsync(create, source, evaluator, clock));
+        Assert.Empty(source.Rechecks);
+        Assert.Equal(2, model.Requests.Count);
+        await using var final = create();
+        Assert.All(await final.SentinelDecisions.ToArrayAsync(), decision => Assert.Null(decision.RecheckEvidence));
+        Assert.Empty(await final.ChatMessages.ToArrayAsync());
+        Assert.Empty(await final.Set<ProactiveNotification>().ToArrayAsync());
+    }
+
+    [NodePostgresTests.PostgresFact]
+    public Task PendingPaymentWithoutAFollowUpIsRecheckedAfterThirtyMinutesAndThenDelivered() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            var pending = Payment("pending", "pagamento", clock, PendingPayment);
+            source.OnRead("initial", "after-pending", pending);
+            model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+            source.OnRead("after-pending", "idle");
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Empty(source.Rechecks);
+
+            // Nothing new arrived: the source returns the same thread and the model is told the wait is over.
+            clock.Advance(TimeSpan.FromSeconds(1));
+            source.Current = pending;
+            model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(pending with { Text = "" }, Assert.Single(source.Rechecks));
+            var items = model.Requests[1].Request.InputItems!;
+            Assert.Contains("A entrada traz recheck", items[0].GetProperty("content").GetString());
+            using (var input = JsonDocument.Parse(items[1].GetProperty("content").GetString()!))
+                Assert.Equal(30, input.RootElement.GetProperty("recheck").GetProperty("waitedMinutes").GetInt32());
+            var history = await HistoryAsync(create, source, clock, general.Id);
+            Assert.Equal("fresh_evidence_checked", Assert.Single(history, item => item.Outcome == "rechecked").Reason);
+            var queued = Assert.Single(history, item => item.Outcome == "queued");
+            await using (var before = create())
+                Assert.Empty(await before.ChatMessages.ToArrayAsync());
+
+            clock.Advance(TimeSpan.FromMinutes(15));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            await using var db = create();
+            var message = Assert.Single(await db.ChatMessages.ToArrayAsync());
+            Assert.Contains(PendingPayment, message.Content, StringComparison.Ordinal);
+            Assert.Contains(pending.Url!, message.Content, StringComparison.Ordinal);
+            Assert.Equal(message.Id, (await db.SentinelDecisions.SingleAsync(d => d.Id == queued.Id)).MessageId);
+            Assert.Single(await db.Set<ProactiveNotification>().ToArrayAsync());
+            Assert.Equal(2, model.Requests.Count);
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task AWaitWhoseThreadNoLongerExistsEndsInSilence() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new ScriptedGmail();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var general = await EnableAsync(create, source, clock);
+            source.OnRead("initial", "after-pending", Payment("pending", "pagamento", clock, PendingPayment));
+            model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(30));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            Assert.Single(source.Rechecks);
+            var ended = Assert.Single(await HistoryAsync(create, source, clock, general.Id));
+            Assert.Equal("rechecked", ended.Outcome);
+            Assert.Equal("no_current_evidence", ended.Reason);
+            Assert.Single(model.Requests);
+            await using var db = create();
+            Assert.Empty(await db.ChatMessages.ToArrayAsync());
+        });
+
     [NodePostgresTests.PostgresFact]
     public Task SpecificSentinelStopsAtTheRequestedEndEvenIfItHasNeverPolled() =>
         NodePostgresTests.WithDatabase(async create =>
@@ -563,9 +709,13 @@ public sealed class GeneralGmailSentinelPostgresTests
 
     private static string NotifyDeadline() => Notify(DeadlineChange, "prazo-seminario", "quarta-as-20h");
 
-    private static string Notify(string summary, string fact, string material, bool urgent = false) => JsonSerializer.Serialize(new
+    private static SentinelObservation Payment(string id, string thread, TestClock clock, string text) =>
+        new(id, thread, clock.GetUtcNow(), "Ingresso The Town", "ingressos@example.test", text, false,
+            $"https://mail.google.com/mail/#all/{thread}");
+
+    private static string Notify(string summary, string fact, string material, bool urgent = false, object? check = null) => JsonSerializer.Serialize(new
     {
-        outcome = "notify", reason = "material_change", factKey = fact, materialKey = material,
+        check, outcome = "notify", reason = "material_change", factKey = fact, materialKey = material,
         completion = "pending", summary, quote = summary, impactBasis = "direct_action",
         urgencyKind = urgent ? "immediate_risk" : null, urgencyQuote = urgent ? summary : null,
     });
@@ -614,8 +764,15 @@ public sealed class GeneralGmailSentinelPostgresTests
             return Task.FromResult(cursor is null ? Baseline : batches[cursor]);
         }
 
-        public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct) =>
-            throw new NotSupportedException();
+        public List<SentinelObservation> Rechecks { get; } = [];
+        // What the thread holds when it is read again. Null: the thread is gone.
+        public SentinelObservation? Current { get; set; }
+
+        public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct)
+        {
+            Rechecks.Add(prior);
+            return Task.FromResult(Current);
+        }
     }
 
     private sealed class TestModel : IAegisModelClient
