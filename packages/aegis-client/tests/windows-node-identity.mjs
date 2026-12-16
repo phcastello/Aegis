@@ -105,7 +105,7 @@ async function open(args=[]) {
   await waitUntil(() => { page = browser.contexts().flatMap(c => c.pages())[0]; return Boolean(page); }, 30000);
   // Existing chat requests use private empty fixtures. Node requests execute in Rust and reach the real API.
   await page.route(origin + '/api/**', route => route.fulfill({ json: route.request().url().endsWith('/conversations') ? { items: [], hasMore: false } : { enabled: false, configured: false, isConnected: false } }));
-  if(args.some(value=>value.startsWith('aegis-reminder://action/')))await page.getByRole('heading',{name:'Lembretes',exact:true}).waitFor();
+  if(args.some(value=>value.startsWith('aegis-reminder://action/')))await page.getByRole('heading',{name:'Lembretes',exact:true,level:2}).waitFor();
   else await page.getByRole('region', { name: 'Conversa com a Aegis' }).waitFor();
   assert.equal((await invoke('runtime_info')).backendUrl, origin);
   await page.evaluate(installWindowsIpcObserver, {diagnosticCodes:knownDiagnostics});
@@ -177,6 +177,8 @@ try {
   // capabilities. The panel deliberately has no polling: refresh as the user
   // would after the direct IPC operations exercised above.
   await panel.getByRole('button',{name:'Atualizar lista',exact:true}).click();
+  // Devices are folded rows; only this one starts open, but open it if not.
+  if (!(await pcRow.getByText('Detalhes técnicos e diagnóstico',{exact:true}).isVisible())) await pcRow.locator('summary').first().click();
   await pcRow.getByText('Detalhes técnicos e diagnóstico',{exact:true}).click();
   await pcRow.getByText(/Capacidades implementadas:.*notification\.show@1/).waitFor();
   await page.evaluate(()=>{window.__aegisIpc.lastNotification=null;});
@@ -209,7 +211,7 @@ try {
   assert.ok(openAction&&ackAction);activateReminderAction(openAction.id);
   // App.vue consumes the native destination while opening the reminder. Observe
   // the resulting UI; a second consume IPC here races the product's one-shot read.
-  await page.getByRole('heading',{name:'Lembretes',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Lembretes',exact:true,level:2}).waitFor();
   await page.locator('#reminder-'+acknowledgementOccurrence).waitFor();
   await page.waitForFunction(id=>document.activeElement?.id==='reminder-'+id,acknowledgementOccurrence,{timeout:10000});
   assert.equal((await reminderReceipts(acknowledgementOccurrence)).length,0,'Opening the body must not acknowledge the occurrence.');
@@ -257,7 +259,7 @@ try {
   assert.equal((await reminderCommand(pcId,snoozeOccurrence,'reminder.notify',1,1)).status,'expired','A delayed old generation must not post again.');
   const secondMetadata=nativeReminderMetadata(snoozeOccurrence);activateReminderAction(secondMetadata.actions.find(item=>item.generation===2&&item.action==='open').id);
   // Observe navigation without consuming the same native event as App.vue.
-  await page.getByRole('heading',{name:'Lembretes',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Lembretes',exact:true,level:2}).waitFor();
   await page.locator('#reminder-'+snoozeOccurrence).waitFor();
   await page.waitForFunction(id=>document.activeElement?.id==='reminder-'+id,snoozeOccurrence,{timeout:10000});
   assert.equal((await reminderReceipts(snoozeOccurrence)).length,1,'Opening generation 2 must not add an acknowledgement.');
