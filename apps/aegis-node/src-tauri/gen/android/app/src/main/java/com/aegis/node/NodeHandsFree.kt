@@ -1915,7 +1915,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     event=-1L
                     val candidate=wakeCandidate
                     if(candidate!=null && (wakeVerifier==null || candidate.ready(streamSamples))) {
-                        val election=wakeElection;wakeElection=null
+                        val election=wakeElection
                         verificationStartedAt=SystemClock.elapsedRealtime()
                         val candidateLatency=wakeLatency
                         candidateLatency?.mark("verification_preparation_started",verificationStartedAt)
@@ -1952,6 +1952,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     batteryDiagnostics.component("verifier",window.samples.size,cost.first,cost.second)
                                 }}
                             },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null,prefixVerification=prefix)
+                        wakeElection=null
                         candidateLatency?.takeIf{it.diagnostics}?.verifierThreshold(pendingVerification?.threshold)
                         wakeCandidate=null
                     }
