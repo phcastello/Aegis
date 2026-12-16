@@ -142,6 +142,8 @@ public static class DependencyInjection
             .RemoveAllLoggers();
         services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.OpenAI, (sp, _) => sp.GetRequiredService<OpenAIResponsesClient>());
         services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.Anthropic, (sp, _) => sp.GetRequiredService<AnthropicMessagesClient>());
+        if (IsAnthropicRoute(configuration))
+            services.AddTransient<IModelCacheWarmer>(sp => sp.GetRequiredService<AnthropicMessagesClient>());
         services.AddTransient<Func<string, IAegisModelClient>>(sp => name => sp.GetRequiredKeyedService<IAegisModelClient>(name));
         services.AddTransient<IAegisModelClient, RoutedModelClient>();
 
@@ -455,9 +457,28 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Infrastructure.Proactivity.IProactiveMessageGenerator, Aegis.Infrastructure.Proactivity.ProactiveMessageGenerator>();
         services.AddHostedService<Aegis.Infrastructure.Proactivity.ReminderInterventionWorker>();
         services.AddHostedService<ReminderWorker>();
+        // The direct voice reply was measured on Claude only, so it exists on the Anthropic route only: other routes
+        // keep the in-request decision and the segmented contract. AEGIS_VOICE_DIRECT_REPLY=false switches it off.
+        if (IsAnthropicRoute(configuration) && ReadBool(configuration, "AEGIS_VOICE_DIRECT_REPLY", true))
+        {
+            services.AddScoped<IVoiceDirectionGate, VoiceDirectionGate>();
+            services.AddHttpClient<IVoiceDirectionSecondOpinion, VoiceDirectionSecondOpinion>((provider, client) =>
+            {
+                client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+            });
+            // Warms the Anthropic cache when the wake word is granted. AEGIS_VOICE_PREWARM=false switches it off.
+            if (ReadBool(configuration, "AEGIS_VOICE_PREWARM", true))
+            {
+                services.AddScoped<Aegis.Application.Voice.VoiceTurnWarmer>();
+                services.AddSingleton<Aegis.Application.Voice.VoiceWarmTrigger>();
+            }
+        }
 
         return services;
     }
+
+    private static bool IsAnthropicRoute(IConfiguration configuration) =>
+        Read(configuration, "AEGIS_AI_PROVIDER", AiProviderOptions.OpenAI).ToLowerInvariant() == AiProviderOptions.Anthropic;
 
     private static string Read(IConfiguration configuration, string key, string? fallback)
     {

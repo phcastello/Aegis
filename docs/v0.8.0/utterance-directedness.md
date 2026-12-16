@@ -93,3 +93,42 @@ Usamos os 105 casos anteriores e mais 48 falas, incluindo os dois exemplos infor
 Ambos os exemplos de erro informados pelo proprietário passaram no piloto e no conjunto ampliado. O caso alheio remanescente foi uma fala sintética formulada como pergunta a uma pessoa em um ponto de ônibus, após uma conversa com a assistente sobre sair de casa. O texto sozinho não permite resolver sempre a intenção do interlocutor.
 
 No Terra, a primeira escolha observável nos fluxos streaming teve mediana de 1.134 ms para pedidos legítimos. Nas falas alheias, a mediana do término da primeira geração foi 1.313 ms entre os dois protocolos. O ensaio mede o modelo, sem STT, persistência ou TTS. No caminho síncrono, mede-se toda a resposta do modelo. Não há comparação medida de latência completa das duas arquiteturas. As respostas e a avaliação por caso ficam em [utterance-directedness-terra-bench.json](utterance-directedness-terra-bench.json); os textos dos dois exemplos reais foram omitidos.
+
+## Resposta direta por voz (v0.10.0)
+
+### O que mudou
+
+A decisão "esta fala era para a Aegis?" passou a ser tomada por um pedido paralelo e pequeno, o juiz de direção. Ele não depende mais do pedido principal. O modelo principal escreve a resposta em texto corrido, dentro de `<fala>…</fala>`. Só o texto entre essas marcas é falado, frase a frase, também na rodada de busca na web. Não há ferramenta terminal: o turno termina quando o modelo responde sem chamar ferramenta, como uma resposta escrita. Para continuar ouvindo, o modelo escreve `<continua/>` depois do último `</fala>`; sem essa marca, o turno fecha. A marca nunca é falada. Se o modelo esquecer `<fala>` na última rodada e nada tiver sido falado nela, o texto da rodada é falado sem as marcas. Quando a rodada sai do comum (limite de iterações ou falhas repetidas de argumento), a lista de ferramentas vem vazia. Na rodada de busca, a orientação termina com "Evite ler URLs em voz alta." e não menciona função terminal de fala.
+
+### Por que
+
+Medimos no modelo real (2026-12-16). Com uma ferramenta terminal, o Claude Sonnet 5.5 classificava o texto escrito antes de uma chamada de ferramenta, e depois do resultado dela, como "atualização de progresso" e o devolvia fora do texto. A resposta depois de uma ferramenta chegava vazia e o turno falhava ("A resposta por voz está vazia ou inválida") ou falava só o rascunho: 7 turnos ruins em 11 que usaram ferramenta. Com o fim em texto corrido: 0 turnos ruins em 17 (5 com ferramenta). A escolha de continuar ouvindo coincidiu com o caminho antigo: perguntas continuam ouvindo e afirmações encerram.
+
+Medimos no modelo real, com seis execuções por abordagem na mesma sessão. Com a decisão dentro do pedido e a resposta dentro de uma chamada de ferramenta, a primeira frase ficava pronta entre 2,1 e 2,4 s. Com a decisão separada e a resposta em texto, ficou pronta em 1,3 s.
+
+No benchmark de 151 casos com texto (`utterance-directedness-terra-bench.json`), o juiz separado acertou 81 de 82 pedidos legítimos e 69 de 69 falas alheias. A decisão dentro do pedido principal, medida antes, acertou 74 de 82 e 62 de 69.
+
+### Salvaguardas
+
+- Na dúvida, a fala é atendida. Só uma resposta do juiz que começa com IGNORAR descarta o turno.
+- O juiz tem 1,5 s (`TimeLimit`). Se o prazo expirar, se ele falhar ou se o turno for cancelado, a fala é atendida.
+- Se a primeira consulta ao juiz não responder em 600 ms (`HedgeAfter`), uma segunda consulta idêntica começa; vale a primeira que terminar.
+- Nada é gravado, falado ou executado antes de o turno ser aceito. Texto de rascunho escrito antes de uma ferramenta nunca é falado, porque só o que está dentro de `<fala>` é dito.
+- Se o modelo esquecer a marca, o texto da rodada é falado sem as marcas.
+- A resposta direta existe só quando o provedor é a Anthropic (`AEGIS_AI_PROVIDER=anthropic`), onde foi medida. Com outro provedor, ou com `AEGIS_VOICE_DIRECT_REPLY=false`, o juiz não é registrado: a decisão volta a ficar dentro do pedido principal e a resposta volta a usar `hands_free_reply_segments`. Esses interruptores ainda não estão no `docker-compose.yml`; até entrarem, o caminho de volta em produção é republicar o commit anterior.
+- A marca `<continua/>` vale depois do último `</fala>` e também dentro do último bloco, quando o modelo a coloca no lugar errado. Ela nunca é falada.
+- Se um dos dois pedidos do juiz falha depois de o segundo ter começado, o outro continua valendo.
+
+### Segunda opinião do modelo pequeno
+
+O juiz principal é o modelo de chat (Claude Sonnet 5.5). Medido no modelo real, sozinho, com 24 pedidos cada: o Sonnet levou de 0,49 a 1,74 s (uma amostra em streaming levou 4,19 s) e o Haiku 5.5 levou de 0,37 a 0,82 s. Em uma sessão, o juiz Sonnet passou do limite de 1,5 s em 6 de 15 turnos, mesmo com o segundo pedido idêntico (hedge). Na base de 151 falas rotuladas, o Sonnet acertou 150 (81 de 82 legítimas atendidas e 69 de 69 alheias ignoradas) e o Haiku acertou 145 (80 de 82 e 65 de 69). Por isso o Sonnet continua como juiz. A segunda opinião do Haiku roda em paralelo, só na rota Anthropic, e decide apenas quando o juiz principal não respondeu dentro de 1,5 s. Se a segunda opinião também não tiver veredito nesse prazo, a fala é atendida.
+
+### Limites
+
+- O texto do juiz foi ajustado enquanto eu olhava este mesmo benchmark. Por isso a pontuação dele é otimista.
+- Ainda não houve teste em aparelho real. Os testes usam modelos falsos. Eles não comprovam a escolha de um modelo real nem a latência de ponta a ponta no aparelho.
+- O tempo de 1,3 s mede só o modelo, sem reconhecimento de fala, persistência nem síntese de voz.
+
+### Pré-aquecimento ao ouvir a palavra de ativação
+
+Quando a ativação por voz é concedida, a Aegis envia em segundo plano um pedido sem resposta (`max_tokens: 0`) com as mesmas ferramentas e o mesmo primeiro bloco de sistema do primeiro pedido do turno. Assim o cache do provedor é escrito antes de o proprietário terminar a frase. Sem isso, um turno depois de cinco minutos sem uso reescrevia cerca de 31.000 tokens de ferramentas e identidade, e a primeira palavra chegava em 2,8 a 4,3 s em vez de cerca de 1,2 s, medido no modelo real. O pedido de aquecimento não gera texto, não atrasa nem falha o turno, tem limite de 20 s e erros viram apenas um aviso no log, sem conteúdo. Custo: com o cache ainda válido, o aquecimento lê cerca de US$ 0,003; com o cache expirado, ele escreve, cerca de US$ 0,09, que o primeiro pedido pagaria de qualquer forma. Uma ativação que não seguir de um pedido desperdiça essa escrita. Limites: no máximo um aquecimento a cada 60 s e só com o provedor Anthropic. Para desligar, defina `AEGIS_VOICE_PREWARM=false`.
