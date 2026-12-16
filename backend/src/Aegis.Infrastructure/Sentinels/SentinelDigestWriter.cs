@@ -28,8 +28,8 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
         repositórios. Mantenha assuntos diferentes em frases separadas. Não conte os itens, não repita texto, não invente
         fatos e não use links nem markdown. Mantenha nomes, números, datas e horários como estão escritos.
         Responda JSON com lines. Cada linha tem items (os números dos avisos), text (a frase, até 400 caracteres) e
-        labels, um rótulo curto por item na mesma ordem: o nome literal que identifica o item dentro do próprio aviso,
-        como "abempet/docker". Cada número de aviso aparece exatamente uma vez.
+        labels, um rótulo por item na mesma ordem: o nome literal, de 2 a 60 caracteres, que identifica o item no
+        próprio aviso e aparece igual na frase, como "abempet/docker". Cada número de aviso aparece exatamente uma vez.
         """;
     private static readonly JsonElement Schema = JsonDocument.Parse("""
         {"type":"object","properties":{"lines":{"type":"array","items":{"type":"object","properties":{
@@ -100,10 +100,16 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
             var merged = new List<SentinelDigestLine>();
             foreach (var line in lines)
             {
-                var text = line?.Text?.Trim();
-                if (line?.Items is not { Count: > 0 } items || line.Labels?.Count != items.Count ||
-                    !SentinelEvaluator.IsNoticeText(text, 3, 400) ||
+                if (line?.Items is not { Count: > 0 } items ||
                     items.Any(number => number < 1 || number > summaries.Count || !used.Add(number))) return null;
+                if (items.Count == 1)
+                {
+                    // A notice that stays alone keeps its own validated text. Its label is never shown.
+                    merged.Add(new(items, summaries[items[0] - 1], [GmailLabel]));
+                    continue;
+                }
+                var text = line.Text?.Trim();
+                if (line.Labels?.Count != items.Count || !SentinelEvaluator.IsNoticeText(text, 3, 400)) return null;
                 // The model may drop or move a number, never bring a new one (a count, for instance).
                 var known = items.SelectMany(number => Numbers().Matches(summaries[number - 1])).Select(match => match.Value).ToHashSet();
                 if (Numbers().Matches(text!).Any(match => !known.Contains(match.Value))) return null;
@@ -112,7 +118,10 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
                 {
                     var label = line.Labels[index]?.Trim();
                     if (!SentinelEvaluator.IsNoticeText(label, 2, 60)) return null;
-                    labels[index] = summaries[items[index] - 1].Contains(label!, StringComparison.OrdinalIgnoreCase) ? label! : GmailLabel;
+                    var literal = summaries[items[index] - 1].Contains(label!, StringComparison.OrdinalIgnoreCase);
+                    // The sentence must name every notice it merges: a name left out means that notice was dropped.
+                    if (literal && !text!.Contains(label!, StringComparison.OrdinalIgnoreCase)) return null;
+                    labels[index] = literal ? label! : GmailLabel;
                 }
                 merged.Add(new(items, text!, labels));
             }
