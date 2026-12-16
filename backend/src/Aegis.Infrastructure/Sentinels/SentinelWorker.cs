@@ -116,6 +116,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             var pending = flush ? null : await db.SentinelDecisions.AsNoTracking()
                 .Where(d => d.SentinelId == sentinel.Id && d.RecheckAt <= now)
                 .OrderBy(d => d.RecheckAt).ThenBy(d => d.Id).FirstOrDefaultAsync(ct);
+            // A wait for a follow-up is judged only after a due poll has read the e-mails that may have ended it.
+            if (pending?.Reason == SentinelEvaluator.AwaitingFollowUp && sentinel.NextRunAt <= now) pending = null;
             var poll = !flush && pending is null;
             if (poll) sentinel.NextRunAt = now.AddMinutes(sentinel.IntervalMinutes);
             var token = Guid.NewGuid();

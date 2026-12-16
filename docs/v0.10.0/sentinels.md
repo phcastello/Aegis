@@ -96,8 +96,9 @@ espera dura, o fato aparece no histórico que o modelo recebe ao avaliar um
 e-mail de outra conversa. Se esse e-mail continua o mesmo processo, o modelo
 reutiliza a chave do fato e a espera termina com `resolved_by_follow_up`, sem
 aviso. O e-mail novo é julgado pelas regras normais: a confirmação do que ele
-fez fica em silêncio e uma recusa é novidade. Se nada chegar, a Aegis relê a
-conversa no Gmail e informa ao modelo quanto tempo esperou. O aviso só sai se
+fez fica em silêncio e uma recusa é novidade. Ao fim da espera, a Aegis lê
+primeiro os e-mails novos, se já for hora de consultar a caixa. Se nada
+chegou, ela relê a conversa no Gmail e informa ao modelo quanto tempo esperou. O aviso só sai se
 o estado pendente ainda tiver consequência, e entra no resumo seguinte. A
 espera vale por até seis horas. Uma conversa que não existe mais termina em
 silêncio.

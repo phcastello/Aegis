@@ -628,13 +628,18 @@ public sealed class GeneralGmailSentinelPostgresTests
 
     [NodePostgresTests.PostgresFact]
     public Task PendingPaymentWaitsAndItsConfirmationInAnotherThreadEndsTheWaitWithoutAnyNotice() =>
-        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, samePoll: false));
+        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, TimeSpan.FromMinutes(5)));
 
     [NodePostgresTests.PostgresFact]
     public Task ConfirmationReadInTheSamePollAsThePendingPaymentEndsTheWaitToo() =>
-        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, samePoll: true));
+        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, null));
 
-    private static async Task ConfirmationEndsTheWaitAsync(Func<AegisDbContext> create, bool samePoll)
+    [NodePostgresTests.PostgresFact]
+    public Task ConfirmationStillUnreadWhenTheWaitEndsIsReadBeforeTheWaitIsJudged() =>
+        NodePostgresTests.WithDatabase(create => ConfirmationEndsTheWaitAsync(create, TimeSpan.FromMinutes(30)));
+
+    // nextPoll is when the confirmation is read. Null: in the same poll as the pending payment.
+    private static async Task ConfirmationEndsTheWaitAsync(Func<AegisDbContext> create, TimeSpan? nextPoll)
     {
         var clock = new TestClock();
         var source = new ScriptedGmail();
@@ -646,7 +651,7 @@ public sealed class GeneralGmailSentinelPostgresTests
         var confirmed = Payment("confirmed", "confirmacao", clock, ConfirmedPayment) with { ObservedAt = started.AddMinutes(2) };
         model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
         model.Enqueue(Notify(ConfirmedPayment, "ingresso-the-town", "pagamento-aprovado", check: KnownResult));
-        if (samePoll)
+        if (nextPoll is not { } delay)
         {
             source.OnRead("initial", "after-confirmation", pending, confirmed);
             Assert.True(await RunAsync(create, source, evaluator, clock));
@@ -662,7 +667,7 @@ public sealed class GeneralGmailSentinelPostgresTests
             await using (var db = create())
                 Assert.Empty(await db.ChatMessages.ToArrayAsync());
 
-            clock.Advance(TimeSpan.FromMinutes(5));
+            clock.Advance(delay);
             source.OnRead("after-pending", "after-confirmation", confirmed);
             Assert.True(await RunAsync(create, source, evaluator, clock));
         }
@@ -755,7 +760,11 @@ public sealed class GeneralGmailSentinelPostgresTests
             model.Enqueue(Notify(PendingPayment, "ingresso-the-town", "pagamento-pendente", check: KnownTransient));
             Assert.True(await RunAsync(create, source, evaluator, clock));
 
+            // The due poll comes first and finds nothing new. Then the wait is judged.
             clock.Advance(TimeSpan.FromMinutes(30));
+            source.OnRead("after-pending", "idle");
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Empty(source.Rechecks);
             Assert.True(await RunAsync(create, source, evaluator, clock));
 
             Assert.Single(source.Rechecks);
