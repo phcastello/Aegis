@@ -75,12 +75,13 @@ public sealed class ChatService(
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request);
 
+        var receipts = new List<ToolReceipt>();
         try
         {
             await using var artifacts = new ScriptArtifacts();
             var modelRequest = CreateModelRequest(promptResult, userContent, request);
             var completion = await TurnLatencyProfile.MeasureAsync("chat.model_and_tools", () =>
-                RunToolCompletionAsync(modelRequest, conversation.Id, userMessage.Id, userContent, request, promptResult.AttachmentReader, artifacts, turnToken,
+                RunToolCompletionAsync(modelRequest, conversation.Id, userMessage.Id, userContent, request, promptResult.AttachmentReader, artifacts, receipts, turnToken,
                     defer ? ct => AcceptTurnAsync(pending, request, effectiveTurnId, ct) : null));
             if (completion.Ignored)
             {
@@ -105,6 +106,7 @@ public sealed class ChatService(
                 promptResult.Prompt,
                 promptResult.AuditRuntimeContext ?? promptResult.RuntimeContext,
                 completion.MetadataJson);
+            AttachToolReceipts(userMessage, receipts);
             dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(
                 conversation.Id,
                 userMessage.Id,
@@ -128,6 +130,7 @@ public sealed class ChatService(
         }
         catch (OperationCanceledException) when (turnToken.IsCancellationRequested)
         {
+            await SaveToolReceiptsAsync(userMessage, receipts);
             throw;
         }
         catch (LlmRequestException exception) when (pending.Turn is not null)
@@ -137,10 +140,30 @@ public sealed class ChatService(
                 userMessage.Id,
                 null,
                 promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(exception.AuditData) : exception.AuditData));
+            AttachToolReceipts(userMessage, receipts);
 
             await dbContext.SaveChangesAsync(CancellationToken.None);
             throw;
         }
+        catch (Exception) when (receipts.Count > 0)
+        {
+            await SaveToolReceiptsAsync(userMessage, receipts);
+            throw;
+        }
+    }
+
+    private static void AttachToolReceipts(ChatMessage userMessage, List<ToolReceipt> receipts)
+    {
+        if (receipts.Count == 0) return;
+        userMessage.AttachAuditData(userMessage.Model, userMessage.PromptSnapshot, userMessage.RuntimeContextSnapshot,
+            ToolReceipts.Merge(userMessage.MetadataJson, receipts));
+    }
+
+    private async Task SaveToolReceiptsAsync(ChatMessage userMessage, List<ToolReceipt> receipts)
+    {
+        if (receipts.Count == 0) return;
+        AttachToolReceipts(userMessage, receipts);
+        await dbContext.SaveChangesAsync(CancellationToken.None);
     }
 
     public async IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
@@ -191,13 +214,14 @@ public sealed class ChatService(
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request);
         var modelRequest = CreateModelRequest(promptResult, userContent, request);
         await using var artifacts = new ScriptArtifacts();
+        var receipts = new List<ToolReceipt>();
         IAsyncEnumerable<ModelStreamChunk> chunks = toolLoop.StreamAsync(
             modelRequest, new ToolExecutionContext(conversation.Id, userMessage.Id, userContent,
                 request.IsHandsFree ? HandsFreeReply.Origin : null, request.VoiceSessionId, request.VoiceSegments,
                 defer ? ct => AcceptTurnAsync(pending, request, turnId, ct) : null,
                 AllowResearchDelegation: researchQueue is not null,
                 AllowPythonDelegation: researchQueue is not null, AttachmentReader: promptResult.AttachmentReader)
-                { Artifacts = artifacts }, turnToken);
+                { Artifacts = artifacts, Receipts = receipts }, turnToken);
 
         var content = new StringBuilder();
         ChatMessage? segmentedMessage = null;
@@ -288,6 +312,7 @@ public sealed class ChatService(
             assistantMessage.AttachAuditData(chunk.Model, promptResult.Prompt,
                 promptResult.AuditRuntimeContext ?? promptResult.RuntimeContext,
                 segments.Count > 0 ? SpeechSegmentMetadata(turn.TurnId, "complete", segments, chunk.MetadataJson) : chunk.MetadataJson);
+            AttachToolReceipts(userMessage, receipts);
             dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(conversation.Id, userMessage.Id, assistantMessage.Id,
                 promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(chunk.AuditData) : chunk.AuditData));
             var researchVoiceSession = request.IsHandsFree && request.VoiceSegments ? request.VoiceSessionId : null;
@@ -318,6 +343,10 @@ public sealed class ChatService(
                 {
                     segmentedMessage.AttachAuditData(segmentedMessage.Model, segmentedMessage.PromptSnapshot,
                         segmentedMessage.RuntimeContextSnapshot, SpeechSegmentMetadata(turn.TurnId, "interrupted", segments));
+                }
+                if (segmentedMessage is not null || receipts.Count > 0)
+                {
+                    AttachToolReceipts(userMessage, receipts);
                     await dbContext.SaveChangesAsync(CancellationToken.None);
                 }
                 // Persistence (including interrupted segment metadata) is now
@@ -758,6 +787,7 @@ public sealed class ChatService(
         SendMessageRequest clientRequest,
         ChatAttachmentContent? attachmentReader,
         ScriptArtifacts artifacts,
+        List<ToolReceipt> receipts,
         CancellationToken cancellationToken,
         Func<CancellationToken, Task>? acceptVoiceTurn = null)
     {
@@ -767,7 +797,7 @@ public sealed class ChatService(
                 clientRequest.IsHandsFree ? HandsFreeReply.Origin : null, clientRequest.VoiceSessionId, clientRequest.VoiceSegments,
                 acceptVoiceTurn, AllowResearchDelegation: researchQueue is not null,
                 AllowPythonDelegation: researchQueue is not null, AttachmentReader: attachmentReader)
-                { Artifacts = artifacts }, cancellationToken);
+                { Artifacts = artifacts, Receipts = receipts }, cancellationToken);
 
         return new ModelCompletionResponse(
             response.Content,
