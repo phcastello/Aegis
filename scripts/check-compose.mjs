@@ -41,10 +41,11 @@ try {
     'AEGIS_MEMORY_EXTRACTION_MODEL', 'AEGIS_MEMORY_EXTRACTION_REASONING_EFFORT',
     'AEGIS_MEMORY_EMBEDDING_MODEL', 'AEGIS_AI_PROVIDER', 'AEGIS_AI_FALLBACK_PROVIDER',
     'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AEGIS_ANTHROPIC_CHAT_MODEL',
-    'AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT', 'AEGIS_ANTHROPIC_UTILITY_MODEL'];
+    'AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT', 'AEGIS_ANTHROPIC_UTILITY_MODEL',
+    'AEGIS_VOICE_DIRECT_REPLY', 'AEGIS_VOICE_PREWARM'];
   const modelDefaults = ['gpt-6.1-terra', 'low', 'gpt-6-luna', 'none',
     'gpt-6-luna', 'low', 'text-embedding-3-large', 'openai', '',
-    '', '', 'claude-sonnet-5-5', 'low', 'claude-haiku-5-5'];
+    '', '', 'claude-sonnet-5-5', 'low', 'claude-haiku-5-5', 'true', 'true'];
   const defaultsFixture = join(temporary, 'model-defaults.env');
   const withoutModels = example.split('\n').filter(line =>
     !modelKeys.some(key => line.startsWith(key + '='))).join('\n');

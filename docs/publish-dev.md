@@ -50,6 +50,12 @@ execução tem a chave da OpenAI e nenhuma dessas variáveis: a imagem nova inic
 ambiente da instalação e continua na OpenAI. Trocar de provedor é uma mudança da
 instalação. Atualize o Compose e o `.env` reais e recrie a API com a imagem publicada.
 
+O publicador reconhece também a alteração que acrescenta os interruptores da
+[resposta direta por voz](v0.8.0/utterance-directedness.md), `AEGIS_VOICE_DIRECT_REPLY` e
+`AEGIS_VOICE_PREWARM`. Ela só é aceita enquanto a API em execução não define nenhum dos
+dois: sem eles o código já usa o padrão do Compose, ligado, e nada muda ao publicar.
+Desligar um deles é uma mudança da instalação: escreva `false` no `.env` real e recrie a API.
+
 Sem migrations pendentes, não há backup, restauração de ensaio nem execução do
 migrador. Migration pendente precisa de revisão exata em `SAFE_MIGRATIONS` no
 script. Nome ou palavras como AddColumn não provam segurança. A revisão considera Up, dados e

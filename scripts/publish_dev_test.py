@@ -260,6 +260,52 @@ class PublicationTests(unittest.TestCase):
                         host.preflight(candidate)
                     self.assertFalse((host.op / "compose-reconciliation.json").exists())
 
+    def test_reviewed_voice_switches_require_exact_change_and_unset_runtime(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        added = [line for line in after.split("\n") if line.startswith((
+            "      AEGIS_VOICE_DIRECT_REPLY:", "      AEGIS_VOICE_PREWARM:"))]
+        self.assertEqual(len(added), 2)
+        before = "\n".join(line for line in after.split("\n") if line not in added)
+        paths, env = ["docker-compose.yml"], {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_voice_switches(paths, before, after, env))
+        cases = [
+            (paths, before, after, {**env, "AEGIS_VOICE_DIRECT_REPLY": "false"}),
+            (paths, before, after, {**env, "AEGIS_VOICE_PREWARM": "true"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("AEGIS_VOICE_PREWARM:-true", "AEGIS_VOICE_PREWARM:-false"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_voice_switches(changed, old, new, environment))
+
+    def test_preflight_records_voice_switches_only_while_the_installation_sets_none(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        before = "\n".join(line for line in after.split("\n") if not line.startswith("      AEGIS_VOICE_"))
+        running = {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        for runtime, expected in ((running, True), ({**running, "AEGIS_VOICE_DIRECT_REPLY": "false"}, False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                host = object.__new__(dev.PrivateHost)
+                host.source = host.op = Path(directory)
+                host.api_env = runtime
+                host.api = host.pwa = host.pg = {"State": {"Running": True}}
+                host.others = []
+                host.git = lambda *args: "docker-compose.yml" if args[0] == "diff" else ""
+                host.run = lambda args, **kwargs: before if args[2].startswith("old:") else after
+                host.gh = lambda path: {"status": "identical"} if path.startswith("compare/") else {"check_runs": []}
+                host.validate = lambda *args, **kwargs: None
+                candidate = plan(previous={"backend": {"sha": "old"}}, branch="feature")
+                if expected:
+                    host.preflight(candidate)
+                    evidence = json.loads((host.op / "compose-reconciliation.json").read_text())
+                    self.assertEqual(evidence["reviewedChange"], "voice-switches-on-by-default-and-unset")
+                else:
+                    with self.assertRaisesRegex(dev.Blocked, "Compose changes"):
+                        host.preflight(candidate)
+                    self.assertFalse((host.op / "compose-reconciliation.json").exists())
+
     def test_docs_only_no_application_mutation(self):
         host = FixtureHost()
         dev.publish(host, plan(components=()), {})

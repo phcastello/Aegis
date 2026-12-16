@@ -199,6 +199,19 @@ def reconciled_ai_provider_routing(paths, before, after, runtime_env):
                 "AEGIS_ANTHROPIC_UTILITY_MODEL")))
 
 
+def reconciled_voice_switches(paths, before, after, runtime_env):
+    """Allow only the reviewed voice switches while the installation sets neither of them."""
+    old = "      AEGIS_ANTHROPIC_UTILITY_MODEL: ${AEGIS_ANTHROPIC_UTILITY_MODEL:-claude-haiku-5-5}\n"
+    new = old + """      AEGIS_VOICE_DIRECT_REPLY: ${AEGIS_VOICE_DIRECT_REPLY:-true}
+      AEGIS_VOICE_PREWARM: ${AEGIS_VOICE_PREWARM:-true}
+"""
+    # Publication keeps the installation's own environment. Unset, the API already runs with
+    # both on, which is also the Compose default, so nothing changes until the owner sets one.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and not any(key in runtime_env for key in ("AEGIS_VOICE_DIRECT_REPLY", "AEGIS_VOICE_PREWARM")))
+
+
 def migration_policy(source, pending):
     for migration in pending:
         path = source / "backend/src/Aegis.Infrastructure/Migrations" / (migration + ".cs")
@@ -506,6 +519,8 @@ class PrivateHost:
                         self.add_file_volumes = True
                     elif reconciled_ai_provider_routing(paths, before, after, self.api_env):
                         reviewed_change = "ai-provider-routing-with-openai-still-active"
+                    elif reconciled_voice_switches(paths, before, after, self.api_env):
+                        reviewed_change = "voice-switches-on-by-default-and-unset"
                     else:
                         settings = self.source / "backend/src/Aegis.Api/appsettings.json"
                         if settings.is_file() and reconciled_web_search_defaults(
