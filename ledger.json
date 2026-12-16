@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000013,
+  "highWaterMark": 10000014,
   "reservations": [
     {
       "schema": 2,
@@ -2888,6 +2888,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000013
+    },
+    {
+      "schema": 2,
+      "sha": "cbed65f6461595512834e4714a84412f1ac74c8b",
+      "branch": "perf/hands-free-latencia-20261215",
+      "number": 19,
+      "platform": "both",
+      "version": "0.10.0-unstable.19",
+      "kind": "normal",
+      "sourceCommit": "cbed65f6461595512834e4714a84412f1ac74c8b",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "cbed65f6461595512834e4714a84412f1ac74c8b",
+        "backend": "cbed65f6461595512834e4714a84412f1ac74c8b",
+        "pwa": "44fa3e120b93354427c13752fee7a72c0057dcfe",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-16T01:53:57.879Z",
+      "repository": "phcastello/Aegis",
+      "runId": "49696703557",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000014
     }
   ],
   "recommended": {
