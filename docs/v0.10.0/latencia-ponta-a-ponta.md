@@ -225,9 +225,56 @@ Nada abaixo foi feito. Cada item espera um sim ou um não.
 - Não chamei o servidor de voz. O que sei dele vem do código (versão `d3b4c07`, ramo `perf/v0.8.0-first-audio-latency` do repositório) e das 6 medições que você já tinha gravado lá. O próprio repositório avisa que a versão instalada no servidor não foi conferida.
 - Os tempos marcados como "estimado" são conta feita com esses números, não medição.
 - Uma revisão independente conferiu os números deste documento contra as fontes e apontou seis erros na primeira versão, todos corrigidos aqui. O texto corrigido não passou por uma segunda revisão.
-- As medições do modelo custaram cerca de US$ 0,15 a 0,30 na sua chave da Anthropic.
+- As medições do modelo custaram cerca de US$ 0,15 a 0,30 na sua chave da Anthropic; a segunda rodada (seção 11), cerca de US$ 0,15 a mais. A seção 11 não passou pela revisão independente.
 
-## 11. Fontes
+## 11. Segunda rodada: decisão em paralelo e resposta em texto direto
+
+Medido em 16/12, depois da primeira versão deste documento, a partir de três ideias suas: separar a decisão "era comigo?" da resposta, usar chamadas em paralelo e manter o áudio aberto a conversa inteira. Restrição dada por você: não mudar a voz nem a inteligência do modelo.
+
+**Como é hoje.** Uma única chamada ao modelo decide se a fala era para a Aegis e escreve a resposta. Antes da primeira frase ela escreve um texto de decisão e abre uma ferramenta de fala.
+
+**O que medi.** O mesmo Sonnet 5.5, mesmo esforço, respondendo em texto corrido, sem a ferramenta de fala e sem decidir nada:
+
+| Configuração | Pedidos | Primeira frase pronta (mediana) | Faixa |
+|---|---|---|---|
+| Hoje (decisão e resposta juntas) | 12 | 2,06 s | 1,80 a 3,12 s |
+| Texto direto, com as ferramentas normais | 6 | 1,23 s | 0,95 a 1,62 s |
+| Texto direto, sem ferramentas na primeira rodada | 6 | 1,01 s | 0,66 a 1,28 s |
+
+A decisão "era comigo?" numa chamada própria, minúscula, em paralelo:
+
+| Modelo da decisão | Pedidos | Mediana | Faixa | Acertos no meu teste |
+|---|---|---|---|---|
+| Sonnet 5.5 | 7 | 0,60 s | 0,56 a 1,37 s | 8 de 8 |
+| Haiku 5.5 | 7 | 0,49 s | 0,47 a 0,51 s | 8 de 8 |
+
+O que isso diz:
+
+- **Ganho de 0,8 a 1,0 s sem trocar de modelo.** A decisão termina antes de a primeira frase existir, então nada é sintetizado nem falado quando a fala não era para ela.
+- A decisão pode ficar no próprio Sonnet: a diferença para o Haiku é 0,1 s e ela não está no caminho crítico.
+- **Limites da medição:** 6 pedidos por configuração; o pedido em texto direto não levou o bloco de instruções de voz que o pedido real leva, então o número real deve ser um pouco maior; os 8 acertos são um teste de sanidade, não uma avaliação. Hoje a decisão vê o contexto inteiro; a chamada pequena vê só as últimas falas. Isso precisa de avaliação com exemplos reais antes de valer.
+- A ferramenta de fala de hoje também diz se a Aegis espera resposta ("continuar ouvindo" ou "fechar"). No desenho novo essa informação precisa de outro caminho. Ela só é usada no fim da resposta, fora do tempo até o primeiro som.
+
+**Áudio aberto a conversa inteira (full-duplex).** Hoje o celular abre a saída de som, o cancelamento de eco e a escuta de interrupção a cada resposta, depois que o áudio chega. Mantê-los abertos da ativação até o fim da conversa tira essa preparação do caminho: é a mudança da seção 4.1 levada ao fim, com o mesmo ganho estimado (0,3 a 0,6 s). Não encurta modelo nem voz. Custos a testar no aparelho: o modo de chamada fica ativo a conversa toda (afeta outro áudio tocando no celular), a transcrição passa a ouvir pelo microfone tratado e a bateria gasta mais durante a conversa.
+
+**O chão sem mudar a voz nem o modelo.** Só a primeira linha é medida; o resto é conta.
+
+| Passo | Ganho | Total estimado |
+|---|---|---|
+| Hoje | | 6,0 s |
+| 1. Decisão em paralelo e resposta em texto direto | −0,8 s (medido no modelo) | 5,2 s |
+| 2. Áudio aberto a conversa inteira | −0,3 a −0,6 s | 4,6 a 4,9 s |
+| 3. Começar o modelo durante o silêncio de fim de fala e descartar se você continuar | −0,5 a −0,75 s | 3,9 a 4,4 s |
+| 4. Primeira rodada sem as 54 ferramentas | −0,2 s (medido no modelo) | 3,6 a 4,2 s |
+| 5. O meio segundo sem explicação no celular, se a medição mostrar que sai | −0,25 a −0,55 s | 3,4 a 3,6 s |
+
+Quando a resposta abre com até 3 palavras, o servidor de voz solta o som mais cedo e o total cai mais 0,5 s: cerca de 2,9 a 3,1 s.
+
+Nesse ponto o que sobra é: 0,4 a 0,6 s de fim de fala, 1,0 s de modelo, 1,7 s de servidor de voz e 0,3 s de celular. O servidor de voz passa a ser metade do tempo. Sem mexer nele, o único jeito de ir abaixo disso é tocar uma abertura curta já gravada na voz dela ("Certo.") enquanto a resposta é gerada: o primeiro som cairia para cerca de 1,3 s, com o custo de soar repetitivo.
+
+No servidor de voz, o que não muda a voz: máquina mais rápida (a espera de 1,1 s é proporcional à velocidade de geração), medir e reduzir a partida (0,3 s) e o tratamento (0,2 s), e o servidor da Aegis pedir a voz direto quando a frase existe, sem esperar o celular pedir.
+
+## 12. Fontes
 
 Medições e registros do projeto:
 
@@ -235,6 +282,7 @@ Medições e registros do projeto:
 - [Protocolo de medição](hands-free-latency-protocol.md).
 - Repositório `aegis-tts`, arquivos `docs/v0.8.0/first-audio-latency.md` e `docs/v0.8.0/tts-direct-baseline.json`: 6 chamadas reais, primeiro som em 1.606 a 1.658 ms; código em `gateway/voice_pipeline.py` (espera de 1,75 s e variante `initial-quiet-900ms-v1`); frases de teste em `scripts/benchmark-first-audio.py`.
 - Medições do modelo feitas neste estudo, em 16/12, contra a API da Anthropic, com o pedido de voz real montado pelo código da Aegis.
+- Segunda rodada de medições (seção 11), também em 16/12: resposta em texto direto pelo código da Aegis e chamada de decisão feita direto na API.
 
 Código lido (caminho da voz): `NodeHandsFree.kt`, `NodeHandsFreeBackend.kt`, `NodeHandsFreePlayback.kt`, `NodeHandsFreeConversationAudio.kt`, `NodeHandsFreeBargeInCapture.kt` (celular); `windows_voice_backend.rs`, `windows_voice_signal.rs`, `linux_voice_audio.rs` (computador); `ChatService.cs`, `AegisToolLoop.cs`, `VoiceController.cs` (servidor).
 
