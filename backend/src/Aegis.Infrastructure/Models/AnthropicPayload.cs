@@ -165,12 +165,23 @@ internal static class AnthropicPayload
     private static string Prefix(object? system, object? tools) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { system, tools })));
 
+    private static readonly string[] TopLevelUnions = ["oneOf", "anyOf", "allOf"];
+
     private static object ClientTool(ModelToolDefinition tool, bool stream)
     {
         var result = new Dictionary<string, object>
         {
             ["name"] = tool.Name, ["description"] = tool.Description, ["input_schema"] = tool.ParametersSchema
         };
+        // Messages rejects a union at the top level of input_schema. The calendar tools use one to
+        // say "a batch or one event" and check that choice themselves when they run.
+        if (tool.ParametersSchema.ValueKind == JsonValueKind.Object &&
+            TopLevelUnions.Any(union => tool.ParametersSchema.TryGetProperty(union, out _)))
+        {
+            var plain = JsonNode.Parse(tool.ParametersSchema.GetRawText())!.AsObject();
+            foreach (var union in TopLevelUnions) plain.Remove(union);
+            result["input_schema"] = plain;
+        }
         if (tool.Name is FinalSpeechSegments.ToolName or HandsFreeDirection.IgnoreToolName)
             result["strict"] = true;
         if (tool.Name == FinalSpeechSegments.ToolName)

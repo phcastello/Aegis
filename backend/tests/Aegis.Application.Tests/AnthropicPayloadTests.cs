@@ -17,6 +17,33 @@ public sealed class AnthropicPayloadTests
         Json(AnthropicPayload.Create(request, new AnthropicOptions(), stream: true));
 
     [Fact]
+    public void ToolSchemaLosesOnlyItsTopLevelUnion()
+    {
+        var schema = Json(new
+        {
+            type = "object",
+            properties = new
+            {
+                eventId = new { type = "string" },
+                when = new { anyOf = new object[] { new { type = "string" }, new { type = "null" } } },
+                events = new { type = "array", items = new { type = "object" } }
+            },
+            oneOf = new object[] { new { required = new[] { "events" } }, new { required = new[] { "eventId" } } },
+            additionalProperties = false
+        });
+        var request = new ModelToolRequest(new ModelRequest("identity", "question"),
+            [new ModelToolDefinition("calendar_update_event", "Altera um evento.", schema)]);
+
+        var sent = Payload(request).GetProperty("tools")[0].GetProperty("input_schema");
+
+        Assert.False(sent.TryGetProperty("oneOf", out _));
+        Assert.Equal("object", sent.GetProperty("type").GetString());
+        Assert.False(sent.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(3, sent.GetProperty("properties").EnumerateObject().Count());
+        Assert.Equal(2, sent.GetProperty("properties").GetProperty("when").GetProperty("anyOf").GetArrayLength());
+    }
+
+    [Fact]
     public void KeepsTrustedPolicySeparateFromUserDataAndConvertsInlineAttachments()
     {
         var request = new ModelToolRequest(new ModelRequest("identity", "question", InputItems:
