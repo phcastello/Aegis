@@ -15,6 +15,11 @@ export function placeAreaLabel(circles: Circle[]): string {
   if (circles.length === 1) return `${Math.round(circles[0]!.radiusMeters)} m`;
   return `${circles.length} círculos · ${circles.map(circle => `${Math.round(circle.radiusMeters)} m`).join(' + ')}`;
 }
+// True only when there is something for the owner to approve: proximity is on (or its area changed) and the approval is missing.
+export function proximityNeedsApproval(place: Place): boolean {
+  const envelope = place.monitoringEnvelope;
+  return !!envelope && (!!envelope.approvalRequired || (envelope.enabled && !envelope.approvedAt));
+}
 export function proximityLabel(place: Place): string {
   const envelope = place.monitoringEnvelope;
   if (!envelope?.enabled) return envelope?.approvedAt ? 'Desativada' : 'Aguardando sua aprovação';

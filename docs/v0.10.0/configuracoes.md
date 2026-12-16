@@ -11,8 +11,10 @@ e linhas, e textos longos dobrados em **Saiba mais**.
   menu. Alterações não salvas continuam pedindo confirmação antes de sair.
 - **Computador:** as seções ficam em uma lista agrupada à esquerda, com a seção
   atual destacada. O conteúdo aparece à direita, com largura máxima.
-- **Lugares:** um lugar dentro de outro aparece em árvore: o filho fica recuado
-  sob o pai, com uma linha de ligação.
+- **Lugares:** cada lugar é uma linha com ícone, nome e tipo; a linha inteira abre
+  o lugar. Um lugar dentro de outro aparece em árvore, com uma linha curva que sai
+  do ícone do pai. Excluir fica no fim da página do lugar. **Cancelar** fecha na
+  hora quando nada mudou; com alterações, a barra pede confirmação para descartar.
 - **Editores:** em formulários longos, **Cancelar** e **Salvar** ficam numa barra fixa na borda de baixo da área rolável; o fim do formulário nunca fica escondido atrás dela.
 - **Linhas:** cada item tem um ícone, um título, um valor atual quando faz sentido
   e um único controle à direita (interruptor, seta ou botão de ícone).
