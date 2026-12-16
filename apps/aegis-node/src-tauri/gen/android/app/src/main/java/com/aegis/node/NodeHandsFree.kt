@@ -197,7 +197,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     "tts_first_audio"->setState("speaking","Aegis respondendo…")
                 }
             }
-        }, onResearchDelegated = ::watchResearchReply)
+        }, onResearchDelegated = ::watchResearchReply, preview = metrics.preview)
         return owner
     }
     private fun watchResearchReply(scope:NodeNativeSession.Session, jobId:String, voiceSessionId:String, destination:String) {

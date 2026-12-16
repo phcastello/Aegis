@@ -467,7 +467,10 @@ internal class HandsFreeTurnLatency(
     private var sttSkip:String?=null
     private var sttProviderRoute:String?=null
     private val connections=linkedMapOf<String,Pair<Boolean,String>>()
+    private var serverStageTimings:JSONArray?=null
     @Synchronized fun mark(name:String){markAt(name,clock())}
+    /** Server stage timings of the turn; a malformed list is dropped whole and never fails the turn. */
+    @Synchronized fun serverStages(stages:JSONArray?){serverStageTimings=validServerStages(stages)}
     /** First decision wins. Route and reason are closed tokens; see HandsFreeSttTelemetry. */
     @Synchronized fun sttRouted(route:String,reason:String?=null){if(sttRoute==null){sttRoute=route;sttRouteReason=reason}}
     @Synchronized fun sttSkipped(reason:String){if(sttSkip==null)sttSkip=reason}
@@ -540,9 +543,38 @@ internal class HandsFreeTurnLatency(
             endpointElapsedMs?.let{result.put("wakeDecisionToEndpointMs",it-decision)}
         }
         if(refusedMarks.isNotEmpty())result.put("marksDropped",refusedMarks.size)
+        serverStageTimings?.let{result.put("serverStages",it)}
         return result
     }
-    companion object {fun now()=System.nanoTime()/1_000_000L}
+    companion object {
+        fun now()=System.nanoTime()/1_000_000L
+        private val stageName=Regex("^[a-z][a-z_.]{0,47}$")
+        private fun wholeNumber(stage:JSONObject,key:String,range:LongRange):Long? {
+            val value=when(val raw=stage.opt(key)){is Int->raw.toLong();is Long->raw;else->return null}
+            return value.takeIf{it in range}
+        }
+        /** All or nothing. Returns a fresh copy holding only the documented keys; never throws. */
+        internal fun validServerStages(stages:JSONArray?):JSONArray? {
+            try {
+                if(stages==null || stages.length()>64) return null
+                val out=JSONArray();val names=HashSet<String>()
+                for(index in 0 until stages.length()) {
+                    val stage=stages.optJSONObject(index)?:return null
+                    val name=stage.opt("stage") as? String ?: return null
+                    if(!stageName.matches(name) || !names.add(name)) return null
+                    val endMs=wholeNumber(stage,"endMs",0L..600000L)?:return null
+                    val totalMs=wholeNumber(stage,"totalMs",0L..600000L)?:return null
+                    val n=wholeNumber(stage,"n",1L..1000000L)?:return null
+                    val copy=JSONObject().put("stage",name).put("endMs",endMs).put("totalMs",totalMs).put("n",n)
+                    if(stage.has("count")) copy.put("count",wholeNumber(stage,"count",0L..Long.MAX_VALUE)?:return null)
+                    out.put(copy)
+                }
+                return out
+            } catch(_:Exception) {
+                return null
+            }
+        }
+    }
 }
 
 /** How a turn started; the creation path passes one token. Absent or unlisted reports unknown. */

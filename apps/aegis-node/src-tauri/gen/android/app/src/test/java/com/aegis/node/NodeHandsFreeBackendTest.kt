@@ -506,6 +506,41 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  @Test fun latencyDetailHeaderIsSentOnlyForPreviewChatStream() {
+    for (preview in listOf(true, false)) {
+      Fixture(respond={request,normal->when(request.path) {
+        "/api/chat/messages/stream"->segmentedReply(request)
+        "/api/voice/speech/segments"->segmentPcmReply()
+        else->normal
+      }}).use{fixture->
+        fixture.backend(preview=preview).execute(wav(),session,null,RecordingSink(),null,incremental=true)
+        assertEquals(if (preview) "1" else "", fixture.requests.single{it.path=="/api/chat/messages/stream"}.latencyDetail)
+        assertTrue(fixture.requests.filter{it.path!="/api/chat/messages/stream"}.all{it.latencyDetail.isEmpty()})
+      }
+    }
+  }
+
+  @Test fun malformedLatencyInDoneNeverFailsTheStreamedTurn() {
+    Fixture(respond={request,normal->when(request.path) {
+      "/api/chat/messages/stream"->{
+        val turn=JSONObject(request.text()).getString("turnId")
+        val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
+        val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
+          .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.")
+        val done=JSONObject().put("type","done").put("turnId",turn).put("conversationId",conversation)
+          .put("assistantMessageId",message).put("voiceContinuation","continue")
+          .put("latency",JSONObject().put("stages",JSONArray().put(JSONObject().put("stage","Chat.enter").put("endMs",4).put("totalMs",0).put("n",0))))
+        Reply(bytes=(accepted+first.toString()+"\n"+done.toString()+"\n").toByteArray())
+      }
+      "/api/voice/speech/segments"->segmentPcmReply()
+      else->normal
+    }}).use{fixture->
+      val turn=fixture.backend().execute(wav(),session,null,RecordingSink(),null,incremental=true)
+      assertEquals(conversation,turn.conversationId)
+      assertEquals(1,fixture.requests.count{it.path=="/api/voice/speech/segments"})
+    }
+  }
+
   @Test fun conversationCallbackReportsCommittedDestinationBeforeCancellationWithoutSpeech() {
     val destinations=CopyOnWriteArrayList<String>()
     Fixture(respond={request,normal->
@@ -1416,7 +1451,7 @@ class NodeHandsFreeBackendTest {
     }
   }
 
-  private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String) {
+  private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String,val latencyDetail:String="") {
     fun text() = String(bytes, Charsets.UTF_8)
   }
   private data class Reply(val status: Int = 200, val bytes: ByteArray = byteArrayOf(), val headers: Map<String, String> = emptyMap(),
@@ -1474,7 +1509,7 @@ class NodeHandsFreeBackendTest {
           val body = ByteArray(length)
           var offset = 0
           while (offset < length) { val count = input.read(body, offset, length - offset); check(count > 0); offset += count }
-          val request = Request(start[0], start[1], body, headers["content-type"] ?: "", headers["authorization"] ?: "",headers["x-aegis-turn-id"]?:"")
+          val request = Request(start[0], start[1], body, headers["content-type"] ?: "", headers["authorization"] ?: "",headers["x-aegis-turn-id"]?:"",headers["x-aegis-latency-detail"]?:"")
           requests.add(request)
           val reply = respond(request, normal(request))
           val responseHeaders = buildString {
@@ -1496,8 +1531,9 @@ class NodeHandsFreeBackendTest {
     }
     fun backend(ttsDeadlineMilliseconds:Long=300000,onChanged:(NodeNativeSession.Session,String)->Unit=NodeConversationChanges::changed,onStage: (String, Long) -> Unit = { _, _ -> },
                 onVoiceSearchProgress:(NodeNativeSession.Session,JSONObject)->Unit={ _,_-> },
-                onResearchDelegated:(NodeNativeSession.Session,String,String,String)->Unit={ _,_,_,_-> }) =
-      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged,onVoiceSearchProgress,onResearchDelegated)
+                onResearchDelegated:(NodeNativeSession.Session,String,String,String)->Unit={ _,_,_,_-> },
+                preview:Boolean=false) =
+      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged,onVoiceSearchProgress,onResearchDelegated,preview)
     private fun normal(request: Request): Reply {
       if (request.method == "DELETE") return Reply.json(JSONObject())
       return when (request.path) {
