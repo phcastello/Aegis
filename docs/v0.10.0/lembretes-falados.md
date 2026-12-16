@@ -4,7 +4,7 @@
 
 Em **Configurações → Dispositivos**, selecione **Usar como meu celular** no
 Android que costuma acompanhar você. O aparelho já selecionado aparece como
-**Meu celular para localização e Wi-Fi de casa**. Em **Áudio e voz → Redes Wi-Fi de casa**,
+**Meu celular para localização e Wi-Fi de casa**. Em **Lugares**, no grupo **Wi-Fi de casa**,
 use **Adicionar Wi-Fi atual** para registrar cada rede doméstica. Em uma
 rede mesh, repita em cada ponto de acesso. Você pode remover uma rede sem
 alterar as demais. Use **Ajustar silêncio** na rede para escolher o início e
@@ -67,7 +67,7 @@ noite. O Android pode trocar o destino de áudio durante a fala.
 [Vinculação no WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html) ·
 [Roteamento no Android](https://developer.android.com/reference/android/media/AudioRouting#getPreferredDevice())
 
-No Windows, em **Áudio e voz**, você pode testar um fone P2 que o driver
+No Windows, em **Lembretes**, no bloco **Lembretes falados**, você pode testar um fone P2 que o driver
 identifica como alto-falante. Use esse teste em uma porta dedicada ao fone.
 Durante o som de teste, tire o plugue diretamente da porta do computador e
 confira que o som para. Reconecte o mesmo fone e confirme o resultado. Em

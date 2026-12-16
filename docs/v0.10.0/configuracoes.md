@@ -1,0 +1,114 @@
+# Configurações reorganizadas
+
+As configurações da Aegis mantêm as mesmas sete seções e todas as funções. Mudou
+a forma de apresentar cada uma: menos botões e textos na mesma tela, mais ícones
+e linhas, e textos longos dobrados em **Saiba mais**.
+
+## O que mudou para você
+
+- **Celular:** ao abrir as configurações, aparece um menu com as seções em uma
+  lista. Toque em uma seção para abri-la. Use a seta de voltar para retornar ao
+  menu. Alterações não salvas continuam pedindo confirmação antes de sair.
+- **Computador:** as seções ficam em uma lista agrupada à esquerda, com a seção
+  atual destacada. O conteúdo aparece à direita, com largura máxima.
+- **Linhas:** cada item tem um ícone, um título, um valor atual quando faz sentido
+  e um único controle à direita (interruptor, seta ou botão de ícone).
+- **Interruptores:** valem na hora, sem botão de salvar.
+- **Saiba mais:** explicações longas ficam dobradas. Nada foi apagado.
+- **Expansores:** opções avançadas e raras ficam em áreas recolhidas, como
+  **Amostras e coleta**, **Diagnóstico** e **Mais** nos lembretes.
+
+## Seções e grupos
+
+| Grupo | Seção | Conteúdo principal |
+|---|---|---|
+| Geral | Dispositivos | Este dispositivo, pareamento e lista dos aparelhos |
+| Geral | Lembretes | Lembretes falados, lista de lembretes e ativação no celular |
+| Geral | Lugares | Lugares, mapa e Wi-Fi de casa |
+| Assistente | Áudio e voz | Respostas, microfone e palavra de ativação |
+| Assistente | Personalidade | Texto de personalidade |
+| Aplicativo | Atualizações | Versão instalada e verificação de atualizações |
+| Aplicativo | Sobre | Identidade da Aegis, dispositivo e diagnóstico técnico |
+
+Os nomes das seções são os mesmos de antes. O título de cada tela é o nome da seção.
+
+## O que mudou de lugar e por quê
+
+- **Lembretes falados** e o cartão do fone com fio no Windows saíram de
+  **Áudio e voz** e foram para o início de **Lembretes**. Eles controlam onde o
+  aviso é falado, então ficam junto dos lembretes.
+- **Redes Wi-Fi de casa** saiu de **Áudio e voz** e foi para **Lugares**, no grupo
+  **Wi-Fi de casa**. A rede define um lugar, então fica com os lugares.
+- O bloco de ações pendentes saiu de **Dispositivos**. Ele continua em
+  **Lembretes** e em **Sobre > Diagnóstico técnico**.
+
+## Regras seguidas pelas telas
+
+- Uma tela é uma pilha de grupos pequenos, com poucos grupos por seção.
+- Cada linha tem ícone, título, valor opcional e um controle.
+- Liga e desliga usam interruptor, aplicado na hora.
+- Explicação curta fica na linha. O resto fica em **Saiba mais**.
+- Opções raras ficam em um nível só de expansor.
+- No celular, lista e detalhe. No computador, dois painéis.
+- Dependências ficam abaixo do item que as controla, com o motivo.
+- Diagnóstico e versão ficam no fim, na seção Sobre.
+- Ações destrutivas são botões próprios, com texto específico e confirmação.
+
+## Referências
+
+- Android Design, padrão de configurações:
+  https://developer.android.com/design/ui/mobile/guides/patterns/settings
+  (grupos, subtelas, nome igual ao título, linha com valor, dependências,
+  o que não deve ficar nas configurações).
+- Android Developers, list-detail:
+  https://developer.android.com/develop/ui/compose/layouts/adaptive/list-detail
+  (lista e detalhe no celular, painéis no computador).
+- Microsoft Learn, diretrizes para configurações de aplicativos:
+  https://learn.microsoft.com/en-us/windows/apps/design/app-settings/guidelines-for-app-settings
+  (poucos grupos, largura máxima, Sobre no fim).
+- GNOME HIG, listas em caixa:
+  https://developer.gnome.org/hig/patterns/containers/boxed-lists.html
+  (grupos com título e linhas com controles).
+- GNOME HIG, interruptores:
+  https://developer.gnome.org/hig/patterns/controls/switches.html
+  (rótulo com substantivo, controle para liga e desliga).
+- GNOME HIG, diálogos:
+  https://developer.gnome.org/hig/patterns/feedback/dialogs.html
+  (ações destrutivas com confirmação ou desfazer).
+- Nielsen Norman Group, divulgação progressiva:
+  https://www.nngroup.com/articles/progressive-disclosure/
+  (mostrar o essencial e deixar o raro um clique abaixo, no máximo dois níveis).
+- Nielsen Norman Group, interruptores:
+  https://www.nngroup.com/articles/toggle-switch-guidelines/
+  (efeito imediato, sem botão de salvar).
+
+## Como verificar
+
+Com o repositório na branch de trabalho:
+
+```sh
+npm run build --prefix apps/aegis-node
+npm test --prefix apps/aegis-node
+node apps/aegis-node/tests/places-browser.mjs
+node apps/aegis-node/tests/reminders-browser.mjs
+node apps/aegis-node/tests/update-notice-visual.mjs
+npm run test:hands-free-settings-browser --prefix apps/aegis-node
+```
+
+Para os testes de navegador de `packages/aegis-client`, deixe o servidor de
+desenvolvimento rodando e execute:
+
+```sh
+npm run test:browser --prefix packages/aegis-client
+```
+
+As capturas de tela de antes e depois não são versionadas.
+
+## O que não foi verificado
+
+- Dispositivos físicos Android, Windows e Fedora.
+- Renderização no WebView do Android, no WebView2 do Windows e no WebKitGTK do
+  Fedora. Os testes rodam em navegador e em simulações.
+- Os testes instrumentados do Android e os scripts do Windows foram ajustados para
+  a nova estrutura, mas não foram executados. Essas execuções dependem de emulador
+  e de Windows.
