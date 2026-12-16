@@ -179,7 +179,8 @@ internal class HandsFreeMetrics internal constructor(
         event(if(enabledChanged){if(value)"enabled" else "disabled"}else "diagnostic_changed",
             JSONObject().put("enabled",value).put("diagnostic",diagnosticValue));persist()
     }
-    @Synchronized fun state(value:String){tick();if(currentState!=value){currentState=value;event("state",JSONObject().put("value",value));persist()}}
+    /** persistNow=false defers the checkpoint to the next persist (turn end, next state, or the 60 s tick). */
+    @Synchronized fun state(value:String,persistNow:Boolean=true){tick();if(currentState!=value){currentState=value;event("state",JSONObject().put("value",value));if(persistNow)persist()}}
     @Synchronized fun event(name:String,details:JSONObject=JSONObject()) {
         val event=JSONObject().put("at",now().toString()).put("elapsedMs",elapsedClock()).put("name",name).put("details",details)
         events.put(event)

@@ -435,7 +435,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     }
     private fun setState(value:String,text:String, recordMetrics:Boolean=true) {
         status=value;message=text
-        if(recordMetrics)metrics.state(value)
+        if(recordMetrics)metrics.state(value,persistNow=value!="processing" && value!="speaking")
         val generation=epoch
         main.post{if(epoch==generation && status==value && message==text){NodeVoiceInteractionSession.current?.refresh(value);service?.updateNotification(text)}}
     }
