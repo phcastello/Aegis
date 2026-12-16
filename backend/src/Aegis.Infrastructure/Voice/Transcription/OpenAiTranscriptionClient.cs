@@ -11,7 +11,10 @@ public sealed class OpenAiTranscriptionClient(
     IOptions<OpenAiSttOptions> options,
     IOptions<SttOptions> sttOptions) : ISpeechTranscriptionProvider
 {
-    private const string FidelityPrompt = "Transcreva literalmente em português brasileiro. Preserve hesitações, repetições, falsos começos, autocorreções, negações, números, datas, horários e termos técnicos. Não resuma, não reescreva e não complete frases.";
+    private const string VoicePrompt =
+        "Transcreva em português brasileiro. Remova gaguejos, hesitações, repetições involuntárias e falsos começos " +
+        "somente quando não alterarem o sentido. Preserve negações, autocorreções, ênfase, nomes, números, datas, " +
+        "horários e termos técnicos. Não resuma, não complete frases e não responda ao pedido.";
 
     public string ProviderName => "openai";
     public string Model => options.Value.Model;
@@ -37,7 +40,7 @@ public sealed class OpenAiTranscriptionClient(
         if (!request.IsAttachmentAudio)
         {
             form.Add(new StringContent(ToOpenAiLanguageCode(sttOptions.Value.Language)), "language");
-            form.Add(new StringContent(FidelityPrompt), "prompt");
+            form.Add(new StringContent(VoicePrompt), "prompt");
         }
         form.Add(new StringContent("json"), "response_format");
 

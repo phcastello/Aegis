@@ -33,7 +33,7 @@ public sealed class ElevenLabsTranscriptionClient(
         audio.Headers.ContentType = MediaTypeHeaderValue.Parse(request.ContentType);
         form.Add(audio, "file", request.FileName);
         form.Add(new StringContent(Model), "model_id");
-        form.Add(new StringContent("false"), "no_verbatim");
+        form.Add(new StringContent(request.IsAttachmentAudio ? "false" : "true"), "no_verbatim");
         form.Add(new StringContent("false"), "tag_audio_events");
         form.Add(new StringContent(request.IsAttachmentAudio ? "word" : "none"), "timestamps_granularity");
         if (!request.IsAttachmentAudio)

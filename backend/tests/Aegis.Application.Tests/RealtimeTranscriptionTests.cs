@@ -156,7 +156,7 @@ public sealed class RealtimeTranscriptionTests
         Assert.DoesNotContain("provider-secret", final.ToString());
         Assert.Equal("provider-secret", fixture.Connector.Key);
         Assert.Contains("commit_strategy=manual", fixture.Connector.Uri!.Query);
-        Assert.Contains("no_verbatim=false", fixture.Connector.Uri.Query);
+        Assert.Contains("no_verbatim=true", fixture.Connector.Uri.Query);
         Assert.Contains("language_code=pt", fixture.Connector.Uri.Query);
         Assert.DoesNotContain("provider-secret", fixture.Connector.Uri.ToString());
     }
