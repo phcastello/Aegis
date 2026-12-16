@@ -31,3 +31,11 @@ test('other links and plain text are left alone', () => {
   assert.deepEqual(prepareMailLinks(content), { content, links: [] });
   assert.equal(prepareMailLinks(`[x](${thread('a1')}) [x](${thread('a1')})`).links.length, 1);
 });
+
+test('a link in the middle of a sentence stays in the sentence', () => {
+  const content = `Veja [o e-mail da loja](${thread('a1')}) antes de pagar.`;
+  assert.deepEqual(prepareMailLinks(content), { content, links: [] });
+  const mixed = prepareMailLinks(`${content}\n[Abrir no Gmail](<${thread('a2')}>)`);
+  assert.equal(mixed.content, content);
+  assert.deepEqual(mixed.links, [{ url: thread('a2'), label: 'Abrir no Gmail' }]);
+});
