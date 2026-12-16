@@ -1,24 +1,59 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { dismissKeyboard } from '../services/navigation';
 import { autoSpeak, setAutoSpeakPreference } from '../services/voicePreference';
+import SettingsIcon, { type SettingsIconName } from './SettingsIcon.vue';
 import VoiceInputSettings from './VoiceInputSettings.vue';
 export type SettingsSection = 'devices' | 'reminders' | 'places' | 'updates' | 'audio' | 'personality' | 'about';
-const props = defineProps<{ section: SettingsSection | null; dirty?: boolean }>();
+const props = withDefaults(defineProps<{
+  section: SettingsSection | null; dirty?: boolean;
+  // Phone only: 'menu' opens on the navigation list, 'detail' (deep links) on the section.
+  entry?: 'menu' | 'detail';
+  navValues?: Partial<Record<SettingsSection, string>>;
+}>(), { entry: 'detail' });
 const emit = defineEmits<{ close: []; navigate: [section: SettingsSection]; discard: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
-const pending = ref<SettingsSection | 'close' | { proceed: () => void; cancel: () => void } | null>(null);
-const sections: { id: SettingsSection; label: string }[] = [
-  { id: 'devices', label: 'Dispositivos' }, { id: 'reminders', label: 'Lembretes' },
-  { id: 'places', label: 'Lugares' }, { id: 'audio', label: 'Áudio e voz' }, { id: 'personality', label: 'Personalidade' },
-  { id: 'updates', label: 'Atualizações' }, { id: 'about', label: 'Sobre' }
+const pending = ref<SettingsSection | 'close' | 'menu' | { proceed: () => void; cancel: () => void } | null>(null);
+const groups: { title: string; items: { id: SettingsSection; label: string; icon: SettingsIconName }[] }[] = [
+  { title: 'Geral', items: [{ id: 'devices', label: 'Dispositivos', icon: 'devices' }, { id: 'reminders', label: 'Lembretes', icon: 'bell' }, { id: 'places', label: 'Lugares', icon: 'map-pin' }] },
+  { title: 'Assistente', items: [{ id: 'audio', label: 'Áudio e voz', icon: 'mic' }, { id: 'personality', label: 'Personalidade', icon: 'sparkles' }] },
+  { title: 'Aplicativo', items: [{ id: 'updates', label: 'Atualizações', icon: 'download' }, { id: 'about', label: 'Sobre', icon: 'info' }] },
 ];
+const sectionLabel = computed(() => groups.flatMap(group => group.items).find(item => item.id === props.section)?.label ?? '');
+// List-detail on the phone; CSS ignores `view` on wider screens, where both panes show.
+const view = ref<'menu' | 'detail'>('detail');
+const phoneQuery = window.matchMedia('(max-width: 620px)');
+const phone = ref(phoneQuery.matches);
+const syncPhone = () => { phone.value = phoneQuery.matches; };
+phoneQuery.addEventListener('change', syncPhone);
+let cameFromMenu = false;
+async function showDetail() {
+  if (view.value === 'detail') return;
+  view.value = 'detail';
+  await nextTick();
+  if (phone.value) dialog.value?.querySelector<HTMLElement>('.settings-content')?.focus({ preventScroll: true });
+}
+function requestMenu() {
+  if (props.dirty) pending.value = 'menu'; else void showMenu();
+}
+async function showMenu() {
+  view.value = 'menu';
+  await nextTick();
+  dialog.value?.querySelector<HTMLElement>('.settings-navigation [aria-current=page]')?.focus({ preventScroll: true });
+}
+// Native Back: returns to the menu only when the user came from it; deep links close instead.
+function requestBack(): boolean {
+  if (!phone.value || view.value !== 'detail' || !cameFromMenu) return false;
+  requestMenu();
+  return true;
+}
 let previousFocus: HTMLElement | null = null;
 let confirmationFocus: HTMLElement | null = null;
 function navigate(section: SettingsSection) {
-  if (section === props.section) return;
-  if (props.dirty) { pending.value = section; return; }
-  emit('navigate', section);
+  if (section !== props.section && props.dirty) { pending.value = section; return; }
+  if (view.value === 'menu') cameFromMenu = true;
+  void showDetail();
+  if (section !== props.section) emit('navigate', section);
 }
 function cancelPending() {
   const destination = pending.value;
@@ -45,7 +80,9 @@ function discard() {
   pending.value = null;
   emit('discard');
   if (typeof destination === 'object') destination?.proceed();
-  else if (destination === 'close') emit('close'); else if (destination) emit('navigate', destination);
+  else if (destination === 'close') emit('close');
+  else if (destination === 'menu') void showMenu();
+  else if (destination) { void showDetail(); emit('navigate', destination); }
 }
 function keepFocus(event: KeyboardEvent) {
   if (event.key !== 'Tab' || !dialog.value?.open) return;
@@ -67,6 +104,8 @@ watch(pending, async (value, before) => {
   else if (!value && before) { await nextTick(); confirmationFocus?.focus({preventScroll:true}); }
 });
 watch(() => props.section, async (section, before) => {
+  if (section && !before) { view.value = props.entry; cameFromMenu = props.entry === 'menu'; }
+  else if (section && section !== before) view.value = 'detail';
   await nextTick();
   if (section && !before) {
     previousFocus = document.activeElement instanceof HTMLElement && !document.activeElement.matches('textarea, input') ? document.activeElement : null;
@@ -79,15 +118,46 @@ watch(() => props.section, async (section, before) => {
     cancelPending();
   }
 }, { immediate: true });
-onBeforeUnmount(() => { cancelPending(); dialog.value?.close(); previousFocus?.focus({ preventScroll: true }); });
-defineExpose({ requestClose, navigate, dismissPending, requestNavigation });
+onBeforeUnmount(() => { phoneQuery.removeEventListener('change', syncPhone); cancelPending(); dialog.value?.close(); previousFocus?.focus({ preventScroll: true }); });
+defineExpose({ requestClose, requestBack, showDetail, navigate, dismissPending, requestNavigation });
 </script>
 <template>
-  <dialog ref="dialog" class="settings-dialog" aria-labelledby="settings-title" @cancel.prevent="requestClose" @click="backdrop" @keydown="keepFocus">
-    <header class="settings-header" :inert="pending !== null"><div><span class="settings-eyebrow">Aegis</span><h1 id="settings-title">Configurações</h1></div><button class="settings-icon-button" type="button" aria-label="Fechar configurações" @click="requestClose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg></button></header>
+  <dialog ref="dialog" class="settings-dialog" :data-view="view" aria-labelledby="settings-title" @cancel.prevent="requestClose" @click="backdrop" @keydown="keepFocus">
+    <header class="settings-header" :inert="pending !== null">
+      <button class="settings-icon-button settings-back" type="button" aria-label="Voltar" title="Voltar" @click="requestMenu"><SettingsIcon name="arrow-left" /></button>
+      <div class="settings-header-title"><span class="settings-eyebrow">Aegis</span><h1 id="settings-title">Configurações</h1><p class="settings-header-section" aria-hidden="true">{{ sectionLabel }}</p></div>
+      <button class="settings-icon-button" type="button" aria-label="Fechar configurações" title="Fechar configurações" @click="requestClose"><SettingsIcon name="x" /></button>
+    </header>
     <div class="settings-layout" :inert="pending !== null">
-      <nav class="settings-navigation" aria-label="Seções de configurações"><button v-for="item in sections" :key="item.id" type="button" :aria-current="section === item.id ? 'page' : undefined" @click="navigate(item.id)">{{ item.label }}</button></nav>
-      <div class="settings-content"><section v-if="section === 'audio'"><h2>Áudio e voz</h2><label class="audio-preference"><input type="checkbox" :checked="autoSpeak" @change="setAutoSpeakPreference(($event.target as HTMLInputElement).checked)" /> Reproduzir respostas automaticamente</label><p class="settings-muted">Você também pode reproduzir cada resposta pelo chat.</p><VoiceInputSettings /><slot name="native-audio" /></section><slot v-else /></div>
+      <nav class="settings-navigation" aria-label="Seções de configurações">
+        <div v-for="(group, index) in groups" :key="group.title" class="settings-nav-group" role="group" :aria-labelledby="`settings-nav-group-${index}`">
+          <p :id="`settings-nav-group-${index}`" class="settings-nav-title">{{ group.title }}</p>
+          <div v-for="item in group.items" :key="item.id" class="settings-nav-item" :class="{ 'settings-nav-item--current': section === item.id }">
+            <button type="button" :aria-current="section === item.id ? 'page' : undefined" @click="navigate(item.id)"><SettingsIcon :name="item.icon" />{{ item.label }}</button>
+            <span v-if="navValues?.[item.id]" class="settings-nav-value" :title="navValues[item.id]">{{ navValues[item.id] }}</span>
+            <SettingsIcon name="chevron-right" class="settings-nav-chevron" />
+          </div>
+        </div>
+      </nav>
+      <div class="settings-content" tabindex="-1">
+        <!-- The section is not mounted under the phone menu: leaving a section discards its editor. -->
+        <template v-if="!phone || view === 'detail'">
+          <section v-if="section === 'audio'">
+            <h2>Áudio e voz</h2>
+            <div class="settings-group" role="group" aria-labelledby="audio-answers-title">
+              <h3 id="audio-answers-title" class="settings-group-title">Respostas</h3>
+              <div class="settings-row">
+                <span class="settings-row-icon"><SettingsIcon name="speaker" /></span>
+                <div class="settings-row-text"><label class="settings-row-title" for="auto-speak">Reproduzir respostas automaticamente</label><span id="auto-speak-hint" class="settings-row-subtitle">Você também pode reproduzir cada resposta pelo chat.</span></div>
+                <input id="auto-speak" type="checkbox" class="settings-switch" aria-describedby="auto-speak-hint" :checked="autoSpeak" @change="setAutoSpeakPreference(($event.target as HTMLInputElement).checked)" />
+              </div>
+            </div>
+            <VoiceInputSettings />
+            <slot name="native-audio" />
+          </section>
+          <slot v-else />
+        </template>
+      </div>
     </div>
     <div v-if="pending" class="settings-confirm-backdrop">
       <section class="settings-confirm" role="alertdialog" aria-modal="true" aria-labelledby="discard-title"><h2 id="discard-title">Descartar alterações?</h2><p>Há um formulário que ainda não foi salvo.</p><div class="settings-actions"><button type="button" autofocus @click="cancelPending">Continuar editando</button><button type="button" class="settings-danger" @click="discard">Descartar alterações</button></div></section>
