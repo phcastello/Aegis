@@ -54,7 +54,7 @@ public sealed class ElevenLabsRealtimeTranscription(
         if (baseUri.Scheme is not ("https" or "http")) throw new RealtimeTranscriptionException("provider_unavailable");
         var builder = new UriBuilder(new Uri(baseUri, "v1/speech-to-text/realtime")) {
             Scheme = baseUri.Scheme == "https" ? "wss" : "ws",
-            Query = "model_id=" + Model + "&audio_format=pcm_16000&commit_strategy=manual&include_timestamps=false&include_language_detection=false&no_verbatim=false&language_code=" +
+            Query = "model_id=" + Model + "&audio_format=pcm_16000&commit_strategy=manual&include_timestamps=false&include_language_detection=false&no_verbatim=true&language_code=" +
                 Uri.EscapeDataString(Language(options.Value.Language))
         };
         return builder.Uri;
