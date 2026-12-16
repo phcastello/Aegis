@@ -606,13 +606,14 @@ def _state(v):
 
 
 def claim_rows(a):
-    # one row per input file and claim token; reached = cue request enqueued; percentiles only from valid observations
+    # one row per input file and claim token; reached = cue request enqueued; percentiles only from valid observations;
+    # claim_* = verification_and_claim_finished - verification_finished over every outcome (negative = impossible)
     rows = {}
     for i, rec in a["kept"]:
         tok = rec["claimTransport"] or "absent"
         row = rows.setdefault((i, tok), {"input": i, "platform": rec["platform"], "appVersion": rec["appVersion"],
                                          "build": rec["build"], "claimTransport": tok, "records": 0, "reached": 0,
-                                         "impossible": 0, "vals": []})
+                                         "impossible": 0, "vals": [], "claim_impossible": 0, "claim_vals": []})
         offs = rec["offsetsMs"]
         row["records"] += 1
         row["reached"] += "cue_enqueued" in offs
@@ -623,24 +624,33 @@ def claim_rows(a):
                 row["impossible"] += 1
             else:
                 row["vals"].append(d)
+        if "verification_finished" in offs and "verification_and_claim_finished" in offs:
+            d = offs["verification_and_claim_finished"] - offs["verification_finished"]
+            if d < 0:
+                row["claim_impossible"] += 1
+            else:
+                row["claim_vals"].append(d)
     order = CLAIM_TRANSPORTS + ("other", "absent")
     out = []
     for key in sorted(rows, key=lambda k: (k[0], order.index(k[1]))):
         row = rows[key]
-        out.append({**{k: v for k, v in row.items() if k != "vals"}, **summarize(row["vals"])})
+        claim = {f"claim_{k}": v for k, v in summarize(row["claim_vals"]).items()}
+        out.append({**{k: v for k, v in row.items() if k not in ("vals", "claim_vals")}, **summarize(row["vals"]),
+                    **claim})
     return out
 
 
 def early_rows(a):
-    # counts over every kept record; percentiles of connected - started only from valid observations
-    groups = defaultdict(lambda: {"both": 0, "started_only": 0, "impossible": 0, "vals": []})
+    # population: every kept record with both marks, whatever its outcome and cue result; negative = impossible
+    groups = defaultdict(lambda: {"both": 0, "reached": 0, "started_only": 0, "impossible": 0, "vals": []})
     for _, rec in a["kept"]:
         offs = rec["offsetsMs"]
         started, connected = (m in offs for m in PRECONNECT_MARKS)
         g = groups[(rec["platform"], rec["appVersion"], rec["build"])]
-        g["both"] += started and connected
         g["started_only"] += started and not connected
-        if started and connected and rec["outcome"] == SUCCESS and rec["cueResult"] == CUE_OK:
+        if started and connected:
+            g["both"] += 1
+            g["reached"] += "cue_enqueued" in offs
             d = offs[PRECONNECT_MARKS[1]] - offs[PRECONNECT_MARKS[0]]
             if d < 0:
                 g["impossible"] += 1
@@ -650,7 +660,8 @@ def early_rows(a):
     for key in sorted(groups, key=_sort_key):
         g = groups[key]
         out.append({"platform": key[0], "appVersion": key[1], "build": key[2], "records_with_both": g["both"],
-                    "started_without_connected": g["started_only"], "impossible": g["impossible"], **summarize(g["vals"])})
+                    "both_reached_cue": g["reached"], "started_without_connected": g["started_only"],
+                    "impossible": g["impossible"], **summarize(g["vals"])})
     return out
 
 
@@ -868,17 +879,21 @@ def _extension_lines(rep):
     L = []
     if "claim_transport" in rep:
         L += ["", "== claim transport (wake records per input file and token; candidate to cue request, ms; "
-              "successful completed observations only; reached = cue request enqueued) =="]
+              "successful completed observations only; reached = cue request enqueued; claim duration = "
+              "verification_and_claim_finished - verification_finished, ms, all outcomes) =="]
         for r in rep["claim_transport"]:
+            claim = {k: r[f"claim_{k}"] for k in ("n", "p50", "p95", "max", "p95_label")}
             L.append(f"input {r['input']}: {_s(r['platform'])} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])} "
                      f"claimTransport={r['claimTransport']} records={r['records']} reached={r['reached']} "
-                     f"impossible={r['impossible']} {_summ(r)}")
+                     f"impossible={r['impossible']} {_summ(r)} | claim duration (ms, all outcomes): {_summ(claim)} "
+                     f"claim_impossible={r['claim_impossible']}")
     if "early_connection" in rep:
         L += ["", "== early claim connection (claim_preconnect_started and claim_preconnect_connected, ms; connected - "
-              "started from successful completed observations only) =="]
+              "started over every record with both marks, any outcome and cue result; negative = impossible) =="]
         for r in rep["early_connection"]:
             L.append(f"{r['platform']} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])}: "
-                     f"records_with_both={r['records_with_both']} started_without_connected={r['started_without_connected']} "
+                     f"records_with_both={r['records_with_both']} both_reached_cue={r['both_reached_cue']} "
+                     f"started_without_connected={r['started_without_connected']} "
                      f"impossible={r['impossible']} {_summ(r)}")
     if "turn_wake_join" in rep:
         j = rep["turn_wake_join"]
