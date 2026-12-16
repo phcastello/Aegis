@@ -359,7 +359,7 @@ Essa soma junta medições feitas em pontos diferentes. Só uma medição no seu
 - Tudo foi medido do servidor até o modelo e do servidor até o servidor de voz. Nada passou por um celular de verdade.
 - As ferramentas falham no ambiente de teste (sem banco de dados). Os turnos com ferramenta provam o formato da resposta, não o resultado da ferramenta.
 - Os tempos da Anthropic variam com a hora. As faixas vêm de 4 sessões no mesmo dia.
-- Os interruptores `AEGIS_VOICE_DIRECT_REPLY` e `AEGIS_VOICE_PREWARM` entraram no `docker-compose.yml` depois desta rodada, ligados por padrão. O caminho de volta é escrever `false` no `.env` da instalação e recriar a API.
+- Os interruptores `AEGIS_VOICE_DIRECT_REPLY` e `AEGIS_VOICE_PREWARM` entraram no `docker-compose.yml` do repositório depois desta rodada, ligados por padrão. O caminho de volta é uma mudança da instalação, sem republicar: a variável com `false` no Compose e no `.env` reais e a API recriada.
 
 ## 13. Fontes
 

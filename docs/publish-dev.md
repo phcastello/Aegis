@@ -54,7 +54,9 @@ O publicador reconhece também a alteração que acrescenta os interruptores da
 [resposta direta por voz](v0.8.0/utterance-directedness.md), `AEGIS_VOICE_DIRECT_REPLY` e
 `AEGIS_VOICE_PREWARM`. Ela só é aceita enquanto a API em execução não define nenhum dos
 dois: sem eles o código já usa o padrão do Compose, ligado, e nada muda ao publicar.
-Desligar um deles é uma mudança da instalação: escreva `false` no `.env` real e recrie a API.
+Desligar um deles é uma mudança da instalação, como a troca de provedor: a variável com
+`false` precisa estar no Compose e no `.env` reais, e a API precisa ser recriada com a
+imagem publicada. Publicar não leva as duas linhas ao Compose da instalação.
 
 Sem migrations pendentes, não há backup, restauração de ensaio nem execução do
 migrador. Migration pendente precisa de revisão exata em `SAFE_MIGRATIONS` no
