@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { locationApi, type LocationSettings } from '../services/domains';
 import { nodeServices } from '../services/nodes';
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 interface HomeNetwork {
   id: string;
@@ -53,6 +54,8 @@ async function loadReferencePhone() {
     isReferencePhone.value = null;
   }
 }
+
+const stateDot = computed(() => state.value?.state === 'home' ? 'settings-dot--ok' : 'settings-dot--warn');
 
 function timeLabel(minutes: number): string {
   const hours = String(Math.floor(minutes / 60)).padStart(2, '0');
@@ -135,51 +138,52 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="settings-card" aria-labelledby="home-network-title">
-    <h4 id="home-network-title">Redes Wi-Fi de casa</h4>
-    <p v-if="state && !state.paired" role="status">Pareie este celular para cadastrar o Wi-Fi de casa.</p>
+  <section class="settings-group" aria-label="Redes Wi-Fi de casa">
+    <h3 class="settings-group-title" aria-hidden="true">Wi-Fi de casa</h3>
+    <p v-if="state && !state.paired" class="settings-status" role="status"><span class="settings-dot settings-dot--warn" aria-hidden="true"></span>Pareie este celular para cadastrar o Wi-Fi de casa.</p>
     <template v-else-if="state?.supported">
-      <p v-if="isReferencePhone === true" class="settings-muted">Este é o seu celular para localização e Wi-Fi de casa.</p>
-      <p v-else-if="isReferencePhone === false" class="settings-muted">Em Dispositivos, selecione <strong>Usar como meu celular</strong> para que este Android confirme o Wi-Fi de casa.</p>
-      <p v-if="stateText" role="status">{{ stateText }}</p>
-      <ul v-if="state.networks?.length" class="home-network-list" role="list">
-        <li v-for="network in state.networks" :key="network.id">
-          <div class="settings-card-header">
-            <div>
-              <strong>{{ network.name || 'Rede cadastrada anteriormente' }}</strong>
-              <div><small>{{ network.accessPointCount }} {{ network.accessPointCount === 1 ? 'ponto de acesso' : 'pontos de acesso' }} · Silêncio das {{ timeLabel(network.quietStartMinutes) }} às {{ timeLabel(network.quietEndMinutes) }}</small></div>
-            </div>
-            <div v-if="quietHours?.networkId !== network.id" class="settings-actions">
-              <button type="button" :disabled="busy || !!quietHours" :aria-label="`Ajustar silêncio de ${network.name || 'rede cadastrada anteriormente'}`" @click="editQuietHours(network)">Ajustar silêncio</button>
-              <button type="button" :disabled="busy || !!quietHours" :aria-label="`Remover ${network.name || 'rede cadastrada anteriormente'}`" @click="update('removeHomeNetwork', network.id)">Remover</button>
-            </div>
+      <div v-if="isReferencePhone === true" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="phone" /></span><div class="settings-row-text"><span class="settings-row-subtitle">Este é o seu celular para localização e Wi-Fi de casa.</span></div></div>
+      <div v-else-if="isReferencePhone === false" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="phone" /></span><div class="settings-row-text"><span class="settings-row-subtitle">Em Dispositivos, selecione <strong>Usar como meu celular</strong> para que este Android confirme o Wi-Fi de casa.</span></div></div>
+      <p v-if="stateText" class="settings-status" role="status"><span class="settings-dot" :class="stateDot" aria-hidden="true"></span>{{ stateText }}</p>
+      <template v-for="network in state.networks" :key="network.id">
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="wifi" /></span>
+          <div class="settings-row-text">
+            <strong class="settings-row-title">{{ network.name || 'Rede cadastrada anteriormente' }}</strong>
+            <span class="settings-row-subtitle">{{ network.accessPointCount }} {{ network.accessPointCount === 1 ? 'ponto de acesso' : 'pontos de acesso' }} · Silêncio das {{ timeLabel(network.quietStartMinutes) }} às {{ timeLabel(network.quietEndMinutes) }}</span>
           </div>
-          <form v-if="quietHours?.networkId === network.id" class="settings-form" @submit.prevent="saveQuietHours">
-            <label>Início do silêncio <input v-model="quietHours.start" type="time" required></label>
-            <label>Fim do silêncio <input v-model="quietHours.end" type="time" required></label>
-            <p class="settings-muted">Os horários seguem o relógio do celular. Use horários diferentes, por exemplo, 00:00 a 08:00.</p>
-            <div class="settings-actions">
-              <button type="submit" :disabled="busy || !quietHoursValid">Salvar horário</button>
-              <button type="button" :disabled="busy" @click="quietHours = null; feedback = ''">Cancelar</button>
-            </div>
-          </form>
-        </li>
-      </ul>
-      <p v-if="!state.locationEnabled" class="settings-muted">Ative a localização no Android para que a Aegis possa identificar o Wi-Fi.</p>
-      <p v-else-if="!state.preciseLocation" class="settings-muted">A localização precisa permite identificar o Wi-Fi atual.</p>
-      <p v-else-if="!state.backgroundLocation" class="settings-muted">Para verificar com a tela bloqueada, permita a localização o tempo todo no Android.</p>
-      <p class="settings-muted">Os nomes das redes cadastradas ficam neste celular.</p>
-      <div class="settings-actions">
+          <div v-if="quietHours?.networkId !== network.id" class="home-network-actions">
+            <button type="button" class="settings-icon-button" :disabled="busy || !!quietHours" :aria-label="`Ajustar silêncio de ${network.name || 'rede cadastrada anteriormente'}`" title="Ajustar silêncio" @click="editQuietHours(network)"><SettingsIcon name="clock" /></button>
+            <button type="button" class="settings-icon-button settings-danger" :disabled="busy || !!quietHours" :aria-label="`Remover ${network.name || 'rede cadastrada anteriormente'}`" title="Remover" @click="update('removeHomeNetwork', network.id)"><SettingsIcon name="trash" /></button>
+          </div>
+        </div>
+        <form v-if="quietHours?.networkId === network.id" class="settings-form" @submit.prevent="saveQuietHours">
+          <label>Início do silêncio <input v-model="quietHours.start" type="time" required></label>
+          <label>Fim do silêncio <input v-model="quietHours.end" type="time" required></label>
+          <p class="settings-muted">Os horários seguem o relógio do celular. Use horários diferentes, por exemplo, 00:00 a 08:00.</p>
+          <div class="settings-actions">
+            <button type="submit" :disabled="busy || !quietHoursValid">Salvar horário</button>
+            <button type="button" :disabled="busy" @click="quietHours = null; feedback = ''">Cancelar</button>
+          </div>
+        </form>
+      </template>
+      <div v-if="!state.locationEnabled || !state.preciseLocation || !state.backgroundLocation" class="settings-row">
+        <span class="settings-row-icon"><SettingsIcon name="crosshair" /></span>
+        <div class="settings-row-text">
+          <span v-if="!state.locationEnabled" class="settings-row-subtitle">Ative a localização no Android para que a Aegis possa identificar o Wi-Fi.</span>
+          <span v-else-if="!state.preciseLocation" class="settings-row-subtitle">A localização precisa permite identificar o Wi-Fi atual.</span>
+          <span v-else class="settings-row-subtitle">Para verificar com a tela bloqueada, permita a localização o tempo todo no Android.</span>
+        </div>
         <button v-if="!state.preciseLocation" type="button" :disabled="busy" @click="update('precise')">Permitir localização precisa</button>
         <button v-else-if="!state.backgroundLocation" type="button" :disabled="busy" @click="update('background')">Permitir em segundo plano</button>
-        <button type="button" :disabled="busy || !!quietHours || !state.canSave" @click="update('saveHomeNetwork')">Adicionar Wi-Fi atual</button>
       </div>
+      <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="plus" /></span><div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="busy || !!quietHours || !state.canSave" @click="update('saveHomeNetwork')">Adicionar Wi-Fi atual</button></div></div>
+      <details class="settings-help"><summary>Saiba mais</summary><p>Os nomes das redes cadastradas ficam neste celular.</p></details>
     </template>
     <p v-if="feedback" class="settings-error" role="status">{{ feedback }}</p>
   </section>
 </template>
 
 <style scoped>
-.home-network-list { display: grid; gap: 12px; list-style: none; padding: 0; }
-.home-network-list > li { border-block-start: 1px solid var(--line); padding-block-start: 12px; }
+.home-network-actions { display: flex; flex: none; gap: 4px; }
 </style>

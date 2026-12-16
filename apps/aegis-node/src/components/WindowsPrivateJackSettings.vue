@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 type Operation = 'status' | 'test' | 'confirm' | 'clear';
 interface JackStatus {
@@ -79,36 +80,29 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="settings-card" aria-labelledby="windows-private-jack-title">
-    <h4 id="windows-private-jack-title">Fone com fio (P2)</h4>
-    <p v-if="state === 'unavailable'" role="status">
+  <section class="settings-group" aria-labelledby="windows-private-jack-title">
+    <h3 id="windows-private-jack-title" class="settings-group-title">Fone com fio (P2)</h3>
+    <p v-if="state === 'unavailable'" class="settings-status" role="status"><span class="settings-dot settings-dot--off" aria-hidden="true"></span>
       A saída padrão precisa ser um conector P2 com detecção de plugue para fazer o teste.
     </p>
     <template v-else-if="state === 'ready'">
-      <p>Use uma porta dedicada ao fone. Durante o teste, retire o plugue da porta do computador e confira se o som para.</p>
-      <p>Com extensor ou splitter, o Windows só detecta o plugue que entra no computador.</p>
-      <div class="settings-actions">
-        <button type="button" :disabled="pending !== null" @click="run('test')">Testar fone</button>
-      </div>
+      <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="headphones" /></span><div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="pending !== null" @click="run('test')">Testar fone</button><span class="settings-row-subtitle">Use uma porta dedicada ao fone. Durante o teste, retire o plugue da porta do computador e confira se o som para.</span></div></div>
+      <details class="settings-help"><summary>Saiba mais</summary><p>Com extensor ou splitter, o Windows só detecta o plugue que entra no computador.</p></details>
     </template>
-    <p v-else-if="state === 'testing'" role="status">Retire o plugue da porta do computador enquanto o som toca.</p>
+    <p v-else-if="state === 'testing'" class="settings-status" role="status"><span class="settings-dot settings-dot--warn" aria-hidden="true"></span>Retire o plugue da porta do computador enquanto o som toca.</p>
     <template v-else-if="state === 'tested'">
-      <p role="status">{{ status?.canConfirm
+      <p class="settings-status" role="status"><span class="settings-dot settings-dot--warn" aria-hidden="true"></span>{{ status?.canConfirm
         ? 'Confirme só se o som saiu pelo fone e parou ao retirar o plugue do computador.'
         : 'Reconecte o mesmo fone e selecione a saída do P2 no Windows para confirmar.' }}</p>
-      <div class="settings-actions">
-        <button type="button" :disabled="!status?.canConfirm || pending !== null" @click="run('confirm')">Ouvi só no fone</button>
-        <button v-if="status?.canConfirm" type="button" :disabled="pending !== null" @click="run('test')">Refazer teste</button>
-      </div>
+      <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="check" /></span><div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="!status?.canConfirm || pending !== null" @click="run('confirm')">Ouvi só no fone</button></div></div>
+      <div v-if="status?.canConfirm" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="refresh" /></span><div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="pending !== null" @click="run('test')">Refazer teste</button></div></div>
     </template>
     <template v-else-if="state === 'confirmed'">
-      <p role="status">Saída privada confirmada. A confirmação vale para esta conexão do fone.</p>
-      <p>Se trocar o que está ligado ao extensor ou splitter, revogue a confirmação primeiro.</p>
-      <div class="settings-actions">
-        <button type="button" :disabled="pending !== null" @click="run('clear')">Revogar confirmação</button>
-      </div>
+      <p class="settings-status" role="status"><span class="settings-dot settings-dot--ok" aria-hidden="true"></span>Saída privada confirmada. A confirmação vale para esta conexão do fone.</p>
+      <details class="settings-help"><summary>Saiba mais</summary><p>Se trocar o que está ligado ao extensor ou splitter, revogue a confirmação primeiro.</p></details>
+      <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="x" /></span><div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="pending !== null" @click="run('clear')">Revogar confirmação</button></div></div>
     </template>
-    <p v-else-if="!error" role="status">Verificando a saída de áudio…</p>
+    <p v-else-if="!error" class="settings-status" role="status">Verificando a saída de áudio…</p>
     <p v-if="error" class="settings-error" role="alert">{{ error }}</p>
   </section>
 </template>
