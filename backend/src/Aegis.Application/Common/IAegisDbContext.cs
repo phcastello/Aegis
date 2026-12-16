@@ -130,5 +130,8 @@ public interface IAegisDbContext
         conversation.SetGeneratedTitle(title, raw); await SaveChangesAsync(ct); return true;
     }
 
+    // Saves only this message's metadata, never other pending rows (e.g. an unsent reply of a cancelled turn).
+    async Task SaveMessageMetadataAsync(ChatMessage message, CancellationToken ct) => await SaveChangesAsync(ct);
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
