@@ -9,4 +9,9 @@ public sealed record ModelRequest(
     IReadOnlyDictionary<string, string>? Metadata = null,
     IReadOnlyList<JsonElement>? InputItems = null,
     IReadOnlyList<JsonElement>? AuditInputItems = null,
-    string? ReplyStyleInstructions = null);
+    string? ReplyStyleInstructions = null)
+{
+    /// <summary>How many leading input items the next turn of the same conversation sends again unchanged.
+    /// The items after them belong to this turn only. Null when the caller makes no such promise.</summary>
+    public int? StableInputCount { get; init; }
+}

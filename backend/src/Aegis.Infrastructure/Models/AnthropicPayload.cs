@@ -24,10 +24,38 @@ internal static class AnthropicPayload
         var priorSearches = 0;
         var replay = new List<(string? Prefix, List<JsonElement> Blocks)>();
         List<object>? results = null;
+        var promptItems = request.Request.InputItems?.Count ?? 0;
+        var stable = request.Request.StableInputCount is { } count && count > 0 && count <= promptItems && SystemMessages(options.ChatModel) ? count : (int?)null;
+        var turnContext = new List<string>();
+        string? lastRole = null;
 
         void Instruct(string? text)
         {
             if (!string.IsNullOrWhiteSpace(text) && !instructions.Contains(text)) instructions.Add(text);
+        }
+
+        void Add(string role, object content)
+        {
+            messages.Add(new { role, content });
+            lastRole = role;
+        }
+
+        void Defer(string? text)
+        {
+            if (!string.IsNullOrWhiteSpace(text)) turnContext.Add(text);
+        }
+
+        void FlushTurnContext()
+        {
+            if (turnContext.Count == 0) return;
+            // The API accepts a system message only right after a user message; otherwise keep the text in the system prompt.
+            if (lastRole == "user")
+            {
+                Add("system", string.Join("\n\n", turnContext));
+                results = null;
+            }
+            else foreach (var text in turnContext) Instruct(text);
+            turnContext.Clear();
         }
 
         void Result(string id, object content)
@@ -36,7 +64,7 @@ internal static class AnthropicPayload
             if (results is null)
             {
                 results = [];
-                messages.Add(new { role = "user", content = results });
+                Add("user", results);
             }
             results.Add(new { type = "tool_result", tool_use_id = id, content });
         }
@@ -46,10 +74,13 @@ internal static class AnthropicPayload
             Instruct(style);
 
         if (input is not { Count: > 0 })
-            messages.Add(new { role = "user", content = UserText(request.Request.Input) });
+            Add("user", UserText(request.Request.Input));
 
+        var position = -1;
         foreach (var item in input ?? [])
         {
+            var i = ++position;
+            if (i == promptItems) FlushTurnContext();
             var type = AnthropicMessage.String(item, "type");
             if (type == "anthropic_message")
             {
@@ -57,7 +88,7 @@ internal static class AnthropicPayload
                 priorSearches += blocks.Count(block =>
                     AnthropicMessage.String(block, "type") == "server_tool_use" &&
                     AnthropicMessage.String(block, "name") == "web_search");
-                messages.Add(new { role = "assistant", content = blocks });
+                Add("assistant", blocks);
                 replay.Add((AnthropicMessage.String(item, "prefix"), blocks));
                 results = null;
                 continue;
@@ -80,21 +111,26 @@ internal static class AnthropicPayload
                 content.GetString() is { } receipt && receipt.StartsWith(ToolReceipts.Prefix, StringComparison.Ordinal))
             {
                 results = null;
-                messages.Add(new { role = "user", content = receipt });
+                Add("user", receipt);
                 continue;
             }
             if (role is "developer" or "system")
             {
-                if (content.ValueKind == JsonValueKind.String) Instruct(content.GetString());
+                // Per-turn context after the history keeps the cached prefix identical on the next turn.
+                Action<string?> sink = stable is { } stableStart && i >= stableStart && i < promptItems ? Defer : Instruct;
+                if (content.ValueKind == JsonValueKind.String) sink(content.GetString());
                 else
                     foreach (var block in content.EnumerateArray())
-                        Instruct(block.GetProperty("text").GetString());
+                        sink(block.GetProperty("text").GetString());
                 continue;
             }
             if (role is not ("user" or "assistant")) throw new InvalidOperationException("Unsupported message role.");
             results = null;
-            messages.Add(new { role, content = Content(content) });
+            var built = Content(content);
+            // Marks the current user message as the boundary the next turn reads from cache.
+            Add(role, stable - 1 == i ? CacheBoundary(built) : built);
         }
+        FlushTurnContext();
         foreach (var output in request.ToolOutputs ?? []) Result(output.CallId, output.Output);
 
         var effort = options.ChatReasoningEffort;
@@ -166,6 +202,18 @@ internal static class AnthropicPayload
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { system, tools })));
 
     private static readonly string[] TopLevelUnions = ["oneOf", "anyOf", "allOf"];
+    // claude-sonnet-5 rejects role "system" inside messages, so it keeps the context in the system prompt.
+    private static readonly string[] SystemMessageModels = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5"];
+
+    private static bool SystemMessages(string model) =>
+        SystemMessageModels.Any(prefix => model.StartsWith(prefix, StringComparison.Ordinal));
+
+    private static object CacheBoundary(object content)
+    {
+        var blocks = JsonSerializer.SerializeToNode(content is string text ? new[] { new { type = "text", text } } : content)!.AsArray();
+        blocks[blocks.Count - 1]!.AsObject()["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
+        return blocks;
+    }
 
     private static object ClientTool(ModelToolDefinition tool, bool stream)
     {

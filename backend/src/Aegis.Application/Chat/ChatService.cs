@@ -947,7 +947,8 @@ public sealed class ChatService(
             metadata,
             promptResult.InputItems,
             promptResult.AuditInputItems,
-            ReplyStyleInstructions: promptResult.ReplyStyleInstructions);
+            ReplyStyleInstructions: promptResult.ReplyStyleInstructions)
+        { StableInputCount = promptResult.StableInputCount };
     }
 
     private static string? CreatePreview(string? content)

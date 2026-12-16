@@ -68,6 +68,7 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
         }
 
         input.Add(JsonSerializer.SerializeToElement(new { role = "user", content = currentUserMessage }));
+        var stableInputCount = input.Count;
         // The current user message becomes a reusable implicit cache boundary on the next turn.
         // Retrieved memory remains lower-trust user data, never a developer instruction.
         if (!string.IsNullOrWhiteSpace(automaticMemoryContext))
@@ -91,9 +92,11 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
                 role = "user", content = "Dados de memória recuperada: [automatic_memory_context_redacted]"
             });
         var settings = ownerInstructions is null ? null : await ownerInstructions.ReadAsync(cancellationToken);
+        var inputBeforeOwner = input.Count;
         OwnerInstructions.Include(input, auditInput, settings?.Text);
+        stableInputCount += input.Count - inputBeforeOwner;
         return new PromptBuildResult(identity, dynamicContext, input, auditContext, auditInput)
-            { InstructionsSnapshot = settings };
+            { InstructionsSnapshot = settings, StableInputCount = stableInputCount };
     }
 
     private static async Task<string> LoadIdentityPromptAsync()

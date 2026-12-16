@@ -101,6 +101,30 @@ Reutilizamos o contrato da Aegis para manter as validações locais e o streamin
   [saídas estruturadas](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
   A validação do resultado permanece com o consumidor de cada tarefa.
 
+### Cache de prompt no Claude
+
+O [cache do Claude](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+compara o início do pedido, na ordem ferramentas, instruções de sistema e mensagens.
+Qualquer diferença invalida tudo o que vem depois dela. O adaptador marca três pontos:
+
+- o bloco de identidade, que cobre também o catálogo de ferramentas;
+- o pedido atual do proprietário, último item que o turno seguinte repete;
+- o fim do pedido, que as rodadas de ferramentas do mesmo turno reaproveitam.
+
+O contexto que só vale para o turno (hora atual, contexto de voz, orientações de anexo)
+segue depois do histórico, como uma
+[mensagem de sistema na conversa](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
+Nas instruções de sistema ele mudaria a cada turno e o histórico inteiro seria regravado.
+O `PromptBuilder` informa em `StableInputCount` quantos itens iniciais se repetem.
+Modelos que não aceitam essa mensagem, como o `claude-sonnet-5`, mantêm o contexto
+nas instruções de sistema e reaproveitam apenas ferramentas e identidade.
+
+Medição de 2026-12-16 no `claude-sonnet-5-5`, com todas as ferramentas e um histórico
+curto: 35 mil tokens de ferramentas e identidade já eram lidos do cache. Os cerca de
+2 mil tokens de histórico eram regravados a cada turno; passaram a ser lidos, e cada
+turno grava apenas a troca anterior (cerca de 350 tokens). A entrada dura 5 minutos
+sem uso. Trocar o catálogo de ferramentas entre rodadas ainda invalida o cache daquela rodada.
+
 Para integrar outro provedor, registre um novo cliente e suas opções, valide a rota
 e implemente os formatos auxiliares e capacidades que ele oferecer. Novos provedores
 devem passar pelos testes de cancelamento, privacidade, continuidade e ferramentas.
