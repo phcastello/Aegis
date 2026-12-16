@@ -155,6 +155,8 @@ class NodeNotificationLiveTest {
     awaitUi("Boolean(document.querySelector('.settings-dialog[open]'))","Settings dialog opened")
     evaluate(webview,"[...document.querySelectorAll('.settings-navigation button')].find(button=>button.textContent.trim()==='Lembretes')?.click();null")
     awaitUi("Boolean($article)","Authenticated geographic rule is visible in Android WebView")
+    // The rule's Edit control sits in its folded "Mais" expander: open it as the user would.
+    evaluate(webview,"(()=>{const d=$article?.querySelector('details.reminder-more');if(d)d.open=true;return true})()")
     // Rows render before asynchronous location/diagnostic loading finishes.
     // The user's Edit control is intentionally disabled until that load ends.
     awaitUi("Boolean($edit)&&!($edit).disabled","Edit control is enabled after native diagnostics load",90000)
