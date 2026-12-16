@@ -44,6 +44,12 @@ Depois, verifica a identidade dos volumes antigos e novos e os limites do
 `tmpfs` no container iniciado. A configuração de recuperação conserva os
 mounts da imagem anterior.
 
+Na v0.10.0 o publicador reconhece a alteração de Compose que acrescenta as
+variáveis dos [provedores de IA](provedores-ia.md). Ela só é aceita enquanto a API em
+execução tem a chave da OpenAI e nenhuma dessas variáveis: a imagem nova inicia com o
+ambiente da instalação e continua na OpenAI. Trocar de provedor é uma mudança da
+instalação. Atualize o Compose e o `.env` reais e recrie a API com a imagem publicada.
+
 Sem migrations pendentes, não há backup, restauração de ensaio nem execução do
 migrador. Migration pendente precisa de revisão exata em `SAFE_MIGRATIONS` no
 script. Nome ou palavras como AddColumn não provam segurança. A revisão considera Up, dados e

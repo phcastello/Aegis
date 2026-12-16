@@ -177,6 +177,28 @@ def reconciled_web_search_defaults(paths, before, after, runtime_env, appsetting
             and appsettings.get("AegisWebSearch") == {"Enabled": True, "MaxSearchActionsPerTurn": 20})
 
 
+def reconciled_ai_provider_routing(paths, before, after, runtime_env):
+    """Allow only the reviewed provider variables while the installation still runs on OpenAI."""
+    old = "      OPENAI_API_KEY: ${OPENAI_API_KEY}\n"
+    new = """      AEGIS_AI_PROVIDER: ${AEGIS_AI_PROVIDER:-openai}
+      AEGIS_AI_FALLBACK_PROVIDER: ${AEGIS_AI_FALLBACK_PROVIDER:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AEGIS_ANTHROPIC_CHAT_MODEL: ${AEGIS_ANTHROPIC_CHAT_MODEL:-claude-sonnet-5-5}
+      AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT: ${AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT:-low}
+      AEGIS_ANTHROPIC_UTILITY_MODEL: ${AEGIS_ANTHROPIC_UTILITY_MODEL:-claude-haiku-5-5}
+"""
+    # Publication keeps the installation's own environment. Without these variables the new
+    # API stays on OpenAI, so its key must exist and no route may be configured yet.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and bool(runtime_env.get("OPENAI_API_KEY"))
+            and not any(key in runtime_env for key in (
+                "AEGIS_AI_PROVIDER", "AEGIS_AI_FALLBACK_PROVIDER", "ANTHROPIC_API_KEY",
+                "AEGIS_ANTHROPIC_CHAT_MODEL", "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT",
+                "AEGIS_ANTHROPIC_UTILITY_MODEL")))
+
+
 def migration_policy(source, pending):
     for migration in pending:
         path = source / "backend/src/Aegis.Infrastructure/Migrations" / (migration + ".cs")
@@ -482,6 +504,8 @@ class PrivateHost:
                                         labels.get("com.docker.compose.volume") == name,
                                         "New mount name is already used by another volume.")
                         self.add_file_volumes = True
+                    elif reconciled_ai_provider_routing(paths, before, after, self.api_env):
+                        reviewed_change = "ai-provider-routing-with-openai-still-active"
                     else:
                         settings = self.source / "backend/src/Aegis.Api/appsettings.json"
                         if settings.is_file() and reconciled_web_search_defaults(
