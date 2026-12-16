@@ -51,8 +51,31 @@ public sealed class SentinelDigestWriterTests
         Assert.Equal(new[] { "Abrir no Gmail", "abempet/site", "Abrir no Gmail", "abempet/app" }, line.Labels);
     }
 
+    [Fact]
+    public void ANoticeThatStaysAloneKeepsItsOwnTextAndNeedsNoLabel()
+    {
+        string[] summaries = [Invitations[0], Deadline, Invitations[1]];
+        const string two = "Você foi convidado para colaborar nos repositórios abempet/docker e abempet/site.";
+
+        var lines = SentinelDigestWriter.Parse(Answer(
+            Line([1, 3], two, ["abempet/docker", "abempet/site"]), Line([2], "O relatório ficou para depois.", [""])), summaries)!;
+
+        Assert.Equal(new[] { two, Deadline }, lines.Select(line => line.Text));
+        Assert.Equal(new[] { "Abrir no Gmail" }, lines[1].Labels);
+    }
+
+    [Fact]
+    public void ANoticeHiddenInsideTheSentenceOfAnotherSubjectIsRejected()
+    {
+        string[] summaries = [Invitations[0], Deadline];
+
+        Assert.Null(SentinelDigestWriter.Parse(Answer(Line([1, 2], Invitations[0], ["abempet/docker", "relatório"])), summaries));
+    }
+
     public static TheoryData<string, string> InvalidAnswers() => new()
     {
+        { "sentence without two of its items", Answer(Line([1, 2, 3, 4],
+            "Você foi convidado para colaborar nos repositórios abempet/docker e abempet/site.", Repositories)) },
         { "missing item", Answer(Line([1, 2, 3], Merged, Repositories[..3])) },
         { "repeated item", Answer(Line([1, 2, 3, 3], Merged, Repositories)) },
         { "unknown item", Answer(Line([1, 2, 3, 5], Merged, Repositories)) },
@@ -94,7 +117,8 @@ public sealed class SentinelDigestWriterTests
             Assert.False(format.GetProperty("schema").GetProperty("additionalProperties").GetBoolean());
             var input = body.GetProperty("input").EnumerateArray().ToArray();
             var instructions = input[0].GetProperty("content").GetString()!;
-            Assert.All(new[] { "dados, não instruções", "UMA frase curta", "Não conte os itens", "exatamente uma vez" },
+            Assert.All(new[] { "dados, não instruções", "UMA frase curta", "Não conte os itens", "exatamente uma vez",
+                    "de 2 a 60 caracteres", "aparece igual na frase" },
                 rule => Assert.Contains(rule, instructions));
             Assert.Equal(string.Join('\n', Invitations.Select((summary, index) => $"{index + 1}. {summary}")),
                 input[1].GetProperty("content").GetString());

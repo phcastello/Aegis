@@ -80,12 +80,14 @@ No acompanhamento geral, o modelo responde três perguntas antes de decidir:
 - O proprietário já sabe disso porque ele mesmo acabou de provocar o e-mail?
   Compra, cadastro, pedido e confirmação do que ele fez contam. Evento de
   segurança da conta nunca conta como sabido.
-- É um estado passageiro de um processo que segue sozinho, como pagamento
-  pendente ou pedido recebido?
+- É um estado passageiro cujo próximo e-mail costuma chegar em minutos e cuja
+  falta importaria, como pagamento pendente ou em análise numa compra? Pedido
+  recebido, inscrição recebida e processamento iniciado confirmam o que ele
+  fez: não esperam, ficam em silêncio.
 - O que ele perde se não for avisado agora?
 
 Se ele já sabe e não perde nada, o e-mail fica em silêncio com o motivo
-`already_known`. Um aviso urgente não passa por esse filtro. Se o modelo não
+`already_known`. Um aviso urgente e um aviso preventivo de segurança não passam por esse filtro. Se o modelo não
 devolver as respostas, vale a decisão que ele tomou. Os acompanhamentos
 específicos não usam as perguntas.
 
@@ -99,18 +101,24 @@ aviso. O e-mail novo é julgado pelas regras normais: a confirmação do que ele
 fez fica em silêncio e uma recusa é novidade. Ao fim da espera, a Aegis lê
 primeiro os e-mails novos, se já for hora de consultar a caixa. Se nada
 chegou, ela relê a conversa no Gmail e informa ao modelo quanto tempo esperou. O aviso só sai se
-o estado pendente ainda tiver consequência, e entra no resumo seguinte. A
-espera vale por até seis horas. Uma conversa que não existe mais termina em
+o estado pendente ainda tiver consequência e o processo normalmente não levar
+mais que a espera, e entra no resumo seguinte; nessa chamada o modelo só
+responde avisar ou silêncio, sem nova espera. Um e-mail novo na mesma conversa
+encerra a espera sem nova chamada (`resolved_by_follow_up`). O aviso fica
+cancelável até ser entregue: uma confirmação lida em qualquer sondagem antes
+disso o substitui. O modelo usa uma chave de fato que nomeia o serviço e o
+pedido, e vê a conversa de cada e-mail. A espera vale por até seis horas. Uma conversa que não existe mais termina em
 silêncio.
 
 Ao fechar uma janela com 2 a 16 avisos, uma chamada a `gpt-6-luna` com
 `reasoning.effort=none` junta os avisos do mesmo tipo. Ela recebe só os
 textos já validados, numerados, e devolve as frases com um rótulo por item,
 como `abempet/docker`. O servidor recusa a resposta inteira se um item faltar
-ou se repetir, se uma frase tiver link, marcação ou mais de 400 caracteres,
+ou se repetir, se uma frase tiver link, os caracteres `<`, `>`, `[`, `]` ou mais de 400 caracteres,
 ou se trouxer um número que não está nos avisos daquela frase. Os links vêm
-sempre da referência guardada pelo servidor. Um rótulo que não aparece no
-próprio aviso vira **Abrir no Gmail**. A chamada acontece antes da gravação,
+sempre da referência guardada pelo servidor. Uma frase que não traz o rótulo de um
+item a recusa; um rótulo que não aparece no próprio aviso vira **Abrir no
+Gmail**. Um aviso que fica sozinho mantém o texto original. A chamada acontece antes da gravação,
 fora do bloqueio do banco, e o texto só é usado se os avisos entregues forem
 exatamente os mesmos. Com um aviso só, com mais de 16 ou em qualquer falha,
 cada aviso mantém seu parágrafo e seu link.

@@ -46,6 +46,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     private const int MaximumDigestItems = 64;
     private const int MaximumWaitingFacts = 8;
     private const int MaximumSpeechLength = 400;
+    // Reason of a notice queued because the follow-up did not come. A follow-up still cancels it until it is delivered.
+    private const string FollowUpMissing = "follow_up_missing";
     private readonly Dictionary<string, ISentinelSource> sources = connectors.ToDictionary(s => s.Kind, StringComparer.Ordinal);
 
     private sealed record Claim(Guid Id, Guid Token, string Objective, bool IsGeneral, bool Poll, bool FlushGmailDigest,
@@ -90,7 +92,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     if (await digests.WriteAsync(items.Select(item => item.PendingSummary!).ToArray(), deadline.Token) is { } lines)
                         drafts.Add(new(items.Select(item => item.Id).ToArray(), lines));
                 }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                // Whatever fails in the writer, the digest is still delivered with one paragraph per notice.
+                catch (Exception) when (!ct.IsCancellationRequested) { }
             }
         }
         await CommitAsync(claim, polling, recheck, drafts, ct);
@@ -159,8 +162,9 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                             a.Observation.ObservedAt));
                     var now = clock.GetUtcNow();
                     SentinelPrior[] waiting = !claim.IsGeneral ? [] : await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
-                            d.ThreadKey != observation.ThreadKey && d.Reason == SentinelEvaluator.AwaitingFollowUp &&
-                            d.RecheckAt != null && d.ExpiresAt > now && d.FactKey != null && d.MaterialKey != null)
+                            d.ThreadKey != observation.ThreadKey && d.FactKey != null && d.MaterialKey != null &&
+                            (d.Reason == SentinelEvaluator.AwaitingFollowUp && d.RecheckAt != null && d.ExpiresAt > now ||
+                             d.Reason == FollowUpMissing && d.PendingSummary != null))
                         .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(MaximumWaitingFacts)
                         .Select(d => new SentinelPrior(d.ThreadKey, d.FactKey, d.MaterialKey, "pending", d.ObservedAt)).ToArrayAsync(run);
                     var history = inBatch.Reverse().Concat(previous).Take(24).Concat(waiting).ToArray();
@@ -194,13 +198,18 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             if (!await IsLeaseCurrentAsync(claim, clock.GetUtcNow(), run)) return new(null, null, false);
             var fresh = await source.RecheckAsync(prior, run);
             if (fresh is null) return new(null, "no_current_evidence", false);
+            var waiting = previous.Reason == SentinelEvaluator.AwaitingFollowUp;
+            // A newer e-mail in the same conversation ended the wait. The poll judges that e-mail on its own.
+            if (waiting && fresh.Id != (previous.RecheckedObservationId ?? previous.ObservationId))
+                return new(null, "resolved_by_follow_up", false);
             var history = await PriorAsync(claim, fresh.ThreadKey, run);
             var now = clock.GetUtcNow();
             if (!await IsLeaseCurrentAsync(claim, now, run)) return new(null, null, false);
             // The source returns the current thread even when nothing new arrived, which is the case that may deserve the notice.
-            int? waited = previous.Reason == SentinelEvaluator.AwaitingFollowUp ? (int)(now - previous.DecidedAt).TotalMinutes : null;
+            int? waited = waiting ? (int)(now - previous.DecidedAt).TotalMinutes : null;
             var result = await AssessAsync(claim, previous.SourceKind, fresh, history, now, run, ct, waited);
             var assessment = result.Assessment;
+            if (waiting && assessment.Outcome == "notify") assessment = assessment with { Reason = FollowUpMissing };
             if (assessment.Outcome == "deferred")
             {
                 var expires = previous.ExpiresAt < assessment.ExpiresAt ? previous.ExpiresAt : assessment.ExpiresAt;
@@ -431,14 +440,17 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         if (sentinel.IsGeneral && decision.FactKey is { } followed)
         {
             // A later e-mail of another conversation that continues a waiting fact ends that wait: no recheck, no notice.
+            // The same holds for the notice already queued because the follow-up had not come.
             Expression<Func<SentinelDecision, bool>> waits = d => d.SentinelId == decision.SentinelId && d.FactKey == followed &&
-                d.Reason == SentinelEvaluator.AwaitingFollowUp && d.RecheckAt != null &&
+                (d.Reason == SentinelEvaluator.AwaitingFollowUp && d.RecheckAt != null ||
+                 d.Reason == FollowUpMissing && d.PendingSummary != null) &&
                 d.ThreadKey != decision.ThreadKey && d.ObservedAt <= decision.ObservedAt;
             foreach (var wait in (await db.SentinelDecisions.Where(waits).ToListAsync(ct)).Concat(recent.Where(waits.Compile())))
             {
+                wait.Outcome = wait.PendingSummary is null ? "rechecked" : "superseded";
                 wait.RecheckAt = null;
                 wait.RecheckEvidence = null;
-                wait.Outcome = "rechecked";
+                wait.PendingSummary = null;
                 wait.Reason = "resolved_by_follow_up";
             }
         }
