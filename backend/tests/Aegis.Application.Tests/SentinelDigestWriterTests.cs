@@ -148,6 +148,40 @@ public sealed class SentinelDigestWriterTests
         Assert.Null(await writer.WriteAsync(Invitations, default));
     }
 
+    [Fact]
+    public async Task WithTheAnthropicRouteTheDigestGoesToMessagesNotToOpenAi()
+    {
+        var openAiCalls = 0;
+        var claudeCalls = 0;
+        using var openAi = new HttpClient(new Handler((_, _) =>
+        {
+            openAiCalls++;
+            throw new InvalidOperationException("OpenAI must not be called on the Anthropic route.");
+        })) { BaseAddress = new Uri("https://example.invalid") };
+        using var claude = new HttpClient(new Handler(async (request, ct) =>
+        {
+            claudeCalls++;
+            Assert.Equal("/v1/messages", request.RequestUri!.AbsolutePath);
+            Assert.Equal("claude-key", Assert.Single(request.Headers.GetValues("x-api-key")));
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal("claude-haiku-5-5", document.RootElement.GetProperty("model").GetString());
+            Assert.Equal(string.Join('\n', Invitations.Select((summary, index) => $"{index + 1}. {summary}")),
+                document.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { stop_reason = "end_turn", content = new[] { new { type = "text", text = Answer(Line([1, 2, 3, 4], Merged, Repositories)) } } })
+            };
+        })) { BaseAddress = new Uri("https://example.invalid") };
+        var routing = new AuxiliaryModelClient(claude,
+            Options.Create(new AiProviderOptions { DefaultProvider = AiProviderOptions.Anthropic }),
+            Options.Create(new AnthropicOptions { ApiKey = "claude-key", UtilityModel = "claude-haiku-5-5" }));
+        var writer = new SentinelDigestWriter(openAi, Options.Create(new OpenAIOptions()), routing);
+
+        Assert.Equal(Merged, Assert.Single((await writer.WriteAsync(Invitations, default))!).Text);
+        Assert.Equal(1, claudeCalls);
+        Assert.Equal(0, openAiCalls);
+    }
+
     internal static object Line(int[] items, string text, string[] labels) => new { items, text, labels };
 
     internal static string Answer(params object[] lines) => JsonSerializer.Serialize(new { lines });

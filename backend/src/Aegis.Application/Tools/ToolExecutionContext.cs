@@ -31,6 +31,8 @@ public sealed class ToolReceipt
 /// <summary>Stores receipts in the user message metadata and replays them as one system line.</summary>
 public static class ToolReceipts
 {
+    // Providers match this prefix to keep the receipt beside its request (see AnthropicPayload).
+    public const string Prefix = "Registro do sistema:";
     private const string Key = "toolReceipts";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -52,7 +54,7 @@ public static class ToolReceipts
             "failed" => $"{receipt.Tool} (falha: {receipt.ErrorCode})",
             _ => $"{receipt.Tool} (resultado desconhecido)"
         });
-        return "Registro do sistema: neste pedido foram executadas " + string.Join(", ", items) + ".";
+        return Prefix + " neste pedido foram executadas " + string.Join(", ", items) + ".";
     }
 
     private static List<ToolReceipt> Read(string? metadataJson)

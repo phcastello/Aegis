@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aegis.Application.Models;
+using Aegis.Application.Tools;
 using Aegis.Application.Voice;
 
 namespace Aegis.Infrastructure.Models;
@@ -74,6 +75,14 @@ internal static class AnthropicPayload
 
             var role = AnthropicMessage.Required(item, "role");
             var content = item.GetProperty("content");
+            // A receipt belongs next to the request it describes, so it stays in the messages, not the system prompt.
+            if (role == "developer" && content.ValueKind == JsonValueKind.String &&
+                content.GetString() is { } receipt && receipt.StartsWith(ToolReceipts.Prefix, StringComparison.Ordinal))
+            {
+                results = null;
+                messages.Add(new { role = "user", content = receipt });
+                continue;
+            }
             if (role is "developer" or "system")
             {
                 if (content.ValueKind == JsonValueKind.String) Instruct(content.GetString());
