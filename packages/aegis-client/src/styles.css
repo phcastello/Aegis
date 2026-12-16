@@ -1939,7 +1939,7 @@ button:disabled {
 .settings-dialog .settings-header .settings-icon-button { width: 44px; height: 44px; }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .settings-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.settings-toolbar > * { flex: 1 1 0; min-width: min(100%, 7rem); }
+.settings-toolbar > * { flex: 1 1 0; min-width: min(100%, 5.75rem); }
 .settings-toolbar > .settings-icon-button { flex: none; min-width: 0; margin-left: auto; }
 .settings-sticky-actions { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; padding-block: 12px; border-top: 1px solid var(--line); background: var(--surface); }
 
