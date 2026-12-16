@@ -33,7 +33,8 @@ public sealed class ChatService(
     ILogger<ChatService>? logger = null,
     IResearchDelegationQueue? researchQueue = null,
     VoiceInterruptionReceipts? interruptionReceipts = null,
-    IScriptWorkspaceCleanup? scriptWorkspaces = null) : IChatService
+    IScriptWorkspaceCleanup? scriptWorkspaces = null,
+    IVoiceDirectionGate? voiceDirection = null) : IChatService
 {
     private const int DefaultConversationSummaryLimit = 30;
     private const int MaxConversationSummaryLimit = 100;
@@ -208,6 +209,16 @@ public sealed class ChatService(
         var userMessage = pending.UserMessage;
         userContent = pending.ModelContent;
         var turnToken = pending.Token;
+        // Direct voice reply: the "was this for Aegis?" judge runs beside the main request and gates speech.
+        var direct = request.IsHandsFree && request.VoiceSegments && voiceDirection is not null;
+        var voiceDecision = defer && direct
+            ? voiceDirection!.AttendAsync(
+                conversation.Messages
+                    .Where(message => message.Id != userMessage.Id && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                    .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id)
+                    .Select(message => (message.Role, message.Content)).ToList(),
+                userContent, turnToken)
+            : null;
         var announced = false;
         if (!defer)
         {
@@ -220,7 +231,8 @@ public sealed class ChatService(
             conversation.Messages.Where(message => message.Id != userMessage.Id)
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(),
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
-        promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request);
+        promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request,
+            directReply: direct, decisionElsewhere: direct && defer);
         var modelRequest = CreateModelRequest(promptResult, userContent, request);
         await using var artifacts = new ScriptArtifacts();
         var receipts = new List<ToolReceipt>();
@@ -230,7 +242,7 @@ public sealed class ChatService(
                 defer ? ct => AcceptTurnAsync(pending, request, turnId, ct) : null,
                 AllowResearchDelegation: researchQueue is not null,
                 AllowPythonDelegation: researchQueue is not null, AttachmentReader: promptResult.AttachmentReader)
-                { Artifacts = artifacts, Receipts = receipts }, turnToken);
+                { Artifacts = artifacts, Receipts = receipts, DirectVoiceReply = direct, VoiceDirection = voiceDecision }, turnToken);
 
         var content = new StringBuilder();
         ChatMessage? segmentedMessage = null;

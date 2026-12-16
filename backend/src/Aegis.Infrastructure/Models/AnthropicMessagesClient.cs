@@ -6,12 +6,14 @@ using System.Text.Json.Nodes;
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Models;
 
 internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<AnthropicOptions> options,
-    AegisMetrics metrics, IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
+    AegisMetrics metrics, IWebSearchUsageRecorder? webSearchUsage = null,
+    ILogger<AnthropicMessagesClient>? logger = null) : IAegisModelClient, IModelCacheWarmer
 {
     private const string Provider = AiProviderOptions.Anthropic;
     private const int MaxContinuations = 4;
@@ -40,6 +42,27 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
 
     public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
         CancellationToken cancellationToken = default) => SendAsync(request, true, cancellationToken);
+
+    // Same payload as a real request, but no output and no top-level cache entry: only the cache breakpoint on the system block is written.
+    public async Task WarmAsync(ModelToolRequest request, CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToNode(AnthropicPayload.Create(request, options.Value, stream: false))!.AsObject();
+        payload["max_tokens"] = JsonValue.Create(0);
+        payload.Remove("cache_control");
+        using var message = CreateRequest(payload.ToJsonString(), options.Value.ApiKey!);
+        using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            logger?.LogWarning("voice cache warm failed: HTTP {Status}", (int)response.StatusCode);
+            return;
+        }
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        long Tokens(string name) =>
+            doc.RootElement.TryGetProperty("usage", out var usage) && usage.TryGetProperty(name, out var value) && value.TryGetInt64(out var count)
+                ? count : 0;
+        logger?.LogInformation("voice cache warm: wrote {Written}, read {Read}",
+            Tokens("cache_creation_input_tokens"), Tokens("cache_read_input_tokens"));
+    }
 
     private async IAsyncEnumerable<ModelToolStreamChunk> SendAsync(ModelToolRequest request, bool stream,
         [EnumeratorCancellation] CancellationToken ct)

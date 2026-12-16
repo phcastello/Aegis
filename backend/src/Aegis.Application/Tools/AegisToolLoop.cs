@@ -19,7 +19,8 @@ public sealed class AegisToolLoop(
     IAegisToolRegistry toolRegistry,
     ILogger<AegisToolLoop> logger,
     AegisMetrics metrics,
-    WebSearchOptions? webSearchOptions = null) : IAegisToolLoop
+    WebSearchOptions? webSearchOptions = null,
+    IModelCacheWarmer? cacheWarmer = null) : IAegisToolLoop
 {
     private const int DefaultMaxIterations = 4;
     private const string WebSearchGateName = "request_web_search";
@@ -195,11 +196,11 @@ public sealed class AegisToolLoop(
         ToolExecutionContext context,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var tools = DescribeAvailableTools(context);
+        var tools = StreamTools(context);
         var handsFree = context.Origin == HandsFreeReply.Origin;
         var segmented = handsFree && context.VoiceSegments;
-        var terminal = segmented ? FinalSpeechSegments.Definition : HandsFreeReply.Definition;
-        if (handsFree) tools.Add(terminal);
+        var direct = segmented && context.DirectVoiceReply;
+        var terminal = TerminalFor(context);
         var inputItems = request.InputItems?.ToList() ?? [CreateUserInputItem(request.Input)];
         var auditInputItems = request.AuditInputItems?.ToList() ?? request.InputItems?.ToList() ?? [CreateUserInputItem(request.Input)];
         var responses = new List<ModelToolStreamChunk>();
@@ -213,17 +214,43 @@ public sealed class AegisToolLoop(
         var webSearchRequested = false;
         var pythonStarted = false;
         var videoStarted = false;
+        var spoken = new List<string>();
+
+        // Accepts the turn once the parallel judge (when there is one) says it was for Aegis.
+        async Task<bool> AcceptAsync()
+        {
+            if (!decisionPending) return true;
+            if (context.VoiceDirection is { } direction && !await direction.WaitAsync(cancellationToken)) return false;
+            await context.AcceptVoiceTurn!(cancellationToken);
+            decisionPending = false;
+            return true;
+        }
+
+        void Spoke(string unit)
+        {
+            FinalSpeechSegments.Validate(unit);
+            spoken.Add(unit);
+            if (spoken.Count > FinalSpeechSegments.MaxSegments) throw new InvalidOperationException("Quantidade de segmentos inválida.");
+        }
 
         for (var iteration = 1; iteration <= DefaultMaxIterations + 1; iteration++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (decisionPending && context.VoiceDirection is { IsCompletedSuccessfully: true, Result: false })
+            {
+                TurnLatencyProfile.Mark("chat.voice_ignored");
+                yield return new ModelStreamChunk(null, true, Ignored: true);
+                yield break;
+            }
             ModelToolStreamChunk? completed = null;
             var finalSegments = new List<string>();
             var bufferedVoice = handsFree ? new StringBuilder() : null;
+            var reader = direct ? new SpokenReplyReader() : null;
+            var roundStart = spoken.Count;
             var round = CreateRoundRequest(request, tools, inputItems, auditInputItems, iteration, handsFree,
-                terminal, decisionPending, context.AllowResearchDelegation,
+                terminal, decisionPending && context.VoiceDirection is null, context.AllowResearchDelegation,
                 webSearchRequested, webSearchBudget, argumentFailures,
-                context.AllowPythonDelegation, pythonStarted, videoStarted)
+                context.AllowPythonDelegation, pythonStarted, videoStarted, direct)
                 with { ContinuationProvider = responses.LastOrDefault()?.Provider };
             await foreach (var chunk in modelClient.RespondWithToolsStreamAsync(round, cancellationToken))
             {
@@ -240,12 +267,13 @@ public sealed class AegisToolLoop(
                 {
                     if (!segmented || webSearchRequested) throw new InvalidOperationException("Unexpected speech segment.");
                     FinalSpeechSegments.Validate(finalSegment);
-                    if (decisionPending)
+                    // The provider enforces a single function call per round. A validated segment
+                    // from the terminal speech call is an irrevocable decision to attend.
+                    if (!await AcceptAsync())
                     {
-                        // The provider enforces a single function call per round. A validated segment
-                        // from the terminal speech call is an irrevocable decision to attend.
-                        await context.AcceptVoiceTurn!(cancellationToken);
-                        decisionPending = false;
+                        TurnLatencyProfile.Mark("chat.voice_ignored");
+                        yield return new ModelStreamChunk(null, true, Ignored: true);
+                        yield break;
                     }
                     finalSegments.Add(finalSegment);
                     yield return new ModelStreamChunk(null, false, FinalSpeechSegment: finalSegment);
@@ -258,12 +286,40 @@ public sealed class AegisToolLoop(
                         emittedText.Append(chunk.Content);
                         yield return new ModelStreamChunk(chunk.Content, IsDone: false);
                     }
+                    if (reader is not null)
+                    {
+                        foreach (var unit in reader.Append(chunk.Content))
+                        {
+                            if (!await AcceptAsync())
+                            {
+                                TurnLatencyProfile.Mark("chat.voice_ignored");
+                                yield return new ModelStreamChunk(null, true, Ignored: true);
+                                yield break;
+                            }
+                            Spoke(unit);
+                            yield return new ModelStreamChunk(null, false, FinalSpeechSegment: unit);
+                        }
+                    }
                 }
             }
 
             if (completed is null || completed.AuditData is null)
             {
                 throw new InvalidOperationException("Tool streaming ended without a complete response.");
+            }
+            if (reader is not null)
+            {
+                foreach (var unit in reader.Complete())
+                {
+                    if (!await AcceptAsync())
+                    {
+                        TurnLatencyProfile.Mark("chat.voice_ignored");
+                        yield return new ModelStreamChunk(null, true, Ignored: true);
+                        yield break;
+                    }
+                    Spoke(unit);
+                    yield return new ModelStreamChunk(null, false, FinalSpeechSegment: unit);
+                }
             }
             ConsumeWebSearchBudget(completed.OutputItems, round.NativeSearchActionBudget, ref webSearchBudget, context.ConversationId);
             responses.Add(completed);
@@ -282,11 +338,20 @@ public sealed class AegisToolLoop(
             {
                 if (finalSegments.Count > 0)
                     throw new InvalidOperationException("Delegação depois de uma resposta de voz já iniciada.");
-                if (decisionPending) await context.AcceptVoiceTurn!(cancellationToken);
-                if (segmented)
-                    yield return new ModelStreamChunk(null, false, FinalSpeechSegment: delegation.Intent);
-                else
-                    yield return new ModelStreamChunk(emittedText.Length > 0 ? "\n\n" + delegation.Intent : delegation.Intent, false);
+                if (!await AcceptAsync())
+                {
+                    TurnLatencyProfile.Mark("chat.voice_ignored");
+                    yield return new ModelStreamChunk(null, true, Ignored: true);
+                    yield break;
+                }
+                // In direct mode the answer was already spoken; the intent would be a second answer.
+                if (!direct || spoken.Count == 0)
+                {
+                    if (segmented)
+                        yield return new ModelStreamChunk(null, false, FinalSpeechSegment: delegation.Intent);
+                    else
+                        yield return new ModelStreamChunk(emittedText.Length > 0 ? "\n\n" + delegation.Intent : delegation.Intent, false);
+                }
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
                 yield return new ModelStreamChunk(null, true, completed.Provider, completed.Model, completed.Purpose,
@@ -315,7 +380,12 @@ public sealed class AegisToolLoop(
             if (finalSegments.Count > 0) throw new InvalidOperationException("Incomplete terminal speech response.");
             if (handsFree && !webSearchRequested && HandsFreeReply.TryRead(completed.ToolCalls, out var speech, out var continuation))
             {
-                if (decisionPending) await context.AcceptVoiceTurn!(cancellationToken);
+                if (!await AcceptAsync())
+                {
+                    TurnLatencyProfile.Mark("chat.voice_ignored");
+                    yield return new ModelStreamChunk(null, true, Ignored: true);
+                    yield break;
+                }
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
                 if (segmented) yield return new ModelStreamChunk(null, false, FinalSpeechSegment: speech);
@@ -327,10 +397,11 @@ public sealed class AegisToolLoop(
                     VoiceContinuation: continuation);
                 yield break;
             }
-            if (decisionPending)
+            if (!await AcceptAsync())
             {
-                await context.AcceptVoiceTurn!(cancellationToken);
-                decisionPending = false;
+                TurnLatencyProfile.Mark("chat.voice_ignored");
+                yield return new ModelStreamChunk(null, true, Ignored: true);
+                yield break;
             }
             inputItems.AddRange(completed.OutputItems);
             auditInputItems.AddRange(completed.OutputItems.Select(RedactPrivateCall));
@@ -339,7 +410,20 @@ public sealed class AegisToolLoop(
             {
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
-                if (handsFree && bufferedVoice!.Length > 0)
+                if (direct)
+                {
+                    // Nothing was spoken this round (no tag, or a web-search round): speak its text, minus scratch tags.
+                    if (spoken.Count == roundStart && bufferedVoice!.ToString().Trim().Length > 0)
+                    {
+                        foreach (var unit in SplitSpeech(SpokenReply.Strip(bufferedVoice.ToString())))
+                        {
+                            Spoke(unit);
+                            yield return new ModelStreamChunk(null, false, FinalSpeechSegment: unit);
+                        }
+                    }
+                    emittedText.Clear().Append(string.Join(" ", spoken));
+                }
+                else if (handsFree && bufferedVoice!.Length > 0)
                 {
                     if (segmented)
                     {
@@ -358,7 +442,7 @@ public sealed class AegisToolLoop(
                     completed.Purpose, WebResearchMetadata.Merge(completed.MetadataJson, responses.SelectMany(item => item.OutputItems),
                         emittedText.ToString().Trim(), true),
                     CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget),
-                    VoiceContinuation: handsFree ? HandsFreeReply.Close : null);
+                    VoiceContinuation: !handsFree ? null : direct && SpokenReply.Continues(bufferedVoice!.ToString()) ? "continue" : HandsFreeReply.Close);
                 yield break;
             }
 
@@ -414,6 +498,33 @@ public sealed class AegisToolLoop(
         }
     }
 
+    /// <summary>Writes the cache of the first round this turn would send. Same tools and round as StreamAsync, so the prefix matches.</summary>
+    public async Task WarmVoiceAsync(ModelRequest request, ToolExecutionContext context, CancellationToken cancellationToken = default)
+    {
+        if (cacheWarmer is null) return;
+        var handsFree = context.Origin == HandsFreeReply.Origin;
+        var direct = handsFree && context.VoiceSegments && context.DirectVoiceReply;
+        var round = CreateRoundRequest(request, StreamTools(context),
+            request.InputItems?.ToList() ?? [CreateUserInputItem(request.Input)],
+            request.AuditInputItems?.ToList() ?? request.InputItems?.ToList() ?? [CreateUserInputItem(request.Input)],
+            1, handsFree, TerminalFor(context), handsFree && context.AcceptVoiceTurn is not null && context.VoiceDirection is null,
+            context.AllowResearchDelegation, false, webSearchOptions?.Enabled == true ? webSearchOptions.MaxSearchActionsPerTurn : (int?)null,
+            0, context.AllowPythonDelegation, false, false, direct);
+        await cacheWarmer.WarmAsync(round, cancellationToken);
+    }
+
+    // The tools of a streamed turn. A direct voice turn ends with plain text, like a written reply: no terminal tool.
+    private List<ModelToolDefinition> StreamTools(ToolExecutionContext context)
+    {
+        var tools = DescribeAvailableTools(context);
+        var direct = context.Origin == HandsFreeReply.Origin && context.VoiceSegments && context.DirectVoiceReply;
+        if (context.Origin == HandsFreeReply.Origin && !direct) tools.Add(TerminalFor(context));
+        return tools;
+    }
+
+    private static ModelToolDefinition TerminalFor(ToolExecutionContext context) =>
+        context.Origin == HandsFreeReply.Origin && context.VoiceSegments ? FinalSpeechSegments.Definition : HandsFreeReply.Definition;
+
     private List<ModelToolDefinition> DescribeAvailableTools(ToolExecutionContext context) =>
         toolRegistry.GetAvailableTools(context)
             .Where(tool => tool is not PythonScriptTool { IsAvailable: false } &&
@@ -434,14 +545,14 @@ public sealed class AegisToolLoop(
         IReadOnlyList<JsonElement>? inputItems, IReadOnlyList<JsonElement>? auditInputItems,
         int iteration, bool handsFree, ModelToolDefinition terminal, bool decisionPending,
         bool allowResearchDelegation, bool webSearchRequested, int? webSearchBudget, int argumentFailures,
-        bool allowPythonDelegation, bool pythonStarted, bool videoStarted)
+        bool allowPythonDelegation, bool pythonStarted, bool videoStarted, bool direct = false)
     {
         var ordinaryRound = iteration <= DefaultMaxIterations && argumentFailures <= 1;
         var requiresSearchDecision = handsFree || allowResearchDelegation;
         var nativeBudget = ordinaryRound && !decisionPending && (!requiresSearchDecision || webSearchRequested) ? webSearchBudget : null;
         var roundTools = ordinaryRound
             ? tools.Where(tool => !webSearchRequested || tool.Name != terminal.Name).ToList()
-            : handsFree && !webSearchRequested ? new List<ModelToolDefinition> { terminal } : new List<ModelToolDefinition>();
+            : handsFree && !webSearchRequested && !direct ? new List<ModelToolDefinition> { terminal } : new List<ModelToolDefinition>();
         if (requiresSearchDecision && !webSearchRequested && webSearchBudget.HasValue && ordinaryRound)
         {
             if (iteration < DefaultMaxIterations) roundTools.Add(WebSearchGate);
@@ -477,8 +588,10 @@ public sealed class AegisToolLoop(
                     "poder continuar conversando. Não inicie uma busca direta antes de delegar. " +
                     "Tarefas breves e respostas que não precisam de pesquisa mantêm o fluxo normal.";
             if (handsFree && webSearchRequested)
-                guidance += " Neste turno de voz, finalize por texto natural em português, sem função terminal de fala. " +
-                    HandsFreeReply.DeliveryGuidance + " Evite ler URLs em voz alta.";
+                guidance += direct
+                    ? " Evite ler URLs em voz alta."
+                    : " Neste turno de voz, finalize por texto natural em português, sem função terminal de fala. " +
+                        HandsFreeReply.DeliveryGuidance + " Evite ler URLs em voz alta.";
             if (nativeBudget == 0)
                 guidance += " Não faça novas ações search neste turno. " +
                     "Para consultar as fontes já disponíveis, use web_fetch ou open_page e find_in_page conforme as ferramentas habilitadas.";

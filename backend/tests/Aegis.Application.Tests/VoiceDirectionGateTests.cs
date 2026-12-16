@@ -1,0 +1,180 @@
+using System.Text.Json;
+using Aegis.Application.Llm;
+using Aegis.Application.Models;
+using Aegis.Application.Voice;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace Aegis.Application.Tests;
+
+public sealed class VoiceDirectionGateTests
+{
+    private static readonly (string Role, string Content)[] NoContext = [];
+
+    [Theory]
+    [InlineData("IGNORAR", false)]
+    [InlineData("  ignorar  ", false)]
+    [InlineData("ATENDER", true)]
+    [InlineData("ignorado?", true)]
+    [InlineData("", true)]
+    [InlineData("Outra coisa", true)]
+    public async Task OnlyAClearIgnorarDropsTheUtterance(string reply, bool expected)
+    {
+        var gate = Gate(new FakeModel((_, _) => Task.FromResult(Response(reply))));
+        Assert.Equal(expected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AModelFailureAttendsTheUtterance()
+    {
+        var gate = Gate(new FakeModel((_, _) => throw new InvalidOperationException("falha simulada")));
+        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ACallThatNeverReturnsAttendsAfterTheTimeLimit()
+    {
+        var gate = Gate(new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task), TimeSpan.FromMilliseconds(50));
+        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CallerCancellationAttendsWithoutFaulting()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var gate = Gate(new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task));
+        var decision = gate.AttendAsync(NoContext, "fala", cancellation.Token);
+        cancellation.Cancel();
+        Assert.True(await decision);
+    }
+
+    [Fact]
+    public void DefaultTimeLimitIsOneAndAHalfSecondsAndHedgeIsSixHundredMilliseconds()
+    {
+        var gate = new VoiceDirectionGate(new FakeModel((_, _) => throw new InvalidOperationException()), NullLogger<VoiceDirectionGate>.Instance);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), gate.TimeLimit);
+        Assert.Equal(TimeSpan.FromMilliseconds(600), gate.HedgeAfter);
+    }
+
+    [Fact]
+    public async Task ASlowFirstCallIsHedgedAndTheSecondAnswerDecides()
+    {
+        var started = 0;
+        var model = new FakeModel((_, _) => started++ == 0
+            ? new TaskCompletionSource<ModelToolResponse>().Task
+            : Task.FromResult(Response("IGNORAR")));
+        var gate = Gate(model, timeLimit: TimeSpan.FromSeconds(5), hedgeAfter: TimeSpan.FromMilliseconds(50));
+
+        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(2, model.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AFirstCallThatFailsAfterTheHedgeStartedDoesNotHideTheSecondAnswer()
+    {
+        var first = new TaskCompletionSource<ModelToolResponse>();
+        var second = new TaskCompletionSource<ModelToolResponse>();
+        var started = 0;
+        var model = new FakeModel((_, _) => started++ == 0 ? first.Task : second.Task);
+        var gate = Gate(model, timeLimit: TimeSpan.FromSeconds(5), hedgeAfter: TimeSpan.FromMilliseconds(50));
+
+        var verdict = gate.AttendAsync(NoContext, "fala", CancellationToken.None);
+        while (Volatile.Read(ref started) < 2) await Task.Delay(10);
+        first.SetException(new HttpRequestException("falhou"));
+        await Task.Delay(50);
+        second.SetResult(Response("IGNORAR"));
+
+        Assert.False(await verdict);
+    }
+
+    [Fact]
+    public async Task AFastFirstCallIsNotHedged()
+    {
+        var model = new FakeModel((_, _) => Task.FromResult(Response("IGNORAR")));
+        var gate = Gate(model, timeLimit: TimeSpan.FromSeconds(5), hedgeAfter: TimeSpan.FromSeconds(2));
+
+        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Single(model.Requests);
+    }
+
+    [Fact]
+    public async Task BothCallsStuckAttendAtTheTimeLimit()
+    {
+        var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
+        var gate = Gate(model, timeLimit: TimeSpan.FromMilliseconds(100), hedgeAfter: TimeSpan.FromMilliseconds(20));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(90));
+    }
+
+    [Fact]
+    public void GateInputKeepsTheLastSixMessages()
+    {
+        var recent = Enumerable.Range(0, 8).Select(i => (i % 2 == 0 ? "user" : "assistant", "msg" + i)).ToArray();
+        var input = VoiceDirectionGate.GateInput(recent, "agora");
+        Assert.DoesNotContain("msg1", input);
+        Assert.DoesNotContain("msg0", input);
+        for (var i = 2; i < 8; i++) Assert.Contains("msg" + i, input);
+        Assert.EndsWith("Fala atual: agora", input);
+    }
+
+    [Fact]
+    public void GateInputCutsEachMessageAtFourHundredCharacters()
+    {
+        var input = VoiceDirectionGate.GateInput([("user", new string('x', 500))], "oi");
+        Assert.Contains(new string('x', 400) + "…", input);
+        Assert.DoesNotContain(new string('x', 401), input);
+    }
+
+    [Fact]
+    public void GateInputSaysWhenThereIsNoRecentConversation()
+    {
+        Assert.Contains("(sem conversa recente)", VoiceDirectionGate.GateInput(NoContext, "oi"));
+    }
+
+    [Fact]
+    public async Task TheRequestHasNoToolsAndTheGateInstructions()
+    {
+        var model = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));
+        await Gate(model).AttendAsync([("user", "antes")], "agora", CancellationToken.None);
+        var request = Assert.Single(model.Requests);
+        Assert.Empty(request.Tools);
+        Assert.Equal(HandsFreeDirection.GateInstructions, request.Request.Instructions);
+        Assert.Equal(VoiceDirectionGate.GateInput([("user", "antes")], "agora"), request.Request.Input);
+    }
+
+    [Theory]
+    [InlineData("Mãe, você viu minhas chaves?")]
+    [InlineData("Oi, mãe")]
+    [InlineData("Obrigado a todos os passageiros da companhia")]
+    public void EveryForeignAddresseeExampleIsInTheGateInstructions(string example)
+    {
+        Assert.Contains(example, HandsFreeDirection.Guidance);
+        Assert.Contains(example, HandsFreeDirection.GateInstructions);
+    }
+
+    private static VoiceDirectionGate Gate(IAegisModelClient model, TimeSpan? timeLimit = null, TimeSpan? hedgeAfter = null) =>
+        new(model, NullLogger<VoiceDirectionGate>.Instance)
+        {
+            TimeLimit = timeLimit ?? TimeSpan.FromSeconds(3),
+            HedgeAfter = hedgeAfter ?? TimeSpan.FromSeconds(10)
+        };
+
+    private static ModelToolResponse Response(string text) => new(text, "fake", "fake", ModelPurpose.Chat, [], [], null, null,
+        new LlmRequestAuditData("fake", "fake", true, 1, "{}", 200, "{}", null, null));
+
+    private sealed class FakeModel(Func<ModelToolRequest, CancellationToken, Task<ModelToolResponse>> respond) : IAegisModelClient
+    {
+        public List<ModelToolRequest> Requests { get; } = [];
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return respond(request, cancellationToken);
+        }
+
+        public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+}

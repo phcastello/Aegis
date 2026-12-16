@@ -18,6 +18,10 @@ public sealed record ToolExecutionContext(
     public ScriptArtifacts Artifacts { get; init; } = new();
     public string? ScriptRestoreFrom { get; init; }
     public List<ToolReceipt> Receipts { get; init; } = [];
+    /// <summary>Reply contract of this voice turn: spoken text inside &lt;fala&gt;, plain-text ending, no terminal tool.</summary>
+    public bool DirectVoiceReply { get; init; }
+    /// <summary>The parallel "was this for Aegis?" decision. Null: the main request decides (hands_free_ignore).</summary>
+    public Task<bool>? VoiceDirection { get; init; }
 }
 
 /// <summary>Trusted record of a tool call: name and outcome only. "started" stays when the call was cut mid-flight.</summary>

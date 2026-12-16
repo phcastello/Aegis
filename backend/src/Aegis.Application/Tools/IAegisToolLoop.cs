@@ -13,4 +13,8 @@ public interface IAegisToolLoop
         ModelRequest request,
         ToolExecutionContext context,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Writes the provider's cache for the first round of a direct voice turn, without an answer.</summary>
+    Task WarmVoiceAsync(ModelRequest request, ToolExecutionContext context, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
