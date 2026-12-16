@@ -1866,6 +1866,16 @@ button:disabled {
    subtitle .8125rem. Element rules use :where() so any class rule overrides them.
    Phone (620px or less): the shell header shows the section name, so the section's own <h2>
    (first child of the section, or inside .settings-section-header) is visually hidden there.
+   Example (the label holds only the title, so the accessible name of the control stays exact):
+     <div class="settings-group"><h3 class="settings-group-title">Respostas</h3>
+       <div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="speaker" /></span>
+         <div class="settings-row-text"><label class="settings-row-title" for="x">Title</label>
+           <span id="x-hint" class="settings-row-subtitle">One line.</span></div>
+         <input id="x" type="checkbox" class="settings-switch" aria-describedby="x-hint" /></div>
+       <details class="settings-help"><summary>Saiba mais</summary><p>Long text.</p></details></div>
+     <details class="settings-expander"><summary><span class="settings-row-icon"><SettingsIcon name="bug" /></span>
+       <span class="settings-row-text"><span class="settings-row-title">Title</span></span></summary> content </details>
+   With a large root font a row wraps: its trailing control moves under the text, right aligned.
    ========================================================================== */
 .settings-dialog { --settings-gutter: 32px; --settings-ok: #7dd3a7; --settings-attention: #f0c36d; --settings-tint: color-mix(in srgb, var(--accent) 16%, transparent); width: min(1040px, calc(100vw - 40px)); max-width: none; height: min(800px, calc(100dvh - 64px)); max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-md); color: var(--text); background: var(--surface); box-shadow: 0 24px 80px #0008; }
 .settings-dialog::backdrop { background: rgba(5, 9, 16, .72); }
