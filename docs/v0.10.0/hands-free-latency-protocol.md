@@ -263,6 +263,47 @@ um aparelho por vez.
 - Conte como falha de ativação cada chamada sem bipe e anote quantas vezes foi preciso
   repetir a palavra.
 
+## Sessão com o build de medição
+
+Esta seção é o roteiro do dono para a sessão com o build de medição
+(`0.10.0-unstable.19`, publicado a partir de `cbed65f`). O que cada chave e
+marca significa está no
+[glossário](hands-free-latency-20261215.md#telemetria-nova-glossário). Siga os
+passos nesta ordem.
+
+1. Antes de atualizar, registre cerca de 10 ativações com a versão atual
+   (`0.10.0-unstable.18`), com a montagem acústica deste protocolo, e exporte o
+   JSON de telemetria. Guarde o arquivo com a versão e a data no nome.
+2. Atualize o aplicativo para `0.10.0-unstable.19` e confirme a versão instalada
+   antes do primeiro ensaio. Não misture versões dentro de um bloco.
+3. Rode os blocos do cenário principal, um bloco por revisão e aparelho, como na
+   seção de blocos. O protocolo não define qual é o cenário principal: escolha
+   antes do primeiro ensaio e registre a escolha na ficha. Cada bloco precisa de
+   pelo menos 30 ensaios válidos no cenário escolhido.
+4. Exporte em blocos. A prévia guarda os últimos 64 candidatos e até 256 eventos,
+   e os registros de turno ocupam no máximo metade desses eventos (128). Por isso,
+   exporte pelo menos a cada 50 ativações ou a cada 100 turnos, o que vier
+   primeiro, e antes de fechar o aplicativo.
+5. Rode os comandos a partir da raiz do repositório. Os dois primeiros recebem os
+   arquivos exportados; o terceiro, a gravação e o manifesto da sessão acústica.
+
+   ```
+   python3 -I scripts/hands-free/compare-wake-exports.py --before ANTES.json --after DEPOIS.json [--json]
+   python3 -I scripts/hands-free/wake-end-to-decision.py <pasta-das-fixtures> --out-dir <pasta-de-saída>
+   python3 -I scripts/hands-free/acoustic-latency.py --recording REC.wav --manifest TRIALS.json [--json]
+   ```
+
+   O comparador mostra as seções novas só quando as chaves existem: claim
+   transport, conexão antecipada, turno ligado à ativação (pelo `wakeId`, sem
+   juntar por tempo ou ordem), etapas do servidor, marcas descartadas e estado do
+   aparelho. Exportações sem essas chaves saem como antes.
+6. Envie de volta: os JSON exportados, de cada bloco, com a versão no nome; a
+   ficha da sessão (distância, volume, cenário e a lista de ensaios); o manifesto
+   `TRIALS.json` com as marcas do operador; a saída dos três comandos, em texto e
+   com `--json`; e a lista de falhas de ativação, com o número de vezes em que a
+   palavra foi repetida. Os arquivos de estímulo e as gravações só têm material
+   de teste; não inclua outro conteúdo.
+
 ## O que a telemetria não prova
 
 A telemetria do aplicativo e do desktop mede momentos internos (candidato
