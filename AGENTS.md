@@ -140,6 +140,29 @@ PostgreSQL, Qdrant, Neo4j, FCM, Data Protection e identidades. Nunca remova volu
 resete banco nem execute Down como rollback automático. Não rode migrations no
 startup de Production nem testes destrutivos nos dados pessoais.
 
+## Prompts e textos gerados
+
+A Aegis é uma assistente ágil: cada palavra a mais é lida na tela e falada em voz alta.
+Todo texto enviado a um modelo (prompt de sistema, instrução, descrição de ferramenta) e
+todo texto montado pelo código para o proprietário segue estas regras:
+
+- Peça o resultado mais curto que resolve: uma frase por assunto, com o fato novo primeiro.
+  Declare o limite no próprio prompt. Texto livre sem limite é defeito.
+- Em avisos proativos, faça o modelo decidir antes se vale a pena falar: o proprietário já
+  sabe disso? O que ele perde se não for avisado agora? É um estado passageiro que o próximo
+  evento resolve? Sem ganho claro para ele, silêncio.
+- Junte itens do mesmo tipo em uma frase que cita só o que muda entre eles. Nunca gere uma
+  frase por item nem um cabeçalho seguido de lista.
+- Não conte ocorrências ("4 atualizações") nem remeta a outra tela ("os detalhes estão na
+  conversa"): diga o que aconteceu.
+- Não peça cortesia, introdução, encerramento, repetição do pedido nem explicação do que é
+  óbvio para aquele tipo de mensagem. Prazo, valor e ressalva entram só quando mudam o que
+  o proprietário faz.
+- O que é falado obedece ao mesmo limite do que é escrito. Links, códigos e rótulos de botão
+  ficam fora da fala.
+- Ao criar ou alterar um prompt, inclua testes com vários itens parecidos e com uma
+  informação que o proprietário já conhece. Veja [Sentinels](docs/v0.10.0/sentinels.md).
+
 ## Relatório de conclusão
 
 Informe o que implementou, verificações executadas e seus resultados, o que não
