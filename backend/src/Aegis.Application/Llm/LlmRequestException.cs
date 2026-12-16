@@ -6,4 +6,5 @@ public sealed class LlmRequestException(
     Exception? innerException = null) : Exception(message, innerException)
 {
     public LlmRequestAuditData AuditData { get; } = auditData;
+    public bool PreventFallback { get; init; }
 }

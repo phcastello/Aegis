@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Aegis.Application.Llm;
+using Aegis.Application.Models;
+using Aegis.Application.Observability;
+using Microsoft.Extensions.Options;
+
+namespace Aegis.Infrastructure.Models;
+
+internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<AnthropicOptions> options,
+    AegisMetrics metrics, IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
+{
+    private const string Provider = AiProviderOptions.Anthropic;
+    private const int MaxContinuations = 4;
+
+    internal static HttpRequestMessage CreateRequest(string json, string apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new InvalidOperationException("ANTHROPIC_API_KEY is not configured.");
+        var request = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("x-api-key", apiKey);
+        request.Headers.Add("anthropic-version", "2026-10-21");
+        return request;
+    }
+
+    public async Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
+    {
+        await foreach (var chunk in SendAsync(request, false, cancellationToken))
+            if (chunk.IsDone)
+                return new ModelToolResponse(chunk.Content!, Provider, chunk.Model!, request.Request.Purpose,
+                    chunk.ToolCalls, chunk.OutputItems, chunk.ResponseId, chunk.MetadataJson, chunk.AuditData!);
+        throw AnthropicMessage.Invalid();
+    }
+
+    public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+        CancellationToken cancellationToken = default) => SendAsync(request, true, cancellationToken);
+
+    private async IAsyncEnumerable<ModelToolStreamChunk> SendAsync(ModelToolRequest request, bool stream,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var timer = Stopwatch.StartNew();
+        var model = options.Value.ChatModel;
+        var safeRequest = JsonSerializer.Serialize(AnthropicPayload.Create(request, options.Value, stream, audit: true));
+        int? status = null;
+        var resumed = false;
+        // Keep failures at the same boundary for regular HTTP, interrupted streams and continuations.
+        // Never store raw Messages blocks (private inputs, signed thinking, encrypted web evidence).
+        await using var iterator = RunAsync(ct).GetAsyncEnumerator(ct);
+        while (true)
+        {
+            try
+            {
+                if (!await iterator.MoveNextAsync()) yield break;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                throw new LlmRequestException("Tive um problema para responder agora. Tenta de novo em alguns segundos.",
+                    new LlmRequestAuditData(Provider, model, false, timer.ElapsedMilliseconds, safeRequest, status,
+                        null, "model_request_failed", error.GetType().FullName), error) { PreventFallback = resumed };
+            }
+            yield return iterator.Current;
+        }
+
+        async IAsyncEnumerable<ModelToolStreamChunk> RunAsync([EnumeratorCancellation] CancellationToken token)
+        {
+            var payload = JsonSerializer.SerializeToNode(AnthropicPayload.Create(request, options.Value, stream))!.AsObject();
+            var prefix = AnthropicPayload.Prefix(payload);
+            var collector = new WebSearchUsageCollector(webSearchUsage);
+            var prior = new List<JsonElement>();
+            var usage = new UsageTotals();
+            for (int part = 0; ; part++)
+            {
+                token.ThrowIfCancellationRequested();
+                var body = payload.ToJsonString();
+                using var message = CreateRequest(body, options.Value.ApiKey!);
+                TurnLatencyProfile.Mark("model.request_characters", body.Length);
+                TurnLatencyProfile.Mark("model.request_start");
+                metrics.LlmModelCalls.Add(1);
+                status = null;
+                using var httpResponse = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+                status = (int)httpResponse.StatusCode;
+                httpResponse.EnsureSuccessStatusCode();
+                await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
+                JsonElement response;
+                if (stream)
+                {
+                    var parser = new AnthropicStream(request);
+                    using var reader = new StreamReader(input);
+                    while (await reader.ReadLineAsync(token) is { } line)
+                    {
+                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                        using var frame = JsonDocument.Parse(line.AsMemory(5));
+                        var chunks = parser.Accept(frame.RootElement);
+                        if (parser.WebObservation is { } observation)
+                            await collector.ObserveResponseAsync(observation);
+                        foreach (var chunk in chunks) yield return chunk;
+                        if (parser.Completed.HasValue) break;
+                    }
+                    response = parser.Completed ?? throw AnthropicMessage.Invalid();
+                }
+                else
+                {
+                    using var doc = await JsonDocument.ParseAsync(input, cancellationToken: token);
+                    response = doc.RootElement.Clone();
+                }
+
+                TurnLatencyProfile.Mark("model.response_complete");
+                usage.Add(response, metrics);
+                await collector.ObserveResponseAsync(AnthropicMessage.Project(response));
+                var stop = AnthropicMessage.Required(response, "stop_reason");
+                if (stop == "pause_turn")
+                {
+                    // A failed continuation must not replay searches on another provider.
+                    resumed = true;
+                    if (part >= MaxContinuations) throw new InvalidOperationException("Claude continuation limit exceeded.");
+                    var blocks = response.GetProperty("content");
+                    prior.AddRange(blocks.EnumerateArray());
+                    payload["messages"]!.AsArray().Add(JsonSerializer.SerializeToNode(new { role = "assistant", content = blocks }));
+                    if (response.TryGetProperty("container", out var container) &&
+                        AnthropicMessage.String(container, "id") is { } containerId) payload["container"] = containerId;
+                    continue;
+                }
+                if (prior.Count > 0)
+                {
+                    // Restore the full turn for citation offsets and deduplication of paused tool IDs.
+                    prior.AddRange(response.GetProperty("content").EnumerateArray());
+                    var combined = JsonNode.Parse(response.GetRawText())!.AsObject();
+                    combined["content"] = JsonSerializer.SerializeToNode(prior);
+                    response = JsonSerializer.SerializeToElement(combined);
+                }
+
+                var responseModel = AnthropicMessage.String(response, "model") ?? model;
+                var metadata = JsonSerializer.Serialize(new
+                {
+                    provider = Provider, purpose = request.Request.Purpose.ToString(), requestMetadata = request.Request.Metadata,
+                    responseId = AnthropicMessage.String(response, "id"), status = stop is "end_turn" or "tool_use" or "stop_sequence" ? "completed" : stop,
+                    usage = usage.Summary
+                });
+                var audit = new LlmRequestAuditData(Provider, responseModel, true, timer.ElapsedMilliseconds, safeRequest,
+                    status, JsonSerializer.Serialize(new { stop_reason = stop, usage = usage.Summary }), null, null);
+                var result = AnthropicMessage.Parse(response, audit, metadata, prefix);
+                yield return new ModelToolStreamChunk(stream ? null : result.Content, true, result.ToolCalls,
+                    result.OutputItems, result.ResponseId, result.Provider, result.Model, result.Purpose, result.MetadataJson, audit);
+                yield break;
+            }
+        }
+    }
+
+    private sealed class UsageTotals
+    {
+        private long input, output, read, write, searches, fetches;
+        public object Summary => new
+        {
+            input_tokens = input, output_tokens = output, cache_read_input_tokens = read, cache_creation_input_tokens = write,
+            server_tool_use = new { web_search_requests = searches, web_fetch_requests = fetches }
+        };
+
+        public void Add(JsonElement response, AegisMetrics counters)
+        {
+            if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
+            static long Count(JsonElement value, string key) =>
+                value.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt64(out var count) ? count : 0;
+            var fresh = Count(usage, "input_tokens");
+            var cached = Count(usage, "cache_read_input_tokens");
+            var written = Count(usage, "cache_creation_input_tokens");
+            var generated = Count(usage, "output_tokens");
+            // Anthropic reports three disjoint input categories. The shared Aegis metric counts all of them.
+            counters.LlmInputTokens.Add(fresh + cached + written);
+            counters.LlmCachedInputTokens.Add(cached);
+            counters.LlmCacheWriteTokens.Add(written);
+            counters.LlmOutputTokens.Add(generated);
+            input += fresh;
+            output += generated;
+            read += cached;
+            write += written;
+            if (usage.TryGetProperty("server_tool_use", out var tools) && tools.ValueKind == JsonValueKind.Object)
+            {
+                searches += Count(tools, "web_search_requests");
+                fetches += Count(tools, "web_fetch_requests");
+            }
+        }
+    }
+}
