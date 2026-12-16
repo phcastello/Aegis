@@ -220,6 +220,7 @@ async function requestLocation(background: boolean) { await operation(async () =
       <p data-operation-feedback v-if="error && feedbackTarget === 'editor'" class="settings-error" role="alert">{{ error }}</p>
       <div v-if="discardEditor" class="editor-discard" role="alertdialog" aria-labelledby="editor-discard-title"><h4 id="editor-discard-title">Descartar alterações?</h4><p>Suas alterações ainda não foram salvas.</p><div class="settings-actions"><button type="button" data-continue-editing @click="discardEditor = false; editorHeading?.focus()">Continuar editando</button><button type="button" class="settings-danger" @click="finishEditor">Descartar alterações</button></div></div>
     </form>
+    <slot v-if="!editor" name="preferences" />
     <div v-show="!editor" class="reminder-list">
     <p v-if="busy && !loaded" class="settings-muted" role="status">Carregando lembretes…</p>
     <div v-if="loaded && !editor" class="settings-row"><label for="reminder-history"><input id="reminder-history" v-model="showHistory" type="checkbox" />Mostrar histórico e cancelados</label></div>
