@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace Aegis.Application.Tools;
 
 public sealed record ToolExecutionContext(
@@ -14,4 +17,56 @@ public sealed record ToolExecutionContext(
 {
     public ScriptArtifacts Artifacts { get; init; } = new();
     public string? ScriptRestoreFrom { get; init; }
+    public List<ToolReceipt> Receipts { get; init; } = [];
+}
+
+/// <summary>Trusted record of a tool call: name and outcome only. "started" stays when the call was cut mid-flight.</summary>
+public sealed class ToolReceipt
+{
+    public required string Tool { get; init; }
+    public string State { get; set; } = "started";
+    public string? ErrorCode { get; set; }
+}
+
+/// <summary>Stores receipts in the user message metadata and replays them as one system line.</summary>
+public static class ToolReceipts
+{
+    private const string Key = "toolReceipts";
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public static string Merge(string? metadataJson, IReadOnlyList<ToolReceipt> receipts)
+    {
+        var root = (string.IsNullOrWhiteSpace(metadataJson) ? null : JsonNode.Parse(metadataJson) as JsonObject) ?? new JsonObject();
+        root[Key] = JsonSerializer.SerializeToNode(receipts, JsonOptions);
+        return root.ToJsonString();
+    }
+
+    public static string? Describe(string? metadataJson)
+    {
+        var receipts = Read(metadataJson);
+        if (receipts.Count == 0) return null;
+        var items = receipts.Select(receipt => receipt.State switch
+        {
+            "ok" => $"{receipt.Tool} (sucesso)",
+            "failed" when string.IsNullOrEmpty(receipt.ErrorCode) => $"{receipt.Tool} (falha)",
+            "failed" => $"{receipt.Tool} (falha: {receipt.ErrorCode})",
+            _ => $"{receipt.Tool} (resultado desconhecido)"
+        });
+        return "Registro do sistema: neste pedido foram executadas " + string.Join(", ", items) + ".";
+    }
+
+    private static List<ToolReceipt> Read(string? metadataJson)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson)) return [];
+        try
+        {
+            return JsonNode.Parse(metadataJson) is JsonObject { } root && root[Key] is { } node
+                ? node.Deserialize<List<ToolReceipt>>(JsonOptions) ?? []
+                : [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
 }
