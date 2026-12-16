@@ -56,7 +56,10 @@ export async function assertNativeReleaseIdentity(page, { version, platform, out
   assert.equal(await about.getByRole('button', { name: 'Verificar atualizações', exact: true }).count(), 0);
   assert.equal(await about.getByRole('button', { name: 'Abrir Atualizações', exact: true }).count(), 0);
   await page.screenshot({ path: join(output, `${platform}-about.png`) });
-  await page.getByRole('button', { name: 'Atualizações', exact: true }).click();
+  // On a phone the section list is its own view: go back to it before choosing another section.
+  const updatesItem = page.getByRole('button', { name: 'Atualizações', exact: true });
+  if (!(await updatesItem.isVisible())) await page.getByRole('button', { name: 'Voltar', exact: true }).click();
+  await updatesItem.click();
   await about.getByRole('heading', { name: 'Atualizações', exact: true }).waitFor();
   await about.getByRole('button', { name: 'Verificar atualizações', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Fechar configurações', exact: true }).click();

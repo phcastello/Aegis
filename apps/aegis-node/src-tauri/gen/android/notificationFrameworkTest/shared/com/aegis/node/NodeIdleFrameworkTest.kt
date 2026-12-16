@@ -97,7 +97,10 @@ class NodeIdleFrameworkTest {
    }
    closePanels();SystemClock.sleep(1000);phase("foreground_closed")
    val opened=evaluate(view,"(()=>{const b=document.querySelector('[aria-label=\"Configurações da Aegis\"]')||document.querySelector('[aria-label=\"Dispositivos / Nodes\"]');b?.click();return Boolean(b)})()")
-   assertEquals("true",opened);SystemClock.sleep(1000);phase("devices_visible")
+   assertEquals("true",opened);SystemClock.sleep(200)
+   // On a phone the settings open on the section list: enter Dispositivos so the measured phase shows the panel.
+   evaluate(view,"(()=>{[...document.querySelectorAll('.settings-navigation button')].find(b=>b.textContent.trim()==='Dispositivos')?.click();return true})()")
+   SystemClock.sleep(1000);phase("devices_visible")
    closePanels()
    val settings=evaluate(view,"(()=>{const s=document.querySelector('[aria-label=\"Configurações da Aegis\"]');if(s){s.click();return true}const a=document.querySelector('[aria-label=\"Sobre a Aegis\"]');a?.click();return Boolean(a)})()")
    assertEquals("true",settings);SystemClock.sleep(200)

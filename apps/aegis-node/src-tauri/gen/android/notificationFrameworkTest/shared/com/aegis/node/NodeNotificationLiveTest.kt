@@ -108,7 +108,7 @@ class NodeNotificationLiveTest {
       while(evaluate(webview,script)!="true" && SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(50)
       val actual=evaluate(webview,script)
       if(actual!="true") {
-        val detail=evaluate(webview,"(()=>{const h=document.querySelector('#reminder-editor-title'),c=document.querySelector('.settings-content'),button=[...document.querySelectorAll('.geofence-rule button')].find(b=>b.textContent.trim()==='Editar regra');const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {formExists:Boolean(document.querySelector('.reminder-editor')),activeId:document.activeElement?.id??null,activeTag:document.activeElement?.tagName??null,heading:rect(h),content:rect(c),editDisabled:button?.disabled??null}})()")
+        val detail=evaluate(webview,"(()=>{const h=document.querySelector('#reminder-editor-title'),c=document.querySelector('.settings-content'),button=[...document.querySelectorAll('.geofence-rule button')].find(b=>(b.getAttribute('aria-label')??b.textContent.trim())==='Editar regra');const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {formExists:Boolean(document.querySelector('.reminder-editor')),activeId:document.activeElement?.id??null,activeTag:document.activeElement?.tagName??null,heading:rect(h),content:rect(c),editDisabled:button?.disabled??null}})()")
         assertEquals("$message; safeUi=$detail","true",actual)
       }
     }
@@ -145,7 +145,8 @@ class NodeNotificationLiveTest {
     // keyboard for this assertion and restore the prior secure setting below.
     shell("settings put secure show_ime_with_hard_keyboard 1")
     val article="document.getElementById('geofence-$ruleId')"
-    val edit="[...($article?.querySelectorAll('button')??[])].find(button=>button.textContent.trim()==='Editar regra')"
+    // The edit control is an icon button: its name is the aria-label.
+    val edit="[...($article?.querySelectorAll('button')??[])].find(button=>(button.getAttribute('aria-label')??button.textContent.trim())==='Editar regra')"
     // The settings control lives in the normal sidebar, which is absent while
     // mobile history is collapsed. Exercise the actual product entry path.
     if(evaluate(webview,"Boolean(document.querySelector('[aria-label=\"Abrir histórico\"]')?.getClientRects().length)")=="true")tap("document.querySelector('[aria-label=\"Abrir histórico\"]')")
@@ -159,7 +160,8 @@ class NodeNotificationLiveTest {
     awaitUi("Boolean($edit)&&!($edit).disabled","Edit control is enabled after native diagnostics load",90000)
     // A disposable DOM fixture supplies scroll distance without adding personal
     // records or changing the existing authenticated rule and its revision.
-    evaluate(webview,"(()=>{const row=$article;const spacer=document.createElement('div');spacer.dataset.androidUiFixture='scroll';spacer.style.minHeight=(window.innerHeight*3)+'px';row.before(spacer);($edit).scrollIntoView({block:'center'});return true})()")
+    // Rows sit in a group whose empty cells are hidden by CSS, so the spacer sets its own display.
+    evaluate(webview,"(()=>{const row=$article;const spacer=document.createElement('div');spacer.dataset.androidUiFixture='scroll';spacer.style.minHeight=(window.innerHeight*3)+'px';spacer.style.display='block';row.before(spacer);($edit).scrollIntoView({block:'center'});return true})()")
     awaitUi("document.querySelector('.settings-content').scrollTop>0","Rule starts in a scrolled list")
     val originalScroll=evaluate(webview,"document.querySelector('.settings-content').scrollTop").toDouble()
     tap(edit)
