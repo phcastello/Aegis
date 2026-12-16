@@ -106,14 +106,14 @@ public sealed class ChatService(
                 promptResult.Prompt,
                 promptResult.AuditRuntimeContext ?? promptResult.RuntimeContext,
                 completion.MetadataJson);
+            StageResearch(userMessage, completion.DelegatedResearchBrief, promptResult.InstructionsSnapshot,
+                isPython: completion.DelegatePython, isVideo: completion.DelegateVideo);
             AttachToolReceipts(userMessage, receipts);
             dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(
                 conversation.Id,
                 userMessage.Id,
                 assistantMessage.Id,
                 promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(completion.AuditData) : completion.AuditData));
-            StageResearch(userMessage, completion.DelegatedResearchBrief, promptResult.InstructionsSnapshot,
-                isPython: completion.DelegatePython, isVideo: completion.DelegateVideo);
 
             var memoryActivity = await CompleteMemoryActivityAsync(promptResult, conversation.Id,
                 userMessage.Id, assistantMessage.Id, CancellationToken.None);
@@ -163,7 +163,16 @@ public sealed class ChatService(
     {
         if (receipts.Count == 0) return;
         AttachToolReceipts(userMessage, receipts);
-        await dbContext.SaveChangesAsync(CancellationToken.None);
+        try
+        {
+            // Saves only this message: pending assistant rows from an interrupted turn must stay unsaved.
+            await dbContext.SaveMessageMetadataAsync(userMessage, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            // Never replace the original exception or cancellation of the caller.
+            logger?.LogWarning("Falha ao salvar os recibos de ferramentas ({ExceptionType}).", exception.GetType().Name);
+        }
     }
 
     public async IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
@@ -312,12 +321,12 @@ public sealed class ChatService(
             assistantMessage.AttachAuditData(chunk.Model, promptResult.Prompt,
                 promptResult.AuditRuntimeContext ?? promptResult.RuntimeContext,
                 segments.Count > 0 ? SpeechSegmentMetadata(turn.TurnId, "complete", segments, chunk.MetadataJson) : chunk.MetadataJson);
-            AttachToolReceipts(userMessage, receipts);
-            dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(conversation.Id, userMessage.Id, assistantMessage.Id,
-                promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(chunk.AuditData) : chunk.AuditData));
             var researchVoiceSession = request.IsHandsFree && request.VoiceSegments ? request.VoiceSessionId : null;
             StageResearch(userMessage, chunk.DelegatedResearchBrief, promptResult.InstructionsSnapshot,
                 researchVoiceSession, chunk.DelegatePython, chunk.DelegateVideo);
+            AttachToolReceipts(userMessage, receipts);
+            dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(conversation.Id, userMessage.Id, assistantMessage.Id,
+                promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(chunk.AuditData) : chunk.AuditData));
             var memoryActivity = await CompleteMemoryActivityAsync(promptResult, conversation.Id,
                 userMessage.Id, assistantMessage.Id, CancellationToken.None);
             if (turnRegistry.IsCurrent(conversation.Id, turn.TurnId))
@@ -344,16 +353,23 @@ public sealed class ChatService(
                     segmentedMessage.AttachAuditData(segmentedMessage.Model, segmentedMessage.PromptSnapshot,
                         segmentedMessage.RuntimeContextSnapshot, SpeechSegmentMetadata(turn.TurnId, "interrupted", segments));
                 }
-                if (segmentedMessage is not null || receipts.Count > 0)
+                try
                 {
-                    AttachToolReceipts(userMessage, receipts);
-                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    if (segmentedMessage is not null)
+                    {
+                        AttachToolReceipts(userMessage, receipts);
+                        await dbContext.SaveChangesAsync(CancellationToken.None);
+                    }
+                    else await SaveToolReceiptsAsync(userMessage, receipts);
                 }
-                // Persistence (including interrupted segment metadata) is now
-                // settled. An unrelated native TTS DELETE must not hold up a
-                // successor's read of this completed database boundary.
-                pending.MarkSettled();
-                await voiceService.CancelTurnAsync(turn.TurnId, "text_stream_interrupted", CancellationToken.None);
+                finally
+                {
+                    // Persistence (including interrupted segment metadata) is now
+                    // settled. An unrelated native TTS DELETE must not hold up a
+                    // successor's read of this completed database boundary.
+                    pending.MarkSettled();
+                    await voiceService.CancelTurnAsync(turn.TurnId, "text_stream_interrupted", CancellationToken.None);
+                }
             }
         }
     }
