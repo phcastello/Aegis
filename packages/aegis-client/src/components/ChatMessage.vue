@@ -154,7 +154,7 @@ async function copy(): Promise<void> {
         </ul>
         <p v-if="sourceLinkError" class="message-action-error" role="status">Não foi possível abrir o navegador.</p>
       </div>
-      <div v-if="mail.links.length" :id="mailId" class="message-research-sources" :hidden="mail.links.length > 1 && !mailOpen">
+      <div v-if="mail.links.length > 1 || (mail.links.length && sourceLinkError)" :id="mailId" class="message-research-sources" :hidden="mail.links.length > 1 && !mailOpen">
         <ul v-if="mailOpen && mail.links.length > 1">
           <li v-for="link in mail.links" :key="link.url">
             <a :href="link.url" target="_blank" rel="noopener noreferrer"
