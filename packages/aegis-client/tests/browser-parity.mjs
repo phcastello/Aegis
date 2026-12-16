@@ -222,10 +222,13 @@ try {
      await page.getByRole('button',{name:'Abrir histórico',exact:true}).click();
      await page.getByRole('button',{name:'Configurações da Aegis',exact:true}).click();
      const panel = page.getByRole('dialog', { name: 'Configurações', exact: true });
-     await panel.getByRole('button',{name:'Áudio e voz',exact:true}).click();
+     // On a phone the section list is its own view: "Voltar" leaves the open section, then the list offers the others.
+     const back = () => panel.getByRole('button',{name:'Voltar',exact:true}).click();
+     const openSection = async name => { const item = panel.getByRole('button',{name,exact:true}); if (!(await item.isVisible())) await back(); await item.click(); };
+     await openSection('Áudio e voz');
      const automatic = panel.getByRole('checkbox',{name:'Reproduzir respostas automaticamente',exact:true});
      assert.equal(await automatic.isChecked(),false);await automatic.check();assert.equal(await page.evaluate(()=>localStorage.getItem('aegis.voice.autoSpeak')),'true');await automatic.uncheck();
-     await panel.getByRole('button', {name:'Sobre',exact:true}).click();
+     await openSection('Sobre');
      const installedVersion = panel.locator('.about-brand .settings-badge');
      await installedVersion.waitFor();
      // Assert the public formatting contract independently of getReleaseIdentity().
@@ -234,7 +237,7 @@ try {
      assert.equal(await panel.getByRole('button',{name:'Verificar atualizações',exact:true}).count(),0);
      assert.equal(await panel.locator('.update-notice').count(),0,'About has no second updater renderer');
      assert.equal(await page.evaluate(()=>window.nativeCalls.filter(command=>command==='check_android_update').length),1,'There is only one initial update check');
-     assert.equal(await panel.getByRole('button',{name:'Abrir Atualizações',exact:true}).count(),0);await panel.getByRole('button',{name:'Atualizações',exact:true}).click();
+     assert.equal(await panel.getByRole('button',{name:'Abrir Atualizações',exact:true}).count(),0);await openSection('Atualizações');
      await page.evaluate(version=>window.fixtureUpdate={version,url:`https://github.com/phcastello/Aegis/releases/download/node-v${version}/Aegis-Android-arm64.apk`},updateVersion);
      await panel.getByRole('button',{name:'Verificar atualizações',exact:true}).click();
      await panel.getByRole('status',{name:'Atualização da Aegis',exact:true}).waitFor();
@@ -261,12 +264,12 @@ try {
      await panel.getByRole('button',{name:'Continuar instalação',exact:true}).click();
      await panel.getByText('Confirme a instalação na janela do sistema.',{exact:true}).waitFor();
      assert.equal(await page.evaluate(()=>window.nativeCalls.filter(command=>command==='install_android_update').length),3,'Native installer requests follow only the three explicit UI actions');
-     await panel.getByRole('button',{name:'Sobre',exact:true}).click();
+     await openSection('Sobre');
      assert.equal(await panel.locator('.update-notice').count(),0);
      assert.equal(await panel.getByRole('button',{name:'Verificar atualizações',exact:true}).count(),0);
      assert.equal(await panel.getByRole('button',{name:'Baixar e instalar',exact:true}).count(),0);
      assert.equal(await page.evaluate(()=>window.nativeCalls.filter(command=>command==='check_android_update').length),4,'Opening About does not run another update check');
-     await panel.getByRole('button',{name:'Atualizações',exact:true}).click();
+     await openSection('Atualizações');
      await panel.getByText('Recuperar este Node',{exact:true}).click();
      await panel.getByText('Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação.',{exact:false}).waitFor();
      await page.evaluate(()=>window.fixtureUpdate={version:'0.7.2-unstable.5.rollback.1',kind:'rollback',rollbackOf:'0.7.2-unstable.5',restoresVersion:'0.7.2-unstable.4',versionCode:7002006,url:'https://github.com/phcastello/Aegis/releases/download/node-v0.7.2-unstable.5.rollback.1/Aegis-Android-arm64.apk'});
@@ -277,11 +280,11 @@ try {
      await panel.getByRole('button',{name:'Abrir publicação de recuperação',exact:true}).click();
      await page.waitForFunction(()=>window.openedUrls.includes('https://github.com/phcastello/Aegis/actions/workflows/aegis-native-preview.yml'));
      assert.equal(await page.evaluate(()=>window.nativeCalls.some(command=>command.includes('workflow_dispatch'))),false,'Recovery only opens the owner publication page');
-     await panel.getByRole('button',{name:'Sobre',exact:true}).click();
+     await openSection('Sobre');
      if(process.env.PARITY_SCREENSHOT_DIR)await page.screenshot({path:`${process.env.PARITY_SCREENSHOT_DIR}/native-about-mobile.png`});
      await panel.getByText('Diagnóstico técnico', {exact:true}).click();
      await panel.getByText('Disponível', { exact: true }).waitFor();
-     await panel.getByRole('button', {name:'Dispositivos',exact:true}).click();
+     await openSection('Dispositivos');
      await panel.getByLabel('Nome deste dispositivo').fill('Celular Pedro');
      await panel.getByLabel('Código de pareamento').fill('ABCD-EFGH-JKMP-QRST-VWXY-1234');
      await panel.getByRole('button', { name: 'Parear dispositivo', exact: true }).click();
@@ -296,6 +299,9 @@ try {
      await panel.getByRole('button', { name: 'Adicionar dispositivo', exact: true }).click();
      await panel.getByText('ABCD-EFGH-JKMP-QRST-VWXY-1234', { exact: true }).waitFor();
      const pc = panel.locator('[data-node-id="native-other"]');
+     // Only this device starts open: the others are folded under their summary row.
+     assert.equal(await pc.getByRole('button',{name:'Renomear',exact:true}).isVisible(),false);
+     await pc.locator('summary').first().click();
      assert.equal(await pc.getByText(/Capacidades implementadas:/).isVisible(),false);
      await pc.getByText('Detalhes técnicos e diagnóstico', {exact:true}).click();
      await pc.getByRole('button', { name:'Testar notificação',exact:true }).click();
@@ -334,16 +340,17 @@ try {
      await pc.getByRole('button', { name: 'Remover dispositivo', exact: true }).click(); await pc.getByRole('button', { name: 'Confirmar', exact: true }).click();
      await pc.waitFor({state:'detached'});
      await page.evaluate(()=>window.seedPausedReminder());
-     await panel.getByRole('button',{name:'Lembretes',exact:true}).click();
+     await openSection('Lembretes');
      await panel.locator('article').filter({hasText:'Ocorrência temporal pausada'}).getByText('Pausado',{exact:true}).waitFor();
      await panel.getByRole('button',{name:'Nova recorrência',exact:true}).click();
      await panel.getByLabel('O que lembrar').fill('Recorrência sintética');
-     await panel.getByRole('button',{name:'Lugares',exact:true}).click();
+     // With unsaved changes, leaving the section asks first (on a phone the way out is "Voltar"; the desktop pass below chooses another section).
+     await back();
      await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();
      if(process.env.PARITY_SCREENSHOT_DIR)await page.screenshot({path:`${process.env.PARITY_SCREENSHOT_DIR}/native-unsaved-mobile.png`});
      await panel.getByRole('button',{name:'Continuar editando',exact:true}).click();
      assert.equal(await panel.getByLabel('O que lembrar').inputValue(),'Recorrência sintética');
-     await panel.getByRole('button',{name:'Sobre',exact:true}).click();await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();await page.keyboard.press('Escape');await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor({state:'hidden'});
+     await back();await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();await page.keyboard.press('Escape');await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor({state:'hidden'});
      assert.equal(await panel.getByLabel('O que lembrar').inputValue(),'Recorrência sintética');
      await panel.getByRole('combobox',{name:/Repetição/}).selectOption('weekly');
      await panel.getByLabel('Intervalo',{exact:true}).fill('2');
@@ -352,7 +359,7 @@ try {
      await panel.getByText('Recorrência sintética',{exact:true}).waitFor();
      const recurrence=await page.evaluate(()=>window.reminderPayloads.at(-1));
      assert.equal(recurrence.payload.deliveryPolicy,'allEligible');assert.deepEqual(recurrence.payload.rule.weekdays,[1,3]);assert.equal(recurrence.payload.rule.interval,2);
-     await panel.getByRole('button',{name:'Lugares',exact:true}).click();
+     await openSection('Lugares');
      await panel.getByRole('button',{name:'Novo lugar',exact:true}).click();
      await panel.getByLabel('Nome',{exact:true}).fill('Lugar sintético');
      await panel.getByLabel('Apelidos, separados por vírgula').fill('referência sintética');
@@ -390,7 +397,7 @@ try {
      const place=await page.evaluate(()=>window.placePayloads.at(-1));assert.equal(place.circles.length,1);assert.equal(place.circles[0].radiusMeters,50);assert.deepEqual(place.aliases,['referência sintética']);
      assert.deepEqual(place.monitoringEnvelope,{enabled:true,paddingMeters:150,confirmed:true,expectedRevision:0});
      await panel.getByText('Área real: 50 m · Proximidade: 200 m',{exact:true}).waitFor();
-     await panel.getByRole('button',{name:'Lembretes',exact:true}).click();
+     await openSection('Lembretes');
      await panel.getByRole('button',{name:'Por lugar',exact:true}).click();
      await panel.getByLabel('O que lembrar').fill('Evento sintético');
      await panel.getByLabel('Lugar sintético',{exact:true}).check();
@@ -412,6 +419,8 @@ try {
      await panel.getByRole('button',{name:'Atualizar',exact:true}).click();
      await panel.getByText('Ativo — aguardando sua saída',{exact:true}).waitFor();
      const geographicRule=panel.locator('article').filter({hasText:'Evento sintético'});
+     // Rare actions of an item sit under its "Mais" expander.
+     await geographicRule.locator('details.reminder-more > summary').click();
      await geographicRule.getByRole('button',{name:'Pausar',exact:true}).click();
      await geographicRule.getByText('Pausa pendente no celular',{exact:true}).waitFor();
      await geographicRule.getByText('O celular offline pode conservar e executar a regra anterior até sincronizar ou até a validade local expirar.',{exact:true}).waitFor();
@@ -488,8 +497,11 @@ try {
      assert.equal(notificationConversationLoads,beforeNotificationNavigation+1,'Duplicate native events produce one guarded navigation');
      await page.getByLabel('Abrir histórico',{exact:true}).click();
      await page.getByRole('button',{name:'Configurações da Aegis',exact:true}).click();
-     await panel.getByRole('button',{name:'Lembretes',exact:true}).click();
-
+     await openSection('Lembretes');
+     // Native Back from a section opened through the list returns to the list; the next Back closes the settings.
+     await page.evaluate(()=>window.dispatchEvent(new Event('aegis-back')));
+     await panel.getByRole('button',{name:'Lembretes',exact:true}).waitFor();
+     assert.equal(await panel.getByRole('heading',{name:'Lembretes',exact:true}).count(),0,'The list view does not keep the section mounted');
      await page.evaluate(()=>window.dispatchEvent(new Event('aegis-back')));
      await panel.waitFor({state:'hidden'});
      await page.getByRole('button',{name:'Fechar histórico',exact:true}).click();
@@ -566,6 +578,19 @@ try {
      await page.keyboard.press('Shift+Tab');assert.equal(await page.evaluate(()=>Boolean(document.activeElement.closest('dialog'))),true,'Modal focus must remain inside settings');
      await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(element=>document.activeElement===element),true,'Escape must restore launcher focus');
      await trigger.click();await settings.waitFor();await page.mouse.click(12,450);await settings.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(element=>document.activeElement===element),true,'Backdrop must restore launcher focus');
+     // Desktop keeps both panes: choosing another section with unsaved changes asks first.
+     await trigger.click();await settings.waitFor();
+     await settings.getByRole('button',{name:'Lembretes',exact:true}).click();
+     await settings.getByRole('button',{name:'Novo lembrete',exact:true}).click();
+     await settings.getByLabel('O que lembrar').fill('Edição no desktop');
+     await settings.getByRole('button',{name:'Lugares',exact:true}).click();
+     await settings.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();
+     await settings.getByRole('button',{name:'Continuar editando',exact:true}).click();
+     assert.equal(await settings.getByLabel('O que lembrar').inputValue(),'Edição no desktop');
+     await settings.getByRole('button',{name:'Sobre',exact:true}).click();
+     await settings.getByRole('alertdialog',{name:'Descartar alterações?'}).getByRole('button',{name:'Descartar alterações',exact:true}).click();
+     await settings.locator('.about-brand').waitFor();
+     await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});
    }
    await page.getByRole('button',{name:'Renomeada',exact:true}).click();
    await page.getByLabel('Ações de Renomeada').click();
