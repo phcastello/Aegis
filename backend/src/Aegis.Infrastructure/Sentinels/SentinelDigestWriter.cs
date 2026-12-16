@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -17,7 +15,8 @@ public interface ISentinelDigestWriter
     Task<IReadOnlyList<SentinelDigestLine>?> WriteAsync(IReadOnlyList<string> summaries, CancellationToken ct);
 }
 
-internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<OpenAIOptions> options) : ISentinelDigestWriter
+internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<OpenAIOptions> options,
+    AuxiliaryModelClient? auxiliary = null) : ISentinelDigestWriter
 {
     internal const int MaximumItems = 16;
     internal const string GmailLabel = "Abrir no Gmail";
@@ -46,44 +45,23 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
     public async Task<IReadOnlyList<SentinelDigestLine>?> WriteAsync(IReadOnlyList<string> summaries, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (summaries.Count is < 2 or > MaximumItems || string.IsNullOrWhiteSpace(options.Value.ApiKey)) return null;
+        if (summaries.Count is < 2 or > MaximumItems) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            // Same request shape as SentinelNotificationPreviewGenerator, repeated because that file is changing on another branch.
-            using var request = new HttpRequestMessage(HttpMethod.Post, "v1/responses")
-            {
-                Content = JsonContent.Create(new
-                {
-                    model = Model,
-                    reasoning = new { effort = "none" },
-                    store = false,
-                    max_output_tokens = 2400,
-                    input = new[]
-                    {
-                        new { role = "developer", content = Instructions },
-                        new { role = "user", content = string.Join('\n', summaries.Select((summary, index) => $"{index + 1}. {summary}")) }
-                    },
-                    text = new { format = new { type = "json_schema", name = "sentinel_digest", strict = true, schema = Schema } }
-                })
-            };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Value.ApiKey);
-            using var response = await http.SendAsync(request, timeout.Token);
-            if (!response.IsSuccessStatusCode) return null;
-            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token),
-                cancellationToken: timeout.Token);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("status", out var status) ||
-                status.ValueKind != JsonValueKind.String || status.GetString() != "completed") return null;
-
-            return Parse(OpenAIResponsesClient.ExtractOutputText(root), summaries);
+            var prompt = new AuxiliaryPrompt(Instructions, string.Join('\n', summaries.Select((summary, index) => $"{index + 1}. {summary}")),
+                2400, Model, "none", "sentinel_digest", Schema, RequireCompletedStatus: true);
+            // A missing key throws MissingAuxiliaryKeyException (an InvalidOperationException), which lands in the catch below.
+            var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
+                .SendAsync(http, options.Value.ApiKey, prompt, timeout.Token);
+            return result.Text is null ? null : Parse(result.Text, summaries);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return null;
         }
-        catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException)
+        catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException or TimeoutException)
         {
             return null;
         }

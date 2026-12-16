@@ -274,6 +274,7 @@ public static class DependencyInjection
         {
             client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
         });
+        // The writer takes the shared AuxiliaryModelClient by constructor, as the preview generator does.
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.ISentinelDigestWriter, Aegis.Infrastructure.Sentinels.SentinelDigestWriter>((provider, client) =>
         {
             client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);

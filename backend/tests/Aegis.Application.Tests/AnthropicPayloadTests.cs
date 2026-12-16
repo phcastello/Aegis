@@ -54,6 +54,44 @@ public sealed class AnthropicPayloadTests
     }
 
     [Fact]
+    public void ToolReceiptStaysInMessagesAtItsPositionNotInTheSystemPrompt()
+    {
+        var receipt = ToolReceipts.Prefix + " neste pedido foram executadas reminder_create (sucesso).";
+        var request = new ModelToolRequest(new ModelRequest("", "question", InputItems:
+        [
+            Json(new { role = "developer", content = "identity" }),
+            Json(new { role = "user", content = "A" }),
+            Json(new { role = "developer", content = receipt }),
+            Json(new { role = "assistant", content = "B" }),
+            Json(new { role = "user", content = "C" }),
+            Json(new { role = "developer", content = "runtime" })
+        ]), []);
+        var body = Payload(request);
+        var system = body.GetProperty("system").EnumerateArray().Select(block => block.GetProperty("text").GetString());
+        Assert.Equal(new[] { "identity", "runtime" }, system);
+        var messages = body.GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "user", "user", "assistant", "user" }, messages.Select(m => m.GetProperty("role").GetString()));
+        Assert.Equal(new[] { "A", receipt, "B", "C" }, messages.Select(m => m.GetProperty("content").GetString()));
+    }
+
+    [Fact]
+    public void ToolReceiptInAnUnansweredTurnStaysBetweenItsRequestAndTheNextOne()
+    {
+        var receipt = ToolReceipts.Prefix + " neste pedido foram executadas reminder_create (sucesso).";
+        var request = new ModelToolRequest(new ModelRequest("", "question", InputItems:
+        [
+            Json(new { role = "developer", content = "identity" }),
+            Json(new { role = "user", content = "A" }),
+            Json(new { role = "developer", content = receipt }),
+            Json(new { role = "user", content = "C" })
+        ]), []);
+        var body = Payload(request);
+        Assert.DoesNotContain(receipt, body.GetProperty("system").GetRawText());
+        Assert.Equal(new[] { "A", receipt, "C" },
+            body.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("content").GetString()));
+    }
+
+    [Fact]
     public async Task OfficeContentRemainsReadableThroughTheLocalReaderWithoutUploadingItsBinary()
     {
         using var office = new MemoryStream();
