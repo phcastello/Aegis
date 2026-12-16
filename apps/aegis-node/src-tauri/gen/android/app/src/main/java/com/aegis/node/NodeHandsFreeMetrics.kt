@@ -184,7 +184,16 @@ internal class HandsFreeMetrics internal constructor(
     @Synchronized fun event(name:String,details:JSONObject=JSONObject()) {
         val event=JSONObject().put("at",now().toString()).put("elapsedMs",elapsedClock()).put("name",name).put("details",details)
         events.put(event)
-        while(events.length()>eventLimit)events.remove(0)
+        while(events.length()>eventLimit)evictEvent()
+    }
+    /** Preview keeps turn records for a long session: state events go first until turn records fill half the ring. */
+    private fun evictEvent() {
+        if(!preview){events.remove(0);return}
+        fun isTurn(index:Int)=events.optJSONObject(index)?.optString("name")=="turn_latency"
+        val turns=(0 until events.length()).count{isTurn(it)}
+        val evictTurn=turns>eventLimit/2
+        val index=(0 until events.length()).firstOrNull{isTurn(it)==evictTurn}?:0
+        events.remove(index)
     }
     @Synchronized fun retainWakeActivation(trace:HandsFreeWakeLatency,outcome:String) {
         if(wakeActivations.size==wakeRecordLimit)wakeActivations.removeFirst()
