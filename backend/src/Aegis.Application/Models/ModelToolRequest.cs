@@ -10,4 +10,5 @@ public sealed record ModelToolRequest(
     IReadOnlyList<ModelToolOutput>? ToolOutputs = null,
     IReadOnlyList<JsonElement>? InputItems = null,
     IReadOnlyList<JsonElement>? AuditInputItems = null,
-    int? NativeSearchActionBudget = null);
+    int? NativeSearchActionBudget = null,
+    string? ContinuationProvider = null);

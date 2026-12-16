@@ -1,0 +1,200 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Aegis.Application.Memory;
+using Aegis.Application.Observability;
+using Aegis.Infrastructure.Memory;
+using Aegis.Infrastructure.Models;
+using Aegis.Infrastructure.Sentinels;
+using Aegis.Infrastructure.Titles;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace Aegis.Application.Tests;
+
+public sealed class AuxiliaryModelClientTests
+{
+    private const string Summary = "Novo prazo em 12 de janeiro.";
+    private static readonly MemoryExtractionInput Input = new("Prefiro backend.", [], [], [], []);
+
+    [Fact]
+    public async Task AnthropicRoutesAllThreeJobsWithoutOpenAiKeyAndPreservesSchemasAndValidation()
+    {
+        var requests = new List<JsonElement>();
+        var openAi = new Handler((_, _) => throw new InvalidOperationException());
+        var anthropic = new Handler((request, body) =>
+        {
+            Assert.Equal("/v1/messages", request.RequestUri!.AbsolutePath);
+            Assert.Equal("claude-key", Assert.Single(request.Headers.GetValues("x-api-key")));
+            Assert.Null(request.Headers.Authorization);
+            var reply = requests.Count switch
+            {
+                0 => "Novo prazo",
+                1 => """{"candidates":[]}""",
+                2 => """{"title":"Novo prazo","body":"Novo prazo em 12 de janeiro."}""",
+                _ => """{"title":"Novo prazo","body":"Novo prazo em 13 de janeiro."}"""
+            };
+            requests.Add(body);
+            return Message(reply);
+        });
+        using var claude = anthropic.Client();
+        using var open = openAi.Client();
+        using var metrics = new AegisMetrics();
+        var routing = Router(claude, "anthropic");
+        var title = new OpenAiTitleGenerator(open, Options.Create(new TitleOptions()), Options.Create(new OpenAIOptions()),
+            NullLogger<OpenAiTitleGenerator>.Instance, routing);
+        var extraction = new OpenAiMemoryExtractionClient(open, new MemoryAutomaticOptions(), metrics, auxiliary: routing);
+        var preview = new SentinelNotificationPreviewGenerator(open, Options.Create(new OpenAIOptions()), routing);
+
+        Assert.Equal("Novo prazo", await title.GenerateAsync("Qual o prazo?", Summary));
+        Assert.Empty((await extraction.ExtractAsync(Input, default)).Candidates);
+        Assert.Equal(Summary, (await preview.GenerateAsync(Summary, default))?.Body);
+        Assert.Null(await preview.GenerateAsync(Summary, default));
+        Assert.Equal(0, openAi.Count);
+        Assert.Equal(4, requests.Count);
+        Assert.All(requests, body =>
+        {
+            Assert.Equal("claude-haiku-5-5", body.GetProperty("model").GetString());
+            Assert.Equal("disabled", body.GetProperty("thinking").GetProperty("type").GetString());
+            Assert.False(body.TryGetProperty("tools", out _));
+            Assert.False(body.TryGetProperty("store", out _));
+            Assert.Equal("user", Assert.Single(body.GetProperty("messages").EnumerateArray()).GetProperty("role").GetString());
+        });
+        Assert.False(requests[0].GetProperty("output_config").TryGetProperty("format", out _));
+        var policy = Assert.Single(requests[1].GetProperty("system").EnumerateArray());
+        Assert.Equal(OpenAiMemoryExtractionClient.Policy, policy.GetProperty("text").GetString());
+        Assert.Equal("ephemeral", policy.GetProperty("cache_control").GetProperty("type").GetString());
+        Assert.Contains(Input.Target, UserInput(requests[1]));
+        Assert.Equal(Summary, UserInput(requests[2]));
+        Assert.True(Schema(requests[1]).GetProperty("properties").TryGetProperty("candidates", out _));
+        Assert.False(Schema(requests[2]).GetProperty("additionalProperties").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(408)]
+    [InlineData(429)]
+    [InlineData(503)]
+    [InlineData(0)]
+    public async Task TransientOpenAiFailureUsesMessagesOnceWithIndependentAuthenticationAndUsage(int status)
+    {
+        var first = new Handler((request, body) =>
+        {
+            Assert.Equal("Bearer legacy-key", request.Headers.Authorization?.ToString());
+            Assert.False(request.Headers.Contains("x-api-key"));
+            return status == 0 ? throw new HttpRequestException() : new((HttpStatusCode)status);
+        });
+        var second = new Handler((request, body) =>
+        {
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal("claude-key", Assert.Single(request.Headers.GetValues("x-api-key")));
+            Assert.Equal("my-model", body.GetProperty("model").GetString());
+            return Message("done");
+        });
+        using var open = first.Client();
+        using var claude = second.Client();
+        var routing = Router(claude, "openai", "anthropic", "my-model");
+        var result = await routing.SendAsync(open, "legacy-key", new("policy", "input", 64, "model", "low"), default);
+        Assert.Equal("done", result.Text);
+        Assert.Equal(19, result.InputTokens);
+        Assert.Equal(5, result.OutputTokens);
+        Assert.Equal(7, result.CachedTokens);
+        Assert.Equal(2, result.CacheWriteTokens);
+        Assert.Equal(1, first.Count);
+        Assert.Equal(1, second.Count);
+    }
+
+    [Fact]
+    public async Task AnthropicFallbackUsesSeparateExtractionKeyAndOriginalSchema()
+    {
+        var second = new Handler((request, body) =>
+        {
+            Assert.Equal("Bearer memory-key", request.Headers.Authorization?.ToString());
+            Assert.False(request.Headers.Contains("x-api-key"));
+            Assert.Equal("/v1/responses", request.RequestUri!.AbsolutePath);
+            var format = body.GetProperty("text").GetProperty("format");
+            Assert.Equal("aegis_memory_extraction", format.GetProperty("name").GetString());
+            Assert.True(format.GetProperty("strict").GetBoolean());
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { output_text = """{"candidates":[]}""" }) };
+        });
+        var first = new Handler((_, _) => new(HttpStatusCode.ServiceUnavailable));
+        using var open = second.Client();
+        using var claude = first.Client();
+        using var metrics = new AegisMetrics();
+        var memory = new OpenAiMemoryExtractionClient(open, new MemoryAutomaticOptions { ApiKey = "memory-key" },
+            metrics, auxiliary: Router(claude, "anthropic", "openai"));
+        Assert.Empty((await memory.ExtractAsync(Input, default)).Candidates);
+        Assert.Equal(1, first.Count);
+        Assert.Equal(1, second.Count);
+    }
+
+    [Theory]
+    [InlineData(401, "openai", "memory_extraction_auth_failed")]
+    [InlineData(400, "openai", "memory_extraction_rejected")]
+    [InlineData(503, null, "memory_extraction_unavailable")]
+    [InlineData(200, "openai", "memory_extraction_invalid_response")]
+    public async Task FailedOrIncompleteAnswerDoesNotSendPrivateDataToAnotherProvider(int status, string? fallback, string code)
+    {
+        var first = new Handler((_, _) => status == 200
+            ? Message("""{"candidates":[]}""", "max_tokens") : new((HttpStatusCode)status));
+        var second = new Handler((_, _) => throw new HttpRequestException());
+        using var open = second.Client();
+        using var claude = first.Client();
+        using var metrics = new AegisMetrics();
+        var memory = new OpenAiMemoryExtractionClient(open, new MemoryAutomaticOptions { ApiKey = "memory-key" },
+            metrics, auxiliary: Router(claude, "anthropic", fallback));
+        var error = await Assert.ThrowsAsync<MemoryExtractionException>(() => memory.ExtractAsync(Input, default));
+        Assert.Equal(code, error.Code);
+        Assert.Equal(1, first.Count);
+        Assert.Equal(0, second.Count);
+    }
+
+    [Fact]
+    public async Task CancellationNeverStartsFallback()
+    {
+        using var caller = new CancellationTokenSource();
+        var first = new Handler((_, _) =>
+        {
+            caller.Cancel();
+            throw new OperationCanceledException(caller.Token);
+        });
+        var second = new Handler((_, _) => throw new HttpRequestException());
+        using var open = second.Client();
+        using var claude = first.Client();
+        var preview = new SentinelNotificationPreviewGenerator(open, Options.Create(new OpenAIOptions { ApiKey = "legacy" }),
+            Router(claude, "anthropic", "openai"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preview.GenerateAsync(Summary, caller.Token));
+        Assert.Equal(0, second.Count);
+    }
+
+    private static string UserInput(JsonElement body) =>
+        body.GetProperty("messages")[0].GetProperty("content").GetString()!;
+    private static JsonElement Schema(JsonElement body) =>
+        body.GetProperty("output_config").GetProperty("format").GetProperty("schema");
+
+    private static AuxiliaryModelClient Router(HttpClient claude, string primary, string? fallback = null, string model = "claude-haiku-5-5") =>
+        new(claude, Options.Create(new AiProviderOptions { DefaultProvider = primary, FallbackProvider = fallback }),
+            Options.Create(new AnthropicOptions { ApiKey = "claude-key", UtilityModel = model }));
+
+    private static HttpResponseMessage Message(string text, string reason = "end_turn") => new(HttpStatusCode.OK)
+    {
+        Content = JsonContent.Create(new
+        {
+            stop_reason = reason, content = new object[] { new { type = "thinking", thinking = "ignore" }, new { type = "text", text } },
+            usage = new { input_tokens = 10, cache_read_input_tokens = 7, cache_creation_input_tokens = 2, output_tokens = 5 }
+        })
+    };
+
+    private sealed class Handler(Func<HttpRequestMessage, JsonElement, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        internal int Count { get; private set; }
+        internal HttpClient Client() => new(this) { BaseAddress = new Uri("https://example.invalid") };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Count++;
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            return respond(request, JsonSerializer.Deserialize<JsonElement>(body));
+        }
+    }
+}

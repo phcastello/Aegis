@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temporary = await mkdtemp(join(tmpdir(), 'aegis-maintenance-compose-'));
 const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^(AEGIS_|POSTGRES_|QDRANT_|NEO4J_|GOOGLE_|VITE_|COMPOSE_|OPENAI_API_KEY$)/.test(key)));
+  !/^(AEGIS_|POSTGRES_|QDRANT_|NEO4J_|GOOGLE_|VITE_|COMPOSE_|OPENAI_API_KEY$|ANTHROPIC_API_KEY$)/.test(key)));
 try {
   const fixture = join(temporary, 'fixture.env');
   const example = await readFile(new URL('../.env.example', import.meta.url), 'utf8');
@@ -39,9 +39,12 @@ try {
   const modelKeys = ['AEGIS_CHAT_MODEL', 'AEGIS_CHAT_REASONING_EFFORT',
     'AEGIS_TITLE_MODEL', 'AEGIS_TITLE_REASONING_EFFORT',
     'AEGIS_MEMORY_EXTRACTION_MODEL', 'AEGIS_MEMORY_EXTRACTION_REASONING_EFFORT',
-    'AEGIS_MEMORY_EMBEDDING_MODEL'];
+    'AEGIS_MEMORY_EMBEDDING_MODEL', 'AEGIS_AI_PROVIDER', 'AEGIS_AI_FALLBACK_PROVIDER',
+    'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AEGIS_ANTHROPIC_CHAT_MODEL',
+    'AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT', 'AEGIS_ANTHROPIC_UTILITY_MODEL'];
   const modelDefaults = ['gpt-6.1-terra', 'low', 'gpt-6-luna', 'none',
-    'gpt-6-luna', 'low', 'text-embedding-3-large'];
+    'gpt-6-luna', 'low', 'text-embedding-3-large', 'openai', '',
+    '', '', 'claude-sonnet-5-5', 'low', 'claude-haiku-5-5'];
   const defaultsFixture = join(temporary, 'model-defaults.env');
   const withoutModels = example.split('\n').filter(line =>
     !modelKeys.some(key => line.startsWith(key + '='))).join('\n');
@@ -53,6 +56,29 @@ try {
   await writeFile(overrideFixture, withoutModels + '\nAEGIS_CHAT_MODEL=gpt-6-luna\nAEGIS_CHAT_REASONING_EFFORT=medium\nAEGIS_TITLE_MODEL=gpt-5-nano\nAEGIS_TITLE_REASONING_EFFORT=minimal\n');
   const overrides = config(true, overrideFixture).services['aegis-api'].environment;
   assert.deepEqual(modelKeys.slice(0, 4).map(key => overrides[key]), ['gpt-6-luna', 'medium', 'gpt-5-nano', 'minimal']);
+  const providerFixture = join(temporary, 'providers.env');
+  for (const [fallback, openAiKey] of [['null', ''], ['openai', 'fixture-openai']]) {
+    await writeFile(providerFixture, [withoutModels, 'AEGIS_AI_PROVIDER=anthropic',
+      'AEGIS_AI_FALLBACK_PROVIDER=' + fallback, 'ANTHROPIC_API_KEY=fixture-anthropic',
+      'AEGIS_ANTHROPIC_CHAT_MODEL=claude-opus-5-5', 'AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT=medium',
+      'AEGIS_ANTHROPIC_UTILITY_MODEL=claude-sonnet-5-5', ...(openAiKey ? ['OPENAI_API_KEY=' + openAiKey] : [])
+    ].join('\n'));
+    const { services } = config(true, providerFixture);
+    const api = services['aegis-api'].environment;
+    assert.equal(api.AEGIS_AI_PROVIDER, 'anthropic');
+    assert.equal(api.AEGIS_AI_FALLBACK_PROVIDER, fallback);
+    assert.equal(api.ANTHROPIC_API_KEY, 'fixture-anthropic');
+    assert.equal(api.OPENAI_API_KEY, openAiKey);
+    assert.equal(api.AEGIS_ANTHROPIC_CHAT_MODEL, 'claude-opus-5-5');
+    assert.equal(api.AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT, 'medium');
+    assert.equal(api.AEGIS_ANTHROPIC_UTILITY_MODEL, 'claude-sonnet-5-5');
+    assert.equal(api.AEGIS_CHAT_MODEL, 'gpt-6.1-terra');
+    for (const [name, service] of Object.entries(services)) {
+      if (name === 'aegis-api') continue;
+      assert.equal(service.environment?.ANTHROPIC_API_KEY, undefined);
+      assert.equal(service.environment?.OPENAI_API_KEY, undefined);
+    }
+  }
   const searchKeys = ['AEGIS_WEB_SEARCH_ENABLED', 'AEGIS_WEB_SEARCH_MAX_SEARCH_ACTIONS'];
   const withoutSearch = example.split('\n').filter(line =>
     !searchKeys.some(key => line.startsWith(key + '='))).join('\n');

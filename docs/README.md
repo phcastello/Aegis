@@ -7,6 +7,7 @@ dos aplicativos nativos.
 
 - [Desenvolvimento nativo](../apps/aegis-node/README.md): requisitos e comandos atuais.
 - [Desenvolvimento e testes](testes.md): suítes, execução e limites das evidências.
+- [Provedores de IA](provedores-ia.md) explica como configurar modelos, chaves e fallback.
 - [Operação privada](operacao-privada.md): Compose, migrations, backup e recuperação.
 - [Configurações reorganizadas (v0.10.0)](v0.10.0/configuracoes.md): seções, grupos, lugares das funções e verificação.
 - [Implementação v0.7.2 para revisão](v0.7.2-implementation.md): UX, ativação geográfica, mensagens proativas e validação pendente.

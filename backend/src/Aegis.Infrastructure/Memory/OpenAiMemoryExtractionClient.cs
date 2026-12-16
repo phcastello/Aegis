@@ -1,15 +1,14 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Aegis.Application.Memory;
 using Aegis.Application.Observability;
+using Aegis.Infrastructure.Models;
 
 namespace Aegis.Infrastructure.Memory;
 
 public sealed class OpenAiMemoryExtractionClient(HttpClient http, MemoryAutomaticOptions options,
-    AegisMetrics metrics, TimeProvider? clock = null) : IMemoryExtractionClient
+    AegisMetrics metrics, TimeProvider? clock = null, AuxiliaryModelClient? auxiliary = null) : IMemoryExtractionClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -41,7 +40,6 @@ public sealed class OpenAiMemoryExtractionClient(HttpClient http, MemoryAutomati
 
     public async Task<MemoryExtractionOutput> ExtractAsync(MemoryExtractionInput input, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(options.ApiKey)) throw new MemoryExtractionException("memory_extraction_not_configured", false);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(options.TimeoutSeconds), clock ?? TimeProvider.System);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         var contextPayload = new
@@ -55,43 +53,18 @@ public sealed class OpenAiMemoryExtractionClient(HttpClient http, MemoryAutomati
                 validUntil = x.Relation.ValidUntil }),
             existingPredicates = input.ExistingPredicates
         };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "v1/responses")
-        {
-            Content = JsonContent.Create(new
-            {
-                model = options.Model,
-                reasoning = new { effort = options.ReasoningEffort },
-                input = new object[]
-                {
-                    new { role = "developer", content = new[] { new { type = "input_text", text = Policy,
-                        prompt_cache_breakpoint = new { mode = "explicit" } } } },
-                    new { role = "user", content = JsonSerializer.Serialize(contextPayload, JsonOptions) }
-                },
-                text = new { format = new { type = "json_schema", name = "aegis_memory_extraction",
-                    strict = true, schema = OutputSchema } },
-                prompt_cache_options = new { mode = "implicit" },
-                max_output_tokens = options.MaxOutputTokens,
-                store = false
-            })
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         try
         {
-            using var response = await http.SendAsync(request, timeout.Token);
-            if (!response.IsSuccessStatusCode)
-                throw new MemoryExtractionException(response.StatusCode switch
-                {
-                    HttpStatusCode.TooManyRequests => "memory_extraction_rate_limited",
-                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "memory_extraction_auth_failed",
-                    >= HttpStatusCode.InternalServerError => "memory_extraction_unavailable",
-                    _ => "memory_extraction_rejected"
-                }, response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500);
-            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token), cancellationToken: timeout.Token);
-            var root = body.RootElement;
-            RecordUsage(root);
-            if (root.TryGetProperty("status", out var status) && status.GetString() != "completed")
-                throw new MemoryExtractionException("memory_extraction_invalid_response");
-            var text = ReadOutputText(root);
+            var prompt = new AuxiliaryPrompt(Policy, JsonSerializer.Serialize(contextPayload, JsonOptions),
+                options.MaxOutputTokens, options.Model, options.ReasoningEffort, "aegis_memory_extraction",
+                OutputSchema, CacheInstructions: true);
+            var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
+                .SendAsync(http, options.ApiKey, prompt, timeout.Token);
+            metrics.MemoryExtractionInputTokens.Add(result.InputTokens);
+            metrics.MemoryExtractionOutputTokens.Add(result.OutputTokens);
+            metrics.MemoryExtractionCachedInputTokens.Add(result.CachedTokens);
+            metrics.MemoryExtractionCacheWriteTokens.Add(result.CacheWriteTokens);
+            var text = result.Text;
             if (string.IsNullOrWhiteSpace(text)) throw new MemoryExtractionException("memory_extraction_invalid_response");
             var output = JsonSerializer.Deserialize<MemoryExtractionOutput>(text, JsonOptions);
             return output?.Candidates is not null ? output : throw new MemoryExtractionException("memory_extraction_invalid_response");
@@ -99,35 +72,20 @@ public sealed class OpenAiMemoryExtractionClient(HttpClient http, MemoryAutomati
         catch (MemoryExtractionException) { throw; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { throw new MemoryExtractionException("memory_extraction_timeout"); }
-        catch (HttpRequestException) { throw new MemoryExtractionException("memory_extraction_unavailable"); }
+        catch (TimeoutException) { throw new MemoryExtractionException("memory_extraction_timeout"); }
+        catch (MissingAuxiliaryKeyException) { throw new MemoryExtractionException("memory_extraction_not_configured", false); }
+        catch (HttpRequestException error)
+        {
+            throw error.StatusCode switch
+            {
+                HttpStatusCode.TooManyRequests => new MemoryExtractionException("memory_extraction_rate_limited"),
+                HttpStatusCode.RequestTimeout => new MemoryExtractionException("memory_extraction_timeout"),
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new MemoryExtractionException("memory_extraction_auth_failed", false),
+                null or >= HttpStatusCode.InternalServerError => new MemoryExtractionException("memory_extraction_unavailable"),
+                _ => new MemoryExtractionException("memory_extraction_rejected", false)
+            };
+        }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or ArgumentException)
         { throw new MemoryExtractionException("memory_extraction_invalid_response"); }
-    }
-
-    private void RecordUsage(JsonElement root)
-    {
-        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
-        static long Read(JsonElement item, string name) => item.TryGetProperty(name, out var value) && value.TryGetInt64(out var count) ? count : 0;
-        metrics.MemoryExtractionInputTokens.Add(Read(usage, "input_tokens"));
-        metrics.MemoryExtractionOutputTokens.Add(Read(usage, "output_tokens"));
-        if (usage.TryGetProperty("input_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
-        {
-            metrics.MemoryExtractionCachedInputTokens.Add(Read(details, "cached_tokens"));
-            metrics.MemoryExtractionCacheWriteTokens.Add(Read(details, "cache_write_tokens"));
-        }
-    }
-
-    private static string? ReadOutputText(JsonElement root)
-    {
-        if (root.TryGetProperty("output_text", out var direct) && direct.ValueKind == JsonValueKind.String)
-            return direct.GetString();
-        if (!root.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array) return null;
-        foreach (var item in output.EnumerateArray())
-            if (item.TryGetProperty("content", out var blocks) && blocks.ValueKind == JsonValueKind.Array)
-                foreach (var block in blocks.EnumerateArray())
-                    if (block.TryGetProperty("type", out var type) && type.GetString() == "output_text" &&
-                        block.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
-                        return text.GetString();
-        return null;
     }
 }

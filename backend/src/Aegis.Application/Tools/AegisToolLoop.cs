@@ -67,7 +67,8 @@ public sealed class AegisToolLoop(
             var round = CreateRoundRequest(request, tools, inputItems, auditInputItems, iteration, handsFree,
                 HandsFreeReply.Definition, decisionPending, context.AllowResearchDelegation,
                 webSearchRequested, webSearchBudget, argumentFailures,
-                context.AllowPythonDelegation, pythonStarted, videoStarted);
+                context.AllowPythonDelegation, pythonStarted, videoStarted)
+                with { ContinuationProvider = responses.LastOrDefault()?.Provider };
             var response = await TurnLatencyProfile.MeasureAsync("model.round",
                 () => modelClient.RespondWithToolsAsync(round, cancellationToken));
             ConsumeWebSearchBudget(response.OutputItems, round.NativeSearchActionBudget, ref webSearchBudget, context.ConversationId);
@@ -222,7 +223,8 @@ public sealed class AegisToolLoop(
             var round = CreateRoundRequest(request, tools, inputItems, auditInputItems, iteration, handsFree,
                 terminal, decisionPending, context.AllowResearchDelegation,
                 webSearchRequested, webSearchBudget, argumentFailures,
-                context.AllowPythonDelegation, pythonStarted, videoStarted);
+                context.AllowPythonDelegation, pythonStarted, videoStarted)
+                with { ContinuationProvider = responses.LastOrDefault()?.Provider };
             await foreach (var chunk in modelClient.RespondWithToolsStreamAsync(round, cancellationToken))
             {
                 if (chunk.IsDone)
@@ -479,7 +481,7 @@ public sealed class AegisToolLoop(
                     HandsFreeReply.DeliveryGuidance + " Evite ler URLs em voz alta.";
             if (nativeBudget == 0)
                 guidance += " Não faça novas ações search neste turno. " +
-                    "Você pode usar open_page e find_in_page para consultar as fontes disponíveis.";
+                    "Para consultar as fontes já disponíveis, use web_fetch ou open_page e find_in_page conforme as ferramentas habilitadas.";
             if (webSearchRequested && nativeBudget is null)
                 guidance += " O turno atingiu o limite de rodadas. Conclua com as evidências já disponíveis.";
             var guidanceItem = ToJsonElement(new { role = "developer", content = guidance });
@@ -534,8 +536,7 @@ public sealed class AegisToolLoop(
             return;
         }
 
-        // The provider exposes no hard limit for search actions alone. Keep the
-        // answer and the audit if the provider exceeds the requested budget.
+        // Some providers cannot cap search alone. Preserve the answer and audit any overrun.
         if (actions.Search > allowed.Value)
             logger.LogWarning("Web search action budget exceeded for conversation {ConversationId}: {SearchActions} search actions, {RemainingBudget} requested.",
                 conversationId, actions.Search, allowed.Value);
