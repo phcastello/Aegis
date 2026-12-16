@@ -588,19 +588,64 @@ class PreviewSectionTests(unittest.TestCase):
         self.assertEqual([(r["input"], r["claimTransport"], r["n"], r["p50"]) for r in rep["claim_transport"]],
                          [(1, "direct", 1, 320), (2, "direct", 1, 520), (3, "absent", 1, 320)])
 
+    def test_claim_duration_per_token_hand_computed(self):
+        # verification_and_claim_finished - verification_finished, ms, all outcomes:
+        # direct 300 (granted), 320 (rejected), 340 (coordinator_unavailable), -10 impossible, no verification left out;
+        # preconnected_ready 90 (rejected), 100 (rejected), 110 (suppressed)
+        records = [preview_wake(1, offsets(300, verification_finished=100, verification_and_claim_finished=400),
+                                coordinator=coord("direct")),
+                   preview_wake(2, offsets(None, verification_finished=100, verification_and_claim_finished=420),
+                                outcome="rejected", cue=None, coordinator=coord("direct")),
+                   preview_wake(3, offsets(None, verification_finished=100, verification_and_claim_finished=440),
+                                outcome="coordinator_unavailable", cue=None, coordinator=coord("direct")),
+                   preview_wake(4, offsets(None, verification_finished=200, verification_and_claim_finished=190),
+                                outcome="rejected", cue=None, coordinator=coord("direct")),
+                   preview_wake(5, offsets(None, verification_and_claim_finished=500),
+                                outcome="rejected", cue=None, coordinator=coord("direct")),
+                   preview_wake(6, offsets(None, verification_finished=50, verification_and_claim_finished=140),
+                                outcome="rejected", cue=None, coordinator=coord("preconnected_ready")),
+                   preview_wake(7, offsets(None, verification_finished=50, verification_and_claim_finished=150),
+                                outcome="rejected", cue=None, coordinator=coord("preconnected_ready")),
+                   preview_wake(8, offsets(None, verification_finished=50, verification_and_claim_finished=160),
+                                outcome="suppressed", cue=None, coordinator=coord("preconnected_ready"))]
+        rep = report(android(records=records))
+        rows = {r["claimTransport"]: r for r in rep["claim_transport"]}
+        d = rows["direct"]
+        # old columns of the same fixture: only record 1 is a valid candidate to cue observation (320)
+        self.assertEqual((d["records"], d["reached"], d["impossible"], d["n"], d["p50"], d["p95"]), (5, 1, 0, 1, 320, 320))
+        self.assertEqual((d["claim_n"], d["claim_p50"], d["claim_p95"], d["claim_max"], d["claim_impossible"]),
+                         (3, 320, 340, 340, 1))
+        r = rows["preconnected_ready"]
+        self.assertEqual((r["records"], r["n"], r["p50"]), (3, 0, None))
+        self.assertEqual((r["claim_n"], r["claim_p50"], r["claim_p95"], r["claim_max"], r["claim_impossible"]),
+                         (3, 100, 110, 110, 0))
+        text = "\n".join(cmp_mod.render(rep))
+        self.assertIn("claimTransport=direct records=5 reached=1 impossible=0 n=1 p50=320 p95=320 (insufficient sample) "
+                      "max=320 | claim duration (ms, all outcomes): n=3 p50=320 p95=340 (insufficient sample) max=340 "
+                      "claim_impossible=1", text)
+        self.assertIn("claim duration (ms, all outcomes): n=3 p50=100 p95=110 (insufficient sample) max=110 "
+                      "claim_impossible=0", text)
+
     def test_early_connection_hand_computed(self):
-        # connected - started: 20, 30, 55 valid; one started only; one connected with a failed cue (not valid)
+        # every record with both marks, whatever its outcome: connected - started = 20, 30, 55, 20 valid
+        # (outcomes activation_requested, rejected, coordinator_unavailable), -10 impossible; one started only
         records = [preview_wake(1, offsets(300, claim_preconnect_started=-50, claim_preconnect_connected=-30)),
-                   preview_wake(2, offsets(300, claim_preconnect_started=-40, claim_preconnect_connected=-10)),
-                   preview_wake(3, offsets(300, claim_preconnect_started=-60, claim_preconnect_connected=-5)),
+                   preview_wake(2, offsets(None, claim_preconnect_started=-40, claim_preconnect_connected=-10),
+                                outcome="rejected", cue=None),
+                   preview_wake(3, offsets(None, claim_preconnect_started=-60, claim_preconnect_connected=-5),
+                                outcome="coordinator_unavailable", cue=None),
                    preview_wake(4, offsets(None, claim_preconnect_started=-45), outcome="suppressed", cue=None),
                    preview_wake(5, offsets(300, claim_preconnect_started=-50, claim_preconnect_connected=-30), cue="failed"),
-                   preview_wake(6, offsets(300))]
+                   preview_wake(6, offsets(300)),
+                   preview_wake(7, offsets(None, claim_preconnect_started=-10, claim_preconnect_connected=-20),
+                                outcome="rejected", cue=None)]
         rep = report(android(records=records))
         (row,) = rep["early_connection"]
-        self.assertEqual((row["records_with_both"], row["started_without_connected"], row["impossible"]), (4, 1, 0))
-        self.assertEqual((row["n"], row["p50"], row["p95"]), (3, 30, 55))
-        self.assertIn("started_without_connected=1", "\n".join(cmp_mod.render(rep)))
+        self.assertEqual((row["records_with_both"], row["both_reached_cue"]), (5, 2))
+        self.assertEqual((row["started_without_connected"], row["impossible"]), (1, 1))
+        self.assertEqual((row["n"], row["p50"], row["p95"], row["max"]), (4, 25, 55, 55))
+        text = "\n".join(cmp_mod.render(rep))
+        self.assertIn("records_with_both=5 both_reached_cue=2 started_without_connected=1 impossible=1", text)
 
     def test_turn_wake_join_by_wake_id_only(self):
         wakes = [preview_wake(1, offsets(300), wakeId="aa"), preview_wake(2, offsets(300), wakeId="bb"),
