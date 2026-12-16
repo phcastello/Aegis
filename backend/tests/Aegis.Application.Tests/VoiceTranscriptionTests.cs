@@ -217,6 +217,7 @@ public sealed class VoiceTranscriptionTests
         Assert.Collection(result.Segments,
             first => Assert.Equal(new VideoTranscriptSegment(42.25, 42.75, "Hello world.", false), first),
             second => Assert.Equal(new VideoTranscriptSegment(44, 44.5, "Go!", false), second));
+        Assert.Equal("false", handler.Fields["no_verbatim"]);
         Assert.Equal("word", handler.Fields["timestamps_granularity"]);
         Assert.False(handler.Fields.ContainsKey("language_code"));
         Assert.False(handler.Fields.ContainsKey("keyterms"));
@@ -224,9 +225,34 @@ public sealed class VoiceTranscriptionTests
         var dictated = await service.TranscribeAsync(ValidRequest());
         Assert.Equal("Hello world. Go!", dictated.Text);
         Assert.Null(dictated.TimedSegments);
+        Assert.Equal("true", handler.Fields["no_verbatim"]);
         Assert.Equal("none", handler.Fields["timestamps_granularity"]);
         Assert.Equal("por", handler.Fields["language_code"]);
         Assert.Equal("Aegis", handler.Fields["keyterms"]);
+    }
+
+    [Fact]
+    public async Task OpenAiVoiceFallbackRequestsCleanSpeechAndKeepsCorrectionsIntact()
+    {
+        const string correction = "Me acorda às sete. Não, às oito.";
+        using var handler = new RecordingHandler("""{"text":"Me acorda às sete. Não, às oito."}""");
+        var settings = new SttOptions();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
+        var fallback = new OpenAiTranscriptionClient(http, Options.Create(new OpenAiSttOptions { ApiKey = "key" }),
+            Options.Create(settings));
+        var primary = FakeProvider.Failure("elevenlabs", TranscriptionFailureKind.Technical, 503);
+        var service = new SpeechTranscriptionService([primary, fallback], settings, NullLogger<SpeechTranscriptionService>.Instance);
+
+        var result = await service.TranscribeAsync(ValidRequest());
+
+        Assert.Equal(correction, result.Text);
+        Assert.Equal("pt", handler.Fields["language"]);
+        var prompt = handler.Fields["prompt"];
+        Assert.Contains("gaguejos", prompt);
+        Assert.Contains("autocorreções", prompt);
+        Assert.Contains("negações", prompt);
+        Assert.Contains("horários", prompt);
+        Assert.DoesNotContain("Preserve hesitações", prompt);
     }
 
     [Fact]

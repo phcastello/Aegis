@@ -39,6 +39,26 @@ Os identificadores completos e as opções de cada serviço ficam em
 Desative `AEGIS_MEMORY_SEMANTIC_ENABLED` se não quiser enviar memórias para esse serviço.
 Trocar o modelo de conversa preserva a integração do Gmail e as permissões das ferramentas.
 
+## Transcrição de voz
+
+Para reduzir hesitações, gaguejos e falsos começos que confundem a interpretação
+de comandos, a Aegis pede a limpeza na própria transcrição. Isso mantém uma
+única chamada no fluxo normal e dispensa uma segunda revisão pelo modelo de chat.
+
+- O Scribe v2 recebe `no_verbatim=true` no [envio da gravação](https://elevenlabs.io/docs/api-reference/speech-to-text/convert)
+  e no [WebSocket em tempo real](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime).
+  A mesma regra vale quando o aplicativo precisa reenviar a gravação após uma falha do WebSocket.
+- No envio da gravação à OpenAI, o [prompt do gpt-4o-transcribe](https://developers.openai.com/api/docs/guides/speech-to-text#prompting)
+  pede que o modelo limpe a fala e preserve negações, autocorreções, nomes e valores.
+- Para o áudio de anexos, a ElevenLabs mantém `no_verbatim=false` e marcações
+  por palavra. A OpenAI continua sem o prompt de voz e sem idioma imposto.
+
+Os testes de HTTP e WebSocket conferem as opções enviadas e a preservação dos
+trechos devolvidos. Para avaliar a qualidade do reconhecimento, grave “Me acorda
+às sete, não, às oito” e “Não cancele o alarme” nos dois modos. Verifique na
+transcrição se a correção para oito e a negação ficaram claras antes de testar
+qualquer ação. A limpeza do provedor pode variar conforme a fala e o ruído.
+
 ## Quando a reserva recebe dados
 
 Habilitar a reserva permite que o segundo provedor receba o pedido completo, inclusive
