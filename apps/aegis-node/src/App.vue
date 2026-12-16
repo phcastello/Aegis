@@ -6,6 +6,7 @@ import { dismissKeyboard, hasNavigationLayer } from '@aegis/client/services/navi
 import ChatView from '@aegis/client/views/ChatView.vue';
 import SettingsShell, { type SettingsSection } from '@aegis/client/components/SettingsShell.vue';
 import SettingsTrigger from '@aegis/client/components/SettingsTrigger.vue';
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import AegisMark from '@aegis/client/components/AegisMark.vue';
 import PersonalitySettings from './components/PersonalitySettings.vue';
 import { getReleaseIdentity } from '@aegis/client/services/releaseIdentity';
@@ -111,7 +112,17 @@ let stopReminderListener: UnlistenFn | null = null; let disposed = false;
 let lastIdentityCheck = 0; let foregroundTimer: ReturnType<typeof setTimeout> | null = null;
 async function refreshIdentity() { try { identity.value = await nodeServices.status(); lastIdentityCheck = Date.now(); } catch { identity.value = { state: 'pairingError', node: null, error: 'Armazenamento seguro indisponível. Abra Dispositivos para verificar.' }; } }
 async function refreshPendingActions() { try { actionSettings.value = mergeActionSettings(actionSettings.value, await notificationServices.settings()); } catch { actionSettings.value = mergeActionSettings(actionSettings.value); } }
-function navigate(value: SettingsSection) { dismissKeyboard(); dirty.value = false; section.value = value; }
+// The sidebar trigger opens the phone on the section menu; notices and deep links go straight to the section.
+const settingsEntry = ref<'menu' | 'detail'>('detail');
+function navigate(value: SettingsSection, entry: 'menu' | 'detail' = 'detail') {
+  dismissKeyboard(); dirty.value = false; settingsEntry.value = entry; section.value = value;
+  if (entry === 'detail') void shell.value?.showDetail();
+}
+const navValues = computed(() => ({
+  devices: !identity.value ? undefined : identity.value.state === 'paired' ? 'Pareado' : identity.value.state === 'disabled' ? 'Desativado' : 'Não pareado',
+  reminders: pendingActions.value ? pendingActionLabel(pendingActions.value) : undefined,
+  updates: updates.update.value ? 'Atualização disponível' : `v${props.runtime.version}`,
+}));
 function close() { section.value = null; dirty.value = false; void refreshIdentity(); void refreshPendingActions(); }
 function foreground() {
   if (document.visibilityState !== 'visible' || foregroundTimer !== null) return;
@@ -201,7 +212,7 @@ function conversationRecovery(): void {
   void syncConversationChanges();
   void chat.value?.reconcileConversations();
 }
-function nativeBack() { if (shell.value?.dismissPending()) return; if (section.value === 'reminders' && remindersPanel.value?.requestBack()) return; if (section.value === 'places' && placesPanel.value?.requestBack()) return; if (section.value) shell.value?.requestClose(); }
+function nativeBack() { if (shell.value?.dismissPending()) return; if (section.value === 'reminders' && remindersPanel.value?.requestBack()) return; if (section.value === 'places' && placesPanel.value?.requestBack()) return; if (section.value && shell.value?.requestBack()) return; if (section.value) shell.value?.requestClose(); }
 function consumeNativeDestination() { void invoke('node_consume_reminder_open').catch(() => undefined); }
 function revealSharedDraft() {
   if (section.value && shell.value) void shell.value.requestNavigation(close);
@@ -274,61 +285,104 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
 <template>
   <ChatView ref="chat" use-primary-conversation :app-version="runtime.version" :conversation-push-active="desktopConversationPush" :native-voice-active="nativeVoiceActive" :spoken-reminders="spokenReminders" @activity-changed="activity = $event">
     <template v-if="desktopVoicePlatform" #native-voice-composer><DesktopVoiceStatus :platform="desktopVoicePlatform" @active-changed="nativeVoiceActive = $event" @conversation="followNativeVoiceConversation" /></template>
-    <template #global-navigation><SettingsTrigger @click="navigate('devices')" /></template>
+    <template #global-navigation><SettingsTrigger @click="navigate('devices', 'menu')" /></template>
     <template #notice><div v-if="pendingActions || actionStatusUnavailable" class="native-node-notice" role="status"><template v-if="actionStatusUnavailable">Consulta das ações locais temporariamente indisponível. Não foi possível confirmar as pendências.<template v-if="pendingActions"> Última leitura: {{ pendingActionLabel(pendingActions) }}.</template></template><template v-else>{{ pendingActionLabel(pendingActions) }}. Adiamentos pendentes não têm horário offline garantido.</template><button @click="navigate('reminders')">Ver lembretes</button></div><div v-if="updates.visible.value && section !== 'updates'" class="native-node-notice" role="status"><span>{{ updates.update.value?.distributionKind === 'rollback' ? 'Atualização de recuperação da Aegis' : 'Atualização da Aegis' }}{{ updates.update.value ? ` ${updates.update.value.version}` : '' }}. Acompanhe em Atualizações.</span><button @click="navigate('updates')">Ver Atualizações</button></div><div v-if="identity && identity.state !== 'paired'" class="native-node-notice">{{ identity.state === 'disabled' ? 'Este dispositivo está desativado.' : identity.state === 'revoked' ? 'A identidade deixou de ser válida. Pareie este dispositivo novamente.' : 'Pareie este dispositivo para receber lembretes nativos.' }} <button @click="navigate('devices')">Abrir dispositivos</button></div></template>
   </ChatView>
-  <SettingsShell ref="shell" :section="section" :dirty="dirty" @navigate="navigate" @close="close" @discard="dirty = false">
-    <template #native-audio>
-      <template v-if="runtime.platform !== 'unsupported' && section === 'audio'">
-        <section class="hands-free-settings" aria-labelledby="spoken-reminders-title">
-          <h3 id="spoken-reminders-title">Lembretes falados</h3>
-          <label class="audio-preference"><input type="checkbox" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" /> Anunciar lembretes neste dispositivo</label>
-          <p class="settings-muted">Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
-          <p v-if="desktopVoicePlatform" class="settings-muted">Os lembretes falados funcionam enquanto a Aegis estiver em execução, mesmo com a janela fechada.</p>
-          <p class="settings-muted">Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
-          <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
-          <HomeNetworkSettings v-if="runtime.platform === 'android'" />
-          <WindowsPrivateJackSettings v-if="runtime.platform === 'windows'" />
-        </section>
-        <HandsFreeSettings :platform="runtime.platform" />
-      </template>
-    </template>
+  <SettingsShell ref="shell" :section="section" :dirty="dirty" :entry="settingsEntry" :nav-values="navValues" @navigate="navigate" @close="close" @discard="dirty = false">
+    <template #native-audio><HandsFreeSettings v-if="runtime.platform !== 'unsupported' && section === 'audio'" :platform="runtime.platform" /></template>
     <NodesPanel v-if="section === 'devices'" :platform="runtime.platform" @dirty="dirty = $event" />
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
-    <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event" />
-    <PlacesPanel v-else-if="section === 'places'" ref="placesPanel" :platform="runtime.platform" @dirty="dirty = $event" />
+    <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event">
+      <template v-if="runtime.platform !== 'unsupported'" #preferences>
+        <section class="settings-group" aria-labelledby="spoken-reminders-title">
+          <h3 id="spoken-reminders-title" class="settings-group-title">Lembretes falados</h3>
+          <div class="settings-row">
+            <span class="settings-row-icon"><SettingsIcon name="speaker" /></span>
+            <div class="settings-row-text"><label class="settings-row-title" for="spoken-reminders">Anunciar lembretes neste dispositivo</label></div>
+            <input id="spoken-reminders" type="checkbox" class="settings-switch" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" />
+          </div>
+          <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
+          <details class="settings-help">
+            <summary>Saiba mais</summary>
+            <p>Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
+            <p v-if="desktopVoicePlatform">Os lembretes falados funcionam enquanto a Aegis estiver em execução, mesmo com a janela fechada.</p>
+            <p>Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
+          </details>
+        </section>
+        <WindowsPrivateJackSettings v-if="runtime.platform === 'windows'" />
+      </template>
+    </RemindersPanel>
+    <PlacesPanel v-else-if="section === 'places'" ref="placesPanel" :platform="runtime.platform" @dirty="dirty = $event">
+      <template v-if="runtime.platform === 'android'" #after-list><HomeNetworkSettings /></template>
+    </PlacesPanel>
     <section v-else-if="section === 'updates'">
       <h2>Atualizações</h2>
-      <p class="settings-muted">Versão instalada: {{ runtime.version }}. O download e a instalação precisam de sua ação.</p>
-      <UpdateNotice :updates="updates" :work-active="activity" />
-      <div class="settings-actions">
-        <button :disabled="updates.busy.value" @click="updates.start(true)">{{ updates.state.value === 'checking' ? 'Verificando…' : 'Verificar atualizações' }}</button>
+      <div class="settings-group">
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="info" /></span>
+          <div class="settings-row-text"><span class="settings-row-title">Versão instalada</span><span class="settings-row-subtitle">O download e a instalação precisam de sua ação.</span></div>
+          <span class="settings-row-value">{{ runtime.version }}</span>
+        </div>
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="refresh" /></span>
+          <div class="settings-row-text">
+            <button type="button" class="settings-row-title settings-row-action" :disabled="updates.busy.value" @click="updates.start(true)">{{ updates.state.value === 'checking' ? 'Verificando…' : 'Verificar atualizações' }}</button>
+            <span v-if="updates.checkedAt.value" class="settings-row-subtitle">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></span>
+          </div>
+        </div>
+        <p v-if="updates.checkedMessage.value" class="settings-status update-check-status" role="status"><span class="settings-dot" :class="updates.diagnostic.value ? 'settings-dot--error' : updates.update.value ? 'settings-dot--warn' : 'settings-dot--ok'"></span>{{ updates.checkedMessage.value }}</p>
       </div>
-      <p v-if="updates.checkedMessage.value" role="status">{{ updates.checkedMessage.value }}</p>
-      <p v-if="updates.checkedAt.value" class="settings-muted">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></p>
-      <details v-if="runtime.platform !== 'linux'" class="update-recovery">
-        <summary>Recuperar este Node</summary>
-        <p>Uma atualização de recuperação publicada aparece acima e pode ser instalada pelo mesmo fluxo, preservando os dados deste Node.</p>
-        <button :disabled="updates.busy.value" @click="updates.start(true)">Buscar atualização de recuperação</button>
-        <p>Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação. Não instale um pacote antigo por cima da versão atual.</p>
-        <button @click="openRecoveryPublication">Abrir publicação de recuperação</button>
-        <p v-if="recoveryLinkError" role="alert">{{ recoveryLinkError }}</p>
+      <UpdateNotice :updates="updates" :work-active="activity" />
+      <details v-if="runtime.platform !== 'linux'" class="settings-expander update-recovery">
+        <summary><span class="settings-row-icon"><SettingsIcon name="shield" /></span><span class="settings-row-text"><span class="settings-row-title">Recuperar este Node</span></span></summary>
+        <p class="settings-muted">Uma atualização de recuperação publicada aparece acima e pode ser instalada pelo mesmo fluxo, preservando os dados deste Node.</p>
+        <div><button type="button" :disabled="updates.busy.value" @click="updates.start(true)"><SettingsIcon name="search" />Buscar atualização de recuperação</button></div>
+        <p class="settings-muted">Para restaurar uma versão histórica, o proprietário precisa reconstruir e aprovar uma nova distribuição de recuperação. Não instale um pacote antigo por cima da versão atual.</p>
+        <div><button type="button" @click="openRecoveryPublication"><SettingsIcon name="external" />Abrir publicação de recuperação</button></div>
+        <p v-if="recoveryLinkError" class="settings-error" role="alert">{{ recoveryLinkError }}</p>
         <p class="settings-muted">Se a Aegis não iniciar, instale por cima o instalador oficial da recuperação publicada, sem desinstalar ou apagar os dados. Consulte o procedimento de recuperação na documentação de distribuição.</p>
       </details>
-      <details v-if="runtime.platform === 'android'">
-        <summary>Downloads antigos do navegador</summary>
-        <p>APKs baixados anteriormente pelo navegador continuam na pasta Downloads. Você pode removê-los uma vez pelo gerenciador de arquivos do Android. A Aegis não procura nem apaga arquivos pessoais nessa pasta.</p>
+      <details v-if="runtime.platform === 'android'" class="settings-expander">
+        <summary><span class="settings-row-icon"><SettingsIcon name="trash" /></span><span class="settings-row-text"><span class="settings-row-title">Downloads antigos do navegador</span></span></summary>
+        <p class="settings-muted">APKs baixados anteriormente pelo navegador continuam na pasta Downloads. Você pode removê-los uma vez pelo gerenciador de arquivos do Android. A Aegis não procura nem apaga arquivos pessoais nessa pasta.</p>
       </details>
     </section>
     <section v-else-if="section === 'about'">
       <div class="about-brand"><div><AegisMark /></div><div><h2>Sobre a Aegis</h2><span class="settings-badge">{{ releaseIdentity.versionLabel }}</span></div></div>
       <p class="about-release-codename">{{ releaseIdentity.codename }}</p>
       <p v-if="releaseIdentity.tagline" class="about-release-tagline settings-muted">{{ releaseIdentity.tagline }}</p>
-      <p class="settings-muted">Aegis é sua assistente pessoal baseada em IA, com conversa por texto e voz, memória persistente e integrações. Usa modelos acessados por API e recursos contextuais dos dispositivos pareados para ajudar nas tarefas do dia a dia.</p>
-      <dl><div><dt>Aplicativo</dt><dd>{{ runtime.platform === 'android' ? 'Android' : runtime.platform === 'windows' ? 'Windows' : runtime.platform === 'linux' ? 'Linux' : 'Plataforma não suportada' }}</dd></div><div><dt>Identidade do dispositivo</dt><dd>{{ identity?.state === 'paired' ? 'Pareada' : 'Verificar em Dispositivos' }}</dd></div></dl>
-      <div v-if="runtime.platform === 'linux'" class="settings-actions"><button type="button" @click="invoke('node_exit')">Encerrar a Aegis</button></div>
-      <details><summary>Diagnóstico técnico</summary><ReminderActionSync :settings="actionSettings" /><DiagnosticsPanel /></details>
+      <details class="settings-help">
+        <summary>Saiba mais</summary>
+        <p>Aegis é sua assistente pessoal baseada em IA, com conversa por texto e voz, memória persistente e integrações. Usa modelos acessados por API e recursos contextuais dos dispositivos pareados para ajudar nas tarefas do dia a dia.</p>
+      </details>
+      <div class="settings-group">
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon :name="runtime.platform === 'android' ? 'phone' : runtime.platform === 'unsupported' ? 'alert' : 'monitor'" /></span>
+          <div class="settings-row-text"><span class="settings-row-title">Aplicativo</span></div>
+          <span class="settings-row-value">{{ runtime.platform === 'android' ? 'Android' : runtime.platform === 'windows' ? 'Windows' : runtime.platform === 'linux' ? 'Linux' : 'Plataforma não suportada' }}</span>
+        </div>
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="key" /></span>
+          <div class="settings-row-text"><span class="settings-row-title">Identidade do dispositivo</span></div>
+          <span class="settings-row-value"><span class="settings-dot" :class="identity?.state === 'paired' ? 'settings-dot--ok' : 'settings-dot--warn'"></span>{{ identity?.state === 'paired' ? 'Pareada' : 'Verificar em Dispositivos' }}</span>
+        </div>
+        <div v-if="runtime.platform === 'linux'" class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="power" /></span>
+          <div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" @click="invoke('node_exit')">Encerrar a Aegis</button></div>
+        </div>
+      </div>
+      <details class="settings-expander">
+        <summary><span class="settings-row-icon"><SettingsIcon name="bug" /></span><span class="settings-row-text"><span class="settings-row-title">Diagnóstico técnico</span></span></summary>
+        <ReminderActionSync :settings="actionSettings" /><DiagnosticsPanel />
+      </details>
     </section>
   </SettingsShell>
 </template>
-<style scoped>.about-brand { display: flex; gap: 16px; align-items: center; }.about-brand > div:first-child { width: 52px; height: 52px; flex-shrink: 0; }.about-brand > div { min-width: 0; }.about-brand h2 { margin-bottom: 8px; }</style>
+<style scoped>
+.about-brand { display: flex; gap: 16px; align-items: center; }
+.about-brand > div:first-child { width: 56px; height: 56px; flex-shrink: 0; }
+.about-brand > div { min-width: 0; }
+.about-brand h2 { margin-bottom: 6px; }
+.about-release-codename { margin-top: 14px; }
+.update-check-status { font-size: .8125rem; }
+</style>

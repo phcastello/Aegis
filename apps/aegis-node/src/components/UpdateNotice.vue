@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import type { useUpdates } from '../composables/useUpdates';
 defineProps<{ updates: ReturnType<typeof useUpdates>; workActive?: boolean }>();
 </script>
 <template>
   <aside v-if="updates.visible.value" class="update-notice" :class="{ 'update-notice--recovery': updates.update.value?.distributionKind === 'rollback' }" aria-label="Atualização da Aegis" role="status">
+    <span class="settings-row-icon"><SettingsIcon name="download" /></span>
     <div class="update-notice-content">
       <template v-if="updates.update.value">
         <strong class="update-title-desktop">{{ updates.update.value.distributionKind === 'rollback' ? 'Atualização de recuperação disponível' : `Aegis ${updates.update.value.version} disponível` }}</strong>

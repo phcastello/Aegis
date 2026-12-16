@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
+import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 interface InstructionSettings { text: string; revision: string }
 const emit = defineEmits<{ dirty: [value: boolean] }>();
@@ -61,29 +62,41 @@ onMounted(load);
 <template>
   <section>
     <h2>Personalidade</h2>
-    <p v-if="busy && !saved" role="status">Carregando instruções…</p>
-    <form v-if="saved" @submit.prevent="save">
-      <label for="custom-instructions">Instruções personalizadas</label>
-      <p id="instruction-scope" class="settings-muted">Diga como prefere receber as respostas. Vale para o chat e o hands-free em todos os seus dispositivos.</p>
-      <textarea id="custom-instructions" v-model="draft" rows="6" maxlength="2000" :disabled="busy"
-        aria-describedby="instruction-scope instruction-length" @input="status = ''; error = ''"></textarea>
-      <p id="instruction-length" class="settings-muted">{{ draft.length }} de 2.000 caracteres</p>
-      <div v-if="conflict" role="alert">
-        <p>Outro dispositivo alterou as instruções. Confira a versão salva antes de substituí-la.</p>
+    <p v-if="busy && !saved" class="settings-muted" role="status">Carregando instruções…</p>
+    <form v-if="saved" class="settings-group" @submit.prevent="save">
+      <label for="custom-instructions" class="settings-group-title">Instruções personalizadas</label>
+      <div class="personality-field">
+        <p id="instruction-scope" class="settings-row-subtitle">Diga como prefere receber as respostas.</p>
+        <textarea id="custom-instructions" v-model="draft" rows="7" maxlength="2000" :disabled="busy"
+          aria-describedby="instruction-scope instruction-scope-more instruction-length" @input="status = ''; error = ''"></textarea>
+        <p id="instruction-length" class="settings-row-subtitle">{{ draft.length }} de 2.000 caracteres</p>
+        <div class="personality-footer">
+          <button type="button" class="settings-quiet" :disabled="busy || !draft" @click="draft = ''; status = ''; error = ''">Limpar campo</button>
+          <button type="submit" class="settings-primary" :disabled="busy || !dirty"><SettingsIcon name="check" />{{ busy ? 'Salvando…' : conflict ? 'Salvar minha versão' : 'Salvar' }}</button>
+        </div>
+      </div>
+      <div v-if="conflict" class="personality-conflict" role="alert">
+        <p class="settings-error">Outro dispositivo alterou as instruções. Confira a versão salva antes de substituí-la.</p>
         <blockquote class="saved-instructions">{{ saved.text || 'Instruções apagadas' }}</blockquote>
-        <button type="button" :disabled="busy" @click="useSaved">Usar versão salva</button>
+        <button type="button" :disabled="busy" @click="useSaved"><SettingsIcon name="refresh" />Usar versão salva</button>
       </div>
-      <div class="settings-actions">
-        <button type="submit" :disabled="busy || !dirty">{{ busy ? 'Salvando…' : conflict ? 'Salvar minha versão' : 'Salvar' }}</button>
-        <button type="button" :disabled="busy || !draft" @click="draft = ''; status = ''; error = ''">Limpar campo</button>
-      </div>
+      <details class="settings-help">
+        <summary>Saiba mais</summary>
+        <p id="instruction-scope-more">Vale para o chat e o hands-free em todos os seus dispositivos.</p>
+      </details>
     </form>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <button v-if="!saved && !busy && error" type="button" @click="load">Tentar novamente</button>
-    <p v-if="status" role="status">{{ status }}</p>
+    <p v-if="error" class="settings-error personality-message" role="alert">{{ error }}</p>
+    <div v-if="!saved && !busy && error" class="settings-actions"><button type="button" @click="load"><SettingsIcon name="refresh" />Tentar novamente</button></div>
+    <p v-if="status" class="settings-status personality-message" role="status"><span class="settings-dot settings-dot--ok"></span>{{ status }}</p>
   </section>
 </template>
 
 <style scoped>
-.saved-instructions { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
+.personality-field { display: grid; gap: 10px; }
+.personality-field textarea { min-height: 9rem; line-height: 1.5; resize: vertical; }
+.personality-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#instruction-length { margin-top: -4px; text-align: right; }
+.personality-conflict { display: grid; gap: 10px; justify-items: start; }
+.personality-message { margin-top: 12px; }
+.saved-instructions { justify-self: stretch; margin: 0; padding: 10px 12px; border-left: 3px solid var(--line-strong); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
