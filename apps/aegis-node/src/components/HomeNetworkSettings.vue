@@ -145,7 +145,8 @@ onBeforeUnmount(() => {
       <div v-if="isReferencePhone === true" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="phone" /></span><div class="settings-row-text"><span class="settings-row-subtitle">Este é o seu celular para localização e Wi-Fi de casa.</span></div></div>
       <div v-else-if="isReferencePhone === false" class="settings-row"><span class="settings-row-icon"><SettingsIcon name="phone" /></span><div class="settings-row-text"><span class="settings-row-subtitle">Em Dispositivos, selecione <strong>Usar como meu celular</strong> para que este Android confirme o Wi-Fi de casa.</span></div></div>
       <p v-if="stateText" class="settings-status" role="status"><span class="settings-dot" :class="stateDot" aria-hidden="true"></span>{{ stateText }}</p>
-      <template v-for="network in state.networks" :key="network.id">
+      <ul v-if="state.networks?.length" class="home-network-list" role="list">
+        <li v-for="network in state.networks" :key="network.id">
         <div class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="wifi" /></span>
           <div class="settings-row-text">
@@ -166,7 +167,8 @@ onBeforeUnmount(() => {
             <button type="button" :disabled="busy" @click="quietHours = null; feedback = ''">Cancelar</button>
           </div>
         </form>
-      </template>
+        </li>
+      </ul>
       <div v-if="!state.locationEnabled || !state.preciseLocation || !state.backgroundLocation" class="settings-row">
         <span class="settings-row-icon"><SettingsIcon name="crosshair" /></span>
         <div class="settings-row-text">
@@ -186,4 +188,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .home-network-actions { display: flex; flex: none; gap: 4px; }
+/* The networks stay a list (one item per network, its quiet-hours form inside) for assistive technology. */
+.settings-group > .home-network-list { padding: 0; list-style: none; }
+.home-network-list > li + li { border-top: 1px solid var(--line); }
+.home-network-list .settings-form { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); }
 </style>
