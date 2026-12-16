@@ -73,6 +73,10 @@ STAGES = ("stt", "chat", "tts")
 TURN_INTS = ("queuedBlocksAtCue", "blocksBeforeSpeechEstimate", "endpointSilenceFrames", "capturedBlocks",
              "firstUsefulPcmFrame")
 EMPTY_KEYS = ("emptyAfterCue", "emptyContinuation")
+CLAIM_TRANSPORTS = ("direct", "preconnected_ready", "preconnected_waited", "preconnect_failed")
+PRECONNECT_MARKS = ("claim_preconnect_started", "claim_preconnect_connected")
+PREVIEW_TURN_KEYS = ("wakeId", "wakeDecisionToEndpointMs", "marksDropped", "serverStages")  # kept out of the turns output
+DEVICE_NETWORKS = ("none", "wifi", "cellular", "ethernet", "bluetooth", "other")
 MISSING = "(missing)"
 CROSS_DEVICE = [
     ("offset:cue_enqueued", "decision to cue request/enqueue"),
@@ -86,7 +90,7 @@ KNOWN_MARKS = set(OFFSET_MARKS) | {m for row in DURATIONS for m in row[1:3]} | {
     "verification_worker_started", "cue_worker_started", "cue_play_returned", "cue_first_head_observed",
     "detector_released", "conversation_event_emitted", "cue_track_built", "cue_pcm_written",
     "verification_prefix_started", "verification_prefix_finished", "claim_identity_recheck_lock_acquired",
-    "cue_first_frame_presented_estimate"}
+    "cue_first_frame_presented_estimate"} | set(PRECONNECT_MARKS)
 CAPTURE_FRAMES_PER_MS = 16  # 16000 Hz capture
 
 
@@ -123,6 +127,24 @@ def _flag(v):
     return None if v is None else (v if type(v) is bool else "other")
 
 
+CLAIM_TRANSPORT = _enum(CLAIM_TRANSPORTS)
+DEVICE_NETWORK = _enum(DEVICE_NETWORKS)
+
+
+def _server_stages(v):
+    # all or nothing, as the producer validates it: None (malformed) unless every item is valid and stage names are unique
+    if not isinstance(v, list):
+        return None
+    out, names = [], set()
+    for s in v:
+        stage = _token(s.get("stage")) if isinstance(s, dict) else None
+        if stage is None or stage in names or any(_int(s.get(k)) is None for k in ("endMs", "totalMs", "n")):
+            return None
+        names.add(stage)
+        out.append({"stage": stage, "endMs": s["endMs"], "totalMs": s["totalMs"]})
+    return out
+
+
 # (telemetry key, source keys in order, normaliser); a source key absent from the turn leaves the field missing
 TURN_FIELDS = [
     ("kind", ("turnKind", "kind"), _enum(TURN_KINDS)),
@@ -152,6 +174,16 @@ def _turn(t):
     tel = _telemetry(t)
     if tel:  # kept out of old exports so their records and output stay as they were
         turn["telemetry"] = tel
+    # preview keys: each is stored only when present; a malformed value is stored as None and never joined or summed
+    if "wakeId" in t:
+        turn["wakeId"] = _token(t["wakeId"])
+    if "wakeDecisionToEndpointMs" in t:
+        turn["wakeDecisionToEndpointMs"] = _int(t["wakeDecisionToEndpointMs"])
+    if "marksDropped" in t:
+        dropped = _int(t["marksDropped"])
+        turn["marksDropped"] = dropped if dropped is not None and dropped >= 0 else None
+    if "serverStages" in t:
+        turn["serverStages"] = _server_stages(t["serverStages"])
     return turn
 
 
@@ -211,6 +243,12 @@ def parse_export(data):
             "offsetsMs": offsets,
             "coordinator": {k: v for k, v in coord.items() if v is not None} or None,
             "capture": capture,
+            # preview keys; None when absent (or malformed for wakeId), so older exports fall into the 'absent' groups
+            "wakeId": _token(raw.get("wakeId")),
+            "claimTransport": CLAIM_TRANSPORT(_dict(raw.get("coordinator")).get("claimTransport")),
+            "device": None if "device" not in raw else {
+                "locked": _flag(_dict(raw["device"]).get("locked")),
+                "network": DEVICE_NETWORK(_dict(raw["device"]).get("network"))},
         })
     if platform == "android":
         events = data.get("events") if isinstance(data.get("events"), list) else []
@@ -263,7 +301,8 @@ def analyse(exports, days_since=None, days_until=None):
     capture = defaultdict(lambda: {"ages": [], "frames": [], "impossible": 0})
     counts = Counter(dict.fromkeys(("read", "duplicates_dropped", "kept", "skipped_fields", "days_kept",
                                     "days_superseded", "days_outside_window"), 0))
-    for ex in exports:
+    kept = []  # (input number, record) of every kept record, for the per-file preview sections
+    for i, ex in enumerate(exports, 1):
         counts["skipped_fields"] += ex["skipped"]
         for rec in ex["records"]:
             counts["read"] += 1
@@ -273,6 +312,7 @@ def analyse(exports, days_since=None, days_until=None):
                 continue
             seen.add(key)
             counts["kept"] += 1
+            kept.append((i, rec))
             g = (rec["platform"], rec["appVersion"], rec["build"])
             if rec["offsetBasis"]:
                 basis[rec["platform"]].add(rec["offsetBasis"])
@@ -335,7 +375,7 @@ def analyse(exports, days_since=None, days_until=None):
              for i, ex in enumerate(exports, 1) if ex["empty"]]
     return {"agg": agg, "impossible": impossible, "outcomes": outcomes, "unknown": unknown, "basis": basis,
             "capture": capture, "counts": counts, "days": days, "days_window": {"since": days_since, "until": days_until},
-            "turn_groups": turn_groups, "inputs": len(exports), "empty": empty}
+            "turn_groups": turn_groups, "inputs": len(exports), "empty": empty, "kept": kept}
 
 
 def _groups(a, records_only=False):
@@ -404,7 +444,9 @@ def turn_rows(a):
             out.append(entry)
             continue
         ok = [t for t in tg["turns"] if t["outcome"] in DELIVERED_TURNS]
-        entry.update(status="exported", turns=tg["turns"], delivered_turns=len(ok),
+        entry.update(status="exported",
+                     turns=[{k: v for k, v in t.items() if k not in PREVIEW_TURN_KEYS} for t in tg["turns"]],
+                     delivered_turns=len(ok),
                      not_delivered=dict(Counter(t["outcome"] for t in tg["turns"] if t["outcome"] not in DELIVERED_TURNS)))
         entry["b"] = "no valid sample" if not ok else {
             m: summarize([t["durationsMs"][m] for t in ok if m in t["durationsMs"]]) for m in TURN_METRICS}
@@ -558,6 +600,130 @@ def capture_rows(a):
     return rows
 
 
+def _state(v):
+    # absent (None) is its own label here; other values reuse the report's labels
+    return "absent" if v is None else _label(v)
+
+
+def claim_rows(a):
+    # one row per input file and claim token; reached = cue request enqueued; percentiles only from valid observations
+    rows = {}
+    for i, rec in a["kept"]:
+        tok = rec["claimTransport"] or "absent"
+        row = rows.setdefault((i, tok), {"input": i, "platform": rec["platform"], "appVersion": rec["appVersion"],
+                                         "build": rec["build"], "claimTransport": tok, "records": 0, "reached": 0,
+                                         "impossible": 0, "vals": []})
+        offs = rec["offsetsMs"]
+        row["records"] += 1
+        row["reached"] += "cue_enqueued" in offs
+        if rec["outcome"] == SUCCESS and rec["cueResult"] == CUE_OK and "primary_candidate_observed" in offs \
+                and "cue_enqueued" in offs:
+            d = offs["cue_enqueued"] - offs["primary_candidate_observed"]
+            if d < 0:
+                row["impossible"] += 1
+            else:
+                row["vals"].append(d)
+    order = CLAIM_TRANSPORTS + ("other", "absent")
+    out = []
+    for key in sorted(rows, key=lambda k: (k[0], order.index(k[1]))):
+        row = rows[key]
+        out.append({**{k: v for k, v in row.items() if k != "vals"}, **summarize(row["vals"])})
+    return out
+
+
+def early_rows(a):
+    # counts over every kept record; percentiles of connected - started only from valid observations
+    groups = defaultdict(lambda: {"both": 0, "started_only": 0, "impossible": 0, "vals": []})
+    for _, rec in a["kept"]:
+        offs = rec["offsetsMs"]
+        started, connected = (m in offs for m in PRECONNECT_MARKS)
+        g = groups[(rec["platform"], rec["appVersion"], rec["build"])]
+        g["both"] += started and connected
+        g["started_only"] += started and not connected
+        if started and connected and rec["outcome"] == SUCCESS and rec["cueResult"] == CUE_OK:
+            d = offs[PRECONNECT_MARKS[1]] - offs[PRECONNECT_MARKS[0]]
+            if d < 0:
+                g["impossible"] += 1
+            else:
+                g["vals"].append(d)
+    out = []
+    for key in sorted(groups, key=_sort_key):
+        g = groups[key]
+        out.append({"platform": key[0], "appVersion": key[1], "build": key[2], "records_with_both": g["both"],
+                    "started_without_connected": g["started_only"], "impossible": g["impossible"], **summarize(g["vals"])})
+    return out
+
+
+def join_section(a):
+    # a turn joins only when its wakeId matches exactly one kept wake record; nothing is paired by time or order
+    recs = [rec for _, rec in a["kept"]]
+    wake_ids = Counter(r["wakeId"] for r in recs if r["wakeId"])
+    turns = [t for tg in a["turn_groups"].values() for t in tg["turns"]]
+    joined, vals = 0, []
+    for t in turns:
+        if t.get("wakeId") and wake_ids[t["wakeId"]] == 1:
+            joined += 1
+            if t["outcome"] in DELIVERED_TURNS and t.get("wakeDecisionToEndpointMs") is not None:
+                vals.append(t["wakeDecisionToEndpointMs"])
+    return {"turns": len(turns), "joined": joined, "not_joined": len(turns) - joined,
+            "wake_records_with_wakeId": sum(wake_ids.values()), "wakeDecisionToEndpointMs": summarize(vals)}
+
+
+def stage_section(turns):
+    # appearances count every valid turn; totalMs and endMs percentiles use delivered turns only, as the turn metrics do
+    malformed, per = 0, defaultdict(lambda: {"turns": 0, "totalMs": [], "endMs": []})
+    for t in turns:
+        if "serverStages" not in t:
+            continue
+        if t["serverStages"] is None:
+            malformed += 1
+            continue
+        delivered = t["outcome"] in DELIVERED_TURNS
+        for s in t["serverStages"]:
+            p = per[s["stage"]]
+            p["turns"] += 1
+            if delivered:
+                p["totalMs"].append(s["totalMs"])
+                p["endMs"].append(s["endMs"])
+    return {"malformed": malformed, "stages": [
+        {"stage": name, "turns": p["turns"], "totalMs": summarize(p["totalMs"]), "endMs": summarize(p["endMs"])}
+        for name, p in sorted(per.items())]}
+
+
+def marks_section(turns):
+    vals = [t["marksDropped"] for t in turns if "marksDropped" in t]
+    valid = [v for v in vals if v is not None]
+    return {"turns": len(valid), "sum": sum(valid), "malformed": len(vals) - len(valid)}
+
+
+def device_section(recs):
+    # counts only; absent means the wake record has no device object or no such field
+    dev = [r["device"] or {} for r in recs]
+    return {"wake_records": len(recs), "with_device": sum(r["device"] is not None for r in recs),
+            "locked": dict(sorted(Counter(_state(d.get("locked")) for d in dev).items())),
+            "network": dict(sorted(Counter(_state(d.get("network")) for d in dev).items()))}
+
+
+def extension_sections(a):
+    # each section appears only when a kept record or turn carries its key, so older exports keep the same output
+    recs = [rec for _, rec in a["kept"]]
+    turns = [t for tg in a["turn_groups"].values() for t in tg["turns"]]
+    out = {}
+    if any(r["claimTransport"] for r in recs):
+        out["claim_transport"] = claim_rows(a)
+    if any(m in r["offsetsMs"] for r in recs for m in PRECONNECT_MARKS):
+        out["early_connection"] = early_rows(a)
+    if any("wakeId" in t for t in turns) or any(r["wakeId"] for r in recs):
+        out["turn_wake_join"] = join_section(a)
+    if any("serverStages" in t for t in turns):
+        out["server_stages"] = stage_section(turns)
+    if any("marksDropped" in t for t in turns):
+        out["marks_dropped"] = marks_section(turns)
+    if any(r["device"] is not None for r in recs):
+        out["device_state"] = device_section(recs)
+    return out
+
+
 def build_report(a):
     rep = {
         "method": METHOD, "caveat": CAVEAT, "inputs": a["inputs"], "records": dict(a["counts"]),
@@ -576,6 +742,7 @@ def build_report(a):
     cap = capture_rows(a)
     if cap:
         rep["capture"] = cap
+    rep.update(extension_sections(a))
     return rep
 
 
@@ -687,7 +854,54 @@ def render(rep):
                  for p, d in row["platforms"].items()]
         diff = "; ".join(f"|{d['a']} - {d['b']}| of medians = {d['abs_median_diff']}" for d in row["diffs"]) or "one platform only"
         L.append(f"{row['label']} [{row['metric']}]: " + " | ".join(parts) + " | " + diff)
+    L += _extension_lines(rep)
     L.append(CAVEAT)
+    return L
+
+
+def _summ(s):
+    return f"n={s['n']} p50={_f(s['p50'])} p95={_p95(s)} max={_f(s['max'])}"
+
+
+def _extension_lines(rep):
+    # sections of the preview keys; each one is printed only when build_report produced it
+    L = []
+    if "claim_transport" in rep:
+        L += ["", "== claim transport (wake records per input file and token; candidate to cue request, ms; "
+              "successful completed observations only; reached = cue request enqueued) =="]
+        for r in rep["claim_transport"]:
+            L.append(f"input {r['input']}: {_s(r['platform'])} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])} "
+                     f"claimTransport={r['claimTransport']} records={r['records']} reached={r['reached']} "
+                     f"impossible={r['impossible']} {_summ(r)}")
+    if "early_connection" in rep:
+        L += ["", "== early claim connection (claim_preconnect_started and claim_preconnect_connected, ms; connected - "
+              "started from successful completed observations only) =="]
+        for r in rep["early_connection"]:
+            L.append(f"{r['platform']} {_s(r['appVersion'], '(missing)')} build={_s(r['build'])}: "
+                     f"records_with_both={r['records_with_both']} started_without_connected={r['started_without_connected']} "
+                     f"impossible={r['impossible']} {_summ(r)}")
+    if "turn_wake_join" in rep:
+        j = rep["turn_wake_join"]
+        L += ["", "== turn joined to its activation (wakeId matching exactly one wake record; wakeDecisionToEndpointMs, "
+              "ms, delivered joined turns, signed) =="]
+        L.append(f"turns={j['turns']} joined={j['joined']} not_joined={j['not_joined']} "
+                 f"wake_records_with_wakeId={j['wake_records_with_wakeId']}")
+        L.append(f"wakeDecisionToEndpointMs: {_summ(j['wakeDecisionToEndpointMs'])}")
+    if "server_stages" in rep:
+        ss = rep["server_stages"]
+        L += ["", "== server stages (per stage: turns it appears in; totalMs and endMs, ms, delivered turns only) =="]
+        L.append(f"malformed serverStages values: {ss['malformed']}")
+        for st in ss["stages"]:
+            L.append(f"{st['stage']}: turns={st['turns']} totalMs {_summ(st['totalMs'])} | endMs {_summ(st['endMs'])}")
+    if "marks_dropped" in rep:
+        m = rep["marks_dropped"]
+        L += ["", "== dropped marks (turns; sum of marksDropped) =="]
+        L.append(f"turns={m['turns']} sum={m['sum']} malformed={m['malformed']}")
+    if "device_state" in rep:
+        d = rep["device_state"]
+        L += ["", "== device state (preview wake records; counts only; absent = not reported) =="]
+        L.append(f"wake_records={d['wake_records']} with_device={d['with_device']} locked: {_kv(d['locked'])} "
+                 f"| network: {_kv(d['network'])}")
     return L
 
 
