@@ -72,6 +72,25 @@ public sealed class SentinelDigestWriterTests
         Assert.Null(SentinelDigestWriter.Parse(Answer(Line([1, 2], Invitations[0], ["abempet/docker", "relatório"])), summaries));
     }
 
+    [Fact]
+    public void ACountWrittenInWordsThatNoSourceNoticeHasIsRejected()
+    {
+        const string text = "Você recebeu quatro convites para colaborar nos repositórios abempet/docker, abempet/site, abempet/api e abempet/app.";
+
+        Assert.Null(SentinelDigestWriter.Parse(Answer(Line([1, 2, 3, 4], text, Repositories)), Invitations));
+    }
+
+    [Fact]
+    public void ACountWrittenInWordsIsAcceptedWhenASourceNoticeHasTheSameWord()
+    {
+        string[] summaries = ["Você tem dois convites do GitHub para abempet/docker.", "Você tem dois convites do GitHub para abempet/site."];
+        const string text = "Você tem dois convites do GitHub para abempet/docker e abempet/site.";
+
+        var line = Assert.Single(SentinelDigestWriter.Parse(Answer(Line([1, 2], text, ["abempet/docker", "abempet/site"])), summaries)!);
+
+        Assert.Equal(text, line.Text);
+    }
+
     public static TheoryData<string, string> InvalidAnswers() => new()
     {
         { "sentence without two of its items", Answer(Line([1, 2, 3, 4],
