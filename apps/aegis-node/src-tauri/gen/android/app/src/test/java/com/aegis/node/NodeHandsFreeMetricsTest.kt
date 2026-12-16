@@ -569,6 +569,32 @@ class NodeHandsFreeMetricsTest {
         assertEquals(4,eager-deferred)
     }
 
+    @Test fun previewRingKeepsTurnRecordsThroughALongSession() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1000L},{wall},{zone},preview=true)
+        repeat(400){turn->
+            metrics.event("turn_latency",JSONObject().put("turn",turn))
+            repeat(3){metrics.event("state",JSONObject().put("value","s${turn}_$it"))}
+        }
+        val events=JSONObject(metrics.export()).getJSONArray("events")
+        assertEquals(256,events.length())
+        val names=(0 until events.length()).map{events.getJSONObject(it).getString("name")}
+        assertTrue(names.count{it=="turn_latency"}>=128)
+        assertEquals(399,events.getJSONObject(names.lastIndexOf("turn_latency")).getJSONObject("details").getInt("turn"))
+        assertEquals("s399_2",events.getJSONObject(names.lastIndexOf("state")).getJSONObject("details").getString("value"))
+    }
+
+    @Test fun nonPreviewRingEvictsFirstInFirstOutForAMixedSequence() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1000L},{wall},{zone})
+        repeat(300){seq->
+            metrics.event(if(seq%3==0)"turn_latency" else "state",JSONObject().put("seq",seq))
+        }
+        val events=JSONObject(metrics.export()).getJSONArray("events")
+        assertEquals(128,events.length())
+        assertEquals((172 until 300).toList(),(0 until events.length()).map{events.getJSONObject(it).getJSONObject("details").getInt("seq")})
+    }
+
     @Test fun deferredStateEventAppearsInTheNextCheckpoint() {
         val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
         var saves=0;var last=""
