@@ -601,4 +601,63 @@ class NodeHandsFreeWakeElectionTest {
         println("T11 direct median=${directMedian}ms max=${direct.maxOrNull()}ms; preconnected median=${earlyMedian}ms max=${early.maxOrNull()}ms")
         assertTrue("preconnected median $earlyMedian vs direct $directMedian", earlyMedian + 100 <= directMedian)
     }
+
+    private fun delayedGrant(delayMs: Long) = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            if (request.method == "DELETE") return MockResponse().setResponseCode(200)
+            val activationId = JSONObject(request.body.clone().readUtf8()).getString("activationId")
+            return MockResponse().setHeadersDelay(delayMs, TimeUnit.MILLISECONDS)
+                .setBody(JSONObject().put("activationId", activationId).put("decision", "granted").toString())
+        }
+    }
+
+    private fun realClock() = { System.nanoTime() / 1_000_000 }
+    private fun inMs(ms: Long) = realClock()() + ms // the deadline is an absolute clock reading
+
+    @Test fun lateResponseOnTheEarlyPathIsUnavailableWithinTheDeadlineMargin() {
+        val server = mockServer(dispatcher = delayedGrant(1500))
+        val shared = client()
+        try {
+            HandsFreeWakeElection({ sessionFor(server) }, realClock(), inMs(400), { true }, false, shared).use { election ->
+                assertTrue(election.preconnect())
+                assertTrue(awaitUntil { election.preconnectConnectedAtMs != null })
+                val started = System.nanoTime()
+                assertEquals(HandsFreeWakeElection.Decision.UNAVAILABLE, election.claim(window, .9f))
+                val tookMs = (System.nanoTime() - started) / 1_000_000
+                println("T1 claim returned after ${tookMs}ms")
+                assertTrue("claim took $tookMs ms", tookMs <= 800)
+                assertEquals(1, server.requestCount)
+                assertEquals("POST", checkNotNull(server.takeRequest(1, TimeUnit.SECONDS)).method)
+                election.close()
+            }
+            assertTrue(awaitUntil { shared.connectionPool.connectionCount() == shared.connectionPool.idleConnectionCount() })
+        } finally { server.shutdown() }
+    }
+
+    @Test fun grantedResponseArrivingAfterTheDeadlineIsRefusedOnTheEarlyPath() {
+        val server = mockServer(dispatcher = delayedGrant(500))
+        try {
+            HandsFreeWakeElection({ sessionFor(server) }, realClock(), inMs(300), { true }, false, client()).use { election ->
+                assertTrue(election.preconnect())
+                assertTrue(awaitUntil { election.preconnectConnectedAtMs != null })
+                assertEquals(HandsFreeWakeElection.Decision.UNAVAILABLE, election.claim(window, .9f))
+                assertFalse(election.canActivate())
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun unclaimedUnclosedElectionReturnsItsConnectionAfterTheDeadline() {
+        val server = mockServer()
+        val shared = client()
+        try {
+            val election = HandsFreeWakeElection({ sessionFor(server) }, realClock(), inMs(300), { true }, false, shared)
+            assertTrue(election.preconnect())
+            assertTrue(awaitUntil { election.preconnectConnectedAtMs != null })
+            assertTrue(awaitUntil(1300) { shared.connectionPool.connectionCount() == shared.connectionPool.idleConnectionCount() })
+            assertEquals(0, server.requestCount)
+            election.close()
+            Thread.sleep(200)
+            assertEquals(0, server.requestCount)
+        } finally { server.shutdown() }
+    }
 }

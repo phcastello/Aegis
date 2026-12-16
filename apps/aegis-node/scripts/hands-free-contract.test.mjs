@@ -419,3 +419,13 @@ test('vault reuses the decrypted record only after the keystore key and the same
   assert.equal(vault.split('vaultMemo.clear()').length - 1, 2);
   assert.ok(vault.lastIndexOf('vaultMemo.clear()') < vault.indexOf('vaultMemo.get('), 'both clears precede the memo lookup');
 });
+
+test('hands-free capture keeps owning the early election until the pending verification exists', () => {
+  const src = androidSource('NodeHandsFree');
+  const construct = src.indexOf('pendingVerification=HandsFreePendingWakeVerification(');
+  const arg = src.indexOf('election=election', construct);
+  const clear = src.indexOf('wakeElection=null', arg);
+  assert.ok(construct > 0 && arg > construct && clear > arg, 'wakeElection must be cleared only after the constructor that receives election=election.');
+  assert.ok(!/val election=wakeElection;wakeElection=null/.test(src));
+  assert.match(src, /finally\s*\{[\s\S]*?wakeElection\?\.close\(\);wakeElection=null/);
+});
