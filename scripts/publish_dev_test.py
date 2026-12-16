@@ -206,6 +206,60 @@ class PublicationTests(unittest.TestCase):
                         host.preflight(candidate)
                     self.assertFalse((host.op / "compose-reconciliation.json").exists())
 
+    def test_reviewed_ai_provider_routing_requires_exact_change_and_openai_still_active(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        added = [line for line in after.split("\n") if line.startswith((
+            "      AEGIS_AI_PROVIDER:", "      AEGIS_AI_FALLBACK_PROVIDER:", "      ANTHROPIC_API_KEY:",
+            "      AEGIS_ANTHROPIC_CHAT_MODEL:", "      AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT:",
+            "      AEGIS_ANTHROPIC_UTILITY_MODEL:"))]
+        self.assertEqual(len(added), 6)
+        before = "\n".join(line for line in after.split("\n") if line not in added).replace(
+            "      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n", "      OPENAI_API_KEY: ${OPENAI_API_KEY}\n")
+        paths, env = ["docker-compose.yml"], {"OPENAI_API_KEY": "key", "AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_ai_provider_routing(paths, before, after, env))
+        cases = [
+            (paths, before, after, {}),
+            (paths, before, after, {**env, "OPENAI_API_KEY": ""}),
+            (paths, before, after, {**env, "AEGIS_AI_PROVIDER": "anthropic"}),
+            (paths, before, after, {**env, "ANTHROPIC_API_KEY": "key"}),
+            (paths, before, after, {**env, "AEGIS_ANTHROPIC_CHAT_MODEL": "claude-sonnet-5-5"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("AEGIS_AI_PROVIDER:-openai", "AEGIS_AI_PROVIDER:-anthropic"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_ai_provider_routing(changed, old, new, environment))
+
+    def test_preflight_records_ai_provider_reconciliation_only_while_openai_is_active(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        before = "\n".join(line for line in after.split("\n") if not line.startswith((
+            "      AEGIS_AI_PROVIDER:", "      AEGIS_AI_FALLBACK_PROVIDER:", "      ANTHROPIC_API_KEY:",
+            "      AEGIS_ANTHROPIC_"))).replace("OPENAI_API_KEY: ${OPENAI_API_KEY:-}", "OPENAI_API_KEY: ${OPENAI_API_KEY}")
+        running = {"AEGIS_CHAT_REASONING_EFFORT": "low", "OPENAI_API_KEY": "key"}
+        for runtime, expected in ((running, True), ({**running, "AEGIS_AI_PROVIDER": "anthropic"}, False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                host = object.__new__(dev.PrivateHost)
+                host.source = host.op = Path(directory)
+                host.api_env = runtime
+                host.api = host.pwa = host.pg = {"State": {"Running": True}}
+                host.others = []
+                host.git = lambda *args: "docker-compose.yml" if args[0] == "diff" else ""
+                host.run = lambda args, **kwargs: before if args[2].startswith("old:") else after
+                host.gh = lambda path: {"status": "identical"} if path.startswith("compare/") else {"check_runs": []}
+                host.validate = lambda *args, **kwargs: None
+                candidate = plan(previous={"backend": {"sha": "old"}}, branch="feature")
+                if expected:
+                    host.preflight(candidate)
+                    evidence = json.loads((host.op / "compose-reconciliation.json").read_text())
+                    self.assertEqual(evidence["reviewedChange"], "ai-provider-routing-with-openai-still-active")
+                else:
+                    with self.assertRaisesRegex(dev.Blocked, "Compose changes"):
+                        host.preflight(candidate)
+                    self.assertFalse((host.op / "compose-reconciliation.json").exists())
+
     def test_docs_only_no_application_mutation(self):
         host = FixtureHost()
         dev.publish(host, plan(components=()), {})
