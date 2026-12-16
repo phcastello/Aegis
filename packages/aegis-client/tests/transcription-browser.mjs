@@ -189,7 +189,7 @@ try {
               Object.assign(savedNetworks.get(networkId), { quietStartMinutes, quietEndMinutes });
             }
             const removed = args.operation === 'removeHomeNetwork' && savedNetworks.delete(args.payload.networkId);
-            return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, preciseLocation: true,
+            return { supported: true, paired: true, configured: savedNetworks.size > 0, canSave: true, wifiIdentified: true, preciseLocation: true,
               backgroundLocation: true, locationEnabled: true, state: savedNetworks.has(current) ? 'home' : 'unknown',
               networks: [...savedNetworks.values()], saved: args.operation === 'setHomeQuietHours' || savedNetworks.has(current), removed };
           }
@@ -228,6 +228,7 @@ try {
           if (command === 'node_transport_status') return { transportState: 'online' };
           if (command === 'node_consume_reminder_open') return { reminderId: null };
           if (command === 'node_list') return [];
+          if (command === 'node_places') return args.operation === 'list' ? [] : { tileUrl: null, attribution: '', geocodingConfigured: false };
           if (command === 'check_android_update' || command === 'plugin:updater|check') return null;
           if (command === 'node_settings_open') return;
           throw Error('Unavailable synthetic native command');
@@ -285,8 +286,15 @@ try {
         assert.ok(decoded[1].peak <= 1e-30, 'digital-zero codec residue far below PCM resolution');
         await page.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
         const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
-        await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+        // On a phone the section list is its own view: leave the open section before choosing another.
+        const openSection = async name => {
+          const item = settings.getByRole('button', { name, exact: true });
+          if (!(await item.isVisible())) await settings.getByRole('button', { name: 'Voltar', exact: true }).click();
+          await item.click();
+        };
         if (platform === 'android') {
+          // The home Wi-Fi networks are configured with the places.
+          await openSection('Lugares');
           const homeNetwork = settings.getByRole('region', { name: 'Redes Wi-Fi de casa' });
           await homeNetwork.getByRole('button', { name: 'Adicionar Wi-Fi atual' }).click();
           await homeNetwork.getByRole('status').filter({ hasText: 'Wi-Fi de casa detectado neste celular.' }).waitFor();
@@ -305,7 +313,11 @@ try {
           await guestRow.getByText('Silêncio das 22:00 às 07:00', { exact: false }).waitFor();
           await homeNetwork.getByRole('button', { name: 'Remover Casa Visitantes', exact: true }).click();
           await homeNetwork.getByRole('button', { name: 'Remover Casa', exact: true }).waitFor();
-          await homeNetwork.getByRole('status').filter({ hasText: 'O celular ainda não confirmou o Wi-Fi de casa.' }).waitFor();
+          await homeNetwork.getByRole('status').filter({ hasText: 'Este ponto de acesso do Wi-Fi ainda não foi cadastrado.' }).waitFor();
+        }
+        await openSection('Áudio e voz');
+        if (platform === 'android') {
+          assert.equal(await settings.getByRole('region', { name: 'Redes Wi-Fi de casa' }).count(), 0, 'home Wi-Fi no longer sits in audio settings');
           await settings.getByRole('heading', { name: 'Hands-free', exact: true }).waitFor();
           await settings.getByRole('button', { name: 'Permitir microfone', exact: true }).click();
           await settings.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).click();
@@ -319,7 +331,8 @@ try {
           assert.equal(uploads, 1, 'hands-free configuration never uploads audio');
           assert.equal(prompts.length, 0, 'hands-free configuration never sends typed drafts');
         } else assert.equal(await settings.getByRole('heading', { name: 'Hands-free', exact: true }).count(), 1);
-        await settings.getByText('Microfone', { exact: true }).click();
+        // The microphone is a group that is always open in audio settings.
+        await settings.getByRole('group', { name: 'Microfone', exact: true }).getByRole('button', { name: 'Atualizar entradas', exact: true }).click();
         await settings.getByLabel('Entrada de áudio', { exact: true }).selectOption('synthetic-b');
         await settings.getByRole('button', { name: 'Fechar configurações', exact: true }).click();
         await page.evaluate(() => { window.syntheticAudio.silence = false; });
