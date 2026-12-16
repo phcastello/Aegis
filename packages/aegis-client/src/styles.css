@@ -1820,63 +1820,239 @@ button:disabled {
 .notification-notice__action:hover, .notification-notice__close:hover { background: var(--surface-raised); }
 .notification-notice__close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 
-.settings-dialog { width: min(1040px, calc(100vw - 40px)); max-width: none; height: min(800px, calc(100dvh - 64px)); max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-md); color: var(--text); background: var(--surface); box-shadow: 0 24px 80px #0008; }
+/* ==========================================================================
+   SETTINGS: SettingsShell and every panel rendered inside .settings-content.
+   Icons: components/SettingsIcon.vue (<SettingsIcon name="bell" />).
+   A screen is: .settings-section-header, then .settings-group blocks, then .settings-expander blocks.
+   Shared classes (one line each):
+   .settings-section-header  first line of a section: the <h2> plus its actions (icon buttons, one primary).
+   .settings-group           group: optional .settings-group-title, then cells boxed together. Every other
+                             direct child is a cell (rows, .settings-help, status lines, forms).
+   .settings-group-title     small uppercase heading of a group (put it on an <h3>).
+   .settings-row             cell laid out as icon / text / ONE trailing control. Children in this order:
+                             .settings-row-icon, .settings-row-text, then the control (or a value).
+   .settings-row-icon        tinted rounded tile holding one <SettingsIcon>.
+   .settings-row-text        column holding .settings-row-title and, optionally, .settings-row-subtitle.
+   .settings-row-title       row title. As a <label for="..."> the whole row operates its control.
+   .settings-row-subtitle    one line of help or the current value, under the title.
+   .settings-row-value       read-only value at the end of a row.
+   .settings-row-action      <button> used as the row title: the whole row triggers it.
+   .settings-switch          on/off switch: <input type="checkbox" class="settings-switch">.
+   .settings-expander        <details> for a secondary area. Its <summary> holds .settings-row-icon and
+                             .settings-row-text; the chevron is drawn by CSS and turns when open.
+   .settings-help            <details> with folded help text; <summary> is "Saiba mais" (chevron by CSS).
+   .settings-button          plain button look for buttons outside .settings-content (inside, every
+                             <button> already has it). A button may start with a <SettingsIcon>.
+   .settings-primary         the one filled action of a screen.
+   .settings-danger          destructive action.
+   .settings-quiet           text button without a border.
+   .settings-icon-button     40x40 icon-only button; give it aria-label and title.
+   .settings-toolbar         row of equal icon + label buttons under the header.
+   .settings-actions         wrapping row of buttons.
+   .settings-sticky-actions  form buttons pinned to the bottom of the scroll area.
+   .settings-badge           small pill with a state or a count; may start with a .settings-dot.
+   .settings-dot             coloured status dot; modifiers --ok, --warn, --error, --off.
+   .settings-status          short status text (role="status"); may start with a .settings-dot.
+   .settings-error           error or confirmation box in danger colours.
+   .settings-muted           secondary text colour.
+   .settings-empty           empty state: one icon and one line, centred.
+   .settings-card            container of one list item or of an inline editor.
+   .settings-card-header     first line of a card: name on the left, badge on the right.
+   .settings-form            vertical form: labels stacked over 44px inputs.
+   .settings-grid            responsive columns for short fields.
+   .settings-confirm-backdrop, .settings-confirm   discard dialog of the shell.
+   .sr-only                  visually hidden text (defined earlier in this file).
+   Type scale: section title 1.25rem/600, group title .75rem uppercase, row title .9375rem,
+   subtitle .8125rem. Element rules use :where() so any class rule overrides them.
+   Phone (620px or less): the shell header shows the section name, so the section's own <h2>
+   (first child of the section, or inside .settings-section-header) is visually hidden there.
+   ========================================================================== */
+.settings-dialog { --settings-gutter: 32px; --settings-ok: #7dd3a7; --settings-attention: #f0c36d; --settings-tint: color-mix(in srgb, var(--accent) 16%, transparent); width: min(1040px, calc(100vw - 40px)); max-width: none; height: min(800px, calc(100dvh - 64px)); max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-md); color: var(--text); background: var(--surface); box-shadow: 0 24px 80px #0008; }
 .settings-dialog::backdrop { background: rgba(5, 9, 16, .72); }
 .settings-dialog[open] { display: flex; flex-direction: column; }
-.settings-header { display: flex; align-items: center; justify-content: space-between; padding: 20px 24px; border-bottom: 1px solid var(--line); }
-.settings-eyebrow { color: var(--accent); font-size: .72rem; letter-spacing: .08em; }
-.settings-header h1 { margin: 3px 0 0; font-size: 1.3rem; }
-.settings-icon-button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; }
-.settings-icon-button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-.settings-icon-button:hover { background: var(--surface-raised); color: var(--text); }
-.settings-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); flex: 1; min-height: 0; }
-.settings-navigation { display: flex; flex-direction: column; gap: 6px; padding: 16px 12px; border-right: 1px solid var(--line); }
-.settings-navigation button { padding: 12px; border-radius: var(--radius-sm); color: var(--muted); background: transparent; text-align: left; cursor: pointer; min-height: 44px; }
-.settings-navigation button[aria-current=page] { color: var(--accent-strong); background: var(--surface-raised); }
-.settings-content { overflow-y: auto; overscroll-behavior: contain; min-width: 0; padding: 24px; }
-.settings-content h2 { margin: 0 0 8px; font-size: 1.18rem; }
-.settings-content h3 { margin: 0; font-size: 1rem; }
-.settings-content p { line-height: 1.55; }
-.settings-muted, .settings-content small { color: var(--muted); }
-.settings-content small { display: block; line-height: 1.5; }
-.settings-content button, .settings-actions button { min-height: 44px; padding: 9px 13px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--surface-raised); cursor: pointer; }
-.settings-content button.settings-primary { color: var(--accent-ink); background: var(--accent); }
-.settings-content button.settings-danger, .settings-actions button.settings-danger { color: var(--warn); }
-.settings-content button:disabled { cursor: not-allowed; }
-.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.settings-icon { display: block; flex: none; width: 22px; height: 22px; }
+
+/* Shell: header, navigation, content pane. */
+.settings-header { display: flex; align-items: center; gap: 8px; padding: 14px 16px 14px 24px; border-bottom: 1px solid var(--line); }
+.settings-header-title { flex: 1; min-width: 0; }
+.settings-eyebrow { display: block; color: var(--accent); font-size: .72rem; letter-spacing: .08em; }
+.settings-header h1 { margin: 2px 0 0; font-size: 1.125rem; font-weight: 600; line-height: 1.3; }
+.settings-header-section { display: none; margin: 0; font-size: 1.125rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.settings-dialog .settings-back { display: none; }
+.settings-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); flex: 1; min-height: 0; }
+.settings-navigation { display: flex; flex-direction: column; gap: 18px; padding: 16px 12px; overflow-y: auto; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--canvas) 40%, var(--surface)); }
+.settings-nav-group { display: flex; flex-direction: column; gap: 2px; }
+.settings-nav-title { margin: 0 0 4px; padding-inline: 12px; color: var(--quiet); font-size: .75rem; font-weight: 600; letter-spacing: .08em; line-height: 1.4; text-transform: uppercase; }
+.settings-nav-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; column-gap: 8px; row-gap: 1px; min-height: 44px; padding: 8px 12px 8px 46px; border-radius: 12px; color: var(--muted); }
+.settings-nav-item:hover { color: var(--text); background: var(--surface-soft); }
+.settings-navigation button { min-width: 0; padding: 0; color: inherit; background: transparent; font-size: .9375rem; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.settings-navigation button::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.settings-navigation button:focus-visible { outline: 0; }
+.settings-navigation button:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-navigation button .settings-icon { position: absolute; top: calc(50% - 11px); left: 12px; }
+.settings-nav-value { grid-column: 1; overflow: hidden; color: var(--quiet); font-size: .75rem; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.settings-nav-chevron { display: none; align-self: center; }
+@media (min-width: 621px) {
+  .settings-nav-item--current, .settings-nav-item--current:hover { color: var(--accent-strong); background: var(--surface-raised); }
+  .settings-nav-item--current button { font-weight: 600; }
+}
+.settings-content { min-width: 0; padding: 28px var(--settings-gutter) 32px; overflow-y: auto; overscroll-behavior: contain; font-size: .9375rem; }
+.settings-content:focus { outline: 0; }
+.settings-content > * { max-width: 720px; }
+
+/* Text and plain elements (old and new markup). */
+.settings-content :where(h2) { margin: 0 0 6px; font-size: 1.25rem; font-weight: 600; line-height: 1.3; }
+.settings-content :where(h3) { margin: 0; font-size: 1rem; font-weight: 600; }
+.settings-content :where(p) { line-height: 1.55; }
+.settings-muted, .settings-content :where(small) { color: var(--muted); }
+.settings-content :where(small) { display: block; line-height: 1.5; }
+.settings-content :where(details) { margin-top: 16px; }
+.settings-content :where(summary) { display: list-item; min-height: 44px; padding-block: 10px; color: var(--muted); cursor: pointer; }
+.settings-content :where(summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-inline); }
+.settings-content :where(dl) { display: grid; gap: 12px; }
+.settings-content :where(dl > div) { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; }
+.settings-content :where(dt) { color: var(--muted); }
+.settings-content :where(dd) { margin: 0; }
+
+/* Buttons. */
+.settings-content :where(button), .settings-actions :where(button), .settings-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 9px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--surface-raised); font-size: .875rem; line-height: 1.3; cursor: pointer; }
+.settings-content :where(button) > .settings-icon, .settings-button > .settings-icon { width: 18px; height: 18px; }
+.settings-content :where(button):disabled { cursor: not-allowed; }
+.settings-dialog .settings-primary { border-color: transparent; color: var(--accent-ink); background: var(--accent); font-weight: 600; }
+.settings-dialog .settings-danger { border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); background: transparent; }
+.settings-dialog .settings-quiet { border-color: transparent; color: var(--accent-strong); background: transparent; }
+.settings-dialog .settings-icon-button { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 12px; color: var(--muted); background: transparent; cursor: pointer; }
+.settings-icon-button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.settings-dialog .settings-icon-button > .settings-icon { width: 22px; height: 22px; }
+.settings-dialog .settings-icon-button:hover:not(:disabled) { color: var(--text); background: var(--surface-raised); }
+.settings-dialog .settings-icon-button.settings-danger { color: var(--warn); }
+.settings-dialog .settings-header .settings-icon-button { width: 44px; height: 44px; }
+.settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.settings-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.settings-toolbar > * { flex: 1 1 0; min-width: min(100%, 7rem); }
+.settings-sticky-actions { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; padding-block: 12px; border-top: 1px solid var(--line); background: var(--surface); }
+
+/* Form controls. */
+.settings-content :where(input, select, textarea) { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; color: var(--text); background: var(--canvas); font: inherit; font-size: .9375rem; }
+.settings-content :where(input[type=checkbox], input[type=radio]) { flex: none; width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; accent-color: var(--accent); }
+.settings-content :where(input, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-dialog input.settings-switch { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 46px; height: 28px; min-height: 28px; margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface-raised); cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
+.settings-dialog input.settings-switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: transform .16s ease, background-color .16s ease; }
+.settings-dialog input.settings-switch::after { content: ""; position: absolute; inset: -9px -5px; }
+.settings-dialog input.settings-switch:checked { border-color: var(--accent); background: var(--accent); }
+.settings-dialog input.settings-switch:checked::before { background: var(--accent-ink); transform: translateX(18px); }
+.settings-dialog input.settings-switch:disabled { opacity: .5; cursor: not-allowed; }
 .settings-form { display: grid; gap: 16px; margin: 20px 0; }
-.settings-form label { display: grid; gap: 7px; color: var(--muted); font-size: .86rem; }
-.settings-content input, .settings-content select, .settings-content textarea { width: 100%; min-height: 44px; border: 1px solid var(--line-strong); padding: 10px 12px; border-radius: var(--radius-sm); background: var(--canvas); color: var(--text); font: inherit; }
-.settings-content input[type=checkbox] { width: 20px; min-height: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
-.settings-content input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 16px; border-bottom: 1px solid var(--line); }
-.settings-row label { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.settings-form :where(label) { display: grid; gap: 6px; color: var(--muted); font-size: .8125rem; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.settings-card { margin-top: 16px; padding: 18px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-soft); overflow-wrap: anywhere; }
-.settings-card-header { display: flex; align-items: start; gap: 12px; justify-content: space-between; }
-.settings-badge { display: inline-block; color: var(--accent-strong); font-size: .75rem; padding: 4px 8px; border-radius: 8px; background: var(--surface-raised); }
-.settings-empty { padding: 28px 16px; text-align: center; color: var(--muted); }
-.settings-error { padding: 12px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--radius-sm); color: var(--warn); }
+
+/* Section header, groups and rows. */
+.settings-section-header { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.settings-section-header > :where(h2) { flex: 1; min-width: 0; margin: 0; }
+.settings-group { display: flex; flex-direction: column; min-width: 0; margin: 20px 0 0; }
+.settings-dialog .settings-group-title { margin: 0 4px 8px; color: var(--quiet); font-size: .75rem; font-weight: 600; letter-spacing: .08em; line-height: 1.4; text-transform: uppercase; }
+.settings-group > :not(.settings-group-title) { margin: 0; border: 0 solid var(--line); border-width: 1px 1px 0; border-radius: 0; background: var(--surface-soft); }
+.settings-group > :not(.settings-group-title, .settings-row, .settings-expander) { padding: 12px 16px; }
+.settings-group > .settings-help { padding-block: 2px; }
+.settings-group > :where(p, div, span, small):empty { display: none; }
+.settings-group > .settings-group-title + *, .settings-group > :first-child:not(.settings-group-title) { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); }
+.settings-group > :last-child { border-bottom-width: 1px; border-bottom-left-radius: var(--radius-sm); border-bottom-right-radius: var(--radius-sm); }
+.settings-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; min-height: 56px; padding: 10px 16px; }
+.settings-row-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; color: var(--accent-strong); background: var(--settings-tint); }
+.settings-row-icon .settings-icon { width: 20px; height: 20px; }
+.settings-row-text { display: flex; flex: 1 1 0; flex-direction: column; gap: 2px; min-width: min(7rem, 55%); }
+.settings-dialog .settings-row-title { margin: 0; color: var(--text); font-size: .9375rem; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.settings-dialog .settings-row-subtitle { margin: 0; color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
+.settings-row-value { min-width: 0; color: var(--muted); font-size: .875rem; text-align: right; overflow-wrap: anywhere; }
+.settings-row > :where(:not(.settings-row-icon, .settings-row-text)) { flex: 0 1 auto; max-width: 100%; margin-left: auto; }
+.settings-row > :where(label) { display: flex; flex: 1 1 auto; align-items: center; gap: 12px; margin-left: 0; cursor: pointer; }
+.settings-row > :where(select, input:not([type=checkbox], [type=radio])) { width: auto; max-width: 55%; }
+.settings-row :where(button, select, input, textarea, a, details) { position: relative; z-index: 1; }
+.settings-row label.settings-row-title { cursor: pointer; }
+.settings-row label.settings-row-title::after, .settings-row-action::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.settings-dialog .settings-row-action { display: block; position: static; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; text-align: left; cursor: pointer; }
+.settings-row-action:hover:not(:disabled)::after { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.settings-row-action:focus-visible { outline: 0; }
+.settings-row-action:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Expanders and folded help. */
+.settings-expander { min-width: 0; margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.settings-expander > summary { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; border-radius: inherit; color: var(--text); cursor: pointer; list-style: none; }
+.settings-expander > summary::-webkit-details-marker, .settings-help > summary::-webkit-details-marker { display: none; }
+.settings-expander > summary::after, .settings-help > summary::after { content: ""; flex: none; width: 9px; height: 9px; margin: 0 6px 4px auto; border: solid var(--quiet); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg); transition: transform .16s ease; }
+.settings-expander[open] > summary::after, .settings-help[open] > summary::after { margin-bottom: -4px; transform: rotate(-135deg); }
+.settings-expander[open] > summary { margin-bottom: 14px; border-bottom: 1px solid var(--line); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.settings-expander > :not(summary) { margin: 0 16px 14px; }
+.settings-help { margin-top: 8px; color: var(--muted); font-size: .8125rem; }
+.settings-help > summary { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0; color: var(--accent-strong); font-size: .8125rem; cursor: pointer; list-style: none; }
+.settings-help > summary::after { width: 7px; height: 7px; margin: 0 0 3px; border-color: currentColor; }
+.settings-help[open] > summary::after { margin-bottom: -3px; }
+.settings-help > :not(summary) { margin: 0 0 10px; line-height: 1.55; }
+
+/* Status, badges, cards. */
+.settings-badge { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 9px; border-radius: 999px; color: var(--accent-strong); background: var(--surface-raised); font-size: .75rem; font-weight: 500; line-height: 1.4; }
+.settings-dot { display: inline-block; flex: none; width: 8px; height: 8px; margin-inline-end: .5em; border-radius: 50%; background: var(--quiet); vertical-align: .06em; }
+.settings-dot--ok { background: var(--settings-ok); }
+.settings-dot--warn { background: var(--settings-attention); }
+.settings-dot--error { background: #ff8f85; }
+.settings-dot--off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--quiet); }
 .settings-status { color: var(--accent-strong); }
-.settings-content details { margin-top: 16px; }
-.settings-content summary { min-height: 44px; display: list-item; padding-block: 10px; color: var(--muted); cursor: pointer; }
-.settings-content dl { display: grid; gap: 12px; }
-.settings-content dl > div { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; }
-.settings-content dt { color: var(--muted); }
-.settings-content dd { margin: 0; }
-.settings-confirm-backdrop { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; background: #08101dcc; z-index: 5; }
+.settings-error { padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--radius-sm); color: var(--warn); }
+.settings-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; color: var(--muted); font-size: .875rem; text-align: center; }
+.settings-empty > .settings-icon { width: 28px; height: 28px; color: var(--quiet); }
+.settings-card { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-soft); overflow-wrap: anywhere; }
+.settings-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+
+/* Update card inside Atualizações (component styles live in the app). */
+.settings-content .update-notice { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; margin-top: 12px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 9%, var(--surface-soft)); font-size: .8125rem; line-height: 1.45; }
+.settings-content .update-notice-content { min-width: 0; }
+.settings-content .update-notice .settings-row-icon { color: var(--accent-strong); }
+.settings-content .update-notice-actions { display: flex; flex-wrap: wrap; grid-column: 2; gap: 8px; }
+.settings-content .update-notice-actions:empty { display: none; }
+.settings-content .update-notice button { border-color: transparent; font-weight: 600; }
+.settings-content .update-notice button.update-dismiss { color: var(--accent-strong); font-weight: 500; }
+
+/* Discard dialog of the shell. */
+.settings-confirm-backdrop { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: #08101dcc; }
 .settings-confirm { max-width: 420px; padding: 24px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface); }
-.settings-confirm h2 { margin-top: 0; }
+.settings-confirm h2 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; }
+.settings-confirm p { color: var(--muted); line-height: 1.5; }
+.settings-confirm .settings-actions { justify-content: flex-end; margin-top: 20px; }
+
+@media (max-width: 820px) and (min-width: 621px) {
+  .settings-dialog { --settings-gutter: 24px; }
+  .settings-layout { grid-template-columns: 208px minmax(0, 1fr); }
+}
+/* Phone: list-detail. data-view on the dialog is "menu" (navigation only) or "detail" (content only). */
 @media (max-width: 620px) {
-  .settings-dialog { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
-  .settings-header { gap: 12px; padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
-  .settings-header > div { min-width: 0; }
+  .settings-dialog { --settings-gutter: 16px; width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+  .settings-header { gap: 4px; padding: max(8px, env(safe-area-inset-top)) 8px 8px 20px; }
   .settings-header h1 { overflow-wrap: anywhere; }
-  .settings-header > button { flex-shrink: 0; }
-  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .settings-navigation { flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings-navigation button { flex: 0 0 auto; padding: 10px; }
-  .settings-content { padding: 20px 16px max(20px, env(safe-area-inset-bottom)); }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-dialog[data-view=menu] .settings-content, .settings-dialog[data-view=detail] .settings-navigation { display: none; }
+  .settings-dialog[data-view=detail] .settings-header { padding-left: 8px; }
+  .settings-dialog[data-view=detail] .settings-back { display: inline-grid; }
+  .settings-dialog[data-view=detail] .settings-eyebrow { display: none; }
+  .settings-dialog[data-view=detail] .settings-header h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .settings-dialog[data-view=detail] .settings-header-section { display: block; }
+  .settings-navigation { gap: 20px; padding: 12px 16px max(24px, env(safe-area-inset-bottom)); border-right: 0; background: transparent; }
+  .settings-nav-group { gap: 0; }
+  .settings-nav-title { margin: 0 4px 8px; padding: 0; }
+  .settings-nav-item, .settings-nav-item:hover { min-height: 60px; padding: 10px 12px 10px 62px; border: 0 solid var(--line); border-width: 1px 1px 0; border-radius: 0; color: var(--text); background: var(--surface-soft); }
+  .settings-nav-title + .settings-nav-item { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); }
+  .settings-nav-item:last-child { border-bottom-width: 1px; border-bottom-left-radius: var(--radius-sm); border-bottom-right-radius: var(--radius-sm); }
+  .settings-navigation button { font-weight: 500; }
+  .settings-navigation button .settings-icon { top: calc(50% - 18px); left: 13px; box-sizing: border-box; width: 36px; height: 36px; padding: 8px; border-radius: 10px; color: var(--accent-strong); background: var(--settings-tint); }
+  .settings-nav-value { overflow: visible; color: var(--muted); font-size: .8125rem; white-space: normal; overflow-wrap: anywhere; }
+  .settings-nav-chevron { display: block; grid-column: 2; grid-row: 1 / span 2; width: 18px; height: 18px; color: var(--quiet); }
+  .settings-content { padding: 16px var(--settings-gutter) max(24px, env(safe-area-inset-bottom)); }
+  /* The shell header already shows the section name: its own <h2> stays for assistive technology only. */
+  .settings-content > section > h2:first-child, .settings-section-header > h2 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .settings-section-header { justify-content: flex-end; min-height: 0; }
+  .settings-content > section > h2:first-child + .settings-group { margin-top: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-dialog input.settings-switch, .settings-dialog input.settings-switch::before, .settings-expander > summary::after, .settings-help > summary::after { transition: none; }
 }
 
 .chat-notices { position: relative; z-index: 8; grid-row: 1; pointer-events: none; }
