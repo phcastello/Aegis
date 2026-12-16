@@ -162,7 +162,7 @@ class NodeHandsFreeStateIpcTest {
         waitFor(view,"Boolean(document.querySelector('.hands-free-settings input[type=checkbox]'))","hands_free_real_settings_state_timeout")
         val controls=JSONObject(evaluate(view,"(function(){var e=document.querySelector('.hands-free-settings');return {labels:Array.from(e.querySelectorAll('button')).filter(function(b){return !b.disabled;}).map(function(b){return b.textContent.trim();}),checked:e.querySelector('input[type=checkbox]').checked,error:Boolean(e.querySelector('[role=alert]')),loading:e.textContent.includes('Consultando escuta…')};})()"))
         val labels=controls.getJSONArray("labels")
-        for(label in listOf("Importar modelo privado","Permitir microfone","Selecionar assistente no Android","Atualizar estado"))
+        for(label in listOf("Importar modelo privado","Permitir microfone","Selecionar assistente no Android"))
             assertTrue("initial_setup_control_missing",(0 until labels.length()).any{labels.getString(it)==label})
         assertFalse(controls.getBoolean("checked"));assertFalse(controls.getBoolean("error"));assertFalse(controls.getBoolean("loading"))
         assertEquals(PackageManager.PERMISSION_DENIED,context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))

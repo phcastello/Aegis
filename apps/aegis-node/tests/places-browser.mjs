@@ -66,6 +66,28 @@ try {
     const name = panel.getByLabel('Nome',{exact:true}); await name.waitFor();
     assert.equal(await name.evaluate(el=>document.activeElement===el),true,'Editor immediately receives focus');
     const nameBounds = await name.boundingBox(); assert.ok(nameBounds.y>=0 && nameBounds.y+nameBounds.height<844,'Editor is in the viewport after bottom-list click');
+    if (width === 360 && fontScale === 1) {
+      // Action band of the place editor on a short phone viewport: flush, opaque, nothing shows under it.
+      await page.setViewportSize({ width: 360, height: 640 });
+      const measure = fraction => page.evaluate(f => {
+        const scroller = document.querySelector('.settings-content'), bar = document.querySelector('.settings-sticky-actions'), form = bar.closest('form');
+        scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * f);
+        const s = scroller.getBoundingClientRect(), b = bar.getBoundingClientRect();
+        const visible = el => el.getClientRects().length > 0 && !bar.contains(el);
+        const controls = [...form.querySelectorAll('input,select,textarea,button')].filter(visible);
+        const fields = [...form.querySelectorAll('input,select,textarea')].filter(visible);
+        return { maxScroll: scroller.scrollHeight - scroller.clientHeight, flushGap: Math.abs(s.bottom - b.bottom), background: getComputedStyle(bar).backgroundColor, visibleBelow: controls.map(el => el.getBoundingClientRect()).filter(r => Math.min(r.bottom, s.bottom) - Math.max(r.top, b.bottom) > 0.5).length, lastFieldBelowBarTop: fields.at(-1).getBoundingClientRect().bottom - b.top };
+      }, fraction);
+      const mid = await measure(0.5);
+      assert.ok(mid.maxScroll > 150, 'place editor is taller than the 640 px viewport: ' + JSON.stringify(mid));
+      assert.ok(mid.flushGap <= 1, 'place band flush with scroller mid-scroll: ' + JSON.stringify(mid));
+      assert.ok(mid.background !== 'rgba(0, 0, 0, 0)' && mid.background !== 'transparent', 'place band is opaque: ' + mid.background);
+      assert.equal(mid.visibleBelow, 0, 'no place form control shows below the band: ' + JSON.stringify(mid));
+      const end = await measure(1);
+      assert.ok(end.flushGap <= 1, 'place band flush with scroller at the end: ' + JSON.stringify(end));
+      assert.ok(end.lastFieldBelowBarTop <= 1, 'last place field fully above the band at the end: ' + JSON.stringify(end));
+      await page.setViewportSize({ width, height: 844 });
+    }
     await page.evaluate(()=>window.dispatchEvent(new Event('aegis-back')));
     await panel.locator('article').last().waitFor();
     assert.equal(await panel.getByRole('alertdialog').count(),0,'Opening and Android back without changes never prompts');

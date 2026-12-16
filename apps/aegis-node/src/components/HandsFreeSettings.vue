@@ -46,7 +46,6 @@ const automationMessage = computed(() => {
 });
 function isValidationRun(id: string): boolean { return Boolean(automation.value?.validation && automation.value.runIds.includes(id)); }
 const listenDot = computed(() => stale.value || state.value?.status === 'assistant_unavailable' ? 'warn' : state.value?.enabled ? 'ok' : 'off');
-const refreshLabel = computed(() => error.value && !state.value ? 'Tentar novamente' : 'Atualizar estado');
 const samplesSummary = computed(() => [
   state.value?.wakeSync && (state.value.wakeSync.enabled ? 'Sincronização ligada' : 'Sincronização desligada'),
   state.value?.collection && (state.value.collection.enabled ? 'Coleta local ligada' : 'Coleta local desligada')
@@ -61,7 +60,7 @@ onMounted(async () => {
   try {
     const stop = await listen(`aegis-${props.platform}-voice-state`, () => { if (document.visibilityState === 'visible') void refresh(); });
     if (mounted) { stopVoiceEvents = stop; void refresh(); } else stop();
-  } catch { /* Focus and the refresh control also read native state. */ }
+  } catch { /* Focus and return to the app also read native state. */ }
 });
 let collectionRefresh: ReturnType<typeof setInterval> | undefined;
 function foreground() { if (document.visibilityState === 'visible') void refresh(); }
@@ -72,7 +71,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
   <section class="hands-free-settings" aria-label="Hands-free">
     <div class="hf-header">
       <h3 class="settings-group-title">Palavra de ativação</h3>
-      <button type="button" :class="error && !state ? 'settings-primary' : 'settings-icon-button'" :disabled="busy" :title="refreshLabel" @click="refresh"><SettingsIcon name="refresh" /><span :class="{ 'sr-only': !(error && !state) }">{{ refreshLabel }}</span></button>
+      <button v-if="error && !state" type="button" class="settings-primary" :disabled="busy" @click="refresh">Tentar novamente</button>
     </div>
     <div class="settings-group hf-main">
       <template v-if="state">
@@ -117,10 +116,6 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             <span class="settings-row-title">Entrada de áudio</span>
             <span class="settings-row-subtitle">Confira a entrada padrão nas configurações de som do Linux.</span>
           </div>
-        </div>
-        <div class="settings-row">
-          <span class="settings-row-icon"><SettingsIcon name="x" /></span>
-          <div class="settings-row-text"><button type="button" class="settings-row-title settings-row-action" :disabled="!canConfigure" @click="run('cancel')">Cancelar interação</button></div>
         </div>
       </template>
       <details class="settings-help">

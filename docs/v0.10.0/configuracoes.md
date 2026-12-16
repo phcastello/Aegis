@@ -11,12 +11,16 @@ e linhas, e textos longos dobrados em **Saiba mais**.
   menu. Alterações não salvas continuam pedindo confirmação antes de sair.
 - **Computador:** as seções ficam em uma lista agrupada à esquerda, com a seção
   atual destacada. O conteúdo aparece à direita, com largura máxima.
+- **Lugares:** um lugar dentro de outro aparece em árvore: o filho fica recuado
+  sob o pai, com uma linha de ligação.
+- **Editores:** em formulários longos, **Cancelar** e **Salvar** ficam numa barra fixa na borda de baixo da área rolável; o fim do formulário nunca fica escondido atrás dela.
 - **Linhas:** cada item tem um ícone, um título, um valor atual quando faz sentido
   e um único controle à direita (interruptor, seta ou botão de ícone).
 - **Interruptores:** valem na hora, sem botão de salvar.
 - **Saiba mais:** explicações longas ficam dobradas. Nada foi apagado.
 - **Expansores:** opções avançadas e raras ficam em áreas recolhidas, como
-  **Amostras e coleta**, **Diagnóstico** e **Mais** nos lembretes.
+  **Amostras e coleta** e **Diagnóstico**. As opções raras de cada lembrete abrem
+  pela seta no próprio cartão.
 
 ## Seções e grupos
 
@@ -48,11 +52,30 @@ Os nomes das seções são os mesmos de antes. O título de cada tela é o nome 
 - Cada linha tem ícone, título, valor opcional e um controle.
 - Liga e desliga usam interruptor, aplicado na hora.
 - Explicação curta fica na linha. O resto fica em **Saiba mais**.
+- Interação de voz em andamento se cancela onde ela aparece: na barra de voz do
+  chat (computador) e no painel de voz (celular). Áudio e voz não tem essa linha.
 - Opções raras ficam em um nível só de expansor.
 - No celular, lista e detalhe. No computador, dois painéis.
 - Dependências ficam abaixo do item que as controla, com o motivo.
 - Diagnóstico e versão ficam no fim, na seção Sobre.
 - Ações destrutivas são botões próprios, com texto específico e confirmação.
+
+## Como as listas se atualizam
+
+- Não há botão de atualizar. Dispositivos, Lembretes, Lugares e o acervo de
+  amostras são lidos de novo quando você volta ao app ou traz a janela para frente.
+- A lista atual continua na tela enquanto a nova chega. A releitura mantém as páginas
+  já carregadas e a posição de rolagem; o acervo de amostras permanece na página em
+  que você está. Nada é recarregado enquanto um editor está aberto ou uma ação está
+  em andamento, para não apagar o que você está digitando.
+- Lembretes não reabre o histórico nem rola de volta para um lembrete ao voltar ao app.
+- A entrada de áudio é listada de novo ao voltar ao app. Quando a listagem falha, a
+  mensagem de erro tem o botão **Tentar novamente**.
+- Quando uma leitura falha, a mensagem de erro tem o botão **Tentar novamente**.
+- Exceção: enquanto uma coleta ou um teste de bateria da escuta está ativo, o estado
+  da escuta é lido a cada 5 segundos.
+- Limite: o servidor não envia aviso de mudanças feitas em outro aparelho. Essas
+  mudanças aparecem quando você abre a tela ou volta ao app.
 
 ## Referências
 

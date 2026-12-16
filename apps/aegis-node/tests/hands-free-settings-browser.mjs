@@ -30,6 +30,10 @@ async function openSection(dialog, name) {
   if (!await item.isVisible()) await dialog.getByRole('button', { name: 'Voltar', exact: true }).click();
   await item.click();
 }
+// The panel reloads on window focus; the removed refresh button used to trigger the same read.
+async function refreshState(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+}
 // Secondary areas are folded: open one by its title (idempotent).
 async function expand(scope, title) {
   const details = scope.locator('details.settings-expander').filter({ has: scope.page().locator('summary', { hasText: title }) });
@@ -153,6 +157,13 @@ try {
           humanLabel: request.humanLabel, commandLabel: request.commandLabel
         });
         if (request.operation === 'delete') { wakeSample = null; return; }
+        if (request.operation === 'list' && window.hfFixture.wakePaged) {
+          const offset = request.offset ?? 0;
+          window.hfFixture.wakeOffsets.push(offset);
+          const sample = { nodeId: wakeNode, activatedAt: '2026-11-27T19:10:00Z', disposition: 'activated', commandDisposition: 'ignored', hasPostAudio: true, humanLabel: null, commandLabel: null };
+          const all = Array.from({ length: 48 }, (_, index) => ({ ...sample, eventId: `aef10000-0000-4000-8000-${String(index).padStart(12, '0')}` }));
+          return { samples: all.slice(offset, offset + 24), total: all.length, nextOffset: offset + 24 < all.length ? offset + 24 : null, bytes: 0, maximumBytes: 512, quotaBlocked: false, nodes: [] };
+        }
         const samples = !wakeSample || request.filter === 'correct' && wakeSample.humanLabel !== 'correct' ? [] : [wakeSample];
         return { samples, total: samples.length, nextOffset: null, bytes: wakeSample ? 512 : 0, maximumBytes: 512,
           quotaBlocked: !!wakeSample, nodes: wakeSample ? [{ nodeId: wakeNode, bytes: 512, samples: 1, quotaBlocked: true }] : [] };
@@ -231,29 +242,30 @@ try {
   assert.equal(await hf.getByText('Modelo instalado:', { exact: false }).count(), 0, 'no model identity is invented before import');
   assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))]), ['state'], 'query never requests permissions/configuration');
 
+  assert.equal(await hf.getByRole('button', { name: 'Cancelar interação', exact: true }).count(), 0, 'voice settings have no cancel row; interactions are cancelled where they show');
   for (const identity of [
     { modelName: 'Baseline', modelVersion: 'aegis-mww-fleurs-dev-2026-10-31', modelSha256: 'f9be8104b6a82dc91ed38febd1601e07eca0ef51f2ebbec4899e06f6e3aea514' },
     { modelName: 'Strong — época 2', modelVersion: 'aegis-mww-strong-epoch-02-2026-11-05', modelSha256: '1e7c686420f65d8da892f02c71d945f03a8dd528a1005de8c9c8482dce52ad2e' },
     { modelName: 'Baseline', modelVersion: 'aegis-mww-fleurs-dev-2026-10-31', modelSha256: 'f9be8104b6a82dc91ed38febd1601e07eca0ef51f2ebbec4899e06f6e3aea514' }
   ]) {
     await page.evaluate(identity => { Object.assign(window.hfFixture.initial, { modelReady: true, ...identity }); }, identity);
-    await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+    await refreshState(page);
     await hf.getByText(`Modelo instalado: ${identity.modelName}`, { exact: true }).waitFor();
     assert.equal(await hf.getByRole('button', { name: 'Importar modelo novamente', exact: true }).isEnabled(), true);
   }
   assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))]), ['state'], 'model labels never replace or enable a model implicitly');
 
   await page.evaluate(() => { window.hfFixture.fail = 'timeout'; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByText('Código: timeout', { exact: true }).waitFor();
   assert.equal(await hf.getByText('Último estado conhecido: Escuta desligada.', { exact: true }).count(), 1);
   assert.equal(await hf.getByText('Último modelo informado: Baseline', { exact: true }).count(), 1, 'stale identity is presented as last known rather than active');
   assert.equal(await hf.getByRole('button', { name: 'Permitir microfone', exact: true }).isEnabled(), false);
-  assert.equal(await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).isEnabled(), true);
+  assert.equal(await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).count(), 0, 'no refresh control once a state is known');
   assert.equal(await hf.getByText('Atualizando estado…', { exact: true }).count(), 0);
 
   await page.evaluate(() => { window.hfFixture.fail = null; window.hfFixture.hold = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByText('Atualizando estado…', { exact: true }).waitFor();
   await page.evaluate(() => { for (let i = 0; i < 15; i++) window.dispatchEvent(new Event('focus')); window.hfFixture.initial.message = 'Estado mais recente.'; window.hfFixture.resolve({ ...window.hfFixture.initial, message: 'Estado antigo.' }); });
   await hf.getByText('Estado mais recente.', { exact: true }).waitFor();
@@ -261,7 +273,7 @@ try {
   assert.equal(await hf.getByRole('alert').count(), 0);
 
   await page.evaluate(() => { window.hfFixture.hold = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByText('Atualizando estado…', { exact: true }).waitFor();
   await openSection(settings, 'Sobre');
   await page.evaluate(() => { window.hfFixture.resolve({ ...window.hfFixture.initial, enabled: true, message: 'Resultado desmontado.' }); });
@@ -273,7 +285,7 @@ try {
     enabled: true, assistantSelected: true, permissionGranted: true,
     status: 'assistant_unavailable', message: 'Aguardando o serviço de assistente do Android.'
   }));
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   const reconnectAssistant = hf.getByRole('button', { name: 'Selecionar assistente novamente', exact: true });
   const reconnectGuidance = hf.getByText('Nos aplicativos padrão do Android, escolha outro assistente (ou Nenhum) e selecione a Aegis novamente.', { exact: true });
   await reconnectAssistant.waitFor();
@@ -285,7 +297,7 @@ try {
   await page.evaluate(() => Object.assign(window.hfFixture.initial, {
     status: 'listening', message: 'Aguardando Aegis.', captureConfirmed: true
   }));
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByText('Aguardando Aegis.', { exact: true }).waitFor();
   assert.equal(await reconnectAssistant.count(), 0);
   assert.equal(await reconnectGuidance.count(), 0);
@@ -293,7 +305,7 @@ try {
     enabled: false, assistantSelected: false, permissionGranted: false, captureConfirmed: false,
     status: 'disabled', message: 'Estado mais recente.'
   }));
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).waitFor();
 
   await expand(hf, 'Amostras e coleta');
@@ -304,7 +316,7 @@ try {
   await page.evaluate(() => Object.assign(window.hfFixture.initial.wakeSync, {
     status: 'server_full', pendingEvents: 2, rejectedEvents: 1, pendingBytes: 512, maximumBytes: 104857600, skippedEvents: 1
   }));
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await hf.getByText(/2 aguardando envio · 1 recusadas/).waitFor();
   await hf.getByText(/Uma ativação ficou sem amostra/).waitFor();
   await hf.getByRole('button', { name: 'Revisar amostras do servidor', exact: true }).click();
@@ -325,7 +337,19 @@ try {
   await corpus.getByRole('button', { name: 'Excluir desta coleção…', exact: true }).click();
   await corpus.getByRole('button', { name: 'Confirmar exclusão', exact: true }).click();
   await corpus.getByText('Nenhuma amostra para este filtro.', { exact: true }).waitFor();
+  // A foreground return reloads the page the owner is on, not the first page.
+  await page.evaluate(() => Object.assign(window.hfFixture, { wakePaged: true, wakeOffsets: [] }));
+  await corpus.getByLabel('Ativações', { exact: true }).selectOption({ index: 0 });
+  await corpus.getByText('1–24 de 48', { exact: true }).waitFor();
+  await corpus.getByRole('button', { name: /^Próximas/ }).click();
+  await corpus.getByText('25–48 de 48', { exact: true }).waitFor();
+  await page.waitForTimeout(1100);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => window.hfFixture.wakeOffsets.length >= 3);
+  assert.deepEqual(await page.evaluate(() => window.hfFixture.wakeOffsets.slice(-2)), [24, 24], 'foreground return reloads the current offset');
+  await corpus.getByText('25–48 de 48', { exact: true }).waitFor();
   await hf.getByRole('button', { name: 'Fechar acervo do servidor', exact: true }).click();
+  await page.evaluate(() => { window.hfFixture.wakePaged = false; });
   await sync.uncheck();
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isChecked(), false);
   // Consent is separate from ordinary hands-free; querying or a denied result
@@ -336,7 +360,7 @@ try {
       mediaReference: { supported: true, session: false, status: 'off' }
     });
   });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await expand(hf, 'Diagnóstico');
   const mediaReference = hf.locator('.media-reference-settings');
   const authorize = mediaReference.getByRole('button', { name: 'Autorizar áudio de mídia', exact: true });
@@ -361,7 +385,7 @@ try {
     window.hfFixture.initial.enabled = false;
     window.hfFixture.initial.mediaReference = { supported: false, session: false, status: 'unsupported' };
   });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await mediaReference.getByText('Disponível a partir do Android 10.', { exact: true }).waitFor();
   assert.equal(await authorize.count(), 0);
   await page.evaluate(() => { delete window.hfFixture.initial.mediaReference; });
@@ -371,20 +395,20 @@ try {
     window.hfFixture.initial.batteryDiagnostics = { schema: 1, active: null, requiresResume: false, latest: null, runs: [] };
     Object.assign(window.hfFixture.initial, { assistantSelected: false, permissionGranted: false, modelReady: false });
   });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   const battery = hf.locator('.battery-settings');
   for (const name of ['A · Escuta desligada', 'B · Somente microfone', 'C · Detecção local (sem comandos)']) assert.equal(await battery.getByRole('button', { name, exact: true }).isEnabled(), false);
   await battery.getByText('Selecione a Aegis como assistente no Android antes de iniciar os testes.', { exact: true }).waitFor();
   await page.evaluate(() => { window.hfFixture.initial.assistantSelected = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   assert.equal(await battery.getByRole('button', { name: 'A · Escuta desligada', exact: true }).isEnabled(), true);
   assert.equal(await battery.getByRole('button', { name: 'B · Somente microfone', exact: true }).isEnabled(), false);
   await page.evaluate(() => { window.hfFixture.initial.permissionGranted = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   assert.equal(await battery.getByRole('button', { name: 'B · Somente microfone', exact: true }).isEnabled(), true);
   assert.equal(await battery.getByRole('button', { name: 'C · Detecção local (sem comandos)', exact: true }).isEnabled(), false);
   await page.evaluate(() => { window.hfFixture.initial.modelReady = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   assert.equal(await battery.getByRole('button', { name: 'C · Detecção local (sem comandos)', exact: true }).isEnabled(), true);
   await battery.getByRole('button', { name: 'B · Somente microfone', exact: true }).click();
   await battery.getByText('Em teste: B · Somente microfone · 1 min decorridos.', { exact: true }).waitFor();
@@ -417,7 +441,7 @@ try {
         captureThreadCpuMs: i ? 300 : 0, detectorCpuMs: i === 2 ? 200 : 0, verifierCpuMs: i === 2 ? 30 : 0 }
     }));
   });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await battery.getByText('-10 mAh/h', { exact: true }).waitFor();
   await battery.getByText('+4 mAh/h', { exact: true }).waitFor();
   assert.match(await battery.innerText(), /aparelho inteiro/);
@@ -434,7 +458,7 @@ try {
     await battery.locator('caption').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-results-desktop.png` });
   }
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.requiresResume = true; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await battery.getByText('O teste foi interrompido. Encerre para voltar às configurações anteriores.', { exact: true }).waitFor();
   assert.equal(await hf.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).count(), 0);
   await battery.getByRole('button', { name: 'Exportar relatório de bateria (sem áudio)', exact: true }).click();
@@ -445,7 +469,7 @@ try {
   // A single native sequence owns scheduling, including the wait before the first audio run.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.automation = null; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   const primary = battery.getByRole('button', { name: 'Iniciar comparação automática', exact: true });
   await primary.waitFor(); assert.equal(await primary.isEnabled(), true);
   const batteryHelp = battery.locator('.battery-help');
@@ -476,20 +500,20 @@ try {
   const automaticCalls = await page.evaluate(() => window.hfFixture.calls.filter(c => c.operation.startsWith('batteryAuto')));
   assert.deepEqual(automaticCalls, [{ operation: 'batteryAutoStart' }, { operation: 'batteryAutoCancel' }, { operation: 'batteryAutoValidate' }]);
   await page.evaluate(() => { Object.assign(window.hfFixture.initial.batteryDiagnostics.automation, { status: 'transitioning', mode: 'capture_only', remainingEstimateMs: 120000, preparationElapsedMs: 80000, delayMs: 27 }); });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await battery.getByText('Preparando B · Somente microfone.', { exact: true }).waitFor();
   assert.match(await battery.innerText(), /A preparação fica fora da medição. A janela de 1 min ainda não começou/);
   assert.match(await battery.innerText(), /Preparação decorrida: 80 s/);
   assert.doesNotMatch(await battery.innerText(), /Previsão:|Houve atraso na troca de etapa/);
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.automation.delayMs = 4999; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   assert.doesNotMatch(await battery.innerText(), /Houve atraso na troca de etapa/, 'sub-five-second scheduling jitter has no prominent warning');
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.automation.delayMs = 5000; });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   assert.match(await battery.innerText(), /Houve atraso na troca de etapa/);
   if (evidence) { await battery.locator('.settings-group-title').first().scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-auto-preparing-mobile.png` }); }
   await page.evaluate(() => { Object.assign(window.hfFixture.initial.batteryDiagnostics.automation, { status: 'completed', mode: null, remainingEstimateMs: 0, runIds: ['result_2'] }); });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await battery.getByText('Verificação concluída. A Aegis voltou às configurações anteriores.', { exact: true }).waitFor();
   assert.equal(await battery.locator('table').count(), 0, 'functional checks never show device energy comparisons');
   await page.evaluate(() => {
@@ -499,7 +523,7 @@ try {
     d.runs.push(...production);
     d.automation = { ...d.automation, validation: false, stageDurationMs: 1800000, runIds: production.map(r => r.id), delayMs: 0 };
   });
-  await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await refreshState(page);
   await battery.getByText('Comparação concluída. A Aegis voltou às configurações anteriores.', { exact: true }).waitFor();
   await battery.getByText('-10 mAh/h', { exact: true }).waitFor(); await battery.getByText('+4 mAh/h', { exact: true }).waitFor();
   assert.equal(await battery.locator('table').getByText('999 mAh/h', { exact: true }).count(), 0, 'results use this sequence runIds rather than newer records from another run');

@@ -8,11 +8,13 @@ const message = ref('');
 const supported = !!navigator.mediaDevices?.enumerateDevices;
 let disposed = false;
 let refreshSequence = 0;
+const failed = ref(false);
 async function refresh() {
   const sequence = ++refreshSequence;
   try {
     const devices = await listVoiceInputs();
     if (disposed || sequence !== refreshSequence) return;
+    failed.value = false;
     inputs.value = devices;
     selected.value = getPreferredVoiceInput();
     // Hidden labels/IDs before permission do not prove that a saved input vanished.
@@ -21,15 +23,16 @@ async function refresh() {
       ? 'A entrada salva não foi encontrada. A próxima gravação tentará a entrada padrão se ela continuar indisponível.'
       : devices.length ? 'Os nomes podem aparecer após você permitir uma gravação. A seleção vale para a próxima captura.'
         : 'Nenhuma entrada visível. Confira as permissões e os dispositivos do sistema.';
-  } catch { if (!disposed && sequence === refreshSequence) message.value = 'Não foi possível listar as entradas. A gravação ainda pode usar o microfone padrão.'; }
+  } catch { if (!disposed && sequence === refreshSequence) { failed.value = true; message.value = 'Não foi possível listar as entradas. A gravação ainda pode usar o microfone padrão.'; } }
 }
 function select(event: Event) {
   selected.value = (event.target as HTMLSelectElement).value;
   setPreferredVoiceInput(selected.value);
   message.value = 'Preferência salva nesta instalação. Será usada na próxima gravação.';
 }
-onMounted(() => { void refresh(); navigator.mediaDevices?.addEventListener?.('devicechange', refresh); });
-onBeforeUnmount(() => { disposed = true; navigator.mediaDevices?.removeEventListener?.('devicechange', refresh); });
+function onVisible() { if (document.visibilityState === 'visible') void refresh(); }
+onMounted(() => { void refresh(); navigator.mediaDevices?.addEventListener?.('devicechange', refresh); window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', onVisible); });
+onBeforeUnmount(() => { disposed = true; navigator.mediaDevices?.removeEventListener?.('devicechange', refresh); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', onVisible); });
 </script>
 <template>
   <div class="settings-group voice-input-settings" role="group" aria-labelledby="voice-input-title">
@@ -45,9 +48,8 @@ onBeforeUnmount(() => { disposed = true; navigator.mediaDevices?.removeEventList
             <option v-for="(input, index) in inputs.filter(input => input.deviceId && input.deviceId !== 'default')" :key="input.deviceId" :value="input.deviceId">{{ input.label || `Microfone ${index + 1}` }}</option>
           </select>
         </div>
-        <button type="button" class="settings-icon-button" aria-label="Atualizar entradas" title="Atualizar entradas" @click="refresh"><SettingsIcon name="refresh" /></button>
       </div>
-      <p class="settings-muted voice-input-status" role="status">{{ message }}</p>
+      <p class="settings-muted voice-input-status" role="status">{{ message }}<button v-if="failed" type="button" class="settings-quiet" @click="refresh()">Tentar novamente</button></p>
     </template>
     <p v-else class="settings-muted voice-input-status">A plataforma não permite listar entradas. Será usado o padrão do sistema.</p>
     <details class="settings-help">
