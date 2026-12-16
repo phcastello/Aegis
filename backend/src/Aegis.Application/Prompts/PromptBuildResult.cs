@@ -30,4 +30,7 @@ public sealed partial record PromptBuildResult(
     public InstructionSettings? InstructionsSnapshot { get; init; }
     public IReadOnlyList<Guid> UsedObservedMemoryIds { get; init; } = [];
     public IReadOnlyList<Guid> UsedRelationIds { get; init; } = [];
+    /// <summary>How many leading input items the next turn of the same conversation sends again unchanged.
+    /// The items after them belong to this turn only. Null when the caller makes no such promise.</summary>
+    public int? StableInputCount { get; init; }
 }

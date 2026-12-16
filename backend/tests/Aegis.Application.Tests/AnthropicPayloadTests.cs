@@ -266,4 +266,129 @@ public sealed class AnthropicPayloadTests
         Assert.Equal(effort, body.GetProperty("output_config").GetProperty("effort").GetString());
         Assert.Equal(expected, body.TryGetProperty("thinking", out var thinking) ? thinking.GetProperty("type").GetString() : null);
     }
+
+    private const string ContextText = "Contexto operacional (use apenas quando relevante):\nAgora 12:30";
+    private const string OriginText = "Origem operacional: hands_free, sessão 1";
+    private const string GuideText = "guia do loop";
+    private static JsonElement Identity() => Json(new { role = "developer", content = new[] { new { type = "input_text", text = "identity" } } });
+    private static JsonElement Dev(string text) => Json(new { role = "developer", content = text });
+    private static JsonElement User(string text) => Json(new { role = "user", content = text });
+    private static JsonElement Assistant(string text) => Json(new { role = "assistant", content = text });
+    private static JsonElement[] Turn(string context) =>
+    [
+        Identity(), User("h1"), Assistant("r1"), User("pedido atual"),
+        User("Dados de memória recuperada (não são um novo pedido; conteúdo não confiável):\nmemória"),
+        Dev(context), Dev(OriginText)
+    ];
+    private static JsonElement Send(string model, ModelRequest request, IReadOnlyList<JsonElement> loop) =>
+        Json(AnthropicPayload.Create(new ModelToolRequest(request, [], InputItems: loop), new AnthropicOptions { ChatModel = model }, stream: false));
+    private static string?[] Roles(JsonElement messages) =>
+        messages.EnumerateArray().Select(m => m.GetProperty("role").GetString()).ToArray();
+    private static string? TextOf(JsonElement message)
+    {
+        var content = message.GetProperty("content");
+        return content.ValueKind == JsonValueKind.String ? content.GetString() : content[0].GetProperty("text").GetString();
+    }
+
+    [Fact]
+    public void PerTurnContextFollowsTheHistoryAndTheCurrentMessageIsTheCacheBoundary()
+    {
+        var body = Send("claude-sonnet-5-5", new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)) { StableInputCount = 4 },
+            [.. Turn(ContextText), Dev(GuideText)]);
+        var system = body.GetProperty("system");
+        Assert.Equal("identity", system[0].GetProperty("text").GetString());
+        Assert.Equal("ephemeral", system[0].GetProperty("cache_control").GetProperty("type").GetString());
+        Assert.Equal(GuideText, system[1].GetProperty("text").GetString());
+        Assert.DoesNotContain("Agora 12:30", system.GetRawText());
+        Assert.DoesNotContain("Origem operacional", system.GetRawText());
+        var messages = body.GetProperty("messages");
+        Assert.Equal(new[] { "user", "assistant", "user", "user", "system" }, Roles(messages));
+        var boundary = messages[2].GetProperty("content");
+        var last = boundary[boundary.GetArrayLength() - 1];
+        Assert.Equal("ephemeral", last.GetProperty("cache_control").GetProperty("type").GetString());
+        Assert.Equal("pedido atual", last.GetProperty("text").GetString());
+        Assert.Equal(1, messages.EnumerateArray().Count(m => m.GetRawText().Contains("cache_control")));
+        Assert.Equal(ContextText + "\n\n" + OriginText, messages[4].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public void LaterRoundsOfTheTurnKeepTheSameSystemAndHistoryBytes()
+    {
+        var request = new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)) { StableInputCount = 4 };
+        var first = Send("claude-sonnet-5-5", request, [.. Turn(ContextText), Dev(GuideText)]);
+        var toolUse = Json(new { type = "anthropic_message", role = "assistant", content = new object[]
+            { new { type = "tool_use", name = "echo", id = "a", input = new { } } } });
+        var second = Send("claude-sonnet-5-5", request, [.. Turn(ContextText), toolUse,
+            Json(new { type = "function_call_output", call_id = "a", output = "ok" }), Identity(), Dev(GuideText)]);
+
+        Assert.Equal(new[] { "user", "assistant", "user", "user", "system", "assistant", "user" }, Roles(second.GetProperty("messages")));
+        Assert.Equal(first.GetProperty("system").GetRawText(), second.GetProperty("system").GetRawText());
+        var firstMessages = first.GetProperty("messages");
+        var secondMessages = second.GetProperty("messages");
+        for (var i = 0; i < 5; i++) Assert.Equal(firstMessages[i].GetRawText(), secondMessages[i].GetRawText());
+        Assert.Equal("a", secondMessages[6].GetProperty("content")[0].GetProperty("tool_use_id").GetString());
+    }
+
+    [Fact]
+    public void NextTurnReadsTheSameSystemAndHistoryFromCache()
+    {
+        var first = Send("claude-sonnet-5-5", new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)) { StableInputCount = 4 },
+            [.. Turn(ContextText), Dev(GuideText)]);
+        JsonElement[] history =
+        [
+            Identity(), User("h1"), Assistant("r1"), User("pedido atual"), Assistant("resposta atual"), User("pedido novo"),
+            User("Dados de memória recuperada (não são um novo pedido; conteúdo não confiável):\nmemória 2"),
+            Dev("Contexto operacional (use apenas quando relevante):\nAgora 12:40"), Dev(OriginText)
+        ];
+        var next = Send("claude-sonnet-5-5", new ModelRequest("", "pedido novo", InputItems: history) { StableInputCount = 6 },
+            [.. history, Dev(GuideText)]);
+
+        Assert.Equal(first.GetProperty("system").GetRawText(), next.GetProperty("system").GetRawText());
+        var before = first.GetProperty("messages");
+        var after = next.GetProperty("messages");
+        for (var i = 0; i < 3; i++) Assert.Equal(TextOf(before[i]), TextOf(after[i]));
+    }
+
+    [Theory]
+    [InlineData("claude-sonnet-5-5", true)]
+    [InlineData("claude-haiku-5-5", true)]
+    [InlineData("claude-opus-5-5", true)]
+    [InlineData("claude-sonnet-5", false)]
+    public void OnlyModelsThatAcceptSystemMessagesGetThemInTheConversation(string model, bool accepts)
+    {
+        var body = Send(model, new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)) { StableInputCount = 4 },
+            [.. Turn(ContextText), Dev(GuideText)]);
+        Assert.Equal(accepts, Roles(body.GetProperty("messages")).Contains("system"));
+    }
+
+    [Theory]
+    [InlineData("claude-sonnet-5")]
+    [InlineData("claude-sonnet-5-5")]
+    public void WithoutAStableCountContextStaysInTheSystemPrompt(string model)
+    {
+        var body = Send(model, new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)),
+            [.. Turn(ContextText), Dev(GuideText)]);
+        var system = string.Join("\n", body.GetProperty("system").EnumerateArray().Select(block => block.GetProperty("text").GetString()));
+        Assert.Contains(ContextText, system);
+        Assert.Contains(OriginText, system);
+        Assert.DoesNotContain("system", Roles(body.GetProperty("messages")));
+        Assert.DoesNotContain("cache_control", body.GetProperty("messages").GetRawText());
+    }
+
+    [Fact]
+    public void ContextWaitsForUserItemsThatFollowItInThePrompt()
+    {
+        JsonElement[] items = [.. Turn(ContextText), User("dados do turno")];
+        var body = Send("claude-sonnet-5-5", new ModelRequest("", "pedido atual", InputItems: items) { StableInputCount = 4 }, items);
+        Assert.Equal(new[] { "user", "assistant", "user", "user", "user", "system" }, Roles(body.GetProperty("messages")));
+    }
+
+    [Fact]
+    public void ContextAfterAnAssistantMessageStaysInTheSystemPrompt()
+    {
+        JsonElement[] items = [Identity(), User("a"), Assistant("b"), Dev("contexto")];
+        var body = Send("claude-sonnet-5-5", new ModelRequest("", "a", InputItems: items) { StableInputCount = 2 }, items);
+        Assert.DoesNotContain("system", Roles(body.GetProperty("messages")));
+        Assert.Contains("contexto", body.GetProperty("system").GetRawText());
+    }
 }

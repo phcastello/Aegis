@@ -188,6 +188,36 @@ public sealed class PromptPayloadTests
         Assert.DoesNotContain(marker, response.AuditData.RequestPayloadJson);
     }
 
+    [Fact]
+    public async Task StableInputEndsRightAfterTheCurrentUserMessageWithMemoryAndRuntime()
+    {
+        var user = new ChatMessage(Guid.NewGuid(), ChatRoles.User, "primeira pergunta");
+        var assistant = new ChatMessage(user.ConversationId, ChatRoles.Assistant, "primeira resposta");
+        var prompt = await new PromptBuilder(new FixedRuntimeContext("Horário: 12:00"))
+            .BuildPromptAsync([user, assistant], "segunda pergunta", automaticMemoryContext: "Memória: X");
+
+        Assert.Equal(4, prompt.StableInputCount);
+        Assert.Equal("segunda pergunta", prompt.InputItems[prompt.StableInputCount!.Value - 1].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task StableInputStillEndsRightAfterTheCurrentUserMessageWithOwnerInstructions()
+    {
+        var user = new ChatMessage(Guid.NewGuid(), ChatRoles.User, "primeira pergunta");
+        var assistant = new ChatMessage(user.ConversationId, ChatRoles.Assistant, "primeira resposta");
+        var prompt = await new PromptBuilder(new FixedRuntimeContext("Horário: 12:00"), new FixedOwnerInstructions("Responda curto."))
+            .BuildPromptAsync([user, assistant], "segunda pergunta", automaticMemoryContext: "Memória: X");
+
+        Assert.Equal(5, prompt.StableInputCount);
+        Assert.Equal("segunda pergunta", prompt.InputItems[prompt.StableInputCount!.Value - 1].GetProperty("content").GetString());
+    }
+
+    private sealed class FixedOwnerInstructions(string text) : IOwnerInstructions
+    {
+        public Task<InstructionSettings> ReadAsync(CancellationToken ct) => Task.FromResult(new InstructionSettings(text, Guid.NewGuid()));
+        public Task<InstructionSettings?> UpdateAsync(string text, Guid expectedRevision, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     private sealed class FixedRuntimeContext(string text) : IRuntimeContextProvider
     {
         public Task<string> GetRuntimeContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(text);
