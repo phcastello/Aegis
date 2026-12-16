@@ -18,7 +18,7 @@ onMounted(() => { void retry(); });
 <style scoped>
 .diagnostics > dl { display: block; padding: 0; }
 .diagnostics > dl > div + div { border-top: 1px solid var(--line); }
-.diagnostics dt { display: flex; flex: 1 1 0; align-items: center; gap: 12px; min-width: min(7rem, 55%); margin: 0; color: var(--text); font-size: .9375rem; font-weight: 500; }
+.diagnostics dt { display: flex; flex: 1 1 0; align-items: center; gap: 12px; min-width: min(7rem, 100%); margin: 0; color: var(--text); font-size: .9375rem; font-weight: 500; }
 .diagnostics dd { display: flex; align-items: center; color: var(--muted); font-size: .875rem; }
 .diagnostics dd button { margin-left: 8px; }
 .diagnostics small { font-size: .8125rem; overflow-wrap: anywhere; }
