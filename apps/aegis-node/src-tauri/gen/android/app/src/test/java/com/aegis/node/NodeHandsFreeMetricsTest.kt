@@ -1,5 +1,6 @@
 package com.aegis.node
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -495,5 +496,54 @@ class NodeHandsFreeMetricsTest {
         assertEquals(120,before.getLong("tts_first_audioMs"));assertEquals(1,before.getLong("tts_first_audioCount"))
         assertEquals(2400,before.getLong("tts_totalMs"));assertEquals(1,before.getLong("commands_transcribed"))
         assertFalse(by.optJSONObject(summary.getString("currentIdentityId"))?.has("tts_totalMs")==true)
+    }
+
+    private fun stageAt(index:Int)=JSONObject().put("stage","${"abcdefghijklmnopqrstuvwxyz"[index/26]}${"abcdefghijklmnopqrstuvwxyz"[index%26]}")
+        .put("endMs",1).put("totalMs",0).put("n",1)
+    @Test fun serverStagesAreKeptWholeOnlyWhenEveryRuleHolds() {
+        val valid=JSONArray("""[{"stage":"chat.enter","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":310,"totalMs":120,"n":2,"count":2}]""")
+        assertEquals(valid.toString(),HandsFreeTurnLatency.validServerStages(valid)?.toString())
+        assertNotNull(HandsFreeTurnLatency.validServerStages(JSONArray("""[{"stage":"a","endMs":600000,"totalMs":0,"n":1000000,"count":0}]""")))
+        assertNotNull(HandsFreeTurnLatency.validServerStages(JSONArray()))
+        val invalid=listOf(
+            """[{"stage":"Chat.enter","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"1tool","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool2","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"${"b".repeat(49)}","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":7,"endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":-1,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":600001,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":"4","totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":null,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":4.5,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":-1,"n":1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":0}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1000001}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1,"count":-1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1,"count":"2"}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":5,"totalMs":0,"n":1}]""",
+            """[4]"""
+        )
+        for(json in invalid) assertNull(json,HandsFreeTurnLatency.validServerStages(JSONArray(json)))
+        assertNull(HandsFreeTurnLatency.validServerStages(null))
+    }
+    @Test fun serverStagesRejectAnOversizedListAsAWhole() {
+        val sixtyFour=JSONArray();repeat(64){sixtyFour.put(stageAt(it))}
+        assertEquals(64,HandsFreeTurnLatency.validServerStages(sixtyFour)?.length())
+        sixtyFour.put(stageAt(64))
+        assertNull(HandsFreeTurnLatency.validServerStages(sixtyFour))
+    }
+    @Test fun turnRecordExportsServerStagesOnlyWhenPresent() {
+        val trace=HandsFreeTurnLatency(clock={0L})
+        assertFalse(trace.report("played").has("serverStages"))
+        trace.serverStages(JSONArray("""[{"stage":"chat.enter","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":310,"totalMs":120,"n":2,"count":2}]"""))
+        val record=trace.report("played")
+        assertEquals(2,record.getJSONArray("serverStages").length())
+        assertEquals(310,record.getJSONArray("serverStages").getJSONObject(1).getInt("endMs"))
+        println("SERVER_STAGES_TURN_RECORD=${record}")
+        trace.serverStages(JSONArray("""[{"stage":"tool","endMs":4,"totalMs":0,"n":0}]"""))
+        assertFalse(trace.report("played").has("serverStages"))
     }
 }

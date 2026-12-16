@@ -52,7 +52,8 @@ class NodeHandsFreeBackend internal constructor(
   private val ttsDeadlineMilliseconds: Long = 300000,
   private val onConversationChanged: (NodeNativeSession.Session, String) -> Unit = NodeConversationChanges::changed,
   private val onVoiceSearchProgress: (NodeNativeSession.Session, JSONObject) -> Unit = NodeConversationChanges::voiceSearchProgress,
-  private val onResearchDelegated: (NodeNativeSession.Session, String, String, String) -> Unit = { _, _, _, _ -> }
+  private val onResearchDelegated: (NodeNativeSession.Session, String, String, String) -> Unit = { _, _, _, _ -> },
+  private val preview: Boolean = false
 ) {
   constructor(context: Context, onStage: (String, Long) -> Unit = { _, _ -> }) :
     this({ NodeNativeSession.read(context.applicationContext) }, onStage)
@@ -162,6 +163,7 @@ class NodeHandsFreeBackend internal constructor(
       .header("Accept", if (pcm != null) "application/octet-stream" else "application/json")
       .header("Cache-Control", "no-store")
     correlationId?.let{builder.header("X-Aegis-Turn-Id",it)}
+    if (preview && path == "/api/chat/messages/stream") builder.header("X-Aegis-Latency-Detail", "1")
     when (method) {
       "GET" -> builder.get()
       "DELETE" -> builder.delete()
@@ -568,6 +570,8 @@ class NodeHandsFreeBackend internal constructor(
                 require(persistedMessage==null || persistedMessage==message)
                 if(event.getString("type")=="final_segment") require(event.getInt("sequence")==persistedSequence++)
                 else {
+                  // Malformed server timings are dropped inside the trace and never fail the turn.
+                  trace?.serverStages(event.optJSONObject("latency")?.optJSONArray("stages"))
                   require(persistedSequence>0)
                   val jobId = event.opt("researchJobId") as? String
                   if (jobId != null && isUuid(jobId)) {
