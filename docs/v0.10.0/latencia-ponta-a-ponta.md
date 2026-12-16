@@ -2,6 +2,8 @@
 
 Estudo de 16/12/2026. Só leitura e medição: nada neste documento foi alterado no produto.
 
+> **Atualização do mesmo dia.** As seções 1 a 11 são o estudo original. A seção 12 corrige a parte da voz (o motor em produção é outro) e registra o que já foi implementado e medido. Onde elas divergem, vale a seção 12.
+
 O tempo estudado é um só: **do instante em que você para de falar até o primeiro som da resposta**.
 
 ## 1. Resposta curta
@@ -70,6 +72,8 @@ Referência de mercado: um relato público com medições (36 turnos) chegou a 1
 ## 4. O que dá para fazer, do maior ganho para o menor
 
 ### 4.1 Voz sintetizada: ganho estimado de 1,2 a 1,5 s
+
+> Esta seção analisa o servidor de voz antigo (`aegis-tts`), que não é o que está em produção. Veja a seção 12.1.
 
 **Por que demora 1,6 s.** Li o código do servidor de voz (`aegis-tts`). Ele só solta o primeiro pedaço de som depois de ter gerado **1,75 s de voz**. Ele faz isso para tratar o timbre (a "AegisVoice") com contexto suficiente e cortar num ponto silencioso. O servidor gera voz cerca de 1,6 vez mais rápido que o tempo real, com 0,3 s de partida.
 
@@ -274,7 +278,90 @@ Nesse ponto o que sobra é: 0,4 a 0,6 s de fim de fala, 1,0 s de modelo, 1,7 s d
 
 No servidor de voz, o que não muda a voz: máquina mais rápida (a espera de 1,1 s é proporcional à velocidade de geração), medir e reduzir a partida (0,3 s) e o tratamento (0,2 s), e o servidor da Aegis pedir a voz direto quando a frase existe, sem esperar o celular pedir.
 
-## 12. Fontes
+## 12. Terceira rodada: o que foi feito e medido (16/12/2026)
+
+Esta seção corrige um erro das anteriores e registra o que já está implementado.
+
+### 12.1 Correção: o motor de voz em produção é outro
+
+As seções 1, 4.1, 5 e 11 descrevem o servidor de voz antigo (`aegis-tts`, que espera gerar 1,75 s de voz antes de soltar o primeiro som). **Esse não é o motor que fala com você hoje.** O servidor 47 roda o F5-TTS (`aegis-f5-production`). Os números de voz daquelas seções não valem para a produção. O que vale:
+
+- O F5 levava **1,40 s fixos** até o primeiro som, qualquer que fosse o tamanho da frase. Não há espera de 1,75 s.
+- A causa era o custo de coordenar, em Python, cerca de 108 mil operações pequenas por síntese. A placa de vídeo ficava ociosa a maior parte do tempo.
+
+### 12.2 Voz: de 1,40 s para 0,70 a 1,2 s, sem trocar a voz
+
+Feito no servidor 47 e já em produção. O modelo, os pesos, a semente e o número de passos são os mesmos. Mudou só a forma de executar: os 22 blocos do modelo passaram a ser compilados (`torch.compile`) na partida do serviço.
+
+| Tamanho da frase | Primeiro som, antes | Primeiro som, agora |
+|---|---|---|
+| 1 a 5 palavras | 1,40 s | 0,70 a 0,80 s |
+| 9 a 10 palavras | 1,40 s | 0,94 s |
+| 18 a 41 palavras | 1,40 s | 1,10 a 1,19 s |
+
+- **O som não é idêntico byte a byte.** A diferença medida entre o áudio antigo e o novo é de 0,2 a 1,1 dB, a mesma ordem do ruído de arredondamento que o motor já tinha (0,1 a 0,9 dB). Outra "tomada" da mesma frase difere de 12 a 24 dB.
+- **Ninguém ouviu ainda.** Os pares para comparar estão no servidor 47, em `~/aegis-latency-lab/ab/` (`N-atual.wav` e `N-compilado.wav`).
+- A partida do serviço ficou cerca de 23 s mais lenta (compilação).
+- Voltar atrás, no servidor 47: `python3 ~/.local/share/aegis-tts-f5/activate_version.py rollback`.
+
+### 12.3 Modelo: primeira frase em cerca de 1,0 s em vez de 1,7 s
+
+Implementado no servidor da Aegis, só para turnos de voz e só com a Anthropic como provedor. Detalhes em [direção da fala](../v0.8.0/utterance-directedness.md).
+
+- **Resposta em texto direto.** Antes, a resposta vinha dentro de uma chamada de ferramenta, e antes dela o modelo escrevia a decisão "era comigo?". Agora ele escreve a resposta direto, entre as marcas `<fala>` e `</fala>`, e cada frase vai para a voz assim que termina. Uma marca `<continua/>` no fim mantém a escuta aberta.
+- **Juiz separado, em paralelo.** A decisão "era com ela?" virou um pedido pequeno que roda ao mesmo tempo. Nada é falado nem executado antes do veredito.
+- **Pré-aquecimento.** Quando a palavra "Aegis" é aceita, o servidor já grava no cache da Anthropic as ferramentas e a identidade (cerca de 30 mil tokens).
+
+Medido no caminho real do servidor, com o modelo real, mesmas 13 falas:
+
+| Situação | Caminho antigo | Caminho novo |
+|---|---|---|
+| Primeira frase pronta, cache quente (mediana) | 1,68 a 1,76 s | 0,99 a 1,09 s |
+| Faixa observada, cache quente | 1,2 a 3,0 s | 0,64 a 1,5 s |
+| Primeiro pedido depois de 5 minutos parada | 1,1 a 2,8 s (5 amostras, sem pré-aquecimento) | 0,84 a 0,89 s (2 amostras, com pré-aquecimento) |
+
+O que apareceu no caminho e foi corrigido antes de publicar:
+
+- **Ferramenta final não funciona no Sonnet 5.5.** A primeira versão encerrava o turno com uma ferramenta. Depois de usar outra ferramenta (lembretes, pesquisa), o modelo devolvia a resposta como "nota de progresso", fora do texto, e o turno ficava mudo: 7 turnos ruins em 11. Com o encerramento em texto puro: 0 em 17.
+- **O juiz no Sonnet às vezes demora.** Sozinho, ele levou de 0,49 a 1,74 s, com uma amostra de 4,19 s. Numa sessão, passou de 1,5 s em 6 de 15 turnos. O Haiku responde em 0,37 a 0,82 s, mas erra mais.
+
+| Juiz | Falas legítimas atendidas | Falas alheias ignoradas | Total |
+|---|---|---|---|
+| Decisão antiga, dentro do pedido (Sonnet) | 74 de 82 | 62 de 69 | 136 de 151 |
+| Juiz separado no Sonnet | 81 de 82 | 69 de 69 | 150 de 151 |
+| Juiz separado no Haiku | 80 de 82 | 65 de 69 | 145 de 151 |
+
+Por isso o Sonnet continua sendo o juiz. Ele tem um segundo pedido idêntico aos 0,6 s e limite de 1,5 s. O Haiku roda junto e só decide quando o Sonnet não respondeu no limite. Sem nenhum veredito no limite, a fala é atendida.
+
+Ressalva: o texto do juiz foi ajustado olhando esse mesmo banco de 151 falas. A nota dele é otimista.
+
+### 12.4 A conta nova (estimada, não medida de ponta a ponta)
+
+| Etapa | Antes | Agora |
+|---|---|---|
+| Fim de fala e transcrição | 0,4 a 0,6 s | igual |
+| Modelo até a primeira frase | cerca de 1,7 s | cerca de 1,0 s |
+| Voz até o primeiro som (frase curta) | 1,4 s | 0,7 a 0,9 s |
+| Celular até o som sair | 0,3 a 0,8 s | igual |
+| **Soma** | **3,8 a 4,5 s** | **2,4 a 3,3 s** |
+
+Essa soma junta medições feitas em pontos diferentes. Só uma medição no seu celular diz o número real.
+
+### 12.5 O que não foi feito e por quê
+
+- **Áudio do Android** (saída de som aberta antes, escuta contínua): não há celular ao meu alcance para verificar.
+- **Servidor pedir a voz antes do celular:** mexe na máquina de estados do pedido de fala; sem aparelho para testar, o risco não compensa.
+- **Começar a responder durante o silêncio:** depende da sua regra de fim de fala, que só muda com o seu sim.
+- **Modelo mais rápido para responder (Haiku):** muda a inteligência da resposta, que você pediu para não alterar.
+
+### 12.6 Limites desta rodada
+
+- Tudo foi medido do servidor até o modelo e do servidor até o servidor de voz. Nada passou por um celular de verdade.
+- As ferramentas falham no ambiente de teste (sem banco de dados). Os turnos com ferramenta provam o formato da resposta, não o resultado da ferramenta.
+- Os tempos da Anthropic variam com a hora. As faixas vêm de 4 sessões no mesmo dia.
+- Os interruptores `AEGIS_VOICE_DIRECT_REPLY` e `AEGIS_VOICE_PREWARM` existem no código, mas não chegam ao contêiner sem uma mudança no arquivo de composição. O caminho de volta é republicar o commit anterior.
+
+## 13. Fontes
 
 Medições e registros do projeto:
 
