@@ -546,4 +546,64 @@ class NodeHandsFreeMetricsTest {
         trace.serverStages(JSONArray("""[{"stage":"tool","endMs":4,"totalMs":0,"n":0}]"""))
         assertFalse(trace.report("played").has("serverStages"))
     }
+
+    @Test fun deferredProcessingAndSpeakingCheckpointsKeepTheLastSaveAndSaveFewer() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        fun run(persistNow:Boolean):Pair<Int,String> {
+            var saves=0;var last=""
+            val metrics=HandsFreeMetrics(null,{saves++;last=it},{1000L},{wall},{zone})
+            metrics.identity("test","1",true,true,true)
+            repeat(2) {
+                metrics.state("capturing")
+                metrics.state("processing",persistNow)
+                metrics.state("speaking",persistNow)
+                metrics.turnLatency(HandsFreeTurnLatency(clock={0L}),"played",metrics.identityToken())
+                metrics.state("idle")
+            }
+            // Each process has a random id, also copied into identity events; compare everything else.
+            return saves to last.replace(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"ID")
+        }
+        val (eager,eagerLast)=run(true)
+        val (deferred,deferredLast)=run(false)
+        assertEquals(eagerLast,deferredLast)
+        assertEquals(4,eager-deferred)
+    }
+
+    @Test fun deferredStateEventAppearsInTheNextCheckpoint() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var saves=0;var last=""
+        val metrics=HandsFreeMetrics(null,{saves++;last=it},{1000L},{wall},{zone})
+        metrics.state("processing",persistNow=false)
+        assertEquals(0,saves)
+        metrics.state("idle")
+        assertEquals(1,saves)
+        val events=JSONObject(last).getJSONArray("events")
+        assertTrue((0 until events.length()).any{events.getJSONObject(it).getString("name")=="state" &&
+            events.getJSONObject(it).getJSONObject("details").getString("value")=="processing"})
+    }
+
+    @Test fun checkpointTimingForDeferredProcessingAndSpeakingStates() {
+        var wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var sink=0
+        val metrics=HandsFreeMetrics(null,{sink+=it.length},{1000L},{wall},{zone},preview=true)
+        metrics.identity("test","1",true,true,true)
+        val identity=metrics.identityToken()
+        repeat(64){metrics.retainWakeActivation(HandsFreeWakeLatency(900L,3200,it,wall,diagnostics=true),"suppressed")}
+        repeat(256){metrics.event("synthetic_$it")}
+        repeat(14){day->
+            wall+=86400000L
+            repeat(10){metrics.add("synthetic_counter_$it",day.toLong()+1)}
+            metrics.timing("stt",5,identity)
+        }
+        fun pair(persistNow:Boolean){metrics.state("processing",persistNow);metrics.state("speaking",persistNow)}
+        fun timed(persistNow:Boolean,pairs:Int):DoubleArray {
+            return DoubleArray(pairs){val t=System.nanoTime();pair(persistNow);(System.nanoTime()-t)/1000.0}
+        }
+        fun percentile(values:DoubleArray,p:Int):Double {val sorted=values.sorted();return sorted[(sorted.size*p+99)/100-1]}
+        timed(true,30);val persisted=timed(true,200)
+        timed(false,30);val deferred=timed(false,200)
+        assertEquals(200,persisted.size);assertEquals(200,deferred.size);assertTrue(sink>0)
+        println("CHECKPOINT_TIMING persistedMedianUs=%.1f persistedP95Us=%.1f deferredMedianUs=%.1f deferredP95Us=%.1f"
+            .format(percentile(persisted,50),percentile(persisted,95),percentile(deferred,50),percentile(deferred,95)))
+    }
 }
