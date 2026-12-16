@@ -74,7 +74,9 @@ window.__setUpdateNoticeFixture = async (fixture) => {
   window.__visualCalls = { install: 0, dismiss: 0 };
   await nextTick();
 };
-createApp({ setup: () => () => h(SettingsShell, { section: 'updates' }, {
+const shell = ref(null);
+window.__settingsShell = shell;
+createApp({ setup: () => () => h(SettingsShell, { ref: shell, section: 'updates' }, {
   default: () => h('section', [
     h('h2', 'Atualizações'),
     h(UpdateNotice, { updates, workActive: workActive.value }),
@@ -254,6 +256,34 @@ try {
     assert.match(await card.innerText(), /Reiniciando a Aegis/);
     assert.equal(await card.getByRole('button').count(), 0);
     report.fedora = { userConfirmation: true, authorizationFeedback: true, restartingFeedback: true };
+  }
+  if (options.phase === 'after') {
+    // Phone list-detail of the real shell: a section opened directly shows its content and a way to the menu.
+    const requestBack = () => page.evaluate(() => window.__settingsShell.value.requestBack());
+    await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+    await page.setViewportSize({ width: 412, height: 900 });
+    await page.evaluate(version => window.__setUpdateNoticeFixture({ state: 'available', kind: 'apk', version }), normalVersion);
+    const dialog = page.getByRole('dialog', { name: 'Configurações', exact: true });
+    const menu = dialog.getByRole('navigation', { name: 'Seções de configurações', exact: true });
+    const back = dialog.getByRole('button', { name: 'Voltar', exact: true });
+    await card.waitFor();
+    assert.equal(await menu.isVisible(), false, 'phone detail view hides the menu');
+    assert.equal(await requestBack(), false, 'native Back closes a section that was opened directly');
+    await back.click();
+    await menu.waitFor();
+    assert.equal(await card.count(), 0, 'the section is not mounted under the phone menu');
+    assert.equal(await back.isVisible(), false, 'the menu has no back button');
+    assert.deepEqual(await menu.getByRole('button').allTextContents(), ['Dispositivos', 'Lembretes', 'Lugares', 'Áudio e voz', 'Personalidade', 'Atualizações', 'Sobre'], 'menu buttons carry exactly the section labels');
+    await menu.getByRole('button', { name: 'Atualizações', exact: true }).click();
+    await card.waitFor();
+    assert.equal(await requestBack(), true, 'native Back returns to the menu the user came from');
+    await menu.waitFor();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await card.waitFor();
+    assert.equal(await menu.isVisible(), true, 'desktop shows navigation and content together');
+    assert.equal(await back.isVisible(), false, 'desktop has no back button');
+    assert.equal(await requestBack(), false, 'desktop never consumes Back for the menu');
+    report.listDetail = { directEntryClosesOnBack: true, menuUnmountsSection: true, menuEntryReturnsOnBack: true, desktopIgnoresView: true };
   }
   assert.deepEqual(sourceHashes(), sourceAtStart, 'Component/CSS changed during one capture run; repeat with a stable source');
   report.callbackWiring = { retryCallsInstall: true, dismissCallsDismiss: true, activeWorkDisablesInstall: true };
