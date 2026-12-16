@@ -24,6 +24,18 @@ const port = await new Promise((resolve, reject) => {
 const server = await createServer({ root, server: { host: '127.0.0.1', port, strictPort: false } });
 await server.listen();
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+// On a phone the shell is list-detail: reaching a section from another one goes back to the menu first.
+async function openSection(dialog, name) {
+  const item = dialog.getByRole('button', { name, exact: true });
+  if (!await item.isVisible()) await dialog.getByRole('button', { name: 'Voltar', exact: true }).click();
+  await item.click();
+}
+// Secondary areas are folded: open one by its title (idempotent).
+async function expand(scope, title) {
+  const details = scope.locator('details.settings-expander').filter({ has: scope.page().locator('summary', { hasText: title }) });
+  if (!await details.evaluate(element => element.open)) await details.locator('> summary').click();
+  return details;
+}
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -162,15 +174,13 @@ try {
   await homePage.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await homePage.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
   const homeSettings = homePage.getByRole('dialog', { name: 'Configurações', exact: true });
-  const devicesTab = homeSettings.getByRole('button', { name: 'Dispositivos', exact: true });
-  const audioTab = homeSettings.getByRole('button', { name: 'Áudio e voz', exact: true });
   const homeWifi = homeSettings.getByRole('region', { name: 'Redes Wi-Fi de casa', exact: true });
   const addWifi = homeWifi.getByRole('button', { name: 'Adicionar Wi-Fi atual', exact: true });
   const selectPhone = 'Usar como meu celular';
-  await devicesTab.click();
+  await openSection(homeSettings, 'Dispositivos');
   await homeSettings.getByText('Meu celular para localização e Wi-Fi de casa', { exact: true }).waitFor();
   assert.equal(await homeSettings.getByRole('button', { name: selectPhone, exact: true }).count(), 0);
-  await audioTab.click();
+  await openSection(homeSettings, 'Lugares');
   await homeWifi.getByText('Este é o seu celular para localização e Wi-Fi de casa.', { exact: true }).waitFor();
   assert.equal(await homeWifi.getByText(selectPhone, { exact: true }).count(), 0);
   await homeWifi.getByText(/não conseguiu identificar o Wi-Fi atual/).waitFor();
@@ -184,13 +194,13 @@ try {
   await homeWifi.getByText('Wi-Fi de casa detectado neste celular.', { exact: true }).waitFor();
   await homeWifi.getByText('Rede de teste', { exact: true }).waitFor();
   await homePage.evaluate(() => { window.homeNetwork.sourceNodeId = null; });
-  await devicesTab.click();
+  await openSection(homeSettings, 'Dispositivos');
   await homeSettings.getByRole('button', { name: selectPhone, exact: true }).waitFor();
-  await audioTab.click();
+  await openSection(homeSettings, 'Lugares');
   await homeWifi.getByText(selectPhone, { exact: true }).waitFor();
   await homePage.evaluate(() => { window.homeNetwork.failSettings = true; });
-  await devicesTab.click();
-  await audioTab.click();
+  await openSection(homeSettings, 'Dispositivos');
+  await openSection(homeSettings, 'Lugares');
   await homeWifi.getByText('Wi-Fi de casa detectado neste celular.', { exact: true }).waitFor();
   assert.equal(await homeWifi.getByText(selectPhone, { exact: true }).count(), 0);
   assert.equal(await addWifi.isEnabled(), true, 'the local Wi-Fi settings do not depend on the reference-phone lookup');
@@ -202,7 +212,7 @@ try {
   await page.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await page.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Configurações', exact: true });
-  await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+  await openSection(settings, 'Áudio e voz');
   const hf = page.getByRole('region', { name: 'Hands-free', exact: true });
   assert.equal(await page.getByRole('region', { name: 'Fone com fio (P2)', exact: true }).count(), 0);
   await hf.getByRole('button', { name: 'Tentar novamente', exact: true }).waitFor();
@@ -253,9 +263,9 @@ try {
   await page.evaluate(() => { window.hfFixture.hold = true; });
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   await hf.getByText('Atualizando estado…', { exact: true }).waitFor();
-  await settings.getByRole('button', { name: 'Sobre', exact: true }).click();
+  await openSection(settings, 'Sobre');
   await page.evaluate(() => { window.hfFixture.resolve({ ...window.hfFixture.initial, enabled: true, message: 'Resultado desmontado.' }); });
-  await settings.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+  await openSection(settings, 'Áudio e voz');
   await hf.getByText('Estado mais recente.', { exact: true }).waitFor();
   assert.equal(await hf.getByText('Resultado desmontado.', { exact: true }).count(), 0);
 
@@ -286,6 +296,7 @@ try {
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   await hf.getByRole('button', { name: 'Selecionar assistente no Android', exact: true }).waitFor();
 
+  await expand(hf, 'Amostras e coleta');
   const sync = hf.getByRole('checkbox', { name: 'Sincronizar amostras com meu servidor', exact: true });
   assert.equal(await sync.isChecked(), false);
   await sync.check();
@@ -326,6 +337,7 @@ try {
     });
   });
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
+  await expand(hf, 'Diagnóstico');
   const mediaReference = hf.locator('.media-reference-settings');
   const authorize = mediaReference.getByRole('button', { name: 'Autorizar áudio de mídia', exact: true });
   await authorize.waitFor();
@@ -378,6 +390,7 @@ try {
   await battery.getByText('Em teste: B · Somente microfone · 1 min decorridos.', { exact: true }).waitFor();
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isEnabled(), false);
   assert.equal(await hf.getByRole('button', { name: 'Importar modelo novamente', exact: true }).isEnabled(), false);
+  await expand(hf, 'Amostras e coleta');
   assert.equal(await hf.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)', exact: true }).isEnabled(), false);
   assert.match(await battery.innerText(), /nenhum áudio é salvo ou enviado/);
   assert.match(await battery.innerText(), /encerrar manualmente/);
@@ -393,7 +406,7 @@ try {
   await page.waitForTimeout(5500);
   assert((await page.evaluate(() => window.hfFixture.calls.length)) > hiddenCalls, 'visible active study reuses the five-second poll');
   const evidence = process.env.AEGIS_BATTERY_UI_EVIDENCE;
-  if (evidence) { mkdirSync(evidence, { recursive: true }); await battery.locator('legend').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-active-mobile.png` }); }
+  if (evidence) { mkdirSync(evidence, { recursive: true }); await battery.locator('.settings-group-title').first().scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-active-mobile.png` }); }
   await battery.getByRole('button', { name: 'Encerrar teste e voltar às configurações anteriores', exact: true }).click();
   await battery.getByRole('button', { name: 'A · Escuta desligada', exact: true }).waitFor();
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isEnabled(), true);
@@ -435,6 +448,8 @@ try {
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   const primary = battery.getByRole('button', { name: 'Iniciar comparação automática', exact: true });
   await primary.waitFor(); assert.equal(await primary.isEnabled(), true);
+  const batteryHelp = battery.locator('.battery-help');
+  if (!await batteryHelp.evaluate(element => element.open)) await batteryHelp.locator('> summary').click();
   assert.match(await battery.innerText(), /cerca de 1h30, além da preparação entre etapas/);
   assert.match(await battery.innerText(), /carga entre 50% e 80%/);
   assert.equal(await battery.locator('.battery-advanced').getAttribute('open'), null, 'advanced controls start collapsed');
@@ -450,7 +465,7 @@ try {
   await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); });
   await page.waitForTimeout(5500);
   assert((await page.evaluate(() => window.hfFixture.calls.length)) > armedHiddenCalls, 'armed sequence polls visibly even with no active audio run');
-  if (evidence) { await battery.locator('legend').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-auto-waiting-mobile.png` }); }
+  if (evidence) { await battery.locator('.settings-group-title').first().scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-auto-waiting-mobile.png` }); }
   await battery.getByRole('button', { name: 'Cancelar comparação', exact: true }).click();
   await battery.getByText('Comparação cancelada. A Aegis voltou às configurações anteriores.', { exact: true }).waitFor();
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isEnabled(), true);
@@ -472,7 +487,7 @@ try {
   await page.evaluate(() => { window.hfFixture.initial.batteryDiagnostics.automation.delayMs = 5000; });
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   assert.match(await battery.innerText(), /Houve atraso na troca de etapa/);
-  if (evidence) { await battery.locator('legend').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-auto-preparing-mobile.png` }); }
+  if (evidence) { await battery.locator('.settings-group-title').first().scrollIntoViewIfNeeded(); await page.screenshot({ path: `${evidence}/battery-auto-preparing-mobile.png` }); }
   await page.evaluate(() => { Object.assign(window.hfFixture.initial.batteryDiagnostics.automation, { status: 'completed', mode: null, remainingEstimateMs: 0, runIds: ['result_2'] }); });
   await hf.getByRole('button', { name: 'Atualizar estado', exact: true }).click();
   await battery.getByText('Verificação concluída. A Aegis voltou às configurações anteriores.', { exact: true }).waitFor();
@@ -820,8 +835,9 @@ try {
   console.log('Windows voice indicator: four states, idle and unknown hidden, focus, forced colors, recovery race PASS');
   await desktop.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await desktop.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
-  await desktop.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+  await openSection(desktop.getByRole('dialog', { name: 'Configurações', exact: true }), 'Áudio e voz');
   const voice = desktop.getByRole('region', { name: 'Hands-free', exact: true });
+  await expand(voice, 'Amostras e coleta');
   const desktopSync = voice.getByRole('checkbox', { name: 'Sincronizar amostras com meu servidor', exact: true });
   await desktopSync.check();
   await voice.getByText('Aguardando uma ativação.', { exact: true }).waitFor();
@@ -835,11 +851,13 @@ try {
   assert.equal(await voice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isChecked(), true);
   assert.equal(await voice.getByRole('button', { name: 'Selecionar assistente no Android' }).count(), 0);
   assert.equal(await voice.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)' }).count(), 0);
+  await expand(voice, 'Diagnóstico');
   await voice.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).click();
   assert.deepEqual(await desktop.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'timingExport')),
     [{ operation: 'timingExport' }]);
   console.log('Windows settings: model import, opt-in and platform controls PASS');
 
+  await openSection(desktop.getByRole('dialog', { name: 'Configurações', exact: true }), 'Lembretes');
   const privateJack = desktop.getByRole('region', { name: 'Fone com fio (P2)', exact: true });
   const testJack = privateJack.getByRole('button', { name: 'Testar fone', exact: true });
   const confirmJack = privateJack.getByRole('button', { name: 'Ouvi só no fone', exact: true });
@@ -868,10 +886,11 @@ try {
   await linux.goto(origin + '?linux');
   await linux.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
   await linux.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
-  await linux.getByRole('button', { name: 'Áudio e voz', exact: true }).click();
+  await openSection(linux.getByRole('dialog', { name: 'Configurações', exact: true }), 'Áudio e voz');
   const linuxVoice = linux.getByRole('region', { name: 'Hands-free', exact: true });
   assert.equal(await linux.getByRole('region', { name: 'Fone com fio (P2)', exact: true }).count(), 0);
   const linuxToggle = linuxVoice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true });
+  await linuxVoice.locator('details.settings-help > summary').first().click();
   await linuxVoice.getByText(/usa o microfone padrão enquanto a Aegis está em execução/).waitFor();
   await linuxToggle.waitFor();
   assert.equal(await linuxToggle.isDisabled(), true, 'Linux must import the private model before listening');
@@ -886,6 +905,7 @@ try {
   await linuxVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor();
   assert.equal(await linuxToggle.isChecked(), false, 'model import never opts the user in');
   await linuxToggle.check();
+  await expand(linuxVoice, 'Diagnóstico');
   await linuxVoice.getByRole('checkbox', { name: 'Diagnóstico: detectar chamadas sem enviar comandos', exact: true }).check();
   assert.deepEqual(await linux.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'configure')),
     [{ operation: 'configure', enabled: true, diagnostic: false }, { operation: 'configure', enabled: true, diagnostic: true }]);
