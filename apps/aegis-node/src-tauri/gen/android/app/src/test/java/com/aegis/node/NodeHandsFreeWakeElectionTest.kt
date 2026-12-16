@@ -2,6 +2,16 @@ package com.aegis.node
 
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -291,5 +301,304 @@ class NodeHandsFreeWakeElectionTest {
                 }
             }
         } finally { finish.countDown(); executor.shutdownNow() }
+    }
+
+    // Preconnect fixtures: every wait is bounded by awaitUntil, a latch timeout or a short fixed pause.
+    private fun awaitUntil(timeoutMs: Long = 3000, condition: () -> Boolean): Boolean {
+        val end = System.nanoTime() + timeoutMs * 1_000_000
+        while (!condition()) {
+            if (System.nanoTime() > end) return false
+            Thread.sleep(5)
+        }
+        return true
+    }
+
+    private fun granting(received: CountDownLatch? = null, hold: CountDownLatch? = null, deleted: CountDownLatch? = null) =
+        object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "DELETE") {
+                    deleted?.countDown()
+                    return MockResponse().setResponseCode(200)
+                }
+                received?.countDown()
+                hold?.await(3, TimeUnit.SECONDS)
+                val activationId = JSONObject(request.body.clone().readUtf8()).getString("activationId")
+                return MockResponse().setBody(JSONObject().put("activationId", activationId).put("decision", "granted").toString())
+            }
+        }
+
+    private fun mockServer(protocols: List<Protocol> = listOf(Protocol.HTTP_1_1), dispatcher: Dispatcher = granting()) =
+        MockWebServer().apply { this.protocols = protocols; this.dispatcher = dispatcher; start() }
+
+    private fun sessionFor(server: MockWebServer, credential: String = "fixture") =
+        NodeNativeSession.Session(server.url("/").toString().trimEnd('/'), "node", credential)
+
+    private fun client(protocols: List<Protocol> = listOf(Protocol.HTTP_1_1), resolver: Dns? = null): OkHttpClient =
+        OkHttpClient.Builder().protocols(protocols).retryOnConnectionFailure(false).dns(resolver ?: Dns.SYSTEM).build()
+
+    private fun election(client: OkHttpClient, session: NodeNativeSession.Session, clock: AtomicLong = AtomicLong(1000),
+        deadline: Long = 3000, readSession: () -> NodeNativeSession.Session? = { session }) =
+        HandsFreeWakeElection(readSession, clock::get, deadline, {true}, false, client)
+
+    private fun normalizedBody(request: RecordedRequest) =
+        JSONObject(request.body.clone().readUtf8()).put("activationId", "<id>").toString()
+
+    private fun sortedHeaders(request: RecordedRequest) =
+        request.headers.map { it.first.lowercase() to it.second }.sortedWith(compareBy({ it.first }, { it.second }))
+
+    private fun assertPreconnectedRequestEqualsDirect(protocols: List<Protocol>) {
+        val server = mockServer(protocols)
+        try {
+            val session = sessionFor(server)
+            election(client(protocols), session).use { assertEquals(HandsFreeWakeElection.Decision.GRANTED, it.claim(window, .9f))}
+            val direct = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            election(client(protocols), session).use {
+                assertTrue(it.preconnect())
+                assertEquals(HandsFreeWakeElection.Decision.GRANTED, it.claim(window, .9f))
+            }
+            val early = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals(direct.method, early.method)
+            assertEquals(direct.path, early.path)
+            assertEquals(normalizedBody(direct), normalizedBody(early))
+            assertEquals(sortedHeaders(direct), sortedHeaders(early))
+        } finally { server.shutdown() }
+    }
+
+    @Test fun preconnectedClaimSendsTheDirectRequestOverHttp1() = assertPreconnectedRequestEqualsDirect(listOf(Protocol.HTTP_1_1))
+
+    @Test fun preconnectedClaimSendsTheDirectRequestOverCleartextHttp2() =
+        assertPreconnectedRequestEqualsDirect(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
+
+    private fun assertRejectedCandidateSendsNothing(protocols: List<Protocol>) {
+        val server = mockServer(protocols)
+        try {
+            val election = election(client(protocols), sessionFor(server))
+            assertTrue(election.preconnect())
+            assertTrue(awaitUntil { election.preconnectConnectedAtMs != null })
+            election.close()
+            Thread.sleep(300)
+            assertEquals(0, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun rejectedCandidateSendsNothingOverHttp1() = assertRejectedCandidateSendsNothing(listOf(Protocol.HTTP_1_1))
+
+    @Test fun rejectedCandidateSendsNothingOverCleartextHttp2() =
+        assertRejectedCandidateSendsNothing(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
+
+    @Test fun placeholderCarriesNoCredentialBodyOrActivation() {
+        val seen = AtomicReference<Request>()
+        val server = mockServer()
+        try {
+            val client = client().newBuilder().addInterceptor { chain ->
+                seen.compareAndSet(null, chain.request())
+                chain.proceed(chain.request())
+            }.build()
+            val election = election(client, sessionFor(server))
+            assertTrue(election.preconnect())
+            assertTrue(awaitUntil { election.preconnectConnectedAtMs != null })
+            election.close()
+            val placeholder = checkNotNull(seen.get())
+            assertEquals("GET", placeholder.method)
+            assertNull(placeholder.header("Authorization"))
+            assertNull(placeholder.body)
+            assertNull(placeholder.header("X-Aegis-Detection-Age-Ms"))
+            assertEquals(0, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun releaseBeforeConnectionIsReadyWaitsForOneRequest() {
+        val dnsEntered = CountDownLatch(1)
+        val server = mockServer()
+        try {
+            val slowDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> { dnsEntered.countDown(); Thread.sleep(150); return InetAddress.getAllByName(hostname).toList() }
+            }
+            election(client(resolver = slowDns), sessionFor(server)).use { election ->
+                assertTrue(election.preconnect())
+                assertTrue(dnsEntered.await(2, TimeUnit.SECONDS))
+                assertEquals(HandsFreeWakeElection.Decision.GRANTED, election.claim(window, .9f))
+                assertEquals("preconnected_waited", election.claimTransport)
+            }
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun failedPreconnectFallsBackToOneDirectRequest() {
+        val lookups = AtomicInteger()
+        val server = mockServer()
+        try {
+            val flakyDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (lookups.incrementAndGet() == 1) throw UnknownHostException("preconnect")
+                    return InetAddress.getAllByName(hostname).toList()
+                }
+            }
+            election(client(resolver = flakyDns), sessionFor(server)).use { election ->
+                assertTrue(election.preconnect())
+                assertTrue(awaitUntil { lookups.get() >= 1 })
+                Thread.sleep(200)
+                assertEquals(HandsFreeWakeElection.Decision.GRANTED, election.claim(window, .9f))
+                assertEquals("preconnect_failed", election.claimTransport)
+            }
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun sessionChangedBeforeClaimSendsOnlyToTheNewSession() {
+        val serverA = mockServer()
+        val serverB = mockServer()
+        try {
+            val sessionA = sessionFor(serverA, "credential-a")
+            val sessionB = sessionFor(serverB, "credential-b")
+            val reads = AtomicInteger()
+            val preconnectRead = CountDownLatch(1)
+            val readSession = {
+                if (reads.incrementAndGet() == 1) { preconnectRead.countDown(); sessionA } else sessionB
+            }
+            election(client(), sessionA, readSession = readSession).use { election ->
+                assertTrue(election.preconnect())
+                assertTrue(preconnectRead.await(2, TimeUnit.SECONDS))
+                assertEquals(HandsFreeWakeElection.Decision.GRANTED, election.claim(window, .9f))
+                assertEquals("preconnect_failed", election.claimTransport)
+            }
+            assertEquals(0, serverA.requestCount)
+            assertEquals(1, serverB.requestCount)
+            assertEquals("AegisNode credential-b", checkNotNull(serverB.takeRequest(2, TimeUnit.SECONDS)).getHeader("Authorization"))
+        } finally { serverA.shutdown(); serverB.shutdown() }
+    }
+
+    @Test fun closeAfterReleaseWithdrawsOnceLikeTheDirectPath() {
+        val received = CountDownLatch(1)
+        val hold = CountDownLatch(1)
+        val deleted = CountDownLatch(1)
+        val server = mockServer(dispatcher = granting(received, hold, deleted))
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            // IP literal: with retryOnConnectionFailure(false) the DELETE cannot fall back from a refused ::1.
+            val session = NodeNativeSession.Session("http://127.0.0.1:${server.port}", "node", "fixture")
+            val election = election(client(), session)
+            assertTrue(election.preconnect())
+            val claim = executor.submit<HandsFreeWakeElection.Decision> { election.claim(window, .9f) }
+            assertTrue(received.await(2, TimeUnit.SECONDS))
+            election.close()
+            assertEquals(HandsFreeWakeElection.Decision.UNAVAILABLE, claim.get(3, TimeUnit.SECONDS))
+            assertTrue(deleted.await(2, TimeUnit.SECONDS))
+            assertEquals("POST", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
+            val withdrawal = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("DELETE", withdrawal.method)
+            assertEquals("/api/nodes/me/voice-activations/${election.activationId}", withdrawal.path)
+            assertEquals(2, server.requestCount)
+        } finally { hold.countDown(); executor.shutdownNow(); server.shutdown() }
+    }
+
+    @Test fun abortAfterResponseCompletedReleasesItsConnection() {
+        val server = mockServer()
+        val client = client()
+        val claimThread = AtomicReference<Thread?>()
+        val calls = AtomicInteger()
+        val parked = CountDownLatch(1)
+        val unpark = CountDownLatch(1)
+        // The 4th clock read on the claim thread follows the gate release and precedes the response wait.
+        val clock = {
+            if (Thread.currentThread() === claimThread.get() && calls.incrementAndGet() == 4) {
+                parked.countDown()
+                unpark.await(3, TimeUnit.SECONDS)
+            }
+            1000L
+        }
+        val election = HandsFreeWakeElection({ sessionFor(server) }, clock, 3000, { true }, false, client)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            assertTrue(election.preconnect())
+            val claim = executor.submit<HandsFreeWakeElection.Decision> { claimThread.set(Thread.currentThread()); election.claim(window, .9f) }
+            assertTrue(parked.await(3, TimeUnit.SECONDS))
+            assertTrue(awaitUntil { server.requestCount >= 1 })
+            Thread.sleep(200)
+            election.close()
+            assertTrue(awaitUntil { client.connectionPool.idleConnectionCount() == 1 || client.connectionPool.connectionCount() == 0 })
+            unpark.countDown()
+            assertEquals(HandsFreeWakeElection.Decision.UNAVAILABLE, claim.get(3, TimeUnit.SECONDS))
+        } finally { unpark.countDown(); executor.shutdownNow(); server.shutdown() }
+    }
+
+    @Test fun preconnectExpiredBeforeClaimSendsNothing() {
+        val now = AtomicLong(1000)
+        val server = mockServer()
+        try {
+            val election = election(client(), sessionFor(server), now)
+            assertTrue(election.preconnect())
+            now.set(3000)
+            assertEquals(HandsFreeWakeElection.Decision.UNAVAILABLE, election.claim(window, .9f))
+            election.close()
+            Thread.sleep(300)
+            assertEquals(0, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun idlePooledConnectionSkipsThePreconnect() {
+        val server = mockServer()
+        try {
+            val shared = client()
+            val session = sessionFor(server)
+            election(shared, session).use { assertEquals(HandsFreeWakeElection.Decision.GRANTED, it.claim(window, .9f)) }
+            election(shared, session).use {
+                assertFalse(it.preconnect())
+                assertEquals(HandsFreeWakeElection.Decision.GRANTED, it.claim(window, .9f))
+                assertEquals(true, it.transportTiming?.reused)
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun preconnectReturnsWithoutWaitingForTheSessionRead() {
+        val server = mockServer()
+        val release = CountDownLatch(1)
+        val readerThread = AtomicReference<Thread>()
+        try {
+            val session = sessionFor(server)
+            election(client(), session, readSession = {
+                readerThread.set(Thread.currentThread())
+                release.await(5, TimeUnit.SECONDS)
+                session
+            }).use { election ->
+                val started = System.nanoTime()
+                assertTrue(election.preconnect())
+                assertTrue((System.nanoTime() - started) / 1_000_000 < 100)
+                assertTrue(awaitUntil { readerThread.get() != null })
+                assertNotSame(Thread.currentThread(), readerThread.get())
+                release.countDown()
+            }
+        } finally { release.countDown(); server.shutdown() }
+    }
+
+    @Test fun preconnectedClaimBeatsDirectClaimWhenTheConnectionIsSlow() {
+        val server = mockServer()
+        val slowDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> { Thread.sleep(150); return InetAddress.getAllByName(hostname).toList() }
+        }
+        val direct = mutableListOf<Long>()
+        val early = mutableListOf<Long>()
+        try {
+            repeat(15) {
+                val session = sessionFor(server)
+                election(client(resolver = slowDns), session).use { election ->
+                    val started = System.nanoTime()
+                    assertEquals(HandsFreeWakeElection.Decision.GRANTED, election.claim(window, .9f))
+                    direct += (System.nanoTime() - started) / 1_000_000
+                }
+                election(client(resolver = slowDns), session).use { election ->
+                    assertTrue(election.preconnect())
+                    Thread.sleep(250)
+                    val started = System.nanoTime()
+                    assertEquals(HandsFreeWakeElection.Decision.GRANTED, election.claim(window, .9f))
+                    early += (System.nanoTime() - started) / 1_000_000
+                }
+            }
+        } finally { server.shutdown() }
+        val directMedian = direct.sorted()[direct.size / 2]
+        val earlyMedian = early.sorted()[early.size / 2]
+        println("T11 direct median=${directMedian}ms max=${direct.maxOrNull()}ms; preconnected median=${earlyMedian}ms max=${early.maxOrNull()}ms")
+        assertTrue("preconnected median $earlyMedian vs direct $directMedian", earlyMedian + 100 <= directMedian)
     }
 }
