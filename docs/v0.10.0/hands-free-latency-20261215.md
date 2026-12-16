@@ -259,10 +259,10 @@ ela foi preservada, quanto sai do total e a evidência. A última coluna é o co
 | Cabeçalho `X-Aegis-Stt-Route` | Backend | Aditivo (`primary` ou `fallback`); corpo da resposta idêntico. | — | Testes. | `708e935` |
 | Diagnóstico por candidato (prévia) | Android | Só em prévia; as estáveis não ganham chaves novas, exceto `marksDropped` e `claimTransport` (ver nota 7). Os detalhes de turno passam a sair nas prévias. | — (telemetria) | Teste JVM; não validado em aparelho. | `9d5bcee` |
 | Comentário da saída do bipe | Android | Só comentário. | — | — | `c54f127` |
-| Conexão antecipada do claim | Android | Nada é escrito antes da verificação; requisição igual à direta; candidato recusado não envia nada; sem conexão extra se há conexão ociosa. Aprovada pelo dono em 15/12/2026 (cerca de 24 candidatos por dia). | Estimativa da tabela de hipóteses: de 145 a 178 ms médios por ativação; no teste, 153 a 157 ms contra 2 a 3 ms, em mecanismo. | Testes JVM; mutações `m1` e `m2`; não medido em aparelho. | `971c607`, `cbed65f` |
+| Conexão antecipada do claim | Android | Nada é escrito antes da verificação; requisição igual à direta; candidato recusado não envia nada; sem conexão extra se há conexão ociosa. Aprovada pelo dono em 15/12/2026 (cerca de 24 candidatos por dia). | Estimativa da tabela de hipóteses: de 145 a 178 ms médios por ativação; no teste, mediana de 155 ms contra 3 ms, em mecanismo. | Testes JVM; mutações `m1` e `m2`; não medido em aparelho. | `971c607`, `cbed65f` |
 | Etapas do turno no servidor | Backend | Só com `X-Aegis-Latency-Detail: 1`; sem o cabeçalho, o fluxo não muda. | — | Testes do backend. | `0a1018c` |
 | Etapas do servidor no registro do turno | Android | Prévia envia o cabeçalho; a lista é validada tudo ou nada. | — | Testes JVM. | `26c8696` |
-| Checkpoint de métricas adiado | Android | Todas as versões; grava no fim do turno, na troca seguinte de estado ou no tique de 60 s. Efeito estimado: perda dos registros não gravados se o processo for encerrado no meio do turno. | No teste, mediana de 1752,7 µs por gravação no histórico de prévia, contra 2,1 µs adiada; mecanismo, não aparelho. | Teste de tempo; uma execução em máquina compartilhada. | `0b49903` |
+| Checkpoint de métricas adiado | Android | Todas as versões; grava no fim do turno, na troca seguinte de estado ou no tique de 60 s. Efeito estimado: perda dos registros não gravados se o processo for encerrado no meio do turno. | No teste, mediana de 1959,8 µs por gravação no histórico de prévia, contra 14,1 µs adiada; mecanismo, não aparelho. | Teste de tempo; uma execução em máquina compartilhada. | `0b49903` |
 | Retenção de turnos em sessão longa | Android | Só em prévia; estados saem antes dos turnos, até 128 de 256 eventos. | — | Testes JVM. | `3f9fef0` |
 | Limpeza da fala na voz (commit do dono) | Backend | Voz com limpeza; anexos mantêm o modo literal; muda o texto recebido pelo assistente e pode mudar o tempo de transcrição. | Não avaliado. | Testes do backend; qualidade não avaliada. | `58f50e0` |
 | Comparador de exportações (claim, junção, etapas, marcas, aparelho) | Ferramenta | Seções só aparecem quando há as chaves; saída para exportações antigas idêntica. | — | 84 testes Python; 12 arquivos de referência. | `daf8308`, `a0f8e52` |
@@ -361,9 +361,10 @@ Medido com provedores falsos, em processo (não com provedores reais):
 
 ## Hipóteses não habilitadas
 
-Decisão do dono do projeto. Nenhuma está habilitada na branch, exceto a conexão
+Decisão do dono do projeto. Nenhuma está habilitada na branch, exceto duas: a conexão
 antecipada no candidato primário, autorizada em 15/12/2026 e incluída no
-[build de medição](#build-de-medição).
+[build de medição](#build-de-medição); e o adiamento do checkpoint de métricas,
+implementado em `0b49903` (todas as versões).
 
 | Hipótese | Ganho potencial | Custo | Risco | Prova necessária |
 |---|---|---|---|---|
@@ -373,7 +374,7 @@ antecipada no candidato primário, autorizada em 15/12/2026 e incluída no
 | Fechamento do Linux alinhado ao do Android | Cerca de 0,6 s por turno | Nenhum (constante) | Cortar pausas e correções no meio | Bateria de pausas e correções no notebook |
 | Leitura de captura do Android em blocos de 20 ms na fase de comando | 0 a 200 ms (média perto de 100 ms) | Mais despertares de CPU durante o comando; nada em repouso | A tolerância efetiva a pausas, hoje entre 0,8 e 1,0 s, cairia para 0,8 s | Bateria de pausas |
 | Memo de DNS do claim no processo, com invalidação em falha e em troca de rede | Até 98 ms médios por ativação no Android (61% de conexões novas × 161,2 ms) e a cauda de DNS de até 1 s | Só código; nenhum tráfego novo | Endereço velho depois de troca de rede custa uma ativação muda, porque o claim não tenta de novo. Se o tempo contado como DNS for o túnel privado acordando, o custo só muda de lugar | Aparelho: 30 ativações frias por variante, com perda e troca de rede |
-| Conexão antecipada no candidato primário, com o claim só depois da verificação | De cerca de 145 a 178 ms médios por ativação no Android (a conexão se abre durante os 236 ms médios de lookahead e verificação) | Uma requisição leve por candidato: 342 candidatos em 14 dias, perto de 24 por dia; nada em repouso. Antes vedada pelo contrato “sem conexão preventiva por candidato”; autorizada em 15/12/2026 e no build de medição | Tráfego gerado por candidato que a verificação rejeita (265 de 342); conexão ociosa até expirar | Decisão do dono; aparelho: 30 ativações frias por variante |
+| Conexão antecipada no candidato primário, com o claim só depois da verificação | De cerca de 145 a 178 ms médios por ativação no Android (a conexão se abre durante os 236 ms médios de lookahead e verificação) | Uma conexão por candidato, sem requisição e sem credencial (342 candidatos em 14 dias, perto de 24 por dia); nada em repouso. Antes vedada pelo contrato “sem conexão preventiva por candidato”; autorizada em 15/12/2026 e no build de medição | Tráfego gerado por candidato que a verificação rejeita (265 de 342); conexão ociosa até expirar | Decisão do dono; aparelho: 30 ativações frias por variante |
 | Keep-alive do claim enquanto a escuta está ligada | Até 178 ms médios por ativação e a cauda de DNS | Cerca de uma requisição por minuto em repouso (perto de 1.440 por dia), vedada pelos contratos atuais e por teste fixado | Bateria; rádio acordado em rede móvel | Decisão do dono; aparelho com medição de bateria |
 | Abrir a saída da resposta no Linux já no pedido de síntese (implementada, medida e retirada da branch) | Cerca de 51 a 53 ms até o primeiro áudio (bancada) | Nenhum | O ganho é a folga de partida que a abertura a frio dá de graça: com a saída pré-aberta e PCM escrito em blocos de 20 ms em tempo real, houve falhas de áudio em 30 de 30 ensaios (444 e 409 trechos de pelo menos 1 ms de silêncio), contra 0 de 30 com a abertura a frio. O cliente escreve cada bloco quando ele chega, sem buffer próprio | Notebook com a síntese real: medir falhas de áudio no início da fala (bancada com a saída padrão e microfone); avaliar uma folga de partida explícita |
 | Pré-abrir a saída do bipe no Linux durante o claim | Cerca de 52 ms em A (bancada) | Um processo de saída por candidato que chega ao claim | Efeito antes da concessão; o perdedor poderia estalar em algum hardware. Na bancada, com a saída pré-aberta, 4,9 ms dos 30 ms do bipe não chegaram à saída em 30 de 30 ensaios | Notebook, com microfone |
@@ -382,7 +383,7 @@ antecipada no candidato primário, autorizada em 15/12/2026 e incluída no
 | Montar o `AudioTrack` do bipe e gravar o PCM durante o claim, com `play()` só depois da concessão | Parte dos 76,0 ms médios entre enfileirar o bipe e o retorno de `play()`; a divisão só existe a partir dos marcos `cue_track_built` e `cue_pcm_written` | Um player parado por candidato que chega ao claim, por no máximo 2 s | Recurso de áudio antes da concessão; o perdedor precisa liberar sem som; rota e foco não podem mudar | Aparelho: os dois marcos; teste de perdedor silencioso, cancelamento e sessão antiga |
 | Prioridade da thread da verificação local e duas threads no ONNX | Não medido. A verificação leva 240 ms de mediana nos 24 candidatos recentes e roda com uma thread e prioridade padrão | Rajada de CPU maior por candidato (perto de 24 por dia) | Duas threads só valem com scores idênticos bit a bit no runtime do aparelho; prioridade alta pode disputar CPU com a captura | Aparelho: scores bit a bit nas fixtures e tempo de verificação antes e depois |
 | Leitura passiva do Android menor que 200 ms | Até cerca de 100 ms médios: o candidato só é observado quando a leitura de 200 ms retorna (de 24 a 202 ms nos 24 candidatos recentes) | Mais despertares de CPU em repouso; a leitura de 200 ms foi escolhida por bateria e é fixada por teste | Bateria em repouso | Decisão do dono; medição de bateria em repouso |
-| Tirar do caminho da resposta o checkpoint de métricas do Android | Não medido. O checkpoint serializa o histórico inteiro de métricas no mesmo passo em que o estado muda para “processando” (antes de preparar o backend do turno) e para “respondendo” (no primeiro áudio). A gravação em disco já é assíncrona e o caminho do bipe já adia esse trabalho | Só código | Ordem dos eventos de telemetria e disputa pela trava das métricas | Perfil no aparelho: tempo de serialização por turno; equivalência do JSON persistido |
+| Tirar do caminho da resposta o checkpoint de métricas do Android | Não medido no aparelho. Implementado em `0b49903`. A única medição é o teste JVM cuja linha `CHECKPOINT_TIMING` está citada acima (uma execução); o custo no telefone não foi medido. O checkpoint serializa o histórico inteiro de métricas no mesmo passo em que o estado muda para “processando” (antes de preparar o backend do turno) e para “respondendo” (no primeiro áudio). A gravação em disco já é assíncrona e o caminho do bipe já adia esse trabalho | Só código | Ordem dos eventos de telemetria e disputa pela trava das métricas | Perfil no aparelho: tempo de serialização por turno; equivalência do JSON persistido |
 
 Duas opções ficam registradas como descartadas, fora da tabela: tocar o bipe antes da
 resposta do servidor (o perdedor ficaria audível; contraria
@@ -463,8 +464,13 @@ mudanças, a menos que este branch seja integrado antes.
   custo da leitura, e a saída do bipe. Os limites de prévia são 64 registros de
   candidato, 256 eventos e 64 marcas por turno. Esta unidade também faz a prévia
   gravar os detalhes de turno (`detailProfiling`, `milestonesFromEndpointMs` e
-  `speechRequestIds`), que antes saíam só em depuração. Isso não estava na
-  descrição original da unidade e é um efeito a considerar.
+  `speechRequestIds`), que antes saíam só em depuração. O coordenador aceitou esse efeito de propósito,
+  porque o dono pediu que o build de medição registre o máximo possível. As três
+  chaves já existiam nos builds de depuração; mudou só a condição. Elas guardam um
+  flag (`detailProfiling`), tempos em ms relativos ao fim da fala
+  (`milestonesFromEndpointMs`) e identificadores opacos de requisição
+  (`speechRequestIds`), sem texto nem áudio. Ver a função `report` em
+  `NodeHandsFreeMetrics.kt`.
 - `c54f127`: só comentário. Nenhuma mudança de comportamento.
 - `971c607` e `cbed65f` (conexão antecipada, todas as versões). Em palavras
   simples: quando aparece um candidato à palavra, o aplicativo abre a conexão
@@ -538,7 +544,7 @@ e foram testados à parte (74 testes Python em `cbed65f`; 84 em `a0f8e52`).
 - Avisos do compilador da biblioteca desktop (`cargo check`): 29 na base e 29
   no head. Dos 29, 28 são os mesmos itens. `json` e `claim` (usados só no
   Windows) passam a aparecer como não usados no Linux, e `transcribe_candidate`
-  deixa de aparecer porque agora é usado pelo código Windows.
+  deixa de aparecer porque tem o atributo `#[cfg(all(feature = "native-runtime", windows))]` e só é compilado no Windows; não passou a ser usado no Linux.
 - Mutações do caminho antecipado. `m1`: apagar a linha que fecha a resposta já
   concluída em `Preconnect.abort`; os 28 testes da classe continuam passando, e
   `abortAfterResponseCompletedReleasesItsConnection` não detecta o defeito. `m2`:
@@ -547,20 +553,24 @@ e foram testados à parte (74 testes Python em `cbed65f`; 84 em `a0f8e52`).
   `rejectedCandidateSendsNothingOverHttp1` passa, ou seja, só um dos dois testes
   detecta o defeito. Cada mutação foi desfeita com `git checkout`, e a classe
   volta a passar (28 executados, 0 falhas).
-- Números de teste do mecanismo, não do aparelho. Os valores abaixo vêm de
-  execuções de depuração do autor da unidade, com servidor simulado em JVM. A
-  versão final do teste não imprime os valores, e o log bruto não está guardado
-  nos artefatos desta revisão.
+- Números de teste do mecanismo, não do aparelho. Os três testes imprimem os
+  valores, e o relatório XML do Gradle guarda essas linhas. Os relatórios de uma
+  execução no head da branch estão nos artefatos desta revisão, em `c/h2/`:
+  `TEST-com.aegis.node.NodeHandsFreeMetricsTest.xml` e
+  `TEST-com.aegis.node.NodeHandsFreeWakeElectionTest.xml`. Foi uma única execução,
+  em máquina compartilhada, em JVM com servidor simulado. Os valores são estes:
   - Conexão antecipada (`preconnectedClaimBeatsDirectClaimWhenTheConnectionIsSlow`),
     com resolução de nome artificial de 150 ms e 15 pares: claim direto com
-    mediana de 153 a 157 ms; caminho antecipado de 2 a 3 ms (duas execuções).
+    mediana de 155 ms (máximo 156 ms); caminho antecipado com mediana de 3 ms
+    (máximo 3 ms). Linha impressa: `direct median=155ms max=156ms; preconnected median=3ms max=3ms`.
   - Resposta tardia (`lateResponseOnTheEarlyPathIsUnavailableWithinTheDeadlineMargin`),
-    com prazo de 400 ms: `claim()` retornou indisponível após 393 ms.
+    com prazo de 400 ms: `claim()` retornou indisponível após 392 ms. Linha impressa:
+    `T1 claim returned after 392ms`.
   - Adiamento do checkpoint (`checkpointTimingForDeferredProcessingAndSpeakingStates`),
     200 pares após 30 de aquecimento, com histórico do tamanho da prévia (64
     registros de candidato, 256 eventos, 14 dias): gravação de uma vez, mediana
-    de 1752,7 µs e p95 de 3116,2 µs por par; gravação adiada, 2,1 µs e 4,6 µs.
-    Uma execução, em máquina compartilhada.
+    de 1959,8 µs e p95 de 3304,7 µs por par; gravação adiada, mediana de 14,1 µs e
+    p95 de 30,0 µs. Linha impressa: `CHECKPOINT_TIMING persistedMedianUs=1959.8 persistedP95Us=3304.7 deferredMedianUs=14.1 deferredP95Us=30.0`.
 
 **Limites.**
 
@@ -572,6 +582,10 @@ e foram testados à parte (74 testes Python em `cbed65f`; 84 em `a0f8e52`).
 - Não há medição de bateria deste build.
 - A conexão antecipada não tenta de novo se morrer enquanto está segurada (ver
   nota 9 da revisão).
+- `docs/v0.8.0/hands-free-realtime-stt.md`, que veio com `58f50e0`, tem um link para
+  `docs/provedores-ia.md`. Esse arquivo só existe na branch `feat/ai-providers`, e o
+  link resolve quando essa branch for integrada. O arquivo não foi trazido para cá,
+  para que esta branch não diverja do commit do dono.
 
 ## Como reproduzir
 
@@ -579,9 +593,8 @@ Execute a partir da raiz do repositório. Os comandos são os já existentes no
 projeto. Nenhum deles faz chamadas a serviços reais.
 
 - **Contratos Node (cliente):** `npm test --prefix apps/aegis-node`
-- **Release Node:** `npm run test:release --prefix apps/aegis-node`. No último
-  registrado: 106 testes no HEAD antes das correções da revisão e 103 na base, nenhum
-  falhando.
+- **Release Node:** `npm run test:release --prefix apps/aegis-node`. No build de
+  medição (`cbed65f`): 108 testes. Na base (`f378029`): 103 testes. Nenhum falhando.
 - **Rust portável:** `npm run test:rust --prefix apps/aegis-node`
 - **Rust desktop:** `npm run test:rust:desktop --prefix apps/aegis-node`
 - **Android (JVM), testes de voz:** dentro de `apps/aegis-node/src-tauri/gen/android`,
@@ -643,8 +656,8 @@ ensaiados nesta rodada.
 **Build de medição.** O ensaio “revert total” acima foi feito em `d1c1383`; ele não
 cobre os commits posteriores. Para o build de medição, a ordem de reversão, do
 mais novo para o mais antigo, é: `a0f8e52`, `daf8308` (comparador, só Python);
-`3f9fef0`, `0b49903`, `26c8696`, `58f50e0`, `0a1018c`, `cbed65f`, `971c607`,
-`c54f127`, `9d5bcee`.
+`cbed65f`, `3f9fef0`, `0b49903`, `26c8696`, `58f50e0`, `0a1018c`, `971c607`,
+`c54f127`, `9d5bcee`. A ordem foi conferida com `git log` de `9d5bcee^..a0f8e52`.
 
 - Devem sair juntos: `971c607` com `cbed65f`; `26c8696` com `0a1018c` se o dado
   de etapas do servidor deve deixar de existir (o aplicativo que continuar
@@ -659,8 +672,8 @@ mais novo para o mais antigo, é: `a0f8e52`, `daf8308` (comparador, só Python);
   `NodeHandsFreeWakeElectionTest.kt`, porque `cbed65f` ainda está; `cbed65f` e
   depois `971c607` aplicam sem conflito em 5 arquivos (`NodeHandsFree.kt`,
   `NodeHandsFreeMetrics.kt`, `NodeHandsFreeWakeElection.kt`,
-  `NodeHandsFreeWakeElectionTest.kt` e `hands-free-contract.test.mjs`). Esse
-  resultado não compila nem testa a árvore revertida. A worktree foi removida
+  `NodeHandsFreeWakeElectionTest.kt` e `hands-free-contract.test.mjs`). Depois, na
+  integração, o par foi ensaiado sobre `08bcda7` com `git revert --no-commit cbed65f 971c607` (nesta ordem): aplicou sem conflito em 5 arquivos. Na árvore revertida, `node --test` dos contratos hands-free e da cadência do wake deu 26 aprovados e 0 falhas (27 no build); `npm run test:release --prefix apps/aegis-node` deu 107 aprovados e 0 falhas (108 no build); e as classes Gradle `NodeHandsFree*Test` e `NodeVaultRecordMemoTest`, com os modelos do pacote, deram 481 executados, 0 falhas, 0 erros e 5 ignorados (498 no build), com `BUILD SUCCESSFUL`. Nada foi commitado; a árvore foi restaurada com `git revert --abort` e conferida: status vazio, HEAD igual e diff vazio. Para reverter o par de fato, o comando é `git revert cbed65f 971c607` (nesta ordem). A worktree de ensaio foi removida
   com `git worktree remove --force` e `git worktree prune`. Os demais commits do
   build não foram ensaiados.
 
@@ -731,9 +744,10 @@ de ouvido. O que falta não está localizado.
 
 Ordem recomendada:
 
-1. Sessão de medição no celular, de cerca de 20 minutos do dono: um build de
-   desenvolvimento com os marcos novos, um gravador externo, 30 ativações com a tela
-   bloqueada e 30 com a tela ligada, exportando o arquivo a cada 20 ativações. Saída:
+1. Sessão de medição no celular, de cerca de 20 minutos do dono: o build de
+   desenvolvimento `0.10.0-unstable.19`, que já existe e tem os marcos novos, um gravador externo, 30 ativações com a tela
+   bloqueada e 30 com a tela ligada, exportando o arquivo ao fim de cada bloco de 30 ensaios, conforme a [sessão com o build de medição](hands-free-latency-protocol.md#sessão-com-o-build-de-medição).
+   Saída:
    uma tabela com quatro trechos (fim da palavra até a decisão; idade do áudio na
    leitura; decisão até o primeiro avanço do player; player até o som) e a contagem de
    chamadas sem bipe. Critério: os trechos explicam pelo menos 90% da mediana acústica.
@@ -742,8 +756,8 @@ Ordem recomendada:
    ligado só depois de provado no aparelho. Depois, se o dono autorizar, abrir a conexão
    antes, no candidato. Essa parte já está no build de medição (conexão antecipada,
    autorizada em 15/12/2026, não medida em aparelho); o memo de DNS ainda não foi feito.
-3. Bipe pronto enquanto a resposta do servidor não chega, e conferência local mais
-   rápida, conforme o que a tabela da sessão mostrar.
+3. Conferência local mais rápida, conforme o que a tabela da sessão mostrar. O bipe
+   sem resposta do servidor não será feito (decisão de 15/12/2026, ver abaixo).
 
 Expectativa, da decisão do detector até o pedido do bipe, em médias de 14 dias. São
 tetos calculados, não medições:
@@ -755,10 +769,11 @@ tetos calculados, não medições:
 | Mais o memo de DNS | cerca de 456 ms |
 | Com a conexão do pedido ao servidor sempre pronta | cerca de 376 ms |
 
-Decisões pendentes do dono do projeto: o keep-alive, e confirmar o descarte do bipe
-sem resposta do servidor. A publicação de desenvolvimento para a sessão já foi feita
-(`0.10.0-unstable.19`), e a conexão antecipada por candidato foi autorizada em
-15/12/2026 e está nesse build. O roteiro da sessão está em
+Decisões já tomadas pelo dono do projeto: a conexão antecipada por candidato foi
+autorizada em 15/12/2026 e está no build de medição; a publicação de desenvolvimento
+`0.10.0-unstable.19` já foi feita; e o descarte do bipe sem resposta do servidor foi
+acordado com o dono em 15/12/2026. Não foi pedido até aqui: o keep-alive, que
+continua como alternativa não habilitada. O roteiro da sessão está em
 [Sessão com o build de medição](hands-free-latency-protocol.md#sessão-com-o-build-de-medição).
 
 ## Validação pendente
