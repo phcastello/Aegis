@@ -307,10 +307,24 @@ public sealed class EmailUnmarkImportantTool(
     protected override string Verb => "remover importante de";
 }
 
+public sealed class EmailMarkSpamTool(
+    IAegisDbContext dbContext,
+    IEmailToolContextService emailContextService) : PendingEmailModificationTool(dbContext, emailContextService)
+{
+    public override string Name => "email_mark_spam";
+    protected override string ActionType => EmailActionTypes.MarkSpam;
+    protected override string Verb => "marcar como spam (tirar da caixa de entrada)";
+
+    // Shortcut: the block offer is a prompt-level rule, not code; keep it one line.
+    public override string Description =>
+        "Prepara proposta para marcar emails como spam. Após a confirmação, pergunte em uma frase se Pedro quer bloquear o remetente. Não executa a alteração.";
+}
+
 public sealed class EmailConfirmPendingActionTool(
     IAegisDbContext dbContext,
     IEmailService emailService,
     IEmailToolContextService emailContextService,
+    GmailSenderRuleStore senderRules,
     ILogger<EmailConfirmPendingActionTool>? logger = null) : EmailToolBase
 {
     public override string Name => "email_confirm_pending_action";
@@ -345,6 +359,9 @@ public sealed class EmailConfirmPendingActionTool(
         {
             return Error("confirmation_required", "A ação precisa ser apresentada antes de uma confirmação em outro turno.");
         }
+
+        if (action.ActionType is EmailActionTypes.BlockSender or EmailActionTypes.UnblockSender)
+            return await ConfirmSenderRuleAsync(action, context, cancellationToken);
 
         var emailIds = DeserializeEmailIds(action.EmailIdsJson);
         var confirmedAt = DateTimeOffset.UtcNow;
@@ -484,6 +501,40 @@ public sealed class EmailConfirmPendingActionTool(
         }
     }
 
+    // Sender rules change only Aegis's own store; the outcome is confirmed from the stored rule.
+    private async Task<AegisToolResult> ConfirmSenderRuleAsync(
+        PendingEmailAction action,
+        ToolExecutionContext context,
+        CancellationToken cancellationToken)
+    {
+        var address = action.SenderAddress;
+        if (!GmailSenderAddress.IsValid(address))
+            return Error("email_action_failed", "O endereço do remetente é inválido. Peça o endereço exato novamente.");
+
+        var blocking = action.ActionType == EmailActionTypes.BlockSender;
+        if (blocking) await senderRules.SetModeAsync(address!, GmailSenderRuleModes.Block, cancellationToken);
+        else await senderRules.RemoveAsync(address!, cancellationToken);
+        action.Confirm(DateTimeOffset.UtcNow);
+        action.MarkExecuted();
+        dbContext.AddEmailActionAudit(new EmailActionAudit(
+            context.ConversationId, action.ActionType, action.EmailIdsJson, context.UserMessageId, success: true));
+        await dbContext.SaveChangesAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Checked after the save, so the query reads the stored rule.
+        var stored = await senderRules.GetModeAsync(address!, cancellationToken);
+        if (stored != (blocking ? GmailSenderRuleModes.Block : null))
+            return Error("email_action_failed", "A regra do remetente não ficou gravada como esperado.");
+
+        return Ok(new
+        {
+            pendingActionId = action.Id,
+            action.ActionType,
+            action.HumanSummary,
+            userMessage = $"Pronto: {action.HumanSummary}."
+        });
+    }
+
     public static Task<EmailModificationResult> ExecuteModificationAsync(
         IEmailService emailService,
         string actionType,
@@ -498,6 +549,7 @@ public sealed class EmailConfirmPendingActionTool(
             EmailActionTypes.Unstar => emailService.UnstarAsync(emailIds, cancellationToken),
             EmailActionTypes.MarkImportant => emailService.MarkImportantAsync(emailIds, cancellationToken),
             EmailActionTypes.UnmarkImportant => emailService.UnmarkImportantAsync(emailIds, cancellationToken),
+            EmailActionTypes.MarkSpam => emailService.MarkSpamAsync(emailIds, cancellationToken),
             _ => throw new InvalidOperationException($"Unknown email action '{actionType}'.")
         };
     }
@@ -537,6 +589,7 @@ public sealed class EmailConfirmPendingActionTool(
             EmailActionTypes.Unstar => !email.IsStarred,
             EmailActionTypes.MarkImportant => email.IsImportant,
             EmailActionTypes.UnmarkImportant => !email.IsImportant,
+            EmailActionTypes.MarkSpam => email.Labels.Contains("SPAM") && !email.Labels.Contains("INBOX"),
             _ => false
         };
     }

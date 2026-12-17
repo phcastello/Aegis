@@ -183,6 +183,8 @@ public sealed class AegisDbContext(
 
     public DbSet<EmailActionAudit> EmailActionAudits => Set<EmailActionAudit>();
 
+    public DbSet<GmailSenderRule> GmailSenderRules => Set<GmailSenderRule>();
+
     public DbSet<ToolContextEntry> ToolContextEntries => Set<ToolContextEntry>();
 
     IQueryable<Conversation> IAegisDbContext.Conversations => Conversations;
@@ -438,6 +440,34 @@ public sealed class AegisDbContext(
         }
     }
 
+    // Rules added in this unit of work are not in the database yet, so the local tracker is checked first.
+    public async Task<GmailSenderRule?> GetGmailSenderRuleAsync(string address, CancellationToken cancellationToken = default) =>
+        GmailSenderRules.Local.FirstOrDefault(rule => rule.SenderAddress == address)
+        ?? await GmailSenderRules.FirstOrDefaultAsync(rule => rule.SenderAddress == address, cancellationToken);
+
+    public async Task<IReadOnlyList<GmailSenderRule>> GetGmailSenderRulesAsync(CancellationToken cancellationToken = default) =>
+        await GmailSenderRules.AsNoTracking().OrderBy(rule => rule.SenderAddress).ToListAsync(cancellationToken);
+
+    public void AddGmailSenderRule(GmailSenderRule rule) => GmailSenderRules.Add(rule);
+
+    public void RemoveGmailSenderRule(GmailSenderRule rule) => GmailSenderRules.Remove(rule);
+
+    public async Task<IReadOnlyList<SentinelDecision>> GetNotifiedGmailDecisionsAsync(
+        string gmailMessageId,
+        CancellationToken cancellationToken = default)
+    {
+        var suffix = ":" + gmailMessageId;
+        return await SentinelDecisions.AsNoTracking()
+            .Where(d => d.SourceKind == "gmail" && d.Outcome == "notified" && d.ObservationId.EndsWith(suffix))
+            .ToListAsync(cancellationToken);
+    }
+
+    // At most two rows: enough for callers to tell a single decision from a digest.
+    public async Task<IReadOnlyList<SentinelDecision>> GetSentinelDecisionsForMessageAsync(
+        Guid chatMessageId,
+        CancellationToken cancellationToken = default) =>
+        await SentinelDecisions.AsNoTracking().Where(d => d.MessageId == chatMessageId).Take(2).ToListAsync(cancellationToken);
+
     public async Task<PendingEmailAction?> GetLatestOpenPendingEmailActionAsync(
         Guid conversationId,
         CancellationToken cancellationToken = default)
@@ -573,6 +603,15 @@ public sealed class AegisDbContext(
             entity.Property(p => p.CustomInstructions).HasMaxLength(Aegis.Domain.Entities.OwnerPreferences.MaximumInstructionsLength);
             entity.Property(p => p.Revision).IsConcurrencyToken();
             entity.HasData(new OwnerPreferences());
+        });
+        modelBuilder.Entity<GmailSenderRule>(entity =>
+        {
+            entity.ToTable("gmail_sender_rules");
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Id).ValueGeneratedNever();
+            entity.Property(r => r.SenderAddress).HasMaxLength(320).IsRequired();
+            entity.Property(r => r.Mode).HasMaxLength(16).IsRequired();
+            entity.HasIndex(r => r.SenderAddress).IsUnique();
         });
         modelBuilder.ConfigureMemory();
         modelBuilder.ConfigureNodes();

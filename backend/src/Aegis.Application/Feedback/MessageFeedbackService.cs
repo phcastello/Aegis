@@ -1,10 +1,11 @@
 using Aegis.Application.Common;
+using Aegis.Application.Email;
 using Aegis.Domain;
 using Aegis.Domain.Entities;
 
 namespace Aegis.Application.Feedback;
 
-public sealed class MessageFeedbackService(IAegisDbContext dbContext) : IMessageFeedbackService
+public sealed class MessageFeedbackService(IAegisDbContext dbContext, GmailSenderRuleStore senderRules) : IMessageFeedbackService
 {
     private const int MaxRecentFeedbackLimit = 200;
 
@@ -44,6 +45,14 @@ public sealed class MessageFeedbackService(IAegisDbContext dbContext) : IMessage
             reason,
             request.Comment,
             request.CorrectedAnswer);
+
+        // A thumbs-down mutes the sender only for a single Gmail notice; a digest shares one message across senders.
+        if (rating == FeedbackRatings.Bad &&
+            await dbContext.GetSentinelDecisionsForMessageAsync(message.Id, cancellationToken) is
+                [{ SourceKind: "gmail", SenderAddress: { } sender }])
+        {
+            await senderRules.MuteAsync(sender, cancellationToken);
+        }
 
         dbContext.AddMessageFeedback(feedback);
         await dbContext.SaveChangesAsync(cancellationToken);

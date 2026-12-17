@@ -23,4 +23,6 @@ public sealed class SentinelDecision
     public string? PendingSummary { get; set; }
     public DateTimeOffset? AcknowledgedAt { get; set; }
     public Guid? MessageId { get; set; }
+    // Gmail only: the sender of the observed e-mail, used by thumbs-down to mute it.
+    public string? SenderAddress { get; set; }
 }

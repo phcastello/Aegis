@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Aegis.Application.Email;
 using Aegis.Application.Sentinels;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
@@ -39,7 +40,7 @@ public sealed class SentinelWorker(IServiceScopeFactory scopes, TimeProvider clo
 public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionStore transactions,
     IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock,
     ISentinelNotificationPreviewGenerator? previews = null, ISentinelDigestWriter? digests = null,
-    ILogger<SentinelProcessor>? log = null)
+    ILogger<SentinelProcessor>? log = null, GmailSenderRuleStore? senderRules = null, IEmailService? email = null)
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
@@ -142,12 +143,22 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             var batch = source is IContextualSentinelSource contextual
                 ? await contextual.ReadAsync(state.Cursor, state.LastSyncedAt, await ReadSourceContextAsync(claim, state.Kind, run), run)
                 : await source.ReadAsync(state.Cursor, state.LastSyncedAt, run);
+            if (state.Kind == GmailKind && batch.SpamMessageIds is { Count: > 0 } spamIds)
+                await MuteNotifiedSendersAsync(spamIds, run);
             if (!batch.Rebaselined)
             {
                 foreach (var observation in batch.Observations.DistinctBy(o => o.Id).OrderBy(o => o.ObservedAt))
                 {
                     if (await db.SentinelDecisions.AsNoTracking().AnyAsync(d => d.SentinelId == claim.Id &&
                         d.SourceKind == state.Kind && d.ObservationId == observation.Id, run)) continue;
+                    // Muted and blocked senders never reach the evaluator; new mail from a blocked sender also leaves the inbox.
+                    if (state.Kind == GmailKind && GmailSenderAddress.Parse(observation.Sender) is { } sender &&
+                        await (senderRules ?? new GmailSenderRuleStore(db)).GetModeAsync(sender, run) is { } mode)
+                    {
+                        if (mode == Aegis.Domain.GmailSenderRuleModes.Block && !observation.IsStateOnly)
+                            await MoveToSpamAsync(observation.Id, run);
+                        continue;
+                    }
                     if (await HasNoticeAsync(claim.Id, state.Kind, observation.ThreadKey, observation.Id,
                         claim.IsGeneral ? false : null, run))
                     {
@@ -184,6 +195,43 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         { return new(state.Kind, null, assessed, new(state.Kind, SafeCode(error.Code), error.Authentication)); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { return new(state.Kind, null, assessed, new(state.Kind, "sentinel_evaluation_unavailable")); }
+    }
+
+    private const string GmailKind = "gmail";
+
+    // A spam mark, by Aegis or by the owner in Gmail, on a message that was notified mutes its sender.
+    private async Task MuteNotifiedSendersAsync(IReadOnlyList<string> messageIds, CancellationToken ct)
+    {
+        var rules = senderRules ?? new GmailSenderRuleStore(db);
+        var senders = new HashSet<string>();
+        foreach (var messageId in messageIds)
+            foreach (var decision in await db.GetNotifiedGmailDecisionsAsync(messageId, ct))
+                if (decision.SenderAddress is { } sender) senders.Add(sender);
+        if (senders.Count == 0) return;
+        foreach (var sender in senders) await rules.MuteAsync(sender, ct);
+        // Saved here: a poll with no new observations would otherwise leave the mute uncommitted.
+        await db.SaveChangesAsync(ct);
+        log?.LogInformation("Muted {Count} Gmail senders after spam marks", senders.Count);
+    }
+
+    private async Task MoveToSpamAsync(string observationId, CancellationToken ct)
+    {
+        if (email is null) return;
+        // Observation ids end with the Gmail message id.
+        var messageId = observationId[(observationId.LastIndexOf(':') + 1)..];
+        try
+        {
+            await email.MarkSpamAsync([messageId], ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            // The message stays unnotified either way; only its location is at risk.
+            log?.LogWarning("Could not move a blocked sender's message to spam: {Error}", error.GetType().Name);
+        }
     }
 
     private async Task<RecheckResult> RecheckAsync(Claim claim, SentinelDecision previous, CancellationToken run, CancellationToken ct)
@@ -417,6 +465,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             ReferenceUrl = newsLinks.FirstOrDefault()?.Url ?? SafeLink(source, observation.Url),
             RecheckAt = assessment.RecheckAt, ExpiresAt = assessment.ExpiresAt,
             RecheckEvidence = assessment.RecheckAt is null ? null : JsonSerializer.Serialize(observation with { Text = "" }),
+            SenderAddress = source == GmailKind ? GmailSenderAddress.Parse(observation.Sender) : null,
         };
         if (assessment is { Outcome: "notify", FactKey: { } fact, MaterialKey: { } material, Summary: { } summary })
         {

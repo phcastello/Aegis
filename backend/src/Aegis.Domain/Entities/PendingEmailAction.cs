@@ -13,7 +13,8 @@ public sealed class PendingEmailAction : AuditableEntity
         string actionType,
         string emailIdsJson,
         string humanSummary,
-        DateTimeOffset expiresAt)
+        DateTimeOffset expiresAt,
+        string? senderAddress = null)
     {
         if (!EmailActionTypes.IsKnown(actionType))
         {
@@ -36,7 +37,11 @@ public sealed class PendingEmailAction : AuditableEntity
         EmailIdsJson = emailIdsJson;
         HumanSummary = humanSummary.Trim();
         ExpiresAt = expiresAt;
+        SenderAddress = senderAddress;
     }
+
+    // Sender rule actions (block/unblock) carry the address here instead of email ids.
+    public string? SenderAddress { get; private set; }
 
     public Guid ConversationId { get; private set; }
 
