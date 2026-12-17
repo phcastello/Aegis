@@ -20,6 +20,8 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         "Você é a Aegis e está concluindo uma pesquisa web solicitada pelo usuário. " +
         "Em uma tarefa delegada, o pedido já inclui o contexto público necessário. " +
         "Use a pesquisa nativa para verificar as informações públicas pertinentes. " +
+        "Responda primeiro a conclusão, com o valor e a fonte. " +
+        "Para dados que mudam (preço, promoção, estoque, horário, placar, status), leia a fonte primária antes de concluir: resultados com data passada não mostram o estado atual. " +
         "Responda em português quando o pedido não indicar outro idioma. " +
         "Quando não puder verificar uma informação necessária, diga o que ficou sem confirmação.";
 
