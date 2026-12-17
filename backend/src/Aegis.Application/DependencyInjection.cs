@@ -87,6 +87,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisToolLoop, AegisToolLoop>();
         services.AddScoped<IAegisToolRegistry, AegisToolRegistry>();
         services.AddScoped<IAegisTool, AttachmentReadTool>();
+        services.AddScoped<IAegisTool, PublicPageReadTool>();
         services.AddScoped<AttachmentVideoTool>();
         services.AddScoped<IAegisTool>(provider => provider.GetRequiredService<AttachmentVideoTool>());
         services.AddScoped<IAegisTool, EmailGetStatusTool>();

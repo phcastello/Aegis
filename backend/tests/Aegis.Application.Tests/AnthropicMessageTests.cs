@@ -42,6 +42,31 @@ public sealed class AnthropicMessageTests
     }
 
     [Fact]
+    public void FailedWebFetchKeepsRequestedUrlForThePageReaderGate()
+    {
+        var response = JsonSerializer.SerializeToElement(new
+        {
+            id = "msg_fetch",
+            content = new object[]
+            {
+                new { type = "server_tool_use", id = "f1", name = "web_fetch", input = new { url = "https://example.org/produto" } },
+                new { type = "web_fetch_tool_result", tool_use_id = "f1", content = new { type = "web_fetch_tool_error", error_code = "unavailable" } },
+                new { type = "server_tool_use", id = "f2", name = "web_fetch", input = new { url = "https://example.org/ok" } },
+                new { type = "web_fetch_tool_result", tool_use_id = "f2", content = new { type = "web_fetch_result", url = "https://example.org/ok", content = new { title = "Ok" } } }
+            }
+        });
+
+        var items = AnthropicMessage.Project(response).GetProperty("output").EnumerateArray().ToList();
+
+        var failed = items.Single(item => item.GetProperty("id").GetString() == "f1");
+        Assert.Equal("failed", failed.GetProperty("status").GetString());
+        Assert.Equal("https://example.org/produto", failed.GetProperty("action").GetProperty("url").GetString());
+        var completed = items.Single(item => item.GetProperty("id").GetString() == "f2");
+        Assert.Equal("completed", completed.GetProperty("status").GetString());
+        Assert.Equal("https://example.org/ok", completed.GetProperty("action").GetProperty("url").GetString());
+    }
+
+    [Fact]
     public void StreamsEvidenceAndCorrectlyOffsetsCitationsAcrossTextBlocks()
     {
         var stream = Start(new ModelToolRequest(new ModelRequest("", "Pesquisar"), [], NativeSearchActionBudget: 1));

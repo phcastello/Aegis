@@ -457,6 +457,66 @@ public sealed class ToolLoopTests
         Assert.DoesNotContain(round.Tools, tool => tool.Name == "delegate_web_research");
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task PublicPageReaderIsOfferedOnlyWhenWebSearchIsEnabled(bool enabled, bool offered)
+    {
+        var model = new FakeModelClient([Reply("Resposta")]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([new PublicPageReadTool(new RecordingPageReader())]),
+            NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions { Enabled = enabled });
+        var request = new ModelRequest("identity", "pedido");
+
+        await loop.RunAsync(request, new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input));
+
+        var round = Assert.Single(model.Requests);
+        Assert.Equal(offered, round.Tools.Any(tool => tool.Name == PublicPageReadTool.ToolName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedProviderFetchOpensThePageReaderGateForThisTurnOnly(bool streaming)
+    {
+        const string url = "https://example.org/produto";
+        var failed = JsonSerializer.SerializeToElement(new { id = "wf_1", type = "web_search_call", status = "failed", action = new { type = "open_page", url } });
+        var read = new ModelToolCall("call_1", PublicPageReadTool.ToolName, JsonSerializer.SerializeToElement(new { url }));
+        var first = Done([read]) with
+        {
+            OutputItems = [failed, JsonSerializer.SerializeToElement(new { type = "function_call", call_id = "call_1",
+                name = PublicPageReadTool.ToolName, arguments = JsonSerializer.Serialize(new { url }) })]
+        };
+        var model = new FakeModelClient([first, Reply("Preço lido")]);
+        var reader = new RecordingPageReader();
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([new PublicPageReadTool(reader)]),
+            NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions());
+        var request = new ModelRequest("identity", "pedido");
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input);
+
+        if (streaming) await foreach (var _ in loop.StreamAsync(request, context)) { }
+        else await loop.RunAsync(request, context);
+
+        Assert.Equal(new[] { new Uri(url) }, reader.Calls);
+        Assert.Single(context.PageReads);
+        Assert.Equal(new[] { url }, context.FailedFetchUrls);
+
+        var nextTurn = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input);
+        Assert.Empty(nextTurn.FailedFetchUrls);
+    }
+
+    private sealed class RecordingPageReader : IPublicPageReader
+    {
+        public List<Uri> Calls { get; } = [];
+
+        public Task<PublicPageResult> ReadAsync(Uri url, CancellationToken cancellationToken)
+        {
+            Calls.Add(url);
+            return Task.FromResult(new PublicPageResult(url, "Produto", "Preço: R$ 10", false));
+        }
+    }
+
     [Fact]
     public async Task SimpleQuestionKeepsOneRoundWithSearchAvailable()
     {
