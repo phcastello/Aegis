@@ -288,3 +288,40 @@ Avisos excepcionais de clima também usarão a mesma conversa.
 
 [Lembretes falados](lembretes-falados.md) também usam a conversa **Aegis** e
 aceitam reconhecimento ou adiamento pela voz.
+
+## Alertas meteorológicos do INMET
+
+Fonte `weather_alert`, criada como um Sentinel comum com `sources: ["weather_alert"]`
+e intervalo padrão de 180 minutos. Lê `https://apiprevmet3.inmet.gov.br/avisos/ativos` com
+User-Agent de navegador e considera `hoje` e `futuro` (deduplicados por `id`), alertas
+ativos ou que começam em até 24 h e cujo `fim` ainda não passou.
+
+Regras do proprietário (implementadas em `WeatherAlertSource.cs`):
+- Só o alerta vermelho (`id_severidade` 8) avisa. Laranja (7) gera decisão silenciosa
+  `below_severity` quando o polígono cobre um centro de casa ou o último ponto salvo (sem
+  pedir ponto novo); amarelo (6) não gera registro.
+- Um aviso sai quando o proprietário está dentro do polígono do alerta (`Polygon` ou
+  `MultiPolygon`, sem margem) e fora de todas as casas (`Place` do tipo `property`, com
+  seus círculos ou os herdados do pai). Sem casas cadastradas, basta estar dentro do polígono.
+- Fora do polígono: depois que o alerta começa, decisão `outside_area`, final para aquele
+  alerta, sem aviso ao chegar. Antes do início nada é gravado; a rodada volta no horário de início.
+- Alerta vermelho já decidido (`notified` ou `outside_area`) não pede localização. Sem alerta
+  vermelho pendente, não há pedido de ponto nem rechecagem para ele.
+- Dentro do polígono e de uma casa: rodada `inside_house`, não final; volta em 30 minutos
+  e avisa se um ponto posterior estiver fora da casa e ainda dentro do polígono.
+- A localização usa o último ponto se tiver até 900 s e precisão até 200 m. Senão pede
+  um novo ponto por `PlaceService.RefreshAsync`, até 3 vezes na mesma rodada. Sem ponto
+  útil, nenhuma decisão é gravada (`location_unavailable`) e a rodada volta em 15 minutos.
+  Classificação incerta em uma casa também vale como localização desconhecida.
+- Cada alerta recebe uma decisão por nível (`weather:{id}:red` ou `:orange`); repetições,
+  mudanças de `updated_at` e a mesma informação nas seções `hoje` e `futuro` não avisam de novo.
+- O texto é montado de forma determinística em pt-BR, sem chamada a modelo, e cita o INMET.
+Rechecagem antecipada: sem localização confirmada volta em 15 minutos; dentro de uma casa
+ou laranja tocando o local volta em 30 minutos. A antecipação só vale se for antes
+do próximo intervalo normal.
+Motivos de rodada silenciosa: `source_unavailable`, `location_unavailable`, `inside_house`,
+`no_alert_to_notify`. Aparecem em `LastRound` da listagem. Decisões: `below_severity`, `outside_area`.
+Limites conhecidos: o link da notícia aponta para `https://apiprevmet3.inmet.gov.br/avisos/rss`,
+host que respondeu na pesquisa, mas o conteúdo não foi conferido; os centros de cada círculo valem como casa; o teste do polígono é ponto
+em polígono sobre latitude e longitude, sem projeção nem margem. Dentro de casa, a rodada repete a cada 30 minutos enquanto o alerta
+vermelho durar. Dois Sentinels de clima com a mesma área avisariam duas vezes.

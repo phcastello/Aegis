@@ -16,6 +16,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     internal const string TimedActiveStatus = "timed_active";
     internal const string NewsActiveStatus = "technology_news_active";
     internal const int DefaultNewsIntervalMinutes = 360;
+    internal const int DefaultWeatherIntervalMinutes = 180;
     private const string NewsObjective = "Notícias de tecnologia";
     // The legacy IsGeneral singleton is reserved for Gmail. News has a stable
     // identity of its own and can be recreated or resumed without losing history.
@@ -31,7 +32,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var kinds = ValidateSources(sources);
         if (kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
-        var interval = ValidateInterval(intervalMinutes ?? 5);
+        var interval = ValidateInterval(intervalMinutes ?? (kinds.Contains(WeatherAlertSource.SourceKind) ? DefaultWeatherIntervalMinutes : 5));
         endsAt = ValidateEnd(endsAt, clock.GetUtcNow());
         var baselines = await GetBaselinesAsync(kinds, ct);
         return await transactions.Locked(async () =>

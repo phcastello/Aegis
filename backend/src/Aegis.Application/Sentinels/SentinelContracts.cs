@@ -16,16 +16,19 @@ public sealed class SentinelSourceException(string code, SentinelSourceAuthentic
 
 public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOffset ObservedAt,
     string Subject, string Sender, string Text, bool? IsRead, string? Url, bool IsStateOnly = false,
-    SentinelConfirmedFact? ConfirmedFact = null);
+    SentinelConfirmedFact? ConfirmedFact = null, string? SilentReason = null);
 
 public sealed record SentinelEvidenceLink(string Publisher, string OriginGroup, string Url);
 public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, IReadOnlyList<SentinelEvidenceLink> Links);
 public sealed record SentinelKnownFact(string FactKey, string MaterialKey, string? ReferenceUrl, DateTimeOffset ObservedAt);
-public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices);
+// DecidedObservationIds is filled only for weather_alert: the source skips alerts that already have a final decision.
+public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices,
+    IReadOnlySet<string>? DecidedObservationIds = null);
 
 // Round is the recorded outcome of a source round (reason code), when the source reports one.
 public sealed record SentinelSourceBatch(string Cursor, IReadOnlyList<SentinelObservation> Observations,
-    bool HasMore = false, bool Rebaselined = false, string? Round = null, IReadOnlyList<string>? SpamMessageIds = null);
+    bool HasMore = false, bool Rebaselined = false, string? Round = null, IReadOnlyList<string>? SpamMessageIds = null,
+    DateTimeOffset? RecheckAt = null);
 
 public interface ISentinelSource
 {

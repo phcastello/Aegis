@@ -282,6 +282,15 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken run, CancellationToken ct,
         int? waitedMinutes = null)
     {
+        if (kind == WeatherAlertSource.SourceKind)
+        {
+            // The source already decided the owner's rules; a silent candidate keeps its recorded reason.
+            if (observation.SilentReason is { } silent) return new(observation, new("silent", silent));
+            if (observation.ConfirmedFact is not { } alert || observation.Text.Length is < 3 or > 400 || observation.Text.Any(char.IsControl))
+                return new(observation, new("silent", "unverified_evidence"));
+            return new(observation, new("notify", "official_alert", alert.FactKey, alert.MaterialKey, Summary: observation.Text),
+                Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
+        }
         if (kind == TechnologyNewsSource.SourceKind)
         {
             if (observation.ConfirmedFact is not { } confirmed || NewsLinks(confirmed).Length == 0 ||
@@ -307,14 +316,19 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
 
     private async Task<SentinelSourceContext> ReadSourceContextAsync(Claim claim, string kind, CancellationToken ct)
     {
+        // Weather asks the phone only for red alerts without a final decision; the other kinds do not need the list.
+        IReadOnlySet<string>? decided = kind == WeatherAlertSource.SourceKind
+            ? (await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id && d.SourceKind == kind)
+                .Select(d => d.ObservationId).ToArrayAsync(ct)).ToHashSet()
+            : null;
         var sent = db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
             d.SourceKind == kind && d.Outcome == "notified" && d.FactKey != null && d.MaterialKey != null);
         var cutoff = clock.GetUtcNow().AddDays(-1);
         var countToday = await sent.CountAsync(d => d.DecidedAt >= cutoff, ct);
-        if (countToday >= TechnologyNewsSource.MaximumDailyNotices) return new(claim.Objective, [], 0);
+        if (countToday >= TechnologyNewsSource.MaximumDailyNotices) return new(claim.Objective, [], 0, decided);
         var known = await sent.OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(40)
             .Select(d => new SentinelKnownFact(d.FactKey!, d.MaterialKey!, d.ReferenceUrl, d.ObservedAt)).ToArrayAsync(ct);
-        return new(claim.Objective, known, TechnologyNewsSource.MaximumDailyNotices - countToday);
+        return new(claim.Objective, known, TechnologyNewsSource.MaximumDailyNotices - countToday, decided);
     }
 
     private Task<SentinelPrior[]> PriorAsync(Claim claim, string thread, CancellationToken ct) =>
@@ -353,6 +367,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 source.Cursor = batch.Cursor;
                 if (!batch.HasMore) source.LastSyncedAt = now;
                 if (batch.HasMore) sentinel.NextRunAt = Min(sentinel.NextRunAt, now);
+                if (batch.RecheckAt is { } recheck) sentinel.NextRunAt = Min(sentinel.NextRunAt, recheck);
                 if (batch.Rebaselined)
                 {
                     var id = $"baseline:{Digest(batch.Cursor)}";
@@ -432,8 +447,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     // One row per round outcome. A repeat of the latest outcome only moves its time, so silent rounds do not flood the table.
     private async Task RecordRoundAsync(Guid sentinelId, string kind, string round, DateTimeOffset now, CancellationToken ct)
     {
-        var outcome = round == TechnologyNewsSource.StoriesSelected ? "round_selected" : "round_silent";
-        log?.LogInformation("Technology news round outcome {Outcome}: {Reason}.", outcome, round);
+        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected ? "round_selected" : "round_silent";
+        log?.LogInformation("Sentinel round outcome {Outcome}: {Reason}.", outcome, round);
         var latest = await db.SentinelDecisions.Where(d => d.SentinelId == sentinelId && d.SourceKind == kind &&
                 d.ThreadKey == TechnologyNewsSource.RoundThread)
             .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).FirstOrDefaultAsync(ct);
@@ -453,7 +468,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
     {
         var (observation, assessment, _, preview) = result;
-        var newsLinks = source == TechnologyNewsSource.SourceKind && observation.ConfirmedFact is { } verified
+        var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind) && observation.ConfirmedFact is { } verified
             ? NewsLinks(verified) : [];
         var decision = new SentinelDecision
         {
