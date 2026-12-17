@@ -194,6 +194,13 @@ public sealed partial class GmailService(
         return ModifyLabelsAsync(EmailActionTypes.UnmarkImportant, emailIds, [], ["IMPORTANT"], cancellationToken);
     }
 
+    public Task<EmailModificationResult> MarkSpamAsync(
+        IReadOnlyList<string> emailIds,
+        CancellationToken cancellationToken = default)
+    {
+        return ModifyLabelsAsync(EmailActionTypes.MarkSpam, emailIds, ["SPAM"], ["INBOX"], cancellationToken);
+    }
+
     private async Task<EmailModificationResult> ModifyLabelsAsync(
         string actionType,
         IReadOnlyList<string> emailIds,

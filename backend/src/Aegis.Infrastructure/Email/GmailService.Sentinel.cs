@@ -110,6 +110,7 @@ public sealed partial class GmailService : ISentinelSource
             throw new SentinelSourceException("gmail_invalid_cursor");
         var take = Math.Min(SentinelDetailsPerRun, changes.Length - position.Offset);
         var observations = new List<SentinelObservation>(take);
+        var spamIds = new List<string>();
         foreach (var change in changes.Skip(position.Offset).Take(take))
         {
             GmailMessageResponse message;
@@ -126,6 +127,11 @@ public sealed partial class GmailService : ISentinelSource
 
             if (message.Id != change.MessageId || !ValidGmailId(message.ThreadId))
                 throw new SentinelSourceException("gmail_invalid_response");
+            if (change.IsSpam)
+            {
+                if (message.LabelIds?.Contains("SPAM", StringComparer.Ordinal) == true) spamIds.Add(change.MessageId);
+                continue;
+            }
             if (!IsSentinelMessage(message))
                 continue;
 
@@ -137,10 +143,10 @@ public sealed partial class GmailService : ISentinelSource
         }
 
         if (position.Offset + take < changes.Length)
-            return new(SerializeSentinelCursor(position with { Offset = position.Offset + take }), observations, HasMore: true);
+            return new(SerializeSentinelCursor(position with { Offset = position.Offset + take }), observations, HasMore: true, SpamMessageIds: spamIds);
         if (page.NextPageToken is not null)
-            return new(SerializeSentinelCursor(position with { PageToken = page.NextPageToken, Offset = 0 }), observations, HasMore: true);
-        return new(SerializeSentinelCursor(new(position.Account, page.HistoryId!, null, 0)), observations);
+            return new(SerializeSentinelCursor(position with { PageToken = page.NextPageToken, Offset = 0 }), observations, HasMore: true, SpamMessageIds: spamIds);
+        return new(SerializeSentinelCursor(new(position.Account, page.HistoryId!, null, 0)), observations, SpamMessageIds: spamIds);
     }
 
     private static IEnumerable<GmailSentinelChange> GmailSentinelChanges(
@@ -148,6 +154,7 @@ public sealed partial class GmailService : ISentinelSource
     {
         var seenMessages = new HashSet<string>(StringComparer.Ordinal);
         var seenLabelChanges = new HashSet<(string HistoryId, string MessageId)>();
+        var seenSpamChanges = new HashSet<(string HistoryId, string MessageId)>();
         foreach (var record in history)
         {
             if (!ValidHistoryId(record.Id))
@@ -167,6 +174,15 @@ public sealed partial class GmailService : ISentinelSource
                     throw new SentinelSourceException("gmail_invalid_response");
                 if (seenLabelChanges.Add((record.Id!, entry.Message!.Id!)))
                     yield return new(record.Id!, entry.Message.Id!, true);
+            }
+            // A spam mark, by Aegis or by the owner in Gmail, is read on its own to mute the sender.
+            foreach (var entry in record.LabelsAdded ?? [])
+            {
+                if (entry.LabelIds?.Contains("SPAM", StringComparer.Ordinal) != true) continue;
+                if (!ValidGmailId(entry.Message?.Id))
+                    throw new SentinelSourceException("gmail_invalid_response");
+                if (seenSpamChanges.Add((record.Id!, entry.Message!.Id!)))
+                    yield return new(record.Id!, entry.Message.Id!, true, IsSpam: true);
             }
         }
     }
@@ -297,5 +313,5 @@ public sealed partial class GmailService : ISentinelSource
     private sealed record GmailSentinelMessageReference(string? Id);
     private sealed record GmailSentinelMessageAdded(GmailSentinelMessageReference? Message);
     private sealed record GmailSentinelLabelChange(GmailSentinelMessageReference? Message, IReadOnlyList<string>? LabelIds);
-    private sealed record GmailSentinelChange(string HistoryId, string MessageId, bool IsStateOnly);
+    private sealed record GmailSentinelChange(string HistoryId, string MessageId, bool IsStateOnly, bool IsSpam = false);
 }

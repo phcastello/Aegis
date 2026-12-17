@@ -23,6 +23,20 @@ public interface IAegisDbContext
 
     IQueryable<EmailActionAudit> EmailActionAudits { get; }
 
+    Task<GmailSenderRule?> GetGmailSenderRuleAsync(string address, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<GmailSenderRule>> GetGmailSenderRulesAsync(CancellationToken cancellationToken = default);
+
+    void AddGmailSenderRule(GmailSenderRule rule);
+
+    void RemoveGmailSenderRule(GmailSenderRule rule);
+
+    // Sentinel notices already sent for a Gmail message, used to mute the sender after a spam mark.
+    Task<IReadOnlyList<SentinelDecision>> GetNotifiedGmailDecisionsAsync(string gmailMessageId, CancellationToken cancellationToken = default);
+
+    // Up to two decisions linked to a chat message; a Gmail digest links several.
+    Task<IReadOnlyList<SentinelDecision>> GetSentinelDecisionsForMessageAsync(Guid chatMessageId, CancellationToken cancellationToken = default);
+
     IQueryable<ToolContextEntry> ToolContextEntries { get; }
 
     void AddConversation(Conversation conversation);

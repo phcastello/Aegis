@@ -311,7 +311,7 @@ public sealed class EmailModificationHardeningTests
         var (conversation, action) = await CreateActionAsync(db, 1);
         var context = await CreateContextAsync(db, conversation, content);
         var service = new BatchEmailService();
-        var tool = new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db));
+        var tool = new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db), new GmailSenderRuleStore(db));
         Assert.True((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context with { UserContent = "outro texto" })).Success);
         Assert.Equal(context.UserMessageId, db.EmailActionAudits.Single().UserConfirmationMessageId);
         Assert.NotNull(action.ExecutedAt);
@@ -348,7 +348,7 @@ public sealed class EmailModificationHardeningTests
         await db.SaveChangesAsync();
         var context = new ToolExecutionContext(conversation.Id, message.Id, "Pode");
         var service = new BatchEmailService();
-        Assert.Equal("confirmation_required", (await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db))
+        Assert.Equal("confirmation_required", (await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db), new GmailSenderRuleStore(db))
             .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context)).ErrorCode);
         Assert.False((await new EmailCancelPendingActionTool(db).ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context)).Success);
         Assert.True(action.IsOpen());
@@ -365,7 +365,7 @@ public sealed class EmailModificationHardeningTests
         db.AddPendingEmailAction(new(conversation.Id, EmailActionTypes.MarkRead, "[\"mail-1\"]", "Marcar como lido", DateTimeOffset.UtcNow.AddMinutes(10)));
         await db.SaveChangesAsync();
         var service = new BatchEmailService();
-        Assert.Equal("confirmation_required", (await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db))
+        Assert.Equal("confirmation_required", (await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db), new GmailSenderRuleStore(db))
             .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context)).ErrorCode);
         Assert.Equal(0, service.ModificationCalls);
     }
@@ -497,7 +497,7 @@ public sealed class EmailModificationHardeningTests
         CancellationToken cancellationToken = default)
     {
         var context = await CreateContextAsync(db, conversation, "confirmo");
-        return await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db))
+        return await new EmailConfirmPendingActionTool(db, service, new EmailToolContextService(db), new GmailSenderRuleStore(db))
             .ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context, cancellationToken);
     }
 
@@ -554,6 +554,7 @@ public sealed class EmailModificationHardeningTests
         public Task<EmailModificationResult> StarAsync(IReadOnlyList<string> ids, CancellationToken token = default) => throw new NotImplementedException();
         public Task<EmailModificationResult> UnstarAsync(IReadOnlyList<string> ids, CancellationToken token = default) => throw new NotImplementedException();
         public Task<EmailModificationResult> MarkImportantAsync(IReadOnlyList<string> ids, CancellationToken token = default) => throw new NotImplementedException();
+        public Task<EmailModificationResult> MarkSpamAsync(IReadOnlyList<string> ids, CancellationToken token = default) => throw new NotImplementedException();
         public Task<EmailModificationResult> UnmarkImportantAsync(IReadOnlyList<string> ids, CancellationToken token = default) => throw new NotImplementedException();
     }
 

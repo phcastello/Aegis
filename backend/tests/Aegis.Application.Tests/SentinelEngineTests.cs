@@ -1,7 +1,9 @@
 using System.Text.Json;
+using Aegis.Application.Email;
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Sentinels;
+using Aegis.Domain;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
@@ -276,6 +278,154 @@ public sealed class SentinelEngineTests
             Assert.Equal(3, await db.Set<ProactiveNotification>().CountAsync());
         });
 
+    [NodePostgresTests.PostgresFact]
+    public Task MutedGmailSenderIsSilentAndNeverAssessed() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+
+            // The default test sender is faculty@example.test; a mute must drop its mail before evaluation.
+            await using (var setup = create())
+            {
+                await new GmailSenderRuleStore(setup).MuteAsync("faculty@example.test");
+                await setup.SaveChangesAsync();
+            }
+            source.Enqueue("baseline", "after-muted", Observation("muted-1", clock.GetUtcNow(), FirstDeadline));
+            var email = new SpamRecordingEmailService();
+            await using (var db = create())
+                Assert.True(await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [source], evaluator, clock,
+                    email: email).ProcessNextAsync(default));
+
+            Assert.Empty(email.SpamIds); // a mute silences only; it never moves mail to spam
+            Assert.Empty(model.Requests);
+            Assert.Empty(await HistoryAsync(create, source, clock, sentinel.Id));
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task BlockedGmailSenderIsMovedToSpamWithoutNotice() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            var email = new SpamRecordingEmailService { FailWith = new InvalidOperationException("faculty@example.test blocked-1") };
+            var logs = new LineLogger<SentinelProcessor>();
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+            await using (var setup = create())
+            {
+                await new GmailSenderRuleStore(setup).SetModeAsync("faculty@example.test", GmailSenderRuleModes.Block);
+                await setup.SaveChangesAsync();
+            }
+            source.Enqueue("baseline", "after-blocked", Observation("acct:blocked-1", clock.GetUtcNow(), FirstDeadline));
+            await using (var db = create())
+                Assert.True(await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [source], evaluator, clock,
+                    log: logs, email: email).ProcessNextAsync(default));
+
+            Assert.Equal(["blocked-1"], email.SpamIds);
+            Assert.NotEmpty(logs.Lines);
+            Assert.DoesNotContain(logs.Lines, l => l.Contains("example.test") || l.Contains("blocked-1"));
+            Assert.Empty(model.Requests);
+            Assert.Empty(await HistoryAsync(create, source, clock, sentinel.Id));
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task UnmutedGmailSenderNotifiesAgain() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+            await using (var setup = create())
+            {
+                await new GmailSenderRuleStore(setup).MuteAsync("faculty@example.test");
+                await setup.SaveChangesAsync();
+            }
+            source.Enqueue("baseline", "after-muted", Observation("acct:muted-1", clock.GetUtcNow(), FirstDeadline));
+            await RunAsync(create, source, evaluator, clock);
+            Assert.Empty(await HistoryAsync(create, source, clock, sentinel.Id));
+            await using (var setup = create())
+            {
+                await new GmailSenderRuleStore(setup).RemoveAsync("faculty@example.test");
+                await setup.SaveChangesAsync();
+            }
+            clock.Advance(TimeSpan.FromMinutes(10));
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            source.Enqueue("after-muted", "after-unmuted", Observation("acct:muted-2", clock.GetUtcNow(), FirstDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task SpamLabelOnNotifiedGmailMessageMutesItsSender() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+            source.Enqueue("baseline", "after-notice", Observation("acct:notice-1", clock.GetUtcNow(), FirstDeadline));
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.EnqueueSpam("after-notice", "after-spam", ["notice-1"]);
+            await RunAsync(create, source, evaluator, clock);
+            await using (var check = create())
+                Assert.Equal(GmailSenderRuleModes.Mute, await new GmailSenderRuleStore(check).GetModeAsync("faculty@example.test"));
+
+            var requests = model.Requests.Count;
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.Enqueue("after-spam", "after-new",Observation("acct:notice-2", clock.GetUtcNow(), SecondDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            Assert.Equal(requests, model.Requests.Count);
+            Assert.Single(await HistoryAsync(create, source, clock, sentinel.Id));
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task SpamBatchWithTwoNoticesFromOneSenderMakesOneRuleAndAdvancesCursor() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+            source.Enqueue("baseline", "after-notices", Observation("acct:notice-1", clock.GetUtcNow(), FirstDeadline),
+                Observation("acct:notice-2", clock.GetUtcNow(), SecondDeadline));
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            model.Enqueue(Notify("prazo-quarta-20h", SecondDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.EnqueueSpam("after-notices", "after-spam", ["notice-1", "notice-2"]);
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+            await using (var check = create())
+            {
+                Assert.Equal(GmailSenderRuleModes.Mute, await new GmailSenderRuleStore(check).GetModeAsync("faculty@example.test"));
+                Assert.Equal(1, await check.GmailSenderRules.CountAsync());
+            }
+
+            // The cursor advanced past the spam batch, so the next poll reads the new message.
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.Enqueue("after-spam", "after-new", Observation("acct:notice-3", clock.GetUtcNow(), SecondDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+        });
+
     private static SentinelService Service(AegisDbContext db, TestSource source, TestClock clock) =>
         new(db, new ReminderInterventionStore(db, clock), [source], clock);
 
@@ -361,6 +511,9 @@ public sealed class SentinelEngineTests
         public void Enqueue(string? from, string to, params SentinelObservation[] observations) =>
             batches.Enqueue((from, new(to, observations)));
 
+        public void EnqueueSpam(string from, string to, IReadOnlyList<string> spamIds) =>
+            batches.Enqueue((from, new(to, [], SpamMessageIds: spamIds)));
+
         public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct)
         {
             ReadCursors.Add(cursor);
@@ -393,4 +546,13 @@ public sealed class SentinelEngineTests
         public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(
             ModelToolRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
+}
+
+internal sealed class LineLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+{
+    public List<string> Lines { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+        TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
 }

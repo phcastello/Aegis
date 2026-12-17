@@ -101,6 +101,11 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, EmailMarkImportantTool>();
         services.AddScoped<IAegisTool, EmailUnmarkImportantTool>();
         services.AddScoped<IAegisTool, EmailConfirmPendingActionTool>();
+        services.AddScoped<IAegisTool, EmailMarkSpamTool>();
+        services.AddScoped<IAegisTool, EmailBlockSenderTool>();
+        services.AddScoped<IAegisTool, EmailUnblockSenderTool>();
+        services.AddScoped<IAegisTool, EmailListSenderRulesTool>();
+        services.AddScoped<GmailSenderRuleStore>();
         services.AddScoped<IAegisTool, EmailCancelPendingActionTool>();
         services.AddSingleton<IConversationTitleJobQueue, ConversationTitleJobQueue>();
         services.AddSingleton<IRuntimeContextProvider, RuntimeContextProvider>();

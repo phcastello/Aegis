@@ -551,6 +551,35 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("geographic_reminder_rules", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.GmailSenderRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("SenderAddress")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SenderAddress")
+                        .IsUnique();
+
+                    b.ToTable("gmail_sender_rules", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.LlmRequestAudit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1581,6 +1610,9 @@ namespace Aegis.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
+                    b.Property<string>("SenderAddress")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("SupersededAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -2388,6 +2420,9 @@ namespace Aegis.Infrastructure.Migrations
                         .HasColumnType("character varying(512)");
 
                     b.Property<string>("ReferenceUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SenderAddress")
                         .HasColumnType("text");
 
                     b.Property<Guid>("SentinelId")

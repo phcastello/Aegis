@@ -43,6 +43,10 @@ public interface IEmailService
         IReadOnlyList<string> emailIds,
         CancellationToken cancellationToken = default);
 
+    Task<EmailModificationResult> MarkSpamAsync(
+        IReadOnlyList<string> emailIds,
+        CancellationToken cancellationToken = default);
+
     Task<EmailModificationResult> UnmarkImportantAsync(
         IReadOnlyList<string> emailIds,
         CancellationToken cancellationToken = default);
