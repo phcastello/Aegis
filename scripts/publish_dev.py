@@ -77,6 +77,11 @@ SAFE_MIGRATIONS = {
     # Old writes can omit the column and existing rows retain their prior data.
     "20261208134651_AddGmailSentinelDigest":
         "e8346e423ec072145f99a2460d6da448f365aad53d5b8603ff40a3f72ed1420b",
+    # Up adds nullable SenderAddress columns to sentinel_decisions and
+    # pending_email_actions and creates gmail_sender_rules with a unique index
+    # on its own column. Old writes omit the new columns; no row is rewritten.
+    "20261217070641_AddGmailSenderRules":
+        "1e9ee9800e97d130762f83d76d23e3b9edd5c57dcce1d67f14ec8fc2267eca0f",
 }
 
 
