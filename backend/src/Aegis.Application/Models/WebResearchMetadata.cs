@@ -44,6 +44,9 @@ public static class WebResearchMetadata
                         var phase = StringProperty(item, "phase");
                         if (phase is not null and not "final_answer") continue;
                         var textPart = new TextPart(partText, annotations);
+                        // Mirrors AegisToolLoop: text from a new round is separated from the previous round's text.
+                        if (lastMessageText.Count == 0 && NeedsRoundBreak(allText, partText))
+                            allText.Add(new TextPart("\n\n", []));
                         allText.Add(textPart);
                         lastMessageText.Add(textPart);
                     }
@@ -154,6 +157,13 @@ public static class WebResearchMetadata
             citations.Add(new WebResearchCitation(url, title, start, end));
         }
         return citations;
+    }
+
+    private static bool NeedsRoundBreak(IReadOnlyList<TextPart> parts, string next)
+    {
+        var previous = parts.LastOrDefault(part => part.Text.Length > 0);
+        return previous is not null && next.Length > 0 &&
+            !char.IsWhiteSpace(previous.Text[^1]) && !char.IsWhiteSpace(next[0]);
     }
 
     private static bool TryMapCitations(IReadOnlyList<TextPart> parts, string displayed,
