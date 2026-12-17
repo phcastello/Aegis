@@ -56,11 +56,15 @@ internal static class AnthropicMessage
         var actions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var parts = new List<JsonElement>();
         var documents = new List<(string? Title, string? Url)>();
+        var fetchRequests = new Dictionary<string, string>(StringComparer.Ordinal);
         var joint = new TextJoint();
         foreach (var block in Content(response).EnumerateArray())
         {
             if (String(block, "type") != "text") joint.Break();
-            if (WebItem(block) is { } item)
+            if (String(block, "type") == "server_tool_use" && String(block, "name") == "web_fetch" &&
+                block.TryGetProperty("input", out var fetchInput) && String(fetchInput, "url") is { } fetchUrl)
+                fetchRequests[Required(block, "id")] = fetchUrl;
+            if (WebItem(block, fetchRequests) is { } item)
             {
                 actions[Required(item, "id")] = item;
                 if (String(block, "type") == "web_fetch_tool_result" && String(item, "status") == "completed")
@@ -110,7 +114,7 @@ internal static class AnthropicMessage
         return JsonSerializer.SerializeToElement(new { id, output });
     }
 
-    internal static JsonElement? WebItem(JsonElement block)
+    internal static JsonElement? WebItem(JsonElement block, IReadOnlyDictionary<string, string>? fetchRequests = null)
     {
         var kind = String(block, "type");
         var name = kind switch
@@ -141,6 +145,10 @@ internal static class AnthropicMessage
                 status = "completed";
             }
         }
+        // A failed fetch carries no URL in its result; the requested URL identifies it for the page reader gate.
+        if (!started && status == "failed" && name == "web_fetch" && fetchRequests is not null &&
+            fetchRequests.TryGetValue(Required(block, "tool_use_id"), out var requested))
+            url = requested;
         return JsonSerializer.SerializeToElement(new
         {
             type = "web_search_call", id, status,

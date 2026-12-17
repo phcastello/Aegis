@@ -18,6 +18,10 @@ public sealed record ToolExecutionContext(
     public ScriptArtifacts Artifacts { get; init; } = new();
     public string? ScriptRestoreFrom { get; init; }
     public List<ToolReceipt> Receipts { get; init; } = [];
+    /// <summary>Normalized URLs whose provider page fetch failed in this turn; gates read_public_page.</summary>
+    public List<string> FailedFetchUrls { get; init; } = [];
+    /// <summary>Pages read by read_public_page this turn; recorded as opened sources, never replayed to the model.</summary>
+    public List<JsonElement> PageReads { get; init; } = [];
     /// <summary>Reply contract of this voice turn: spoken text inside &lt;fala&gt;, plain-text ending, no terminal tool.</summary>
     public bool DirectVoiceReply { get; init; }
     /// <summary>The parallel "was this for Aegis?" decision. Null: the main request decides (hands_free_ignore).</summary>

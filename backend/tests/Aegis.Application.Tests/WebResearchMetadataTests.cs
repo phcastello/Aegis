@@ -182,4 +182,20 @@ public sealed class WebResearchMetadataTests
         Assert.Single(evidence.Sources);
         Assert.Empty(evidence.Citations);
     }
+
+    [Fact]
+    public void PageReadByTheToolIsListedAsOpenedSource()
+    {
+        var read = JsonSerializer.SerializeToElement(new
+        {
+            type = "web_search_call", status = "completed", action = new { type = "open_page", url = "https://example.org/preco" }
+        });
+
+        var json = WebResearchMetadata.Merge(null, [read], "Resposta", false);
+
+        var evidence = Assert.IsType<WebResearchEvidence>(WebResearchMetadata.Read(json, "Resposta"));
+        var source = Assert.Single(evidence.Sources);
+        Assert.Equal("https://example.org/preco", source.Url);
+        Assert.Equal("opened", source.Kind);
+    }
 }

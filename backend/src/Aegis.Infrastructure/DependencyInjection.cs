@@ -268,6 +268,8 @@ public static class DependencyInjection
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();
+        services.AddHttpClient<Aegis.Application.Tools.IPublicPageReader, Aegis.Infrastructure.Chat.PublicPageReader>(client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => Aegis.Infrastructure.Chat.ResearchFaviconNetwork.CreateHandler()).RemoveAllLoggers();
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelService>();
         services.AddScoped<Aegis.Application.Sentinels.ISentinelService>(sp =>
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
