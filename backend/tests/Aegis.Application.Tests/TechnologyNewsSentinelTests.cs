@@ -36,7 +36,7 @@ public sealed class TechnologyNewsSentinelTests
 
         f.SetStory("lume", "nanochip");
         Assert.True(await f.Processor.ProcessNextAsync(default));
-        var original = Assert.Single(await f.Service.HistoryAsync(news.Id, 5, default));
+        var original = Assert.Single(await Notices(f, news.Id));
         var paused = await f.Service.UpdateAsync(news.Id, null, null, null, "paused", default);
         Assert.Equal("paused", paused.State);
         Assert.Null(paused.NextRunAt);
@@ -48,7 +48,7 @@ public sealed class TechnologyNewsSentinelTests
         Assert.Equal(news.Id, resumed.Id);
         Assert.Equal(Interests, resumed.Objective);
         Assert.Equal(1, f.Feeds.Reads);
-        Assert.Equal(original, Assert.Single(await f.Service.HistoryAsync(news.Id, 5, default)));
+        Assert.Equal(original, Assert.Single(await Notices(f, news.Id)));
 
         var gmail = await f.Service.EnableGeneralGmailAsync(default);
         Assert.NotEqual(news.Id, gmail.Id);
@@ -62,7 +62,7 @@ public sealed class TechnologyNewsSentinelTests
         Assert.Equal(news.Id, changed.Id);
         Assert.Equal("Mais hardware de borda.", changed.Objective);
         Assert.Equal(1, f.Feeds.Reads);
-        Assert.Equal(original, Assert.Single(await f.Service.HistoryAsync(news.Id, 5, default)));
+        Assert.Equal(original, Assert.Single(await Notices(f, news.Id)));
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class TechnologyNewsSentinelTests
         await using var stream = await voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
         Assert.Equal(Summary, speech.LastRequest?.Text);
 
-        var original = Assert.Single(await f.Service.HistoryAsync(activated.Id, 5, default));
+        var original = Assert.Single(await Notices(f, activated.Id));
         Assert.Equal("notified", original.Outcome);
         Assert.Equal("independent_sources", original.Reason);
         Assert.Equal(message.Id, original.MessageId);
@@ -113,7 +113,7 @@ public sealed class TechnologyNewsSentinelTests
         Assert.Equal("lume", Assert.Single(f.Selector.Calls[1].Previous).FactKey);
         Assert.Equal(1, await f.Db.ChatMessages.CountAsync());
         Assert.Equal(1, await f.Db.Set<ProactiveNotification>().CountAsync());
-        Assert.Equal(original, Assert.Single(await f.Service.HistoryAsync(activated.Id, 5, default)));
+        Assert.Equal(original, Assert.Single(await Notices(f, activated.Id)));
     }
 
     [Fact]
@@ -144,38 +144,85 @@ public sealed class TechnologyNewsSentinelTests
         Assert.Equal(3, f.Feeds.Reads);
         Assert.Equal(1, f.Selector.Calls[2].Maximum);
         Assert.Equal(3, await f.Db.Set<ProactiveNotification>().CountAsync());
-        var history = await f.Service.HistoryAsync(news.Id, 5, default);
+        var history = await Notices(f, news.Id);
         Assert.Equal(2, history.Count(item => item.Outcome == "notified" && item.DecidedAt >= f.Clock.GetUtcNow().AddDays(-1)));
     }
 
     [Fact]
-    public async Task OneOriginCannotAuthorizeAnAlertEvenWhenAnotherOutletHasAnUnrelatedArticle()
+    public async Task RepeatedSilentRoundsRecordTheirReasonOnceAndShowTheLatestInTheList()
     {
         await using var f = new Fixture();
-        var news = await f.Service.EnableTechnologyNewsAsync(null, default);
-        var sources = f.SetStory("lume", "nanochip");
-        var sameOrigin = sources[1] with { OriginGroup = sources[0].OriginGroup };
-        f.Feeds.Articles = [sources[0], sameOrigin];
+        var news = await f.Service.EnableTechnologyNewsAsync(Interests, default);
+        f.Feeds.Articles = [];
         Assert.True(await f.Processor.ProcessNextAsync(default));
-        Assert.Empty(f.Selector.Calls);
-        Assert.Empty(await f.Service.HistoryAsync(news.Id, 5, default));
-
         f.Clock.Advance(TimeSpan.FromHours(6));
-        var unrelated = sources[1] with { Url = "https://silicio.example.test/unrelated", Title = "Outro assunto" };
-        f.Feeds.Articles = [sources[0], sameOrigin, unrelated];
-        f.Selector.Stories = [Story("lume", "nanochip", [sources[0], sameOrigin])];
         Assert.True(await f.Processor.ProcessNextAsync(default));
-        Assert.Single(f.Selector.Calls);
-        var decision = Assert.Single(await f.Service.HistoryAsync(news.Id, 5, default));
-        Assert.Equal("silent", decision.Outcome);
-        Assert.Equal("unverified_evidence", decision.Reason);
-        Assert.Null(decision.MessageId);
-        Assert.Empty(await f.Db.ChatMessages.ToArrayAsync());
-        Assert.Empty(await f.Db.Set<ProactiveNotification>().ToArrayAsync());
+
+        var silent = (await f.Service.HistoryAsync(news.Id, 5, default)).Where(item => item.Outcome == "round_silent").ToArray();
+        var round = Assert.Single(silent);
+        Assert.Equal("no_fresh_articles", round.Reason);
+        var latest = Assert.Single(await f.Service.ListAsync(default)).LastRound;
+        Assert.Equal(("round_silent", "no_fresh_articles"), (latest?.Outcome, latest?.Reason));
+    }
+
+    [Theory]
+    [InlineData("nolinks")]
+    [InlineData("old")]
+    [InlineData("future")]
+    [InlineData("short")]
+    [InlineData("long")]
+    [InlineData("control")]
+    public async Task AStoryWithoutSafeStructureIsKeptSilentByTheWorker(string flaw)
+    {
+        await using var f = new Fixture();
+        var news = await f.Service.EnableTechnologyNewsAsync(Interests, default);
+        var sources = f.SetStory("lume", "nanochip");
+        var now = f.Clock.GetUtcNow();
+        var story = flaw switch
+        {
+            "nolinks" => new TechnologyNewsStory("lume", "nanochip", Headline, Summary, now.AddMinutes(-2), []),
+            "old" => Story("lume", "nanochip", sources) with { ObservedAt = now.AddHours(-49) },
+            "future" => Story("lume", "nanochip", sources) with { ObservedAt = now.AddMinutes(5) },
+            "short" => Story("lume", "nanochip", sources) with { Summary = "Oi" },
+            "long" => Story("lume", "nanochip", sources) with { Summary = new string('a', 401) },
+            _ => Story("lume", "nanochip", sources) with { Summary = "A Lume comprou\u0007 a NanoChip." }
+        };
+        f.Selector.Stories = [story];
+        Assert.True(await f.Processor.ProcessNextAsync(default));
+
+        Assert.Equal(0, await f.Db.ChatMessages.CountAsync());
+        var decision = Assert.Single(await Notices(f, news.Id));
+        Assert.Equal(("silent", "unverified_evidence"), (decision.Outcome, decision.Reason));
+    }
+
+    [Fact]
+    public async Task OneLinkIsEnoughForANotice()
+    {
+        await using var f = new Fixture();
+        await f.Service.EnableTechnologyNewsAsync(Interests, default);
+        var sources = f.SetStory("lume", "nanochip");
+        f.Selector.Stories = [Story("lume", "nanochip", [sources[0]])];
+        Assert.True(await f.Processor.ProcessNextAsync(default));
+        Assert.Equal(1, await f.Db.ChatMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task TheSourceNeverReturnsMoreNoticesThanTheMaximum()
+    {
+        await using var f = new Fixture();
+        var source = new TechnologyNewsSource(f.Feeds, f.Selector, f.Clock);
+        var sources = f.SetStory("a", "x");
+        f.Selector.Stories = [Story("a", "x", sources), Story("b", "x", sources), Story("c", "x", sources)];
+        var batch = await source.ReadAsync(null, null, new("IA", [], 5), default);
+        Assert.Equal(2, batch.Observations.Count);
     }
 
     private static TechnologyNewsStory Story(string fact, string material, TechnologyNewsArticle[] sources) =>
         new(fact, material, Headline, Summary, sources.Max(source => source.PublishedAt), sources);
+
+    // Round outcomes are history too; these assertions read the notices and the silent decisions only.
+    private static async Task<SentinelHistoryItem[]> Notices(Fixture f, Guid id) =>
+        (await f.Service.HistoryAsync(id, 5, default)).Where(item => item.Outcome is not ("round_selected" or "round_silent")).ToArray();
 
     private sealed class Fixture : IAsyncDisposable
     {
@@ -238,11 +285,11 @@ public sealed class TechnologyNewsSentinelTests
         public List<(IReadOnlyList<SentinelKnownFact> Previous, int Maximum)> Calls { get; } = [];
         public IReadOnlyList<TechnologyNewsStory> Stories { get; set; } = [];
 
-        public Task<IReadOnlyList<TechnologyNewsStory>> SelectAsync(string interests, IReadOnlyList<TechnologyNewsArticle> articles,
+        public Task<TechnologyNewsSelection> SelectAsync(string interests, IReadOnlyList<TechnologyNewsArticle> articles,
             IReadOnlyList<SentinelKnownFact> previous, DateTimeOffset now, int maximum, CancellationToken ct)
         {
             Calls.Add((previous, maximum));
-            return Task.FromResult(Stories);
+            return Task.FromResult(new TechnologyNewsSelection(Stories, Stories.Count == 0 ? "all_rejected" : null));
         }
     }
 

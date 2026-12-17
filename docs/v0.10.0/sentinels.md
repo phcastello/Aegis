@@ -220,48 +220,69 @@ precisa estar em execução para receber os cliques do serviço de notificaçõe
 inclusive quando a janela estiver fechada.
 
 ## Notícias de tecnologia
-
 Peça “Ative o acompanhamento de notícias de tecnologia” pelo chat ou pela
 voz. Um único Sentinel reúne os assuntos de interesse. Você pode pedir,
 por exemplo, mais novidades de chips para IA e execução local, ou menos
 notícias de investimento. Pedir para retomar sem indicar temas conserva
-o perfil. A Aegis escolhe as fontes e consulta a cada seis horas. O limite
-é de dois avisos em qualquer janela de 24 horas. Uma rodada pode ficar em
-silêncio. A pausa guarda o perfil e o histórico.
+o perfil. A pausa guarda o perfil e o histórico.
 
-A seleção prioriza fatos concretos, como uma aquisição que muda a
-tecnologia disponível, um avanço em inferência ou um modelo novo. O caso
-AMD e Taalas serve de referência de relevância. O acordo anunciado e o
-fechamento têm estados distintos e cada estado precisa de confirmação.
-[Anúncio da AMD](https://ir.amd.com/news-events/press-releases/detail/1296/amd-acquires-taalas-to-advance-compute-solutions-for-rapidly-growing-ai-inference-market) ·
-[Cobertura do The Register](https://www.theregister.com/systems/2026/08/06/amd-acquires-ai-chip-startup-taalas-to-boost-inference-performance-by-etching-models-into-silicon/5284344)
+**Fontes.** Feeds oficiais: OpenAI, Google DeepMind, AMD (RI), Microsoft
+Research, NVIDIA e Hugging Face. Feeds editoriais: Ars Technica, The Register,
+Tom's Hardware, The Verge, TechCrunch, MIT Technology Review, IEEE Spectrum,
+CNBC, The Decoder, Quanta Magazine e The New Stack. Anthropic, DeepSeek, Meta AI
+e VentureBeat não têm feed utilizável a partir deste host. Microsoft Source,
+NVIDIA newsroom e 9to5Mac ficaram de fora porque grande parte dos links
+aponta para outros domínios.
 
-A coleta usa títulos e trechos de feeds RSS e Atom públicos. O seletor
-recebe os trechos e o perfil em uma chamada de classificação. A consulta
-aos feeds usa endereços fixos. Cada alerta exige dois grupos editoriais
-distintos com trechos que sustentem o mesmo fato. Texto repetido, material
-sindicado e cópias de um comunicado compartilham a mesma origem. A
-checagem cruza a identidade editorial, a atribuição disponível e o texto
-recebido. O seletor indica a matéria e o trecho por número. O servidor
-recupera o texto original para verificar as fontes, e o resumo pode
-traduzir e explicar o fato com palavras próprias. A mesma técnica de
-referenciar blocos de texto é usada nas citações da API da Anthropic.
-O log de cada seleção informa quantas propostas chegaram, quantas foram
-rejeitadas, quantas eram repetidas e quantas passaram. O histórico de avisos
-ajuda a reconhecer a mesma notícia quando o título ou o link muda.
-[Citações por bloco de texto](https://platform.claude.com/docs/en/build-with-claude/citations#custom-content-documents) ·
-[Feeds públicos do Ars Technica](https://arstechnica.com/rss-feeds/) ·
-[Padrões de cruzamento e atribuição da Reuters](https://reutersagency.com/about/standards-values/) ·
-[Orientação sobre republicação](https://support.google.com/news/publisher-center/answer/9606800?hl=en)
+**Quem decide: o prompt.** O modelo decide se vale avisar, guiado pelo prompt
+de seleção. O código não repete esse julgamento com regras próprias: confere só a
+estrutura da resposta. Silêncio é o padrão e nunca há mais de dois avisos por dia.
+**Afirmação de parte.** Quando a notícia é uma afirmação de uma empresa que o
+anúncio não prova (prova matemática, descoberta, recorde, benchmark, apuração
+anônima), o prompt manda dizer isso. Título e resumo apresentam o fato como
+afirmação, com “diz”, “afirma” ou “alega”, e o resumo cita quem afirma.
+Exemplo: a prova da conjectura de Schanuel é anunciada pela OpenAI, então o
+aviso diz “A OpenAI afirma ter provado…”, nunca “A OpenAI provou…”. Essa é a
+decisão do proprietário de 2026-12-16. Um lançamento oficial comum não é afirmação.
+**O que o código garante.**
+- A resposta é JSON com `stories`. Um bloco ```json é aceito e campos desconhecidos
+  são ignorados. Resposta ilegível vira `model_output_invalid`, e o cursor fica
+  para a próxima rodada perguntar de novo.
+- `factKey` e `materialKey`: minúsculas ASCII com letras, números, hífen e sublinhado.
+- Título de 3 a 55 caracteres. Resumo de até 400 caracteres em texto simples, sem
+  links, markdown ou marcações.
+- `sources`: de 1 a 4 números de matérias recebidas. Os links mostrados são os
+  URLs dessas matérias, nunca URLs escritos pelo modelo.
+- Duplicata: mesma `factKey` na rodada, estado já avisado ou link já avisado.
+**Por que uma rodada ficou em silêncio.** Toda rodada registra um resultado:
+`round_selected` com `stories_selected`, ou `round_silent` com um motivo, como
+`daily_limit_reached`, `feeds_unavailable`, `no_fresh_articles`,
+`unchanged_snapshot`, `nothing_proposed`, `all_rejected` (nenhuma proposta passou
+na estrutura: `invalid_keys`, `invalid_title`, `invalid_summary` ou
+`sources_unresolved`, registrados no log), `all_duplicates`, `model_output_invalid`, `evaluation_timeout`
+(prazo da rodada) ou `evaluation_failed` (erro do modelo ou do feed). O resultado mais
+recente aparece em `lastRound` na lista de Sentinels, e o histórico guarda as
+mudanças de resultado. Uma repetição do mesmo resultado só atualiza a hora.
+O log registra cada rodada, cada proposta rejeitada com seu motivo e a falha
+de cada feed (nome e tipo de erro).
 
-Para lançamentos de IA, o resumo começa pelo que o modelo passa a fazer.
-Inclui o preço publicado com moeda, unidade e distinção entre entrada e
-saída, quando disponível. Compara modelos da mesma categoria usando
-métricas de tarefas comparáveis e atribui os resultados ao fabricante
-quando o teste veio dele. Valores e comparações que os trechos não
-sustentam ficam de fora. O resumo é curto e em português falado. Os links
-ficam ao final da mensagem na conversa **Aegis** e a leitura em voz usa
-apenas o texto do resumo.
+**Limites e custo.** A rodada roda a cada seis horas, com no máximo dois avisos
+em 24 horas. Cada feed entrega até 16 entradas das últimas 48 horas. Cada
+chamada ao seletor recebe até 70 artigos, com o trecho de até 860 caracteres.
+Medido pelo revisor com 90 artigos: 34 a 39 mil tokens de entrada. Com 70, o pior
+caso fica em cerca de 26 a 30 mil tokens de entrada, com prompt e histórico. Com quatro rodadas por dia, o custo é de até quatro chamadas
+diárias.
+
+**Referências e motivo.** [AGENTS.md, regras de prompts](../../AGENTS.md) pedem
+prompt curto, testes com itens parecidos e testes com fatos já conhecidos. A
+atribuição existe porque o proprietário pediu que um anúncio de empresa, ou uma
+apuração com fontes anônimas, diga quem afirma (decisão de 2026-12-16). O
+seletor indica as matérias por número, no mesmo espírito da [citação por bloco
+de texto da API da Anthropic](https://platform.claude.com/docs/en/build-with-claude/citations#custom-content-documents).
+A regra de republicação segue a [orientação do Google News](https://support.google.com/news/publisher-center/answer/9606800?hl=en).
+O caso AMD e Taalas serve de referência de relevância, com o
+[anúncio da AMD](https://ir.amd.com/news-events/press-releases/detail/1296/amd-acquires-taalas-to-advance-compute-solutions-for-rapidly-growing-ai-inference-market)
+e a [cobertura do The Register](https://www.theregister.com/systems/2026/08/06/amd-acquires-ai-chip-startup-taalas-to-boost-inference-performance-by-etching-models-into-silicon/5284344).
 
 Avisos excepcionais de clima também usarão a mesma conversa.
 
