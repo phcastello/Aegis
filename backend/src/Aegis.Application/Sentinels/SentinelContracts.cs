@@ -23,8 +23,9 @@ public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, I
 public sealed record SentinelKnownFact(string FactKey, string MaterialKey, string? ReferenceUrl, DateTimeOffset ObservedAt);
 public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices);
 
+// Round is the recorded outcome of a source round (reason code), when the source reports one.
 public sealed record SentinelSourceBatch(string Cursor, IReadOnlyList<SentinelObservation> Observations,
-    bool HasMore = false, bool Rebaselined = false);
+    bool HasMore = false, bool Rebaselined = false, string? Round = null);
 
 public interface ISentinelSource
 {
@@ -39,8 +40,11 @@ public interface IContextualSentinelSource : ISentinelSource
     Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, SentinelSourceContext context, CancellationToken ct);
 }
 
+public sealed record SentinelRoundView(string Outcome, string Reason, DateTimeOffset At);
+
 public sealed record SentinelView(Guid Id, string Objective, IReadOnlyList<string> Sources, int IntervalMinutes,
-    string State, DateTimeOffset? NextRunAt, string? LastError, bool IsGeneral = false, DateTimeOffset? EndsAt = null);
+    string State, DateTimeOffset? NextRunAt, string? LastError, bool IsGeneral = false, DateTimeOffset? EndsAt = null,
+    SentinelRoundView? LastRound = null);
 
 public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset ObservedAt, DateTimeOffset DecidedAt,
     string Outcome, string Reason, bool? IsRead, string Completion, DateTimeOffset? AcknowledgedAt,

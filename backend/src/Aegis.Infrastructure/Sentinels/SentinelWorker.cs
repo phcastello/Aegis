@@ -38,7 +38,8 @@ public sealed class SentinelWorker(IServiceScopeFactory scopes, TimeProvider clo
 
 public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionStore transactions,
     IEnumerable<ISentinelSource> connectors, ISentinelEvaluator evaluator, TimeProvider clock,
-    ISentinelNotificationPreviewGenerator? previews = null, ISentinelDigestWriter? digests = null)
+    ISentinelNotificationPreviewGenerator? previews = null, ISentinelDigestWriter? digests = null,
+    ILogger<SentinelProcessor>? log = null)
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
@@ -235,7 +236,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     {
         if (kind == TechnologyNewsSource.SourceKind)
         {
-            if (observation.ConfirmedFact is not { } confirmed || !HasIndependentLinks(NewsLinks(confirmed)) ||
+            if (observation.ConfirmedFact is not { } confirmed || NewsLinks(confirmed).Length == 0 ||
                 observation.ObservedAt < now - TechnologyNewsSource.Freshness || observation.ObservedAt > now ||
                 observation.Text.Length is < 3 or > 400 || observation.Text.Any(char.IsControl))
                 return new(observation, new("silent", "unverified_evidence"));
@@ -298,6 +299,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             {
                 foreach (var observation in result.Results)
                     newDecisions.Add(await SaveDecisionAsync(sentinel, result.Kind, observation, newDecisions, now, ct));
+                if (result.Batch?.Round is { } round) await RecordRoundAsync(sentinel.Id, result.Kind, round, now, ct);
                 if (result.Batch is not { } batch) continue;
                 var source = await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == claim.Id && s.Kind == result.Kind, ct);
                 source.Cursor = batch.Cursor;
@@ -376,6 +378,26 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = failure.Kind, ObservationId = $"incident:{Guid.NewGuid():N}",
             ThreadKey = failure.Authentication is null ? "sync" : authenticationThread, ObservedAt = now, DecidedAt = now,
             Outcome = "source_incident", Reason = failure.Code, MessageId = message, ReferenceUrl = reconnectUrl,
+        });
+    }
+
+    // One row per round outcome. A repeat of the latest outcome only moves its time, so silent rounds do not flood the table.
+    private async Task RecordRoundAsync(Guid sentinelId, string kind, string round, DateTimeOffset now, CancellationToken ct)
+    {
+        var outcome = round == TechnologyNewsSource.StoriesSelected ? "round_selected" : "round_silent";
+        log?.LogInformation("Technology news round outcome {Outcome}: {Reason}.", outcome, round);
+        var latest = await db.SentinelDecisions.Where(d => d.SentinelId == sentinelId && d.SourceKind == kind &&
+                d.ThreadKey == TechnologyNewsSource.RoundThread)
+            .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).FirstOrDefaultAsync(ct);
+        if (latest is not null && latest.Outcome == outcome && latest.Reason == round)
+        {
+            latest.DecidedAt = now;
+            return;
+        }
+        db.SentinelDecisions.Add(new()
+        {
+            Id = Guid.NewGuid(), SentinelId = sentinelId, SourceKind = kind, ObservationId = $"round:{Guid.NewGuid():N}",
+            ThreadKey = TechnologyNewsSource.RoundThread, ObservedAt = now, DecidedAt = now, Outcome = outcome, Reason = round,
         });
     }
 
@@ -544,12 +566,6 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         return published + inBatch.Count(d => d.SourceKind == TechnologyNewsSource.SourceKind && d.Outcome == "notified") >=
             TechnologyNewsSource.MaximumDailyNotices;
     }
-
-    private static bool HasIndependentLinks(IReadOnlyList<SentinelEvidenceLink> links) =>
-        links.Select(link => link.OriginGroup).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() == 2 &&
-        links.Select(link => new Uri(link.Url).IdnHost).Select(host =>
-            host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Count() == 2;
 
     private static SentinelEvidenceLink[] NewsLinks(SentinelConfirmedFact fact)
     {

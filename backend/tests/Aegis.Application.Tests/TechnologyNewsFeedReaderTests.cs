@@ -64,16 +64,15 @@ public sealed class TechnologyNewsFeedReaderTests
                 Assert.Equal(new DateTimeOffset(2026, 12, 2, 14, 43, 0, TimeSpan.Zero), article.PublishedAt);
                 Assert.Equal("New synthetic model", article.Title);
                 Assert.Equal("Prices announced. The release costs $0.20 per million input tokens.", article.Excerpt);
-                Assert.Equal("Example Writer", article.Attribution);
             },
             article =>
             {
                 Assert.Equal("Ars Technica", article.Publisher);
-                Assert.Equal("reuters", article.OriginGroup);
+                // The origin is the feed's own group: a wire credit in the entry does not change it.
+                Assert.Equal("conde-nast", article.OriginGroup);
                 Assert.Equal("https://arstechnica.com/tech/a", article.Url);
                 Assert.Equal("Synthetic hardware & research", article.Title);
                 Assert.Equal("More & better.", article.Excerpt);
-                Assert.Equal("Reuters", article.Attribution);
             });
     }
 
@@ -103,7 +102,7 @@ public sealed class TechnologyNewsFeedReaderTests
         Assert.Equal("amd", article.OriginGroup);
         Assert.Equal("Synthetic acquisition announced", article.Title);
         Assert.Empty(article.Excerpt);
-        Assert.Equal(9, requested.Count);
+        Assert.Equal(17, requested.Count);
         Assert.DoesNotContain(requested, uri => uri.Host == "example.com");
     }
 
@@ -118,7 +117,7 @@ public sealed class TechnologyNewsFeedReaderTests
                 Register => "www.theregister.com",
                 _ => uri.Host,
             };
-            return Xml(Rss([.. Enumerable.Range(1, 12).Reverse().Select(item => RssItem(
+            return Xml(Rss([.. Enumerable.Range(1, 20).Reverse().Select(item => RssItem(
                 "Synthetic chip story " + item,
                 $"https://{articleHost}/tech/chips/{item}",
                 Rfc(Now.AddMinutes(-item)),
@@ -127,14 +126,15 @@ public sealed class TechnologyNewsFeedReaderTests
         });
 
         var articles = await new TechnologyNewsFeedReader(client).ReadAsync(Now, default);
-        Assert.Equal(72, articles.Count);
-        Assert.All(articles.GroupBy(article => article.Publisher), group => Assert.Equal(8, group.Count()));
+        // Seventeen feeds keep their sixteen newest entries each.
+        Assert.Equal(17 * 16, articles.Count);
+        Assert.All(articles.GroupBy(article => article.Publisher), group => Assert.Equal(16, group.Count()));
         Assert.All(articles, article =>
         {
             Assert.Contains("Contains verified release details.", article.Excerpt);
             Assert.DoesNotContain('<', article.Excerpt);
             Assert.True(article.Excerpt.Length <= 860);
-            Assert.True(article.PublishedAt >= Now.AddMinutes(-8));
+            Assert.True(article.PublishedAt >= Now.AddMinutes(-16));
         });
     }
 
@@ -158,12 +158,119 @@ public sealed class TechnologyNewsFeedReaderTests
         using var client = Client(_ => new(HttpStatusCode.ServiceUnavailable));
         var reader = new TechnologyNewsFeedReader(client);
         var failure = await Assert.ThrowsAsync<SentinelSourceException>(() => reader.ReadAsync(Now, default));
-        Assert.Equal("news_feeds_unavailable", failure.Code);
+        Assert.Equal("feeds_unavailable", failure.Code);
 
         using var stopped = new CancellationTokenSource();
         stopped.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reader.ReadAsync(Now, stopped.Token));
     }
+
+    [Fact]
+    public async Task ParsesTrimmedSamplesOfTheOfficialFeedsAndNamesTheirOrganization()
+    {
+        var fresh = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+        using var client = Client(uri => uri.Host switch
+        {
+            "openai.com" => Xml(OpenAiSample),
+            "www.microsoft.com" => Xml(MicrosoftResearchSample),
+            "blogs.nvidia.com" => Xml(NvidiaSample),
+            "huggingface.co" => Xml(HuggingFaceSample),
+            "feeds.arstechnica.com" => Xml(Rss(RssItem("Editorial check", "https://arstechnica.com/tech/editorial-check", Rfc(fresh)))),
+            _ => new(HttpStatusCode.NotFound),
+        });
+
+        var articles = (await new TechnologyNewsFeedReader(client).ReadAsync(fresh, default)).ToDictionary(article => article.Url);
+
+        var openAi = articles["https://openai.com/business/customer-stories/deutsche-telekom-iaw"];
+        Assert.Equal(("OpenAI", "openai", "OpenAI"), (openAi.Publisher, openAi.OriginGroup, openAi.Organization));
+        var research = articles["https://www.microsoft.com/en-us/research/blog/small-model-edits-can-remove-ai-refusal-behavior-but-a-training-based-defense-persists/"];
+        Assert.Equal(("Microsoft Research", "microsoft-research", "Microsoft"),
+            (research.Publisher, research.OriginGroup, research.Organization));
+        var nvidia = articles["https://blogs.nvidia.com/blog/investing-when-models-keep-getting-better/"];
+        Assert.Equal(("NVIDIA", "nvidia", "NVIDIA"), (nvidia.Publisher, nvidia.OriginGroup, nvidia.Organization));
+        var huggingFace = articles["https://huggingface.co/blog/tokenizers-v1-release"];
+        Assert.Equal(("Hugging Face", "hugging-face", "Hugging Face"),
+            (huggingFace.Publisher, huggingFace.OriginGroup, huggingFace.Organization));
+        // The memo is stamped 20 minutes after the fixed clock, beyond the five-minute skew allowance.
+        Assert.DoesNotContain(articles.Keys, url => url.Contains("memo", StringComparison.Ordinal));
+        Assert.Null(articles["https://arstechnica.com/tech/editorial-check"].Organization);
+    }
+
+    // Trimmed from the saved feed samples of 2026-12-16: channel head and the first item(s), bodies cut.
+    private const string OpenAiSample = """
+        <?xml version="1.0" encoding="UTF-8"?><rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
+            <channel>
+                <title><![CDATA[OpenAI News]]></title>
+                <link>https://openai.com/news</link>
+                <item>
+                    <title><![CDATA[How Deutsche Telekom turns conversation into connection]]></title>
+                    <description><![CDATA[<p>Discover how Deutsche Telekom uses OpenAI models and Codex to build real-time AI translation into phone calls.</p>]]></description>
+                    <link>https://openai.com/business/customer-stories/deutsche-telekom-iaw</link>
+                    <guid isPermaLink="true">https://openai.com/business/customer-stories/deutsche-telekom-iaw</guid>
+                    <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+                </item>
+            </channel>
+        </rss>
+        """;
+
+    private const string MicrosoftResearchSample = """
+        <?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+        <channel>
+            <title>Microsoft Research</title>
+            <link>https://www.microsoft.com/en-us/research/</link>
+            <item>
+                <title>Small model edits can remove AI refusal behavior, but a training-based defense persists</title>
+                <link>https://www.microsoft.com/en-us/research/blog/small-model-edits-can-remove-ai-refusal-behavior-but-a-training-based-defense-persists/</link>
+                <dc:creator><![CDATA[Mark Russinovich]]></dc:creator>
+                <pubDate>Mon, 14 Dec 2026 17:01:03 +0000</pubDate>
+                <category><![CDATA[Research Blog]]></category>
+                <guid isPermaLink="false">https://www.microsoft.com/en-us/research/?p=1194866</guid>
+                <description><![CDATA[<p>The ability to avoid giving actionable answers to harmful requests is important for AI safety.</p>]]></description>
+            </item>
+        </channel>
+        </rss>
+        """;
+
+    private const string NvidiaSample = """
+        <?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <channel>
+            <title>NVIDIA Blog</title>
+            <link>https://blogs.nvidia.com/</link>
+            <item>
+                <title>What Should Companies Invest in When AI Models Keep Getting Better?</title>
+                <link>https://blogs.nvidia.com/blog/investing-when-models-keep-getting-better/</link>
+                <dc:creator><![CDATA[Joey Conway]]></dc:creator>
+                <pubDate>Mon, 14 Dec 2026 17:00:57 +0000</pubDate>
+                <category><![CDATA[AI]]></category>
+                <description><![CDATA[<p>This post is part of the Nemotron Labs blog series on open models.</p>]]></description>
+            </item>
+        </channel>
+        </rss>
+        """;
+
+    private const string HuggingFaceSample = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+         <channel>
+          <atom:link href="https://huggingface.co/blog/feed.xml" rel="self" type="application/rss+xml"/>
+          <title>Hugging Face - Blog</title>
+          <link>https://huggingface.co/blog</link>
+          <description>The Hugging Face blog</description>
+          <item>
+           <title>Hugging Face Memo Series</title>
+           <pubDate>Wed, 16 Dec 2026 12:20:44 GMT</pubDate>
+           <link>https://huggingface.co/blog/huggingface/hugging-face-memo-series-security</link>
+           <guid isPermaLink="false">https://huggingface.co/blog/huggingface/hugging-face-memo-series-security</guid>
+          </item>
+          <item>
+           <title>tokenizers v1.0.0: Faster. Correct. Everywhere.</title>
+           <pubDate>Wed, 16 Dec 2026 00:00:00 GMT</pubDate>
+           <link>https://huggingface.co/blog/tokenizers-v1-release</link>
+           <guid isPermaLink="true">https://huggingface.co/blog/tokenizers-v1-release</guid>
+          </item>
+         </channel>
+        </rss>
+        """;
 
     private static HttpClient Client(Func<Uri, HttpResponseMessage> response) => new(new Handler(response));
 

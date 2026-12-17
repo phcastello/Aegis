@@ -4,21 +4,23 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using Aegis.Application.Sentinels;
+using Microsoft.Extensions.Logging;
 
 namespace Aegis.Infrastructure.Sentinels;
 
+// Organization is set only on an official channel: the organization that publishes the feed itself.
 public sealed record TechnologyNewsArticle(string Publisher, string OriginGroup, string Url, DateTimeOffset PublishedAt,
-    string Title, string Excerpt, string? Attribution = null);
+    string Title, string Excerpt, string? Organization = null);
 
 public interface ITechnologyNewsFeedReader
 {
     Task<IReadOnlyList<TechnologyNewsArticle>> ReadAsync(DateTimeOffset now, CancellationToken ct);
 }
 
-public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnologyNewsFeedReader
+public sealed partial class TechnologyNewsFeedReader(HttpClient http, ILogger<TechnologyNewsFeedReader>? log = null) : ITechnologyNewsFeedReader
 {
     private const int MaximumFeedBytes = 2 * 1024 * 1024;
-    private const int MaximumArticlesPerFeed = 8;
+    private const int MaximumArticlesPerFeed = 16;
     private const int MaximumInputCharacters = 24_000;
     private const int MaximumExcerptCharacters = 860;
     private static readonly TimeSpan ArticleAge = TimeSpan.FromHours(48);
@@ -27,10 +29,10 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
     private static readonly XNamespace Content = "http://purl.org/rss/1.0/modules/content/";
     private static readonly XNamespace DublinCore = "http://purl.org/dc/elements/1.1/";
 
-    private sealed record Feed(string Publisher, string OriginGroup, Uri Url, string ArticleHost);
-    private sealed record Entry(string? Title, string? Link, string? Published, string? Description, string? Body,
-        string? Source, string? Author);
+    private sealed record Feed(string Publisher, string OriginGroup, Uri Url, string ArticleHost, string? Organization = null);
+    private sealed record Entry(string? Title, string? Link, string? Published, string? Description, string? Body);
 
+    // Official channels name the organization that publishes them; editorial feeds have none.
     private static readonly Feed[] Feeds =
     [
         new("Ars Technica", "conde-nast", new("https://feeds.arstechnica.com/arstechnica/index"), "arstechnica.com"),
@@ -41,22 +43,24 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
         new("TechCrunch", "regent", new("https://techcrunch.com/category/artificial-intelligence/feed/"), "techcrunch.com"),
         new("MIT Technology Review", "mit", new("https://www.technologyreview.com/topic/artificial-intelligence/feed/"), "technologyreview.com"),
         new("IEEE Spectrum", "ieee", new("https://spectrum.ieee.org/feeds/topic/semiconductors.rss"), "spectrum.ieee.org"),
-        new("AMD", "amd", new("https://ir.amd.com/news-events/press-releases/rss"), "ir.amd.com"),
-        new("Google DeepMind", "alphabet", new("https://deepmind.google/blog/rss.xml"), "deepmind.google"),
+        new("CNBC technology", "cnbc", new("https://www.cnbc.com/id/19854910/device/rss/rss.html"), "cnbc.com"),
+        new("The Decoder", "the-decoder", new("https://the-decoder.com/feed/"), "the-decoder.com"),
+        new("Quanta Magazine", "quanta", new("https://www.quantamagazine.org/feed/"), "quantamagazine.org"),
+        new("The New Stack", "the-new-stack", new("https://thenewstack.io/feed/"), "thenewstack.io"),
+        new("AMD", "amd", new("https://ir.amd.com/news-events/press-releases/rss"), "ir.amd.com", "AMD"),
+        new("Google DeepMind", "alphabet", new("https://deepmind.google/blog/rss.xml"), "deepmind.google", "Google DeepMind"),
+        new("OpenAI", "openai", new("https://openai.com/news/rss.xml"), "openai.com", "OpenAI"),
+        new("Microsoft Research", "microsoft-research", new("https://www.microsoft.com/en-us/research/feed/"), "microsoft.com", "Microsoft"),
+        new("NVIDIA", "nvidia", new("https://blogs.nvidia.com/feed/"), "blogs.nvidia.com", "NVIDIA"),
+        new("Hugging Face", "hugging-face", new("https://huggingface.co/blog/feed.xml"), "huggingface.co", "Hugging Face"),
     ];
 
-    private static readonly (string Marker, string Group)[] WireAttributions =
-    [
-        ("Reuters", "reuters"), ("Associated Press", "associated-press"), ("AP News", "associated-press"),
-        ("Agence France-Presse", "afp"), ("Bloomberg", "bloomberg"), ("Business Wire", "business-wire"),
-        ("PR Newswire", "pr-newswire"), ("GlobeNewswire", "globenewswire")
-    ];
 
     public async Task<IReadOnlyList<TechnologyNewsArticle>> ReadAsync(DateTimeOffset now, CancellationToken ct)
     {
         var batches = await Task.WhenAll(Feeds.Select(feed => ReadFeedAsync(feed, now, ct)));
         if (batches.All(batch => batch is null))
-            throw new SentinelSourceException("news_feeds_unavailable");
+            throw new SentinelSourceException("feeds_unavailable");
 
         return batches.OfType<TechnologyNewsArticle[]>().SelectMany(batch => batch)
             .OrderByDescending(article => article.PublishedAt)
@@ -79,15 +83,15 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
             request.Headers.Accept.ParseAdd("text/xml");
 
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaximumFeedBytes)
-                return null;
+            if (!response.IsSuccessStatusCode) return Unavailable(feed, $"http_{(int)response.StatusCode}");
+            if (response.Content.Headers.ContentLength > MaximumFeedBytes) return Unavailable(feed, "too_large");
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var data = new MemoryStream();
             var buffer = new byte[16 * 1024];
             while (await stream.ReadAsync(buffer, timeout.Token) is var read && read > 0)
             {
-                if (data.Length + read > MaximumFeedBytes) return null;
+                if (data.Length + read > MaximumFeedBytes) return Unavailable(feed, "too_large");
                 data.Write(buffer, 0, read);
             }
             data.Position = 0;
@@ -104,27 +108,31 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
                     MapArticles(channel.Elements("item").Select(ReadRss), feed, now),
                 { } atom when atom.Name == Atom + "feed" =>
                     MapArticles(atom.Elements(Atom + "entry").Select(ReadAtom), feed, now),
-                _ => null
+                _ => Unavailable(feed, "unrecognized_format")
             };
         }
         catch (Exception error) when (error is HttpRequestException or IOException or XmlException ||
                                       error is OperationCanceledException && !ct.IsCancellationRequested)
         {
-            return null;
+            return Unavailable(feed, error.GetType().Name);
         }
+    }
+
+    private TechnologyNewsArticle[]? Unavailable(Feed feed, string errorClass)
+    {
+        log?.LogWarning("Technology news feed {Feed} unavailable: {ErrorClass}", feed.Publisher, errorClass);
+        return null;
     }
 
     private static Entry ReadRss(XElement item) => new(
         item.Element("title")?.Value, item.Element("link")?.Value, item.Element("pubDate")?.Value,
-        item.Element("description")?.Value, item.Element(Content + "encoded")?.Value, item.Element("source")?.Value,
-        item.Element(DublinCore + "creator")?.Value ?? item.Element("author")?.Value);
+        item.Element("description")?.Value, item.Element(Content + "encoded")?.Value);
 
     private static Entry ReadAtom(XElement item) => new(
         item.Element(Atom + "title")?.Value,
         item.Elements(Atom + "link").FirstOrDefault(link => (string?)link.Attribute("rel") is null or "alternate")?.Attribute("href")?.Value,
         item.Element(Atom + "published")?.Value, item.Element(Atom + "summary")?.Value,
-        item.Element(Atom + "content")?.Value, item.Element(Atom + "source")?.Element(Atom + "title")?.Value,
-        item.Element(Atom + "author")?.Element(Atom + "name")?.Value);
+        item.Element(Atom + "content")?.Value);
 
     private static TechnologyNewsArticle[] MapArticles(IEnumerable<Entry> entries, Feed feed, DateTimeOffset now) =>
         entries.Select(entry => MapArticle(entry, feed, now)).OfType<TechnologyNewsArticle>()
@@ -157,13 +165,7 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http) : ITechnol
         var description = PlainText(entry.Description, MaximumInputCharacters);
         var body = PlainText(entry.Body, MaximumInputCharacters);
         var excerpt = BuildExcerpt(description, body);
-        var source = PlainText(entry.Source, 120);
-        var author = PlainText(entry.Author, 120);
-        var attribution = source.Length > 0 ? source : author.Contains('@') ? "" : author;
-        var origin = WireAttributions.FirstOrDefault(wire => source.Contains(wire.Marker, StringComparison.OrdinalIgnoreCase) ||
-            author.Contains(wire.Marker, StringComparison.OrdinalIgnoreCase)).Group ?? feed.OriginGroup;
-        return new(feed.Publisher, origin, url, timestamp.ToUniversalTime(), title, excerpt,
-            attribution.Length > 0 ? attribution : null);
+        return new(feed.Publisher, feed.OriginGroup, url, timestamp.ToUniversalTime(), title, excerpt, feed.Organization);
     }
 
     private static string BuildExcerpt(string description, string body)

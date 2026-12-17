@@ -135,8 +135,14 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var sourceRows = await db.SentinelSourceStates.AsNoTracking().Where(s => ids.Contains(s.SentinelId))
             .OrderBy(s => s.Kind).ToListAsync(ct);
         var bySentinel = sourceRows.ToLookup(s => s.SentinelId, s => s.Kind);
+        var rounds = await db.SentinelDecisions.AsNoTracking().Where(d => ids.Contains(d.SentinelId) &&
+                d.ThreadKey == TechnologyNewsSource.RoundThread)
+            .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id)
+            .Select(d => new { d.SentinelId, d.Outcome, d.Reason, d.DecidedAt }).ToListAsync(ct);
+        var latestRounds = rounds.GroupBy(d => d.SentinelId).ToDictionary(g => g.Key, g => g.First());
         var now = clock.GetUtcNow();
-        return watchers.Select(s => View(s, bySentinel[s.Id].ToArray(), now)).ToArray();
+        return watchers.Select(s => View(s, bySentinel[s.Id].ToArray(), now,
+            latestRounds.TryGetValue(s.Id, out var round) ? new SentinelRoundView(round.Outcome, round.Reason, round.DecidedAt) : null)).ToArray();
     }
 
     public async Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
@@ -340,11 +346,11 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     internal static bool IsRunning(Sentinel sentinel) => sentinel.Status is "active" or GeneralActiveStatus or TimedActiveStatus or NewsActiveStatus;
     private static string ViewState(Sentinel sentinel, DateTimeOffset now) =>
         IsRunning(sentinel) ? (sentinel.EndsAt <= now ? "expired" : "active") : sentinel.Status;
-    private static SentinelView View(Sentinel s, IReadOnlyList<string> kinds, DateTimeOffset now)
+    private static SentinelView View(Sentinel s, IReadOnlyList<string> kinds, DateTimeOffset now, SentinelRoundView? lastRound = null)
     {
         var state = ViewState(s, now);
         return new(s.Id, s.Objective, kinds, s.IntervalMinutes, state, state == "active" ? s.NextRunAt : null, s.LastError,
-            s.IsGeneral || s.Id == NewsSentinelId, s.EndsAt);
+            s.IsGeneral || s.Id == NewsSentinelId, s.EndsAt, lastRound);
     }
     private static SentinelHistoryItem Item(SentinelDecision s) =>
         new(s.Id, s.SourceKind, s.ObservedAt, s.DecidedAt, s.Outcome, s.Reason, s.IsRead, s.Completion,
