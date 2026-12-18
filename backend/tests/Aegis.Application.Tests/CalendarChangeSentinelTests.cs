@@ -1,5 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
+using System.Text.Json.Nodes;
 using Aegis.Application.Calendar;
 using Aegis.Application.Sentinels;
 using Aegis.Domain.Entities;
@@ -537,6 +538,44 @@ public sealed class CalendarChangeSentinelTests
         f.Feed.Set("work", Event(Start, "E1", 10.5, "Reunião"));
         await f.PollAsync();
         Assert.Contains("Conflita com Clínica,", await NoticeAsync(f, id));
+    }
+
+    [Fact]
+    public async Task CopyOfTheSameEventInAnotherOwnedCalendarIsNotNamedAsAConflict()
+    {
+        await using var f = new Fixture();
+        f.Feed.AddCalendar("other", owned: true);
+        var id = await f.CreateAsync();
+        f.Feed.Set("other", Event(Start, "O1", 10, "Reunião") with { ICalUid = "uid-1" });
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5, "Reunião") with { ICalUid = "uid-1" });
+        await f.PollAsync();
+        var text = await NoticeAsync(f, id);
+        Assert.Contains("Convite novo: Reunião", text);
+        Assert.DoesNotContain("Conflita", text);
+    }
+
+    // A cursor saved by the version before the transparency, declined and type fields: its entries cannot tell a free event
+    // from a busy one, so the round rebaselines (no notice) and the next full state is read with the new fields.
+    [Fact]
+    public async Task CursorWithoutTransparencyFieldsRebaselinesWithoutConflictNote()
+    {
+        await using var f = new Fixture();
+        var source = new CalendarChangeSource(f.Feed, f.Origins, f.Clock);
+        var baseline = await source.ReadAsync(CalendarChangeSource.Marker, null, default);
+        f.Feed.Set("work", Event(Start, "Free", 10) with { Transparent = true });
+        var current = (await source.ReadAsync(baseline.Cursor, null, default)).Cursor;
+        var old = JsonNode.Parse(current)!.AsObject();
+        old["v"] = 1;
+        foreach (var entry in old["window"]!.AsArray())
+            foreach (var field in new[] { "tr", "sd", "ty" }) entry!.AsObject().Remove(field);
+        f.Feed.Set("work", Event(Start, "E1", 13));
+        var rebased = await source.ReadAsync(old.ToJsonString(), null, default);
+        Assert.Empty(rebased.Observations);
+        Assert.Contains("\"v\":2", rebased.Cursor);
+        f.Feed.Set("work", Event(Start, "E2", 10.6));
+        var next = await source.ReadAsync(rebased.Cursor, null, default);
+        Assert.DoesNotContain("Conflita", next.Observations.Single().Text);
     }
 
     [Fact]
