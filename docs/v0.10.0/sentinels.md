@@ -373,3 +373,29 @@ Limites conhecidos:
 - Se o recorte for perdido (por exemplo em reset do Sentinel), a primeira rodada refaz a base sem aviso.
 - Com várias agendas grandes, o recorte total pode passar de 5.000 entradas; o excedente (os mais distantes) não entra no recorte e pode parecer convite novo quando entrar na janela.
 - A lista de parâmetros proibidos com `syncToken` foi conferida na referência oficial (`timeMin`, `timeMax`, `orderBy`, `q`, `updatedMin`, `iCalUID` e as propriedades estendidas), e a chamada incremental não os envia. Validar na homologação mesmo assim.
+
+## Avisos do GitHub
+
+Fonte `github`, criada como um Sentinel comum com `sources: ["github"]` e intervalo padrão de 5 minutos (editável pelo chat, como os demais). Lê `GET /notifications` com `all=false` e `participating=false`, ou seja, notificações não lidas de participação e de não participação. Só faz leituras: nunca marca notificação como lida e não altera nada no GitHub.
+
+- Avisa só o que importa para o proprietário agora. A decisão é do modelo, com base em título, tipo, motivo e repositório. Não há lista fixa de motivos.
+- O modelo é chamado só para thread nova ou cujo `updated_at` avançou. Resposta `304` ou lista sem mudança não chama o modelo nem busca mais dados.
+- Primeira rodada após a ativação só registra a linha de base e não avisa. Mudanças entre a ativação e a primeira rodada não avisam.
+- Linha de base: o cursor guarda o maior `updated_at` visto. Threads não mais novas que ele (inclusive as não lidas de antes da ativação, que a API devolve de novo em cada `200`) nunca vão ao modelo.
+- Observação: `id da thread:updated_at`. A mesma atualização nunca avisa duas vezes.
+- Respeita `X-Poll-Interval`, `Retry-After` e `X-RateLimit-Reset`. Lê no máximo 3 páginas de 50 threads por rodada; as demais só voltam quando a lista muda.
+- `403` vira `rate_limited` só com `Retry-After` ou `X-RateLimit-Remaining: 0`; sem esses cabeçalhos é `github_unauthorized` (token sem escopo ou inválido).
+- Motivos de rodada silenciosa: `no_changes`, `github_not_configured`, `github_unauthorized`, `rate_limited`, `source_unavailable`, `too_many_notifications`.
+- Link do aviso: a página `https://github.com/notifications`.
+
+Configuração do proprietário:
+
+1. Crie um token clássico em GitHub > Configurações > Developer settings > Personal access tokens > Tokens (classic) > Generate new token (classic).
+2. Marque o escopo `notifications`. Marque `repo` só se quiser notificações de repositórios privados.
+3. Defina uma validade.
+4. Guarde o valor no `.env` do servidor como `AEGIS_GITHUB_TOKEN=` e reinicie o container da API.
+
+Sem o token, a ativação recusa a fonte e a Aegis informa o que criar. Não cole o token no chat nem em logs.
+
+Não verificado nesta versão: o escopo mínimo exato para ler notificações e se `repo` é necessário para repositórios privados. Confirme com um teste manual antes de publicar. A documentação do GitHub recomenda tokens fine-grained; o token clássico foi mantido por pedido do proprietário.
+Motivo do polling em vez de webhook: o servidor permanece fechado para a internet externa.
