@@ -21,6 +21,8 @@ public sealed class TechnologyNewsSentinelTests
     private const string Headline = "Lume compra a NanoChip";
     private const string Summary =
         "A Lume comprou a NanoChip, que implementa modelos diretamente no silício. A compra pode acelerar a inferência local.";
+    private const string OtherSummary =
+        "A Orbit lançou um satélite que processa imagens a bordo. Dados de observação chegam mais rápido à Terra.";
 
     [Fact]
     public async Task NewsIsIndependentOfGmailAndKeepsItsIdPreferencesAndHistoryAcrossPause()
@@ -211,6 +213,56 @@ public sealed class TechnologyNewsSentinelTests
     }
 
     [Fact]
+    public async Task StoriesOfOneRoundArriveAsOneMessageInSelectionOrder()
+    {
+        await using var f = new Fixture();
+        var news = await f.Service.EnableTechnologyNewsAsync(Interests, default);
+        var first = f.SetStory("lume", "nanochip");
+        var second = f.SetStory("orbit", "satellite", slug: "orbit");
+        f.Selector.Stories = [Story("lume", "nanochip", first), Story("orbit", "satellite", second) with { Summary = OtherSummary }];
+        Assert.True(await f.Processor.ProcessNextAsync(default));
+
+        var message = await f.Db.ChatMessages.SingleAsync();
+        Assert.Contains(Summary + "\n\n### Fontes\n\n", message.Content);
+        Assert.Contains(OtherSummary + "\n\n### Fontes\n\n", message.Content);
+        Assert.True(message.Content.IndexOf(Summary, StringComparison.Ordinal) < message.Content.IndexOf(OtherSummary, StringComparison.Ordinal));
+        foreach (var source in first.Concat(second))
+            Assert.Contains($"[{source.Publisher}](<{source.Url}>)", message.Content);
+        Assert.Equal(message.Id, Assert.Single(await f.Db.Set<ProactiveNotification>().ToArrayAsync()).MessageId);
+        Assert.Equal(SentinelNotificationPreview.FromSummary(Summary + " " + OtherSummary),
+            SentinelNotificationPreview.ReadMetadata(message.MetadataJson));
+
+        using var metrics = new AegisMetrics();
+        using var turns = new ActiveTurnRegistry(metrics);
+        var speech = new RecordingSpeech();
+        var voice = new VoiceService(f.Db, turns, speech, new VoiceStatusCache(speech));
+        await using var stream = await voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
+        Assert.Equal(Summary + " " + OtherSummary, speech.LastRequest?.Text);
+
+        var notices = await Notices(f, news.Id);
+        Assert.Equal(2, notices.Length);
+        Assert.All(notices, item => Assert.Equal(("notified", (Guid?)message.Id), (item.Outcome, item.MessageId)));
+    }
+
+    [Fact]
+    public async Task RoundNeverExceedsTheDailyNewsLimitEvenIfTheSourceOverDelivers()
+    {
+        await using var f = new Fixture();
+        var transactions = new ReminderInterventionStore(f.Db, f.Clock);
+        ISentinelSource[] sources = [new OverDeliveredNews(f.Clock)];
+        var service = new SentinelService(f.Db, transactions, sources, f.Clock);
+        var processor = new SentinelProcessor(f.Db, transactions, sources, new UnexpectedGmailEvaluator(), f.Clock);
+        var news = await service.EnableTechnologyNewsAsync(Interests, default);
+        Assert.True(await processor.ProcessNextAsync(default));
+
+        Assert.Equal(1, await f.Db.ChatMessages.CountAsync());
+        var history = await Notices(f, news.Id);
+        Assert.Equal(TechnologyNewsSource.MaximumDailyNotices, history.Count(item => item.Outcome == "notified"));
+        var silent = Assert.Single(history, item => item.Outcome == "silent");
+        Assert.Equal("news_volume_limit", silent.Reason);
+    }
+
+    [Fact]
     public async Task TheSourceNeverReturnsMoreNoticesThanTheMaximum()
     {
         await using var f = new Fixture();
@@ -227,6 +279,27 @@ public sealed class TechnologyNewsSentinelTests
     // Round outcomes are history too; these assertions read the notices and the silent decisions only.
     private static async Task<SentinelHistoryItem[]> Notices(Fixture f, Guid id) =>
         (await f.Service.HistoryAsync(id, 5, default)).Where(item => item.Outcome is not ("round_selected" or "round_silent")).ToArray();
+
+    // Stands in for a source that ignores the daily allowance, so the worker's own limit is what holds.
+    private sealed class OverDeliveredNews(TimeProvider clock) : ISentinelSource
+    {
+        public string Kind => TechnologyNewsSource.SourceKind;
+
+        public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct)
+        {
+            var now = clock.GetUtcNow();
+            var observations = Enumerable.Range(1, 3).Select(i =>
+            {
+                var fact = new SentinelConfirmedFact($"fact{i}", $"material{i}",
+                    [new SentinelEvidenceLink("Circuito Diário", "circuito", $"https://circuito.example.test/{i}")]);
+                return new SentinelObservation($"story:{i}", fact.FactKey, now.AddMinutes(-2), Headline, "", Summary, null,
+                    fact.Links[0].Url, ConfirmedFact: fact);
+            }).ToArray();
+            return Task.FromResult(new SentinelSourceBatch("snapshot-over", observations, Round: TechnologyNewsSource.StoriesSelected));
+        }
+
+        public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct) => Task.FromResult<SentinelObservation?>(null);
+    }
 
     private sealed class Fixture : IAsyncDisposable
     {

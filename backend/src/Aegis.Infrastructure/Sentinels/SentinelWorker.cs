@@ -60,6 +60,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelSourceState> Sources, SentinelDecision? Recheck);
     private sealed record Result(SentinelObservation Observation, SentinelAssessment Assessment,
         string? RecheckedObservationId = null, SentinelNotificationPreview? Preview = null);
+    private sealed record NewsNotice(SentinelDecision Decision, string Content, string Summary, SentinelNotificationPreview Preview,
+        List<SentinelDecision> Told);
     private sealed record SourceResult(string Kind, SentinelSourceBatch? Batch, IReadOnlyList<Result> Results, SourceFailure? Failure);
     private sealed record SourceFailure(string Kind, string Code, SentinelSourceAuthentication? Authentication = null)
     {
@@ -386,10 +388,11 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 }
             }
             var newDecisions = new List<SentinelDecision>();
+            var news = new List<NewsNotice>();
             foreach (var result in polling)
             {
                 foreach (var observation in result.Results)
-                    newDecisions.Add(await SaveDecisionAsync(sentinel, result.Kind, observation, newDecisions, now, ct));
+                    newDecisions.Add(await SaveDecisionAsync(sentinel, result.Kind, observation, newDecisions, news, now, ct));
                 if (result.Batch?.Round is { } round) await RecordRoundAsync(sentinel.Id, result.Kind, round, now, ct);
                 if (result.Batch is not { } batch) continue;
                 var source = await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == claim.Id && s.Kind == result.Kind, ct);
@@ -421,9 +424,10 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     stored.Outcome = "rechecked";
                     stored.Reason = expired ? "recheck_expired" : recheck.Reason ?? "fresh_evidence_checked";
                     if (!expired && recheck.Result is { } fresh)
-                        await SaveDecisionAsync(sentinel, stored.SourceKind, fresh, newDecisions, now, ct);
+                        await SaveDecisionAsync(sentinel, stored.SourceKind, fresh, newDecisions, news, now, ct);
                 }
             }
+            await FlushNewsAsync(sentinel, news, now, ct);
             if (claim.Poll || recheck?.Failure is not null)
             {
                 SourceFailure[] failures = recheck?.Failure is { } recheckFailure
@@ -495,9 +499,10 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     }
 
     private async Task<SentinelDecision> SaveDecisionAsync(Sentinel sentinel, string source, Result result,
-        IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
+        IReadOnlyList<SentinelDecision> recent, List<NewsNotice> news, DateTimeOffset now, CancellationToken ct)
     {
         var (observation, assessment, _, preview) = result;
+        NewsNotice? deferred = null;
         var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind || source == TaskSource.SourceKind) && observation.ConfirmedFact is { } verified
             ? NewsLinks(verified) : [];
         var decision = new SentinelDecision
@@ -572,10 +577,14 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                     string.Join('\n', newsLinks.Select(link => $"- [{link.Publisher}](<{link.Url}>)")) :
                     GmailNoticeContent(summary, decision.ReferenceUrl,
                         source == GitHubNotificationSource.SourceKind ? "Abrir no GitHub" : "Abrir no Gmail");
-                // The link label stays out of the speech.
-                decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
-                    speechText: summary);
                 decision.Outcome = "notified";
+                // Stories of one round share a single notice, sent by FlushNewsAsync once the round is saved.
+                if (source == TechnologyNewsSource.SourceKind)
+                    deferred = new(decision, content, summary, preview ?? SentinelNotificationPreview.FromSummary(summary), []);
+                else
+                    // The link label stays out of the speech.
+                    decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
+                        speechText: summary);
             }
         }
         if (sentinel.IsGeneral && decision.FactKey is { } followed)
@@ -596,18 +605,39 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             }
         }
         db.SentinelDecisions.Add(decision);
+        if (deferred is not null) news.Add(deferred);
         if (decision.Outcome == "notified" && observation.JoinedFacts is { } joined)
         {
             foreach (var fact in joined)
-                db.SentinelDecisions.Add(new()
+            {
+                var row = new SentinelDecision
                 {
                     Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = source, ObservationId = observation.Id + ":" + fact.FactKey,
                     ThreadKey = observation.ThreadKey, ObservedAt = observation.ObservedAt, DecidedAt = now, Outcome = "joined",
                     Reason = "joined_notice", Completion = assessment.Completion, MessageId = decision.MessageId,
                     FactKey = fact.FactKey, MaterialKey = fact.MaterialKey, ReferenceUrl = fact.Links.FirstOrDefault()?.Url,
-                });
+                };
+                db.SentinelDecisions.Add(row);
+                deferred?.Told.Add(row);
+            }
         }
         return decision;
+    }
+
+    // One notice per round: a single story keeps its own notice; two or more are told as paragraphs in selection order.
+    private async Task FlushNewsAsync(Sentinel sentinel, List<NewsNotice> news, DateTimeOffset now, CancellationToken ct)
+    {
+        if (news.Count == 0) return;
+        var content = string.Join("\n\n", news.Select(item => item.Content));
+        var speech = string.Join(" ", news.Select(item => item.Summary));
+        // The phone preview names every story, not only the first.
+        var preview = news.Count == 1 ? news[0].Preview : SentinelNotificationPreview.FromSummary(speech);
+        var messageId = await NotifyAsync(sentinel, content, preview, now, ct, speechText: speech);
+        foreach (var item in news)
+        {
+            item.Decision.MessageId = messageId;
+            foreach (var row in item.Told) row.MessageId = messageId;
+        }
     }
 
     // Untracked, this only previews the items for the digest text: its changes to the other items are discarded.
