@@ -62,6 +62,39 @@ public sealed class ScheduledTaskSourceTests
     }
 
     [Fact]
+    public async Task AFactAfterOneSentenceOfProseIsKeptWhetherFencedOrBare()
+    {
+        var json = Output(Fact("six-invitational", "calendar", "O calendário foi publicado.", "https://six.example.test/calendario"));
+        var prose = "Encontrei o calendário na página oficial.\n";
+        var fenced = await Researcher(new FixtureModel(prose + "```json\n" + json + "\n```", Reached("https://six.example.test/calendario")))
+            .ResearchAsync(Objective, [], 3, default);
+        var bare = await Researcher(new FixtureModel(prose + json, Reached("https://six.example.test/calendario")))
+            .ResearchAsync(Objective, [], 3, default);
+
+        Assert.Equal("six-invitational", Assert.Single(fenced.Facts).FactKey);
+        Assert.Equal("six-invitational", Assert.Single(bare.Facts).FactKey);
+
+        // A fact after prose still needs a page the round really reached.
+        var unreached = await Researcher(new FixtureModel(prose + json, Reached("https://six.example.test/outra")))
+            .ResearchAsync(Objective, [], 3, default);
+        Assert.Empty(unreached.Facts);
+    }
+
+    [Fact]
+    public async Task ProseWithoutAnObjectAndTwoObjectsOrTrailingTextAreRejected()
+    {
+        var json = Output(Fact("six-invitational", "calendar", "O calendário foi publicado.", "https://six.example.test/calendario"));
+        var reached = Reached("https://six.example.test/calendario");
+
+        await Assert.ThrowsAsync<SentinelSourceException>(() =>
+            Researcher(new FixtureModel("Não encontrei nada novo nesta página.", reached)).ResearchAsync(Objective, [], 3, default));
+        await Assert.ThrowsAsync<SentinelSourceException>(() =>
+            Researcher(new FixtureModel(json + "\n" + json, reached)).ResearchAsync(Objective, [], 3, default));
+        await Assert.ThrowsAsync<SentinelSourceException>(() =>
+            Researcher(new FixtureModel(json + "\nEspero ter ajudado.", reached)).ResearchAsync(Objective, [], 3, default));
+    }
+
+    [Fact]
     public async Task FactsWithoutHttpsSourcesAreDroppedAndTheRoundSaysFactsRejected()
     {
         var raw = Output(Fact("six-invitational", "calendar", "O calendário foi publicado.", "http://six.example.test/calendario"));
