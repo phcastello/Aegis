@@ -42,13 +42,21 @@ acaba.
 Sem modelo extra: o mesmo JSON de avaliação traz `bill` ou `parcel` quando o e-mail é
 uma conta com valor e vencimento ou uma atualização de encomenda. O código monta o aviso.
 
-- **Conta:** "Conta de {emissor} de R$ {valor} vence em {dd/mm}. Quer que eu crie um
-  lembrete?". Nada é criado sozinho: o lembrete sai só se você aceitar no chat.
-  Mesma conta (emissor, valor e vencimento) em outra conversa não avisa de novo.
+- **Conta:** "Conta de {emissor} de {valor} vence em {dd/mm}. Quer que eu crie um
+  lembrete?". O valor sai como "R$ 123,45" em reais e com o código da moeda em
+  outras moedas (ex.: "USD 12,00"). Aceita valores como 1.234,56, 1234,56,
+  1,234.56 e 1234.56; um número ambíguo como "1.234" não monta o aviso. Nada é
+  criado sozinho: o lembrete sai só se você aceitar no chat. Mesma conta (emissor,
+  moeda, valor e vencimento) em outra conversa não avisa de novo.
 - **Encomenda:** avisa só quando o status muda para saiu para entrega, problema,
-  retirada ou taxa, ou entrega. Mesmo status duas vezes não avisa. Entrega fecha o
-  rastreio: e-mails posteriores do mesmo código ficam em silêncio. Sem consulta à
-  transportadora.
+  retirada ou taxa, ou entrega. Pedido enviado (`shipped`) passa pelo modelo, que
+  avisa só se o e-mail traz algo que muda o que você faz. Mesmo status duas vezes
+  não avisa. Entrega fecha o rastreio: e-mails posteriores do mesmo código ficam em
+  silêncio. Sem consulta à transportadora.
+- **Validação:** se os campos de conta ou encomenda não passam na validação (valor
+  ilegível, código de rastreio ausente, moeda inválida), o e-mail segue como um
+  aviso comum do Gmail, com o resumo que o modelo escreveu. Nada é descartado em
+  silêncio por causa do formato.
 - Remetente silenciado ou bloqueado não chega ao modelo. Nenhum valor, código,
   comerciante ou assunto vai para o log.
 - Limite conhecido: o mesmo emissor com grafia diferente (ex.: "ENEL" e "Enel SP")
