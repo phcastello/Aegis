@@ -10,13 +10,14 @@ substituta.
 
 ## 1. Material abrangido
 
-Estes termos aplicam-se ao material original da Aegis de autoria de Pedro
+As seções 1 a 4 aplicam-se ao material original da Aegis de autoria de Pedro
 Hasson Castello que contenha um aviso remetendo a este arquivo, inclusive suas
 partes incorporadas a versões modificadas ou a outras obras. Aplicam-se somente
 na medida dos direitos que seu titular possa licenciar. Não atribuem a Pedro
 Hasson Castello a autoria de contribuições de outras pessoas, bibliotecas,
 recursos de terceiros ou material que não seja protegido por seus direitos.
-Material com licença própria conserva seus avisos e sua licença.
+Material com licença própria conserva seus avisos e sua licença. A seção 5 tem
+escopo próprio, definido nela.
 
 ## 2. Atribuição a preservar
 
@@ -77,10 +78,13 @@ autorais de contribuidores.
 ## 5. Permissão adicional para bibliotecas Google e Firebase (seção 7)
 
 Em português: esta permissão deixa o aplicativo Android da Aegis ser combinado
-com as bibliotecas Google Play Services e Firebase, que têm licença própria
-(Android SDK), sem que isso torne a obra combinada inválida para distribuição.
-O código da Aegis continua sob a AGPL-3.0-only e seu código-fonte correspondente
-continua obrigatório. Não se exige o código-fonte dessas bibliotecas.
+com as bibliotecas Google Play Services e Firebase, que têm licenças próprias,
+sem que isso torne a obra combinada inválida para distribuição. A permissão vale
+para todo o Programa: todo o material da Aegis licenciado sob AGPL-3.0-only neste
+repositório, com ou sem cabeçalho de licença no arquivo, inclusive os arquivos
+Android em `apps/aegis-node/src-tauri/gen/android/` que vinculam essas
+bibliotecas. O código da Aegis continua sob a AGPL-3.0-only e seu código-fonte
+correspondente continua obrigatório. Não se exige o código-fonte dessas bibliotecas.
 
 English (legal text):
 
@@ -95,6 +99,11 @@ additional permission to convey the resulting work. The Corresponding Source for
 the resulting work need not include the source code of those libraries, but it
 must include the Corresponding Source for the parts of the resulting work that
 are covered by this License, including all parts of the Program.
+
+This permission applies to the whole Program: all material in this repository
+licensed under AGPL-3.0-only, whether or not a given file carries a license
+header, including the Android files under `apps/aegis-node/src-tauri/gen/android/`
+that link these libraries.
 
 This permission does not grant rights over the Google Play Services or Firebase
 libraries themselves, which remain under their own terms. It applies only to the
