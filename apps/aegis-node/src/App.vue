@@ -6,6 +6,7 @@ import { dismissKeyboard, hasNavigationLayer } from '@aegis/client/services/navi
 import ChatView from '@aegis/client/views/ChatView.vue';
 import SettingsShell, { type SettingsSection } from '@aegis/client/components/SettingsShell.vue';
 import SettingsTrigger from '@aegis/client/components/SettingsTrigger.vue';
+import LegalNotices from '@aegis/client/components/LegalNotices.vue';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import AegisMark from '@aegis/client/components/AegisMark.vue';
 import PersonalitySettings from './components/PersonalitySettings.vue';
@@ -375,6 +376,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
         <summary><span class="settings-row-icon"><SettingsIcon name="bug" /></span><span class="settings-row-text"><span class="settings-row-title">Diagnóstico técnico</span></span></summary>
         <ReminderActionSync :settings="actionSettings" /><DiagnosticsPanel />
       </details>
+      <LegalNotices />
     </section>
   </SettingsShell>
 </template>
