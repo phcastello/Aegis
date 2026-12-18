@@ -281,6 +281,24 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
                 self.assertFalse(dev.reconciled_voice_switches(changed, old, new, environment))
 
+    def test_reviewed_github_token_passthrough_requires_exact_change_and_unset_runtime(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        line = "      AEGIS_GITHUB_TOKEN: ${AEGIS_GITHUB_TOKEN:-}\n"
+        self.assertEqual(after.count(line), 1)
+        before = after.replace(line, "", 1)
+        paths, env = ["docker-compose.yml"], {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_github_token(paths, before, after, env))
+        cases = [
+            (paths, before, after, {**env, "AEGIS_GITHUB_TOKEN": "already-set"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("${AEGIS_GITHUB_TOKEN:-}", "${AEGIS_GITHUB_TOKEN}"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_github_token(changed, old, new, environment))
+
     def test_preflight_records_voice_switches_only_while_the_installation_sets_none(self):
         after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
         before = "\n".join(line for line in after.split("\n") if not line.startswith("      AEGIS_VOICE_"))

@@ -268,6 +268,15 @@ public static class DependencyInjection
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();
+        services.Configure<Aegis.Infrastructure.Sentinels.GitHubOptions>(options =>
+            options.Token = ReadAny(configuration, null, "AEGIS_GITHUB_TOKEN"));
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.GitHubNotificationSource>(client =>
+        {
+            client.BaseAddress = new Uri("https://api.github.com/");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Aegis-Sentinel");
+        });
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.GitHubNotificationSource>());
         services.AddHttpClient<Aegis.Application.Tools.IPublicPageReader, Aegis.Infrastructure.Chat.PublicPageReader>(client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(() => Aegis.Infrastructure.Chat.ResearchFaviconNetwork.CreateHandler()).RemoveAllLoggers();
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelService>();
