@@ -10,13 +10,14 @@ public static class GoogleScopes
     public const string Gmail = "https://www.googleapis.com/auth/gmail.modify";
     public const string Calendar = "https://www.googleapis.com/auth/calendar.events";
     public const string CalendarList = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
-    public const string Combined = Gmail + " " + Calendar + " " + CalendarList;
+    public const string CalendarAcl = "https://www.googleapis.com/auth/calendar.acls.readonly";
+    public const string Combined = Gmail + " " + Calendar + " " + CalendarList + " " + CalendarAcl;
 
     public static bool Contains(string? scopes, string scope) =>
         (scopes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(scope, StringComparer.Ordinal);
 
     public static string EnsureRequired(string? scopes) => string.Join(' ',
-        (scopes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Concat([Gmail, Calendar, CalendarList]).Distinct(StringComparer.Ordinal));
+        (scopes ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Concat([Gmail, Calendar, CalendarList, CalendarAcl]).Distinct(StringComparer.Ordinal));
 }
 
 public sealed class GoogleScopeMissingException(string scope) : Exception("Google authorization is missing a required scope.")
