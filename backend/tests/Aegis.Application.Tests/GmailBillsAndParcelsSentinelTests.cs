@@ -68,15 +68,52 @@ public sealed class GmailBillsAndParcelsSentinelTests
         Assert.DoesNotContain("BR123456789", decision.Summary);
     }
 
-    [Fact]
-    public async Task InvalidBillFallsBackToTheOrdinaryNoticeWithTheModelSummary()
+    [Theory]
+    [InlineData("1,234,5")]
+    [InlineData("1.234")]
+    [InlineData("R$ 123,45")]
+    [InlineData("1.2.3,4")]
+    [InlineData("usd")]
+    public async Task InvalidBillFieldsFallBackToTheOrdinaryNoticeWithTheModelSummary(string field)
     {
-        var decision = await new SentinelEvaluator(new TestModel(Bill(BillQuote, currency: "USD")))
+        var currency = field == "usd" ? "usd" : "BRL";
+        var amount = field == "usd" ? "123.45" : field;
+        var decision = await new SentinelEvaluator(new TestModel(Bill(BillQuote, amount: amount, currency: currency,
+                summary: "Conta de luz com valor ilegível, vence em 15/01.")))
             .AssessGeneralAsync(Mail(BillText), [], Now, default);
 
         Assert.Equal("notify", decision.Outcome);
+        Assert.Equal("material_change", decision.Reason);
         Assert.Null(decision.Structured);
-        Assert.Equal("Resumo que o código não usa.", decision.Summary);
+        Assert.Equal("Conta de luz com valor ilegível, vence em 15/01.", decision.Summary);
+    }
+
+    [Theory]
+    [InlineData("1.234,56")]
+    [InlineData("1234,56")]
+    [InlineData("1,234.56")]
+    [InlineData("1234.56")]
+    public async Task UnambiguousAmountFormatsParse(string amount)
+    {
+        var decision = await new SentinelEvaluator(new TestModel(Bill(BillQuote, amount: amount)))
+            .AssessGeneralAsync(Mail(BillText), [], Now, default);
+
+        Assert.Equal("bill", decision.Structured);
+        Assert.Equal("Conta de Luz Elétrica de R$ 1.234,56 vence em 15/01. Quer que eu crie um lembrete?", decision.Summary);
+    }
+
+    [Fact]
+    public async Task UsdBillShowsTheCurrencyCodeAndItsOwnKey()
+    {
+        var brl = await new SentinelEvaluator(new TestModel(Bill(BillQuote, amount: "12.00")))
+            .AssessGeneralAsync(Mail(BillText), [], Now, default);
+        var usd = await new SentinelEvaluator(new TestModel(Bill(BillQuote, amount: "12.00", currency: "USD")))
+            .AssessGeneralAsync(Mail(BillText), [], Now, default);
+
+        Assert.Equal("bill", usd.Structured);
+        Assert.Equal("Conta de Luz Elétrica de USD 12,00 vence em 15/01. Quer que eu crie um lembrete?", usd.Summary);
+        Assert.DoesNotContain("R$", usd.Summary);
+        Assert.NotEqual(brl.FactKey, usd.FactKey);
     }
 
     [Fact]
@@ -112,12 +149,15 @@ public sealed class GmailBillsAndParcelsSentinelTests
     }
 
     [Fact]
-    public async Task ParcelWithoutTrackingCodeOrOrderReferenceIsNotStructured()
+    public async Task ParcelWithoutTrackingCodeOrOrderReferenceFallsBackToTheModelSummary()
     {
-        var decision = await new SentinelEvaluator(new TestModel(Parcel("shipped", tracking: null, order: null)))
+        var decision = await new SentinelEvaluator(new TestModel(Parcel("out_for_delivery", tracking: null, order: null,
+                summary: "Encomenda da Loja Azul saiu para entrega.")))
             .AssessGeneralAsync(Mail(ParcelText), [], Now, default);
 
+        Assert.Equal("notify", decision.Outcome);
         Assert.Null(decision.Structured);
+        Assert.Equal("Encomenda da Loja Azul saiu para entrega.", decision.Summary);
     }
 
     [Fact]
@@ -247,14 +287,15 @@ public sealed class GmailBillsAndParcelsSentinelTests
         }, BeforeGeneralGmail);
 
     private static string Bill(string quote, string issuer = "Luz Elétrica", string amount = "123.45", string currency = "BRL",
-        string impact = "direct_action", string outcome = "notify", int? contextItem = null) => JsonSerializer.Serialize(new
+        string impact = "direct_action", string outcome = "notify", int? contextItem = null,
+        string summary = "Resumo que o código não usa.") => JsonSerializer.Serialize(new
         {
             outcome,
             reason = "material_change",
             factKey = "conta-luz",
             materialKey = "conta-luz",
             completion = (string?)null,
-            summary = "Resumo que o código não usa.",
+            summary,
             quote = outcome == "notify" ? quote : null,
             impactBasis = impact,
             contextItem,
@@ -262,14 +303,15 @@ public sealed class GmailBillsAndParcelsSentinelTests
             parcel = (object?)null,
         });
 
-    private static string Parcel(string status, string? tracking = "BR123456789", string? order = null) => JsonSerializer.Serialize(new
+    private static string Parcel(string status, string? tracking = "BR123456789", string? order = null,
+        string summary = "Resumo que o código não usa.") => JsonSerializer.Serialize(new
     {
         outcome = "notify",
         reason = "material_change",
         factKey = "entrega-azul",
         materialKey = "entrega-azul",
         completion = (string?)null,
-        summary = "Resumo que o código não usa.",
+        summary,
         quote = ParcelQuote,
         impactBasis = "direct_action",
         contextItem = (int?)null,

@@ -88,11 +88,14 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         Conta a pagar (boleto, fatura, conta com valor e vencimento) preenche bill; cobrança de compra já paga não.
         Encomenda com novo status preenche parcel. Para bill, avise só conta nova: reenvio, lembrete ou pagamento
         confirmado ficam em silêncio. Para parcel, avise saída para entrega, problema, retirada ou taxa e entrega;
-        pedido criado, confirmação de compra e marketing ficam em silêncio. Não escreva summary para bill ou parcel.
-        Em bill: issuer, amount (string com ponto decimal), currency "BRL", dueDate AAAA-MM-DD, kind "boleto", "fatura"
-        ou "conta". Em parcel: merchant, carrier, trackingCode, orderRef e status "shipped", "out_for_delivery",
-        "delivered", "problem" ou "awaiting_pickup_or_tax". Use null nos campos inaplicáveis e só os valores listados.
-        Resuma o serviço e o valor conforme o e-mail quando não houver bill nem parcel.
+        pedido criado, confirmação de compra e marketing ficam em silêncio. Pedido enviado (shipped) avisa só se o
+        e-mail traz algo que muda o que ele faz.
+        Em bill: issuer, amount (número com ponto decimal e sem separador de milhar, ex. "1234.56"), currency (código
+        ISO 4217 de três letras, ex. "BRL", "USD"), dueDate AAAA-MM-DD, kind "boleto", "fatura" ou "conta". Em parcel:
+        merchant, carrier, trackingCode, orderRef e status "shipped", "out_for_delivery", "delivered", "problem" ou
+        "awaiting_pickup_or_tax". Use null nos campos inaplicáveis e só os valores listados.
+        Em bill e parcel, escreva também summary, uma frase curta com o fato novo: o código a usa se os campos não
+        passarem na validação. Sem bill nem parcel, resuma o serviço e o valor conforme o e-mail.
         Avisos normais entram em um resumo. Separe relevância de urgência: uma pendência importante com prazo distante,
         uma marca de importância ou a palavra "urgente" não exigem aviso imediato. Acrescente urgencyKind, urgencyQuote
         e actionBy ao JSON em notify, com null para campos inaplicáveis.
@@ -271,17 +274,18 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
     private static SentinelAssessment? StructuredBill(BillFields bill)
     {
         var issuer = bill.Issuer?.Trim();
-        if (!IsNoticeText(issuer, 2, 64) || bill.Currency != "BRL" || bill.Kind is not ("boleto" or "fatura" or "conta"))
-            return null;
-        if (!decimal.TryParse(bill.Amount, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) ||
-            amount <= 0 || amount > 1_000_000_000m) return null;
+        var currency = bill.Currency;
+        if (!IsNoticeText(issuer, 2, 64) || currency is not { Length: 3 } || !currency.All(char.IsAsciiLetterUpper) ||
+            bill.Kind is not ("boleto" or "fatura" or "conta")) return null;
+        if (ParseAmount(bill.Amount) is not { } amount) return null;
         if (!DateOnly.TryParseExact(bill.DueDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var due))
             return null;
         var cents = (long)decimal.Round(amount * 100m, 0, MidpointRounding.AwayFromZero);
-        var money = (cents / 100m).ToString(cents % 100 == 0 ? "N0" : "N2", CultureInfo.GetCultureInfo("pt-BR"));
-        // Same issuer, value and due date are one bill, whatever the thread or wording of the e-mail.
-        var fact = "conta-" + Digest($"{Normalize(issuer!)}|{cents}|{due:yyyy-MM-dd}");
-        var summary = $"Conta de {issuer} de R$ {money} vence em {due.ToString("dd/MM", CultureInfo.InvariantCulture)}. " +
+        var money = (cents / 100m).ToString("N2", CultureInfo.GetCultureInfo("pt-BR"));
+        // Same issuer, currency, value and due date are one bill, whatever the thread or wording of the e-mail.
+        var fact = "conta-" + Digest($"{Normalize(issuer!)}|{currency}|{cents}|{due:yyyy-MM-dd}");
+        var label = currency == "BRL" ? "R$" : currency;
+        var summary = $"Conta de {issuer} de {label} {money} vence em {due.ToString("dd/MM", CultureInfo.InvariantCulture)}. " +
             "Quer que eu crie um lembrete?";
         return new("notify", "material_change", fact, fact, "unknown", summary, Structured: "bill");
     }
@@ -310,6 +314,21 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         };
         return new("notify", "material_change", "rastreio-" + Digest(basis), "status-" + status,
             status == "delivered" ? "completed" : "unknown", summary, Structured: "parcel");
+    }
+
+    // Accepts 1234,56 / 1.234,56 / 1,234.56 / 1234.56 and 1.234.567. A lone "1.234" or "1,234" could be either reading: rejected.
+    private static decimal? ParseAmount(string? raw)
+    {
+        var match = AmountShape().Match(raw?.Trim() ?? "");
+        if (!match.Success) return null;
+        var thousands = match.Groups["t"].Captures.Select(c => c.Value).Distinct().ToArray();
+        var decimalMark = match.Groups["d"].Success ? match.Groups["d"].Value : null;
+        if (decimalMark is null && match.Groups["t"].Captures.Count == 1) return null;
+        if (thousands.Length > 1 || thousands.Length == 1 && thousands[0] == decimalMark) return null;
+        var whole = match.Groups["w"].Value.Replace(".", "", StringComparison.Ordinal).Replace(",", "", StringComparison.Ordinal);
+        var text = decimalMark is null ? whole : $"{whole}.{match.Groups["f"].Value}";
+        return decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) &&
+            amount > 0 && amount <= 1_000_000_000m ? amount : null;
     }
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -370,4 +389,7 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9_-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdentityKey();
+
+    [GeneratedRegex(@"\A(?<w>[0-9]{1,3}(?:(?<t>[.,])[0-9]{3})+|[0-9]+)(?:(?<d>[.,])(?<f>[0-9]{1,2}))?\z")]
+    private static partial Regex AmountShape();
 }
