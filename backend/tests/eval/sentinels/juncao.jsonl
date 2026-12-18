@@ -6,3 +6,4 @@
 {"id": "juncao-006", "sentinel": "juncao", "entrada": {"resumos": ["Convite para o repositório alfa/api", "Falha de CI no projeto beta"]}, "esperado": "silencio", "motivo": "assuntos_diferentes", "tags": ["ruido"]}
 {"id": "juncao-007", "sentinel": "juncao", "entrada": {"resumos": ["Reembolso negado pela loja", "Reunião de amanhã mudou para 16h"]}, "esperado": "silencio", "motivo": "assuntos_diferentes", "tags": ["ruido"]}
 {"id": "juncao-008", "sentinel": "juncao", "entrada": {"resumos": ["Domínio exemplo-projeto.test expira em 20/12", "Voo 1234 remarcado para 19/12 às 11h"]}, "esperado": "silencio", "motivo": "assuntos_diferentes", "tags": ["ruido"]}
+{"id": "juncao-009", "sentinel": "juncao", "entrada": {"resumos": ["GitHub: convite para o repositório alfa/api", "GitHub: falha de CI no projeto beta"]}, "esperado": "silencio", "motivo": "assuntos_diferentes_mesmo_emissor", "tags": ["ruido"]}
