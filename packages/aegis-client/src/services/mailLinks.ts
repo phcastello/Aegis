@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 export interface MailLink { url: string; label: string }
 
 // Sentinel notices carry Markdown links to Gmail threads. The chat shows them as one icon in

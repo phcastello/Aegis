@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """No provider calls: prove that audio backpressure cannot delay the done clock."""
 import importlib.util
 import json

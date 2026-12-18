@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 export interface PlaceTreeNode { id: string; name: string; parentId: string | null }
 export interface PlaceTreeRow<T extends PlaceTreeNode> { place: T; depth: number; last: boolean; guides: boolean[] }
 

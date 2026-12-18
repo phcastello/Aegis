@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Windows notification actions start quietly; only a resolved body-open shows the UI.
 
 pub fn background_launch(args: &[String]) -> bool {

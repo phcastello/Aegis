@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // adb shell joins its arguments into a remote shell command. Optional empty
 // values must be omitted, otherwise am consumes the next option as their value.
 import assert from 'node:assert/strict';

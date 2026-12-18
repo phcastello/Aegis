@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Native reminder playback with a fixed headset route during quiet hours.
 use crate::{
     desktop_activity::RECENT_INPUT_MS,

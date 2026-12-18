@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Test expectations are deliberately independent of the product implementation.
 // Only an editorial identity actually assigned to this family may be asserted.
 export const legacyReleaseIdentity = Object.freeze({

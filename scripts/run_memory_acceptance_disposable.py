@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Provision, run and remove disposable live v0.6.0 Memory acceptance stacks.
 
 Requires Docker Compose, reachable real models and AEGIS_MEMORY_ACCEPTANCE_LIVE=YES.

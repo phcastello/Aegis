@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Exercise the actual Vue Markdown renderer with visible Chromium scrollbars.
 // A vertical transform on inline-block fragments used to create a transient
 // one-pixel overflow, a local scrollbar and a second Markdown reflow.

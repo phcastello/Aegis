@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Isolated loopback proof. Build this fixture and install scripts/node-transport-probe first.
 // Synthetic credentials and scoped tokens stay in memory and are never printed.
 import { randomBytes, randomUUID } from 'node:crypto';

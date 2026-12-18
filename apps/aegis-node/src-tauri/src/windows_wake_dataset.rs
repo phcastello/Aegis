@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Opt-in queue for the private wake-word dataset. A clip belongs to the pairing
 //! that heard it. Release the SQLite lock before any network request.
 use crate::{

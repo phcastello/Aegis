@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Closed domain routes shared by portable tests and native IPC.
 use serde_json::{json, Value};
 fn id(value: Option<String>) -> Result<String, String> {

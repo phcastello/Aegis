@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import { compareVersions } from '../../../apps/aegis-node/scripts/version.mjs';
 
 // Surviving immutable public installers, verified against GitHub asset metadata

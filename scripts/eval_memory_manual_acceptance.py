@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Assertive replay of the literal v0.6.0 manual acceptance messages.
 
 Requires an already running disposable API, database, Qdrant collection and Neo4j instance.

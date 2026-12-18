@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 #[cfg(feature = "native-runtime")]
 #[path = "hands_free_acl.rs"]
 mod hands_free_acl;

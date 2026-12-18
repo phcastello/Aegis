@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Actual Chromium/Vue/CSS with canonical idle and refined PixelLab waving pixels.
 // No backend or physical-device claim; image invariants are also checked by
 // the asset tests, independently of this browser renderer and sequencer.

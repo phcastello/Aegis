@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Bounded per-attempt diagnostics shared by Windows and Fedora.
 use chrono::{SecondsFormat, Utc};
 use reqwest::header::HeaderMap;

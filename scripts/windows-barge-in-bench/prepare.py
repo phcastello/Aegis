@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Prepare reproducible public room-echo and locally synthesized voice fixtures.
 
 No private captures are used or uploaded; the explicit output directory is

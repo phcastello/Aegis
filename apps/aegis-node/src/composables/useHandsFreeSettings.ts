@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { handsFree, handsFreeError, isBatteryAutomationLive, type HandsFreeDiagnosticCode, type HandsFreeOperation, type HandsFreeState, type HandsFreeOptions, type HandsFreeBatteryMode } from '../services/handsFree.js';
 

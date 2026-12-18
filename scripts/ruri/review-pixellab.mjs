@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Reproducible, pre-integration review of the owner's current PixelLab export.
 // The original idle atlas is used only for the approved idle playback.
 import { createHash } from 'node:crypto';

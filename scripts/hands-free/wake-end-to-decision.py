@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Offline interval from the acoustic end of a wake word to the primary decision sample.
 
 Usage: python3 -I scripts/hands-free/wake-end-to-decision.py FIXTURE_DIR --out-dir DIR

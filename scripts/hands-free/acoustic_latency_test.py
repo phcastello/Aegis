@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Synthetic fixtures only: prove the acoustic latency analyzer's timing, exclusion and coverage rules."""
 import array
 import importlib.util
