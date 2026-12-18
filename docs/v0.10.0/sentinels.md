@@ -354,8 +354,9 @@ ou laranja tocando o local volta em 30 minutos. A antecipação só vale se for 
 do próximo intervalo normal.
 Motivos de rodada silenciosa: `source_unavailable`, `location_unavailable`, `inside_house`,
 `no_alert_to_notify`. Aparecem em `LastRound` da listagem. Decisões: `below_severity`, `outside_area`.
-Limites conhecidos: o link da notícia aponta para `https://apiprevmet3.inmet.gov.br/avisos/rss`,
-host que respondeu na pesquisa, mas o conteúdo não foi conferido; os centros de cada círculo valem como casa; o teste do polígono é ponto
+Limites conhecidos: o link do aviso aponta para a página pública de avisos do INMET,
+`https://avisos.inmet.gov.br/` (conferida em 18/12/2026), e não para o alerta específico, porque o feed só oferece
+o alerta individual em XML; os centros de cada círculo valem como casa; o teste do polígono é ponto
 em polígono sobre latitude e longitude, sem projeção nem margem. Dentro de casa, a rodada repete a cada 30 minutos enquanto o alerta
 vermelho durar. Dois Sentinels de clima para o mesmo alerta avisam uma vez: o segundo grava a decisão
 silenciosa `duplicate_alert`. A checagem vale para todos os Sentinels de clima, porque a
