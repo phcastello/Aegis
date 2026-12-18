@@ -139,8 +139,9 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         Avise só se ele precisa agir ou se preparar por causa dela. Fique em silêncio se a mudança não altera o que ele fará.
         Responda só JSON com as chaves outcome, reason, factKey, materialKey, completion, summary, quote, recheckAt, expiresAt.
         Use outcome "notify" com reason "material_change", ou "silent" com reason "not_relevant". Não use "defer".
-        Em notify, summary é uma frase em português, com até 160 caracteres, com o fato novo e o título. factKey é curta e
-        estável, como "reuniao-2026-12-18". materialKey é o novo horário, local ou situação. quote é um trecho literal do título
+        Em notify, summary é uma frase em português, com até 160 caracteres, com o fato novo e o título. factKey e materialKey são
+        curtas, estáveis e ASCII, em minúsculas com hífen, como "reuniao-2026-12-18" e "horario-2026-12-19-15-30".
+        materialKey é o novo horário, local ou situação. quote é um trecho literal do título
         ou do text. Use null nos demais campos.
         """;
 
@@ -410,7 +411,15 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         (observation.Text.Contains(quote, StringComparison.OrdinalIgnoreCase) ||
             observation.Subject.Contains(quote, StringComparison.OrdinalIgnoreCase));
 
-    private static string? Key(string? value) => value is { Length: <= 128 } && IdentityKey().IsMatch(value) ? value : null;
+    // Slugifies the model's key so "Sala 2, 19/12 12:00" and "Reunião 19/12" become valid; keys already valid are unchanged.
+    private static string? Key(string? value)
+    {
+        if (value is null) return null;
+        var decomposed = value.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var plain = new string(decomposed.Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
+        var slug = NonKeyCharacters().Replace(plain, "-").Trim('-', '_');
+        return slug is { Length: > 0 and <= 128 } && IdentityKey().IsMatch(slug) ? slug : null;
+    }
     private static bool IsAcknowledgment(string body)
     {
         var lines = body.Split('\n');
@@ -436,6 +445,9 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9_-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdentityKey();
+
+    [GeneratedRegex(@"[^a-z0-9_-]+", RegexOptions.CultureInvariant)]
+    private static partial Regex NonKeyCharacters();
 
     [GeneratedRegex(@"\A(?<w>[0-9]{1,3}(?:(?<t>[.,])[0-9]{3})+|[0-9]+)(?:(?<d>[.,])(?<f>[0-9]{1,2}))?\z")]
     private static partial Regex AmountShape();
