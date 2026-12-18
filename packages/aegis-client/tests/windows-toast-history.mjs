@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Windows PowerShell 5 projects the real WinRT history API. Inspect only Aegis's
 // generic outbox card; never return reminder text, XML, tokens or other apps.
 // https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationhistory.gethistory

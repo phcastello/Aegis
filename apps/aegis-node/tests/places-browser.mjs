@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Real browser clicks against the production PlacesPanel, PlaceMap and SettingsShell.
 // Only native IPC is replaced; fixtures never touch personal data or the real backend.
 import assert from 'node:assert/strict';

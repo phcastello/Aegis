@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! One opt-in listener per desktop installation. The worker owns the microphone,
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{

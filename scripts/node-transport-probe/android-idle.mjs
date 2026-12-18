@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Emulator-only comparison: one disposable database survives the actual APK upgrade.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';

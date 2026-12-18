@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import { computed, ref, shallowRef } from 'vue';
 import type { AvailableUpdate } from '../services/updates.js';
 import { updateFailure, type UpdatePhase } from '../services/updateDiagnostics.js';

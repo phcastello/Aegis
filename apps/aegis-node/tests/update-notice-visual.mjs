@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Run explicitly: this renders the real Vue SFCs and production styles with an
 // isolated update-state fixture. It never invokes Tauri, downloads or installs.
 import assert from 'node:assert/strict';

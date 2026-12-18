@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! AGD4 reference-conditioned detector, sharing the exact frozen Aegis
 //! Android model weights and causal feature ordering. Its score is evidence,
 //! not a replacement for clock alignment, echo cancellation or VAD.

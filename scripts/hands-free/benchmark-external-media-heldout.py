@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Local-only replay of pre-selected held-out positives and media. The archive
 must contain index.json with name, decisionSample, pcmSha256 for each WAV.
 No audio, private filenames, event offsets or per-clip scores enter the report.

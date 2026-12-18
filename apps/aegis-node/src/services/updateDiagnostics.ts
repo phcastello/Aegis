@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 export type UpdatePhase = 'discovery' | 'download' | 'verification' | 'install_permission' | 'installer_launch';
 
 const messages: Record<string, [UpdatePhase, string]> = {

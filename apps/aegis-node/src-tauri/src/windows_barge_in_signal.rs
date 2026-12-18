@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Full-duplex speech monitoring. The speaker reference follows the device's
 //! playback head, not the HTTP TTS stream or the desktop's visualization.
 //! The portable WebRTC AEC3 / RNN VAD path runs only during an active turn.

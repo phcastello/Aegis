@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Exercise the actual production bundle, serving the existing Tauri CSP.
 // The simulated agent string exercises the branch; Android instrumentation
 // supplies evidence from the genuine WebView provider as well.

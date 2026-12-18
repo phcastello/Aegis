@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import type { ChatMessage, LocalChatMessage } from '../types/chat';
 
 /** One in-flight read per conversation; another invalidation supersedes its snapshot. */

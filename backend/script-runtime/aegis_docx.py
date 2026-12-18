@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Read text and write simple Word documents using WordprocessingML packages."""
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile

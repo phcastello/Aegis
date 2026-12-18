@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Closed native hands-free controls. Audio and credentials never cross WebView IPC.
 use serde_json::{json, Value};
 #[cfg(any(windows, target_os = "linux"))]

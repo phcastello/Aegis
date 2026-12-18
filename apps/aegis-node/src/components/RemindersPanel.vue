@@ -1,3 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (C) 2026 Pedro Hasson Castello
+     See ADDITIONAL_TERMS.md for the attribution term. -->
+
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { remindersApi, geofencesApi, placesApi, locationApi, domainError, dateLabel, localInput, recurrenceLabel, type Reminder, type ReminderPage, type ReminderDelivery, type ReminderSeries, type RecurrenceRule, type Place, type Geofence, type GeofenceDiagnostics, type LocationSettings, type LocationPermissions, type DeliveryPolicy } from '../services/domains';

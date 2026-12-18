@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Export production Kotlin signal frames with deterministic synthetic speech PCM.
 
 Uses the already cached Kotlin compiler. No Android SDK, microphone, private

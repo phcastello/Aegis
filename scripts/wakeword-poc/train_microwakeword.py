@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Train official microWakeWord MixConv locally, never on the held-out recordings.
 
 Requires the isolated microWakeWord checkout and TensorFlow CPU environment.

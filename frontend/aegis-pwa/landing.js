@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 const repository = 'https://github.com/phcastello/Aegis';
 export const feed = 'https://raw.githubusercontent.com/phcastello/Aegis/aegis-distribution/latest.json';
 const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-unstable\.[1-9]\d*(?:\.rollback\.[1-9]\d*)?|-rollback\.[1-9]\d*)?$/;

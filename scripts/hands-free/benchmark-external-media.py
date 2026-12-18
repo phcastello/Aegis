@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Replay external media through the APK's AEC3 JNI. Input echo-only pairs are
 public AEC Challenge WAVs; instrumental music and wake utterances are synthetic.
 No audio is written to the report. Compile ExternalMediaBatch.kt with the APK's
