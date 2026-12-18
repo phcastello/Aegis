@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { invoke } from '@tauri-apps/api/core';
 
 export interface HandsFreeState {

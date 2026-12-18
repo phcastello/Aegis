@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Opt-in recovery rehearsal with synthetic data and already-built local images.
 
 AEGIS_PUBLISH_TEST_OLD_IMAGE=sha256:... AEGIS_PUBLISH_TEST_NEW_IMAGE=sha256:... \

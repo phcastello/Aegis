@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Extract only numeric, pseudonymized opt-in turn timings from API logs.
 
 Usage: docker logs <disposable-api> 2>&1 | python3 scripts/hands-free/parse-latency-profile.py > private.csv

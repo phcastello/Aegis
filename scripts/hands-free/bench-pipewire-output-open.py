@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """PipeWire output-open bench for the Aegis Linux voice output (pw-play).
 
 Question: how much earlier would a sound start if the pw-play process were already

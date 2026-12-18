@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;

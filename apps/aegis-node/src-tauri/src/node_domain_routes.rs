@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Closed domain routes shared by portable tests and native IPC.
 use serde_json::{json, Value};
 fn id(value: Option<String>) -> Result<String, String> {

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Vue/Chromium + HTTP; native identity/event journal and remote writes are simulated. No device evidence.
 import assert from 'node:assert/strict';
 import http from 'node:http';

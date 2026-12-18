@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // The actual Rust HttpApi against real ASP.NET controllers/dispatcher/registry.
 // Isolated bootstrap + memory database; no production Node or FCM endpoint.
 import assert from 'node:assert/strict';

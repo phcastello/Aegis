@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export interface MailLink { url: string; label: string }
 
 // Sentinel notices carry Markdown links to Gmail threads. The chat shows them as one icon in

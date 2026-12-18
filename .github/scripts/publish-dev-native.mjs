@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Trusted main only. Candidate bytes are data; no candidate code runs here.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

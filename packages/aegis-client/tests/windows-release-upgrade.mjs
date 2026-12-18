@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Verify the exact signed installer that will be published, on an isolated Windows runner.
 // Production-configured apps remain offline and unpaired; this checks installation and
 // the real application WebView profile. OS vault/NodeId continuity has a separate CI test.

@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Private development publication. No daemon, runner, or production DB test doubles.
 
 The state machine is deliberately separate from Docker/GitHub IO so failures can

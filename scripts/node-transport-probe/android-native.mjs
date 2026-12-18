@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Runs real Android framework tests before the live JNI test against the isolated ASP.NET fixture.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

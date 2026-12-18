@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 /// <reference lib="webworker" />
 import { Queue } from 'workbox-background-sync';
 import { handleReminderClick, parseReminderPush } from './services/reminderNotification';

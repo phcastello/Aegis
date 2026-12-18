@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { compareVersions } from '../../../apps/aegis-node/scripts/version.mjs';
 
 // Surviving immutable public installers, verified against GitHub asset metadata

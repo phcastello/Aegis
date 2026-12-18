@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Keep this script ES5-compatible; Android system WebView can predate the
 // production bundle's Vite 7 Chromium 107 target by years.
 (function () {

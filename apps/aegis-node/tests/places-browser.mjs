@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real browser clicks against the production PlacesPanel, PlaceMap and SettingsShell.
 // Only native IPC is replaced; fixtures never touch personal data or the real backend.
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';

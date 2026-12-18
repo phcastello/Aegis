@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Trusted control plane: run this file from the workflow's main checkout only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

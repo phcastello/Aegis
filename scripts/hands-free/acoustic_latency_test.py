@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Synthetic fixtures only: prove the acoustic latency analyzer's timing, exclusion and coverage rules."""
 import array
 import importlib.util

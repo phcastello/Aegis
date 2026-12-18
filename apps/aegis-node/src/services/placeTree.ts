@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export interface PlaceTreeNode { id: string; name: string; parentId: string | null }
 export interface PlaceTreeRow<T extends PlaceTreeNode> { place: T; depth: number; last: boolean; guides: boolean[] }
 

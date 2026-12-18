@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Android WebView APK smoke on an isolated emulator; no native IPC simulation.
 // This uses an x86_64 development APK, not the signed ARM64 owner installation.
 import assert from 'node:assert/strict';

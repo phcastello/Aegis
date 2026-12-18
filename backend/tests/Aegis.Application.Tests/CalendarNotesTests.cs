@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aegis.Application.Calendar;

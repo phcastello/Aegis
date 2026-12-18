@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real ChatView/Vue/CSS in Chromium with simulated HTTP responses.
 // No backend, model calls or physical-device claims.
 import assert from 'node:assert/strict';

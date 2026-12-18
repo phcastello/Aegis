@@ -1,3 +1,5 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
 import { attachmentSize, type DraftAttachment } from '../services/chatAttachments';

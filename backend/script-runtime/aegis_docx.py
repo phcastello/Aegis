@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Read text and write simple Word documents using WordprocessingML packages."""
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile

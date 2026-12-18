@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Vue forms and SettingsShell, isolated IPC fixture. No owner data/backend.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

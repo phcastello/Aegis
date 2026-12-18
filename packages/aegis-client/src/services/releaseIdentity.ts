@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 /** Editorial identity belongs to a release family; the caller owns its runtime/build version. */
 export function getReleaseIdentity(value?: string | null) {
   const version = value?.trim().replace(/^v/, '') ?? '';

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 #[cfg(windows)]
 use crate::windows_voice_audio::Output;
 use crate::{

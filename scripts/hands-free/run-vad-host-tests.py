@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Run real Kotlin endpointing against host JNI/libfvad; no microphone/model/network is used.
 
 Build aegis_microwakeword with AEGIS_BUILD_VAD_HOST_JNI=ON first. Standard Android

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Read the current Windows media state only when a reminder needs it.
 use std::time::{Duration, Instant};
 use tokio::{runtime::Handle, sync::Semaphore};

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Exercise the actual Vue Markdown renderer with visible Chromium scrollbars.
 // A vertical transform on inline-block fragments used to create a transient
 // one-pixel overflow, a local scrollbar and a second Markdown reflow.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, ref, shallowRef } from 'vue';
 import type { AvailableUpdate } from '../services/updates.js';
 import { updateFailure, type UpdatePhase } from '../services/updateDiagnostics.js';

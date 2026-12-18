@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Assertive replay of the literal v0.6.0 manual acceptance messages.
 
 Requires an already running disposable API, database, Qdrant collection and Neo4j instance.

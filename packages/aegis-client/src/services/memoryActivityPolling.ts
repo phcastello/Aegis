@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { MemoryActivitySnapshot } from '../types/chat';
 
 export type MemoryActivityPollResult = 'completed' | 'timeout' | 'cancelled';

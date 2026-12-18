@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! The only remotely executable operation. No credential or arbitrary OS error is public.
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, future::Future, pin::Pin};

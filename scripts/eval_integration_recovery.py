@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Live bounded tool-loop eval with production catalog and fake operational states; no Google mutations."""
 import argparse
 import json

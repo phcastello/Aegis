@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! The same capability selection and platform resolver used by generate_context!.
 use std::collections::BTreeMap;
 use tauri_utils::{

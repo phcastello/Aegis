@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Infrastructure.Chat;
 using System.Collections.Concurrent;
 using System.Net;

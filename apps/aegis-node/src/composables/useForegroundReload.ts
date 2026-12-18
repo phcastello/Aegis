@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { getCurrentScope, onScopeDispose } from 'vue';
 
 // Calls reload when the owner comes back to the app, without any timer.

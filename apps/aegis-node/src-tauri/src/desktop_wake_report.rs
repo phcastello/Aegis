@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Bounded per-attempt diagnostics shared by Windows and Fedora.
 use chrono::{SecondsFormat, Utc};
 use reqwest::header::HeaderMap;

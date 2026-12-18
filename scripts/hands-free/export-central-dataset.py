@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Make a private, offline review ZIP from the API's wake_dataset volume."""
 
 import argparse

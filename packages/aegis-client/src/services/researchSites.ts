@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { WebResearchSourceCount } from '../types/chat';
 import { clientEnvironment } from './clientEnvironment';
 

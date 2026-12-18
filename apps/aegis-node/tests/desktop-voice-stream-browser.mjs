@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Vue / Chromium, public API shape with in-memory fixtures, and simulated
 // native IPC. No microphone, private backend, model call or real audio playback.
 import assert from 'node:assert/strict';

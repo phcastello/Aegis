@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Synthetic fixtures only: prove the offline comparator's population, duration and schema rules."""
 import contextlib
 import importlib.util

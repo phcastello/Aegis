@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Fixed domain IPC. The WebView cannot choose an origin, route, method, or credential.
 use crate::node_commands::NodeRuntime;
 use crate::node_domain_routes::route;

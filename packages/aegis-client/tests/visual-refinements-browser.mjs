@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Actual Chromium/Vue/CSS with canonical idle and refined PixelLab waving pixels.
 // No backend or physical-device claim; image invariants are also checked by
 // the asset tests, independently of this browser renderer and sequencer.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Prepare source-disjoint public AEC training tensors in an explicit scratch directory."""
 
 from pathlib import Path

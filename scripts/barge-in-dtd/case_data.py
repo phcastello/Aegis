@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 from pathlib import Path
 import numpy as np
 from scipy.signal import resample_poly, lfilter

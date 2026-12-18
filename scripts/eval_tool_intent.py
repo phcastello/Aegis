@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Live tool-selection eval with simulated external effects using the production Gmail + Calendar + Reminder + Memory tool catalog."""
 
 import argparse

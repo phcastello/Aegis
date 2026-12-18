@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // A fresh CI runner can hit Maven Central rate limits while resolving Gradle
 // dependencies. Retry only a confirmed HTTP 429, preserving every other failure.
 import { spawn } from 'node:child_process';

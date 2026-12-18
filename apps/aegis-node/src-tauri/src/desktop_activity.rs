@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use std::time::Duration;
 use tokio::sync::Semaphore;
 

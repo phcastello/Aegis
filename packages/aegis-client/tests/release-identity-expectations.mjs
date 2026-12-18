@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Test expectations are deliberately independent of the product implementation.
 // Only an editorial identity actually assigned to this family may be asserted.
 export const legacyReleaseIdentity = Object.freeze({

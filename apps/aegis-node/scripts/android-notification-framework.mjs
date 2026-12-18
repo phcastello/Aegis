@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Only a disposable emulator/test APK is supported. This never operates on a physical Node.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

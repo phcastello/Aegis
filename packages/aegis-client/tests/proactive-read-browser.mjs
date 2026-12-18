@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Shared Vue UI with real Chromium layout/scrolling and an isolated HTTP fixture.
 // Native visibility/IPC are simulated; this is not an Android WebView acceptance.
 import assert from 'node:assert/strict';

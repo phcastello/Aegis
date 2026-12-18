@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Isolated browser measurement. This does not measure Windows WebView2, Android,
 // native keepalive/FCM, TLS, RDP, or system-wide traffic. Never uses real Nodes.
 import { chromium } from '../packages/aegis-client/node_modules/playwright-core/index.mjs';

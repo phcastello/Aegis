@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Custom openWakeWord ONNX head; CPU-only recorded-file comparison adapter."""
 
 import importlib.metadata

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use minisign_verify::{PublicKey, Signature};
 
 fn main() {

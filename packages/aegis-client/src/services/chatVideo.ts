@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { ChatAttachment, LocalChatMessage } from '../types/chat';
 
 export interface VideoCitation {

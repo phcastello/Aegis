@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Approval for one observed connection to a dedicated analog jack.
 use std::{
     sync::{

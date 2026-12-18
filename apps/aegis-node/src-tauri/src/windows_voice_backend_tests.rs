@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use super::*;
 use std::{
     io::{BufRead, BufReader, Read, Write},

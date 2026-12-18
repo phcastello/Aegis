@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Synthetic signals only: prove the word-end classes, lags, gap filling and per-case error handling."""
 import array
 import contextlib

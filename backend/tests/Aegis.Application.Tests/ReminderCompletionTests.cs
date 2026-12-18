@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using Aegis.Application.Nodes;
 using Aegis.Application.Observability;

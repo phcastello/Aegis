@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Launch the installed executable on a disposable Windows runner, without pairing.
 // CDP observes the real WebView2 and Tauri bridge; only private API data is stubbed.
 import assert from 'node:assert/strict';

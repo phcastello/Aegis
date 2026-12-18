@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Process.MainWindowHandle can select Tauri's technically visible, layered IPC
 // HWND after the product window hides. Enumerate the exact owned product window.
 // https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows

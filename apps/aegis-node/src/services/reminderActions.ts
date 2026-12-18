@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { NotificationSettings } from './nodes.js';
 
 export function actionDiagnosticsUnavailable(settings: NotificationSettings | null | undefined): boolean {

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 mod config;
 #[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
 mod desktop_wake_report;

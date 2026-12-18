@@ -1,3 +1,5 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script lang="ts">
 // Original line icons for the settings interface: 24x24 grid, drawn as one stroked path each.
 const paths = {

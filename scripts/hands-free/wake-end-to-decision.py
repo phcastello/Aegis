@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Offline interval from the acoustic end of a wake word to the primary decision sample.
 
 Usage: python3 -I scripts/hands-free/wake-end-to-decision.py FIXTURE_DIR --out-dir DIR

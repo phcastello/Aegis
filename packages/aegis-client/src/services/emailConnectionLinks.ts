@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export function isGoogleAuthorizationLink(href: string | null): boolean {
   if (!href) return false;
   try {

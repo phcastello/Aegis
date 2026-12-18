@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Confidence in a position is distinct from the saved geometry and Android registration.
 // This guidance mirrors the native uncertainty disk; it does not classify presence.
 export function placeAccuracyGuidance(accuracyMeters: number | null | undefined) {

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Secondary integrity diagnostics for the published PNG. Visual review decides
 // whether the drawings and timed movement are acceptable.
 import { cropPng } from './png.mjs';

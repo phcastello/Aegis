@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export type ChatRole = 'user' | 'assistant' | 'system' | string;
 
 export type MemoryActivityKind = 'used' | 'consulted' | 'created' | 'updated' | 'deleted';

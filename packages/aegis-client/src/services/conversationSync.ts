@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { ChatMessage, LocalChatMessage } from '../types/chat';
 
 /** One in-flight read per conversation; another invalidation supersedes its snapshot. */

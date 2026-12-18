@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use serde::{Deserialize, Serialize};
 
 // A single recommended distribution, updated by an atomic Git ref move after verification.

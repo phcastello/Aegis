@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Export production Kotlin signal frames with deterministic synthetic speech PCM.
 
 Uses the already cached Kotlin compiler. No Android SDK, microphone, private

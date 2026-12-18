@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Compare production microfrontend features directly with accepted pymicro-features.
 
 Uses the optional frontend probe built with AEGIS_BUILD_REPLAY. All inputs and

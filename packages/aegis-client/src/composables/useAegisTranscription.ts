@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { getTranscriptionStatus, transcribeAudio } from '../services/aegisApi';
 import { DIGITAL_ZERO_FLOOR, classifyPcmSignal, getPreferredVoiceInput, setPreferredVoiceInput } from '../services/voiceInput';

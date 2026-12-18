@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Stream Open v2 with single-threaded ONNX Runtime CPU sessions.
 use gtk::prelude::*;
 use ort::{session::Session, value::TensorRef};

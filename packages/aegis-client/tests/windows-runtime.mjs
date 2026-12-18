@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Windows/WebView2 smoke test. CDP is enabled only in this child process's CI environment.
 // Official mechanism: https://playwright.dev/dotnet/docs/webview2
 import assert from 'node:assert/strict';
