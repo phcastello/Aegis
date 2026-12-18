@@ -245,3 +245,11 @@ test('subsystem scope is independent from depth for native audio and distributio
     assert.equal(selectJobs([path], release()).idle, true, path);
   }
 });
+
+test('legal texts bundled by the About screen select the client checks', () => {
+  for (const path of ['LICENSE', 'ADDITIONAL_TERMS.md', 'AUTHORS.md', 'NOTICE.md']) {
+    const affected = affectedSubsystems([path]);
+    assert.equal(affected.ui, true, path); assert.equal(affected.identity, true, path); assert.equal(affected.unknown, false, path);
+  }
+  assert.equal(affectedSubsystems(['README.md']).ui, false);
+});

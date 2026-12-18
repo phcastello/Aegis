@@ -109,7 +109,9 @@ class PublicationTests(unittest.TestCase):
                  (["backend/src/Aegis.Infrastructure/Prompts/agent.md"], {"backend"}),
                  (["apps/aegis-node/src-tauri/src/lib.rs"], {"native"}),
                  (["packages/aegis-client/src/App.vue"], {"native"}),
-                 (["backend/a.cs", "apps/aegis-node/src/App.vue"], {"backend", "native"})]
+                 (["backend/a.cs", "apps/aegis-node/src/App.vue"], {"backend", "native"}),
+                 (["LICENSE"], {"native"}),
+                 (["ADDITIONAL_TERMS.md", "AUTHORS.md", "NOTICE.md"], {"native"})]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(dev.scope(paths), expected)

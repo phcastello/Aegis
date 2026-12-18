@@ -117,9 +117,16 @@ def sha256(path):
     return digest.hexdigest()
 
 
+LEGAL_TEXTS = ("LICENSE", "ADDITIONAL_TERMS.md", "AUTHORS.md", "NOTICE.md")
+
+
 def scope(paths):
     result = set()
     for path in paths:
+        # The About screen bundles these legal texts into the native app.
+        if path in LEGAL_TEXTS:
+            result.add("native")
+            continue
         # Match CI's distinction: packaged prompts are runtime input; README,
         # AGENTS and other Markdown documentation never publish applications.
         if path.endswith(".md") and not re.match(r"^backend/src/[^/]+/Prompts/", path):
