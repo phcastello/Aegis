@@ -1,0 +1,10 @@
+flowchart LR
+    Dono["Dono (celular ou PWA)"] -->|"pergunta no chat"| API["API da Aegis (somente VPN)"]
+    API --> Mod["Módulo Nubank (cliente MCP e cofre de tokens)"]
+    API --> LLM["Modelo de IA (Anthropic, reserva OpenAI)"]
+    LLM -->|"chama ferramentas de leitura"| Mod
+    Mod -->|"HTTPS com token"| MCP["Servidor MCP do Nubank (mcp.nubank.com.br)"]
+    Dono -.->|"consentimento OAuth no navegador"| Auth["Autorização do Nubank"]
+    Auth -.->|"dono aprova a conexão no app"| AppNu["App Nubank"]
+    Mod -.->|"fase 4 opcional: pedido de Pix"| MCP
+    MCP -.->|"dono confere valor e aprova com senha no app"| AppNu
