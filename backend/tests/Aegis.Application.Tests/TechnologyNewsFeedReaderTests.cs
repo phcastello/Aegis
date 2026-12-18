@@ -106,7 +106,7 @@ public sealed class TechnologyNewsFeedReaderTests
         Assert.Equal("amd", article.OriginGroup);
         Assert.Equal("Synthetic acquisition announced", article.Title);
         Assert.Empty(article.Excerpt);
-        Assert.Equal(17, requested.Count);
+        Assert.Equal(18, requested.Count);
         Assert.DoesNotContain(requested, uri => uri.Host == "example.com");
     }
 
@@ -130,8 +130,8 @@ public sealed class TechnologyNewsFeedReaderTests
         });
 
         var articles = await new TechnologyNewsFeedReader(client).ReadAsync(Now, default);
-        // Seventeen feeds keep their sixteen newest entries each.
-        Assert.Equal(17 * 16, articles.Count);
+        // Eighteen feeds keep their sixteen newest entries each.
+        Assert.Equal(18 * 16, articles.Count);
         Assert.All(articles.GroupBy(article => article.Publisher), group => Assert.Equal(16, group.Count()));
         Assert.All(articles, article =>
         {
@@ -179,6 +179,7 @@ public sealed class TechnologyNewsFeedReaderTests
             "www.microsoft.com" => Xml(MicrosoftResearchSample),
             "blogs.nvidia.com" => Xml(NvidiaSample),
             "huggingface.co" => Xml(HuggingFaceSample),
+            "about.fb.com" => Xml(MetaSample),
             "feeds.arstechnica.com" => Xml(Rss(RssItem("Editorial check", "https://arstechnica.com/tech/editorial-check", Rfc(fresh)))),
             _ => new(HttpStatusCode.NotFound),
         });
@@ -195,6 +196,9 @@ public sealed class TechnologyNewsFeedReaderTests
         var huggingFace = articles["https://huggingface.co/blog/tokenizers-v1-release"];
         Assert.Equal(("Hugging Face", "hugging-face", "Hugging Face"),
             (huggingFace.Publisher, huggingFace.OriginGroup, huggingFace.Organization));
+        // The first sample item is stamped after the fixed clock, so the second one is the fresh article.
+        var meta = articles["https://about.fb.com/news/2026/12/disrupting-the-connectivity-behind-myanmar-based-scam-center/"];
+        Assert.Equal(("Meta", "meta", "Meta"), (meta.Publisher, meta.OriginGroup, meta.Organization));
         // The memo is stamped 20 minutes after the fixed clock, beyond the five-minute skew allowance.
         Assert.DoesNotContain(articles.Keys, url => url.Contains("memo", StringComparison.Ordinal));
         Assert.Null(articles["https://arstechnica.com/tech/editorial-check"].Organization);
@@ -273,6 +277,18 @@ public sealed class TechnologyNewsFeedReaderTests
            <guid isPermaLink="true">https://huggingface.co/blog/tokenizers-v1-release</guid>
           </item>
          </channel>
+        </rss>
+        """;
+
+    // Trimmed from the Meta newsroom feed of 2026-12-18: channel head and the first two items, descriptions cut.
+    private const string MetaSample = """
+        <?xml version="1.0" encoding="UTF-8"?><rss version="2.0">
+        <channel>
+        <title>Meta Newsroom</title>
+        <link>https://about.fb.com/news/</link>
+        <item><title><![CDATA[Introducing the Strongest Standard for Teens on Instagram and Facebook — And Asking Our Peers to Join Us]]></title><link>https://about.fb.com/news/2026/12/introducing-strongest-standard-teens-instagram-and-facebook/</link><guid isPermaLink="true">https://about.fb.com/news/2026/12/introducing-strongest-standard-teens-instagram-and-facebook/</guid><pubDate>Wed, 16 Dec 2026 13:30:06 +0000</pubDate><description><![CDATA[<div><img width="890" height="501" src="https://about.fb.com/wp-content/uploads/2026/12/Rolling-out-our-strongest-teen-protections-on-Instagram-and-Facebook_Thu]]></description></item>
+        <item><title><![CDATA[Disrupting the Connectivity Behind Myanmar-Based Scam Centers]]></title><link>https://about.fb.com/news/2026/12/disrupting-the-connectivity-behind-myanmar-based-scam-center/</link><guid isPermaLink="true">https://about.fb.com/news/2026/12/disrupting-the-connectivity-behind-myanmar-based-scam-center/</guid><pubDate>Wed, 16 Dec 2026 11:00:12 +0000</pubDate><description><![CDATA[<div><img width="890" height="501" src="https://about.fb.com/wp-content/uploads/2026/12/Disrupting-the-Connectivity-Behind-Myanmar-Based-Scam-Centers_Header.jpg]]></description></item>
+        </channel>
         </rss>
         """;
 

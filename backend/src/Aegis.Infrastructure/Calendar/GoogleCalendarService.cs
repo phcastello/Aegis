@@ -179,7 +179,7 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
             item["organizer"]?["self"]?.GetValue<bool>() == true, SyncInstant(item["start"], allDay), SyncInstant(item["end"], allDay), allDay,
             item["summary"]?.GetValue<string>(), item["location"]?.GetValue<string>(),
             item["updated"]?.GetValue<string>() is { } updated ? ParseTimestamp(updated) : DateTimeOffset.UnixEpoch,
-            item["recurringEventId"]?.GetValue<string>(), IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>());
+            item["recurringEventId"]?.GetValue<string>(), IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>(), item["iCalUID"]?.GetValue<string>());
     }
 
     private static bool IsTransparent(JsonObject item) => item["transparency"]?.GetValue<string>() == "transparent";
@@ -283,7 +283,9 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         var holidayCheck = checksDates
             ? await FindHolidayWarningsAsync(eventData, token, cancellationToken)
             : (Warnings: new List<CalendarHolidayWarning>(), HasMore: false);
-        var conflictSummary = checksDates && !eventData.AllDay && calendar.AccessRole == "owner" ? await FindConflictSummaryAsync(eventData, eventId, token, cancellationToken) : null;
+        var conflictSummary = checksDates && !eventData.AllDay && calendar.AccessRole == "owner"
+            ? await FindConflictSummaryAsync(eventData, eventId, current?["iCalUID"]?.GetValue<string>(), token, cancellationToken) : null;
+        if (conflictSummary is not null && recurrence is not null) conflictSummary += " Só a primeira ocorrência foi checada.";
         return new(status.EmailAddress ?? throw new CalendarException("calendar_not_connected", "Conta Google não confirmada."),
             current?["etag"]?.GetValue<string>(), fields, summary, holidayCheck.Warnings, holidayCheck.HasMore,
             actionType == CalendarActionTypes.Delete ? null : changes.ReminderMode ?? (current is null ? "aegis_default" : "keep"), recurrence, null, null, conflictSummary);
@@ -291,12 +293,13 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
 
     // Names the other timed events in readable calendars that overlap the proposed time. The proposal is not blocked:
     // a failed lookup only drops this note, which is logged.
-    private async Task<string?> FindConflictSummaryAsync(CalendarEventData target, string eventId, string token, CancellationToken cancellationToken)
+    private async Task<string?> FindConflictSummaryAsync(CalendarEventData target, string eventId, string? iCalUid, string token, CancellationToken cancellationToken)
     {
         if (target.Start is null || target.End is null) return null;
         var start = ParseTimestamp(target.Start);
         var end = ParseTimestamp(target.End);
         var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             foreach (var calendar in (await DiscoverCalendarsAsync(token, cancellationToken)).Where(c => c.CalendarType != "holiday" && c.AccessRole == "owner"))
@@ -304,13 +307,17 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
                 var result = await ListCalendarEventsAsync(calendar, token, target.Start, target.End, null, 50, cancellationToken);
                 foreach (var item in result.Items)
                 {
-                    // shortcut: a copy of this event in another calendar (same iCalUID) can name itself; upgrade to iCalUID if seen.
+                    // A copy of the same event (same iCalUID) in another calendar is neither its own conflict nor named twice.
                     if (item.EventId == eventId || item.AllDay || item.Start is null || item.End is null) continue;
+                    if (item.ICalUid is not null && (item.ICalUid == iCalUid || seen.Contains(item.ICalUid))) continue;
                     var itemStart = ParseTimestamp(item.Start);
                     var itemEnd = ParseTimestamp(item.End);
                     if (CalendarConflicts.Occupies(itemStart, itemEnd, item.AllDay, item.Transparent, item.SelfDeclined, item.EventType) &&
                         CalendarConflicts.Overlaps(start, end, itemStart, itemEnd))
+                    {
+                        if (item.ICalUid is not null) seen.Add(item.ICalUid);
                         names.Add(item.Summary ?? "Sem título");
+                    }
                 }
             }
         }
@@ -725,6 +732,6 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
             item["start"]?["timeZone"]?.GetValue<string>() ?? calendar.TimeZone ?? RuntimeContextProvider.ReferenceTimeZoneId, Text("location", 1024), details ? Text("description", 8000) : null,
             item["status"]?.GetValue<string>(), item["htmlLink"]?.GetValue<string>(), calendar.CalendarType == "holiday" ? "holiday" : "event",
             ReadReminders(item["reminders"]), details && item["description"]?.GetValue<string>().Length > 8000,
-            IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>());
+            IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>(), item["iCalUID"]?.GetValue<string>());
     }
 }

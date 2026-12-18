@@ -330,7 +330,7 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
         var cents = (long)decimal.Round(amount * 100m, 0, MidpointRounding.AwayFromZero);
         var money = (cents / 100m).ToString("N2", CultureInfo.GetCultureInfo("pt-BR"));
         // Same issuer, currency, value and due date are one bill, whatever the thread or wording of the e-mail.
-        var fact = "conta-" + Digest($"{Normalize(issuer!)}|{currency}|{cents}|{due:yyyy-MM-dd}");
+        var fact = "conta-" + Digest($"{IssuerKey(issuer!)}|{currency}|{cents}|{due:yyyy-MM-dd}");
         var label = currency == "BRL" ? "R$" : currency;
         var summary = $"Conta de {issuer} de {label} {money} vence em {due.ToString("dd/MM", CultureInfo.InvariantCulture)}. " +
             "Quer que eu crie um lembrete?";
@@ -382,6 +382,18 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
 
     private static bool IsCode(string value, int min, int max, bool dash) =>
         value.Length >= min && value.Length <= max && value.All(c => char.IsAsciiLetterOrDigit(c) || dash && c == '-');
+
+    // Same issuer written differently ("ENEL", "Enel SP"): its first word that is not generic. Shortcut: issuers that share
+    // that word (e.g. "Banco do Brasil" and "Brasil Seguros") share the key; upgrade to a list of known issuers if seen.
+    private static readonly HashSet<string> GenericIssuerWords =
+        ["banco", "do", "da", "de", "dos", "das", "e", "cia", "companhia", "sa", "ltda", "eireli", "me", "mei", "s", "a"];
+
+    private static string IssuerKey(string issuer)
+    {
+        var words = new string(Normalize(issuer).Select(c => char.IsLetterOrDigit(c) ? c : ' ').ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words.FirstOrDefault(w => !GenericIssuerWords.Contains(w)) ?? Normalize(issuer);
+    }
 
     private static string Normalize(string value)
     {
