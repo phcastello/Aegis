@@ -47,7 +47,10 @@ uma conta com valor e vencimento ou uma atualização de encomenda. O código mo
   outras moedas (ex.: "USD 12,00"). Aceita valores como 1.234,56, 1234,56,
   1,234.56 e 1234.56; um número ambíguo como "1.234" não monta o aviso. Nada é
   criado sozinho: o lembrete sai só se você aceitar no chat. Mesma conta (emissor,
-  moeda, valor e vencimento) em outra conversa não avisa de novo.
+  moeda, valor e vencimento) em outra conversa não avisa de novo. O emissor conta pela
+  primeira palavra que não é genérica (sem "banco", "do", "companhia", "S.A.", "Ltda" etc.),
+  então "ENEL" e "Enel SP" são o mesmo emissor. Nesta versão a chave mudou: uma conta já
+  avisada antes pode aparecer uma vez de novo.
 - **Encomenda:** avisa só quando o status muda para saiu para entrega, problema,
   retirada ou taxa, ou entrega. Pedido enviado (`shipped`) passa pelo modelo, que
   avisa só se o e-mail traz algo que muda o que você faz. Mesmo status duas vezes
@@ -59,8 +62,9 @@ uma conta com valor e vencimento ou uma atualização de encomenda. O código mo
   silêncio por causa do formato.
 - Remetente silenciado ou bloqueado não chega ao modelo. Nenhum valor, código,
   comerciante ou assunto vai para o log.
-- Limite conhecido: o mesmo emissor com grafia diferente (ex.: "ENEL" e "Enel SP")
-  pode gerar um segundo aviso. Só normalizamos maiúsculas e acentos.
+- Limite conhecido: emissores diferentes que começam pela mesma palavra (ex.: "Banco do
+  Brasil" e "Brasil Seguros") compartilham a chave e avisam uma vez só. Upgrade: lista de
+  emissores conhecidos, se isso aparecer.
 
 ## Como a Aegis decide se vale avisar
 
@@ -254,8 +258,12 @@ o perfil. A pausa guarda o perfil e o histórico.
 **Fontes.** Feeds oficiais: OpenAI, Google DeepMind, AMD (RI), Microsoft
 Research, NVIDIA e Hugging Face. Feeds editoriais: Ars Technica, The Register,
 Tom's Hardware, The Verge, TechCrunch, MIT Technology Review, IEEE Spectrum,
-CNBC, The Decoder, Quanta Magazine e The New Stack. Anthropic, DeepSeek, Meta AI
-e VentureBeat não têm feed utilizável a partir deste host. Microsoft Source,
+CNBC, The Decoder, Quanta Magazine e The New Stack. Meta (`about.fb.com/news/feed/`,
+RSS verificado em 2026-12-18) é o newsroom da empresa inteira, não só IA; entra com o mesmo
+critério das demais. Anthropic, DeepSeek e Meta AI não têm feed de notícias a partir deste
+host (2026-12-18): o único feed oficial da Anthropic é o de releases do SDK Python, que é
+changelog e não foi adotado sem aceite do proprietário. VentureBeat respondeu com desafio
+anti-bot (HTTP 429), também em 2026-12-18. Microsoft Source,
 NVIDIA newsroom e 9to5Mac ficaram de fora porque grande parte dos links
 aponta para outros domínios.
 
@@ -349,7 +357,9 @@ Motivos de rodada silenciosa: `source_unavailable`, `location_unavailable`, `ins
 Limites conhecidos: o link da notícia aponta para `https://apiprevmet3.inmet.gov.br/avisos/rss`,
 host que respondeu na pesquisa, mas o conteúdo não foi conferido; os centros de cada círculo valem como casa; o teste do polígono é ponto
 em polígono sobre latitude e longitude, sem projeção nem margem. Dentro de casa, a rodada repete a cada 30 minutos enquanto o alerta
-vermelho durar. Dois Sentinels de clima com a mesma área avisariam duas vezes.
+vermelho durar. Dois Sentinels de clima para o mesmo alerta avisam uma vez: o segundo grava a decisão
+silenciosa `duplicate_alert`. A checagem vale para todos os Sentinels de clima, porque a
+instalação tem um único proprietário; alertas diferentes avisam cada um uma vez.
 
 ## Avisos de mudança no Google Agenda
 
@@ -383,7 +393,8 @@ Como funciona:
 - Resposta `410 Gone` ao usar o token: a agenda é lida de novo por completo e a nova base é gravada sem aviso (`calendar_resynced`). Se a agenda não existir mais (`calendar_not_found`), só essa agenda é deixada de lado; as outras seguem.
 - Código decide o que mudou. O modelo só recebe o fato pronto (título, horário e o que mudou), sem descrição, participantes nem links. Sem mudança relevante, o modelo não é chamado (`calendar_no_change`).
 - Cada versão de um evento tem um id estável (agenda, evento e `updated`). A mesma mudança não avisa duas vezes.
-- O estado fica no cursor da fonte (`sentinel_source_states.Cursor`): token por agenda, data da última leitura completa, resposta de permissões e o recorte dos eventos de um dia atrás até 60 dias à frente. Até 5.000 entradas. Não há migração nova.
+- O estado fica no cursor da fonte (`sentinel_source_states.Cursor`): token por agenda, data da última leitura completa, resposta de permissões e o recorte dos eventos de um dia atrás até 60 dias à frente, com `iCalUID`, transparência, recusa e tipo. Até 5.000 entradas. Não há migração nova.
+- Cursor da versão anterior (versão 1, sem esses campos) não é lido: a primeira rodada refaz a base com leitura completa, sem aviso (`calendar_baseline`).
 
 Escopo do OAuth: `calendar.events` (eventos), `calendar.calendarlist.readonly` (lista de agendas) e `calendar.acls.readonly` (permissões). O último é novo e entra no próximo pedido de conexão Google.
 
