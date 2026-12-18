@@ -37,6 +37,8 @@ export function affectedSubsystems(paths, { unknown = false } = {}) {
   for (const path of paths) {
     if (/^backend\/src\/.*\/Prompts\/.*\.md$/.test(path)) { enable('backend'); continue; }
     if (path === 'scripts/check-compose.mjs') { enable('backend'); continue; }
+    // The About screen bundles these legal texts into the client.
+    if (/^(?:LICENSE|ADDITIONAL_TERMS\.md|AUTHORS\.md|NOTICE\.md)$/.test(path)) { enable('ui', 'identity'); continue; }
     if (path === 'scripts/check-docs.mjs' || /\.md$/.test(path) || /^(?:docs\/|Aegis_.*\.zip$)/.test(path)) continue;
     if (/^(?:\.github\/|Dockerfile(?:\.[^/]+)?$|\.dockerignore$|Makefile$|CMakeLists\.txt$)/.test(path)) { all(); continue; }
     if (/^deploy\/sql\//.test(path)) { enable('backend'); continue; }
