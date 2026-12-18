@@ -26,7 +26,8 @@ public sealed record CalendarData(string CalendarId, string Name, bool Primary, 
 public sealed record CalendarListData(IReadOnlyList<CalendarData> Calendars);
 public sealed record CalendarEventData(string EventId, string CalendarId, string CalendarName, string? Summary, string? Start, string? End, bool AllDay,
     string? TimeZone, string? Location, string? Description, string? Status, string? HtmlLink, string Type = "event", CalendarRemindersData? Reminders = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DescriptionTruncated = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DescriptionTruncated = false,
+    [property: JsonIgnore] bool Transparent = false, [property: JsonIgnore] bool SelfDeclined = false, [property: JsonIgnore] string? EventType = null);
 public sealed record CalendarEventList(IReadOnlyList<CalendarEventData> Events, IReadOnlyList<CalendarEventData> Holidays,
     bool HasMore, bool HasMoreEvents, bool HasMoreHolidays);
 public sealed record CalendarHolidayWarning(string Name, string Date, string CalendarId, string CalendarName, string? EndDate = null);
@@ -44,7 +45,8 @@ public sealed record CalendarEventChanges(string? Summary = null, string? Start 
 // Store normalized fields and warnings so verification and recovery use the original request.
 public sealed record CalendarActionPayload(string AccountEmail, string? ExpectedETag, JsonObject Fields, string HumanSummary,
     IReadOnlyList<CalendarHolidayWarning>? HolidayWarnings = null, bool HolidayWarningsHasMore = false, string? ReminderMode = null,
-    CalendarRecurrenceData? Recurrence = null, CalendarCreationRequest? CreationRequest = null, CalendarMutationRequest? MutationRequest = null);
+    CalendarRecurrenceData? Recurrence = null, CalendarCreationRequest? CreationRequest = null, CalendarMutationRequest? MutationRequest = null,
+    string? ConflictSummary = null);
 
 // Durable request identity lives in the existing payload JSON; legacy proposals have no request.
 public sealed record CalendarCreationRequest(Guid UserMessageId, string Fingerprint, string UserRequestHash, string? TargetFingerprint = null, string? InputFingerprint = null, string? BatchFingerprint = null);

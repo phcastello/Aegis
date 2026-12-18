@@ -971,7 +971,7 @@ public sealed partial class CalendarTests
     }
 
     [Fact]
-    public async Task CreateOnOrdinaryDateHasNoHolidayWarningsAndQueriesOnlyHolidayCalendars()
+    public async Task CreateOnOrdinaryDateHasNoHolidayWarningsAndQueriesHolidayCalendarOnce()
     {
         using var f = new Fixture();
         const string calendarId = "pt.brazilian#holiday@group.v.calendar.google.com";
@@ -982,7 +982,7 @@ public sealed partial class CalendarTests
         var payload = JsonSerializer.Deserialize<CalendarActionPayload>(action.PayloadJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Empty(payload.HolidayWarnings!);
         Assert.False(payload.HolidayWarningsHasMore);
-        Assert.Equal(calendarId, Assert.Single(f.Google.ListRequests).CalendarId);
+        Assert.Single(f.Google.ListRequests, r => r.CalendarId == calendarId);
         Assert.Equal(0, f.Google.Mutations);
     }
 
@@ -1011,7 +1011,7 @@ public sealed partial class CalendarTests
         Assert.Equal(2, f.Google.Events.Count);
         Assert.Equal("primary", Assert.Single(f.Google.MutationCalendars));
         Assert.Single(f.Google.EventsFor(calendarId));
-        var query = Uri.UnescapeDataString(Assert.Single(f.Google.ListRequests).Query);
+        var query = Uri.UnescapeDataString(Assert.Single(f.Google.ListRequests, r => r.CalendarId == calendarId).Query);
         Assert.Contains("timeMin=2026-10-10T00:00:00.0000000-03:00", query);
         Assert.Contains("timeMax=2026-10-11T00:00:00.0000000-03:00", query);
         Assert.DoesNotContain("q=", query);
@@ -1034,7 +1034,7 @@ public sealed partial class CalendarTests
         Assert.Equal("2026-10-12", warning.GetProperty("date").GetString());
         Assert.Equal("diario", Assert.Single(f.Db.PendingCalendarActions).CalendarId);
         Assert.Equal(1, f.Google.Mutations);
-        Assert.Equal(calendarId, Assert.Single(f.Google.ListRequests).CalendarId);
+        Assert.Single(f.Google.ListRequests, r => r.CalendarId == calendarId);
         Assert.Equal("diario", Assert.Single(f.Google.MutationCalendars));
         Assert.Equal("2026-10-12T09:00:00.0000000-03:00", f.Google.EventsFor("diario")["appointment"]["start"]!["dateTime"]!.ToString());
     }
@@ -1089,7 +1089,7 @@ public sealed partial class CalendarTests
         AddHoliday(f.Google, calendarId, "second", "Segundo dia", "2026-10-11");
         var payload = await f.Calendar.PrepareAsync(CalendarActionTypes.Create, "primary", "new-id", new(Summary: "Estudo", Start: start, End: end, AllDay: false));
         Assert.Equal(dates.Split(','), payload.HolidayWarnings!.Select(w => w.Date));
-        var query = Uri.UnescapeDataString(Assert.Single(f.Google.ListRequests).Query);
+        var query = Uri.UnescapeDataString(Assert.Single(f.Google.ListRequests, r => r.CalendarId == calendarId).Query);
         Assert.Contains("timeMin=2026-10-10T00:00:00.0000000-04:00", query);
         Assert.Equal(0, f.Google.Mutations);
     }
@@ -1324,6 +1324,104 @@ public sealed partial class CalendarTests
         Assert.Equal(0, f.Google.Mutations);
     }
 
+    [Fact]
+    public async Task CreateOverlappingTimedEventsNamesThemInOnePhrase()
+    {
+        using var f = new Fixture();
+        f.Google.AddEvent("reuniao")["summary"] = "Reunião";
+        SetTimes(f.Google.AddEvent("consulta"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00")["summary"] = "Consulta";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        Assert.True(result.Success);
+        Assert.Equal("Sobrepõe-se a Reunião e Consulta no horário pedido.", JsonDocument.Parse(result.Content).RootElement.GetProperty("conflictSummary").GetString());
+    }
+
+    [Fact]
+    public async Task MoreThanTwoOverlapsNameTwoAndSayThereAreOthers()
+    {
+        using var f = new Fixture();
+        f.Google.AddEvent("reuniao")["summary"] = "Reunião";
+        SetTimes(f.Google.AddEvent("consulta"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00")["summary"] = "Consulta";
+        SetTimes(f.Google.AddEvent("academia"), "2026-10-10T14:15:00-03:00", "2026-10-10T14:45:00-03:00")["summary"] = "Academia";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        var note = JsonDocument.Parse(result.Content).RootElement.GetProperty("conflictSummary").GetString()!;
+        Assert.EndsWith(" e outros compromissos no horário pedido.", note);
+        Assert.Equal(2, new[] { "Reunião", "Consulta", "Academia" }.Count(note.Contains));
+    }
+
+    [Fact]
+    public async Task ANetworkFailureInTheConflictLookupKeepsTheProposalWithoutANote()
+    {
+        using var f = new Fixture();
+        f.Google.AddEvent("reuniao")["summary"] = "Reunião";
+        f.Google.NetworkFailureOnEventsListOf = "primary";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        Assert.True(result.Success);
+        Assert.False(JsonDocument.Parse(result.Content).RootElement.TryGetProperty("conflictSummary", out _));
+        Assert.Single(f.Db.PendingCalendarActions);
+    }
+
+    [Fact]
+    public async Task CreateWithFreeDeclinedAllDayBirthdayOrTouchingEventsHasNoConflictNote()
+    {
+        using var f = new Fixture();
+        SetTimes(f.Google.AddEvent("antes"), "2026-10-10T13:00:00-03:00", "2026-10-10T14:00:00-03:00");
+        SetTimes(f.Google.AddEvent("depois"), "2026-10-10T15:00:00-03:00", "2026-10-10T16:00:00-03:00");
+        f.Google.AddEvent("livre")["transparency"] = "transparent";
+        f.Google.AddEvent("recusado")["attendees"] = new JsonArray(new JsonObject { ["self"] = true, ["responseStatus"] = "declined" });
+        f.Google.AddEvent("aniversario")["eventType"] = "birthday";
+        var allDay = f.Google.AddEvent("dia");
+        allDay["start"] = new JsonObject { ["date"] = "2026-10-10" };
+        allDay["end"] = new JsonObject { ["date"] = "2026-10-11" };
+        f.Google.AddEvent("cancelado")["status"] = "cancelled";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        Assert.True(result.Success);
+        Assert.False(JsonDocument.Parse(result.Content).RootElement.TryGetProperty("conflictSummary", out _));
+    }
+
+    [Fact]
+    public async Task MovingAnEventIgnoresItsOwnCurrentTimeAndNamesOthers()
+    {
+        using var f = new Fixture();
+        f.Google.AddEvent();
+        SetTimes(f.Google.AddEvent("outra"), "2026-10-10T16:00:00-03:00", "2026-10-10T17:00:00-03:00")["summary"] = "Outra";
+        await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
+        var result = await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T14:30:00-03:00", end = "2026-10-10T15:30:00-03:00" }), await f.Context());
+        Assert.True(result.Success);
+        Assert.False(JsonDocument.Parse(result.Content).RootElement.TryGetProperty("conflictSummary", out _));
+        var moved = await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T16:30:00-03:00", end = "2026-10-10T17:30:00-03:00" }), await f.Context());
+        Assert.Equal("Sobrepõe-se a Outra no horário pedido.", JsonDocument.Parse(moved.Content).RootElement.GetProperty("conflictSummary").GetString());
+    }
+
+    [Fact]
+    public async Task CreateNamesOverlapInAnotherOwnedCalendar()
+    {
+        using var f = new Fixture();
+        f.Google.AddCalendar("diario", "Diario", "owner");
+        f.Google.AddEvent("academia", "diario")["summary"] = "Academia";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        Assert.Equal("Sobrepõe-se a Academia no horário pedido.", JsonDocument.Parse(result.Content).RootElement.GetProperty("conflictSummary").GetString());
+    }
+
+    [Fact]
+    public async Task SharedCalendarTargetGetsNoConflictNoteAndOwnedTargetNamesOnlyOwnedEvents()
+    {
+        using var f = new Fixture();
+        f.Google.AddCalendar("diario", "Diario");
+        f.Google.AddEvent("academia", "diario")["summary"] = "Academia";
+        SetTimes(f.Google.AddEvent("consulta"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00")["summary"] = "Consulta";
+        var shared = await f.Calendar.PrepareAsync(CalendarActionTypes.Create, "diario", "new-id", new(Summary: "Dentista", Start: Start, End: End, AllDay: false));
+        Assert.Null(shared.ConflictSummary);
+        var owned = await f.Calendar.PrepareAsync(CalendarActionTypes.Create, "primary", "new-id", new(Summary: "Dentista", Start: Start, End: End, AllDay: false));
+        Assert.Equal("Sobrepõe-se a Consulta no horário pedido.", owned.ConflictSummary);
+    }
+
+    private static JsonObject SetTimes(JsonObject item, string start, string end)
+    {
+        item["start"] = new JsonObject { ["dateTime"] = start, ["timeZone"] = "America/Sao_Paulo" };
+        item["end"] = new JsonObject { ["dateTime"] = end, ["timeZone"] = "America/Sao_Paulo" };
+        return item;
+    }
+
     private static CalendarActionPayload Payload(PendingCalendarAction action) =>
         JsonSerializer.Deserialize<CalendarActionPayload>(action.PayloadJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 
@@ -1455,6 +1553,7 @@ public sealed partial class CalendarTests
         public string? LastIfMatch { get; private set; }
         public string? LastMutationQuery { get; private set; }
         public bool ThrowAfterMutation { get; set; }
+        public string? NetworkFailureOnEventsListOf { get; set; }
         public bool FailGetsAfterMutation { get; set; }
         public int MutationCountBeforeFailedGets { get; set; }
         public bool IgnorePut { get; set; }
@@ -1506,6 +1605,9 @@ public sealed partial class CalendarTests
                 : request.Method == HttpMethod.Get ? (collection ? "events.list" : "events.get")
                 : request.Method == HttpMethod.Post ? "events.insert" : request.Method == HttpMethod.Put ? "events.update" : "events.delete";
             if (operation == FailureOperation) return Response(FailureStatus, FailureBody);
+            if (operation == "events.list" && NetworkFailureOnEventsListOf is { } failing &&
+                uri.AbsolutePath.Contains("/calendars/" + Uri.EscapeDataString(failing) + "/"))
+                throw new HttpRequestException("Simulated network failure");
             if (calendarList)
             {
                 if (operation == "calendarList.get")
