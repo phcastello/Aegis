@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 namespace Aegis.Infrastructure.Calendar;
 
 public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTokenProvider tokenProvider,
-    IEmailConnectionService connectionService, ILogger<GoogleCalendarService> logger, IOptions<GoogleCalendarOptions> options) : ICalendarService
+    IEmailConnectionService connectionService, ILogger<GoogleCalendarService> logger, IOptions<GoogleCalendarOptions> options) : ICalendarService, ICalendarSyncFeed
 {
     private const string BaseUrl = "https://www.googleapis.com/calendar/v3";
     private const int MaxCalendars = 1000;
@@ -103,6 +103,52 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         moreEvents |= orderedEvents.Count > selectedEvents.Count;
         moreHolidays |= orderedHolidays.Count > selectedHolidays.Count;
         return new(selectedEvents, selectedHolidays, moreEvents || moreHolidays, moreEvents, moreHolidays);
+    }
+
+    public async Task<IReadOnlyList<string>> ListMonitoredCalendarIdsAsync(CancellationToken cancellationToken) =>
+        (await DiscoverCalendarsAsync(await AccessTokenAsync(cancellationToken), cancellationToken))
+        .Where(calendar => CanReadEvents(calendar) && calendar.CalendarType != "holiday").Select(calendar => calendar.CalendarId).ToList();
+
+    // Sync reads keep deleted entries (showDeleted=true) and never send timeMin with syncToken: Google rejects that combination.
+    public async Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, CancellationToken cancellationToken)
+    {
+        var token = await AccessTokenAsync(cancellationToken);
+        var items = new List<CalendarSyncEvent>();
+        string? pageToken = null;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            var parameters = new Dictionary<string, string> { ["singleEvents"] = "true", ["showDeleted"] = "true", ["maxResults"] = "250" };
+            if (syncToken is not null) parameters["syncToken"] = syncToken;
+            else if (timeMin is { } from) parameters["timeMin"] = from.ToString("O");
+            if (pageToken is not null) parameters["pageToken"] = pageToken;
+            var result = await SendAsync(HttpMethod.Get, Url(EventsUrl(calendarId), parameters), token, null, null,
+                "events.sync", cancellationToken);
+            items.AddRange((result?["items"] as JsonArray ?? []).OfType<JsonObject>().Select(MapSync));
+            pageToken = result?["nextPageToken"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(pageToken))
+                return new(items, result?["nextSyncToken"]?.GetValue<string>() ?? throw Invalid("Sincronização sem token."));
+        }
+        throw new CalendarException("calendar_result_limit_exceeded", "A sincronização de eventos excedeu o limite defensivo; a leitura não está completa.");
+    }
+
+    private static CalendarSyncEvent MapSync(JsonObject item)
+    {
+        var allDay = item["start"]?["date"] is not null;
+        return new(item["id"]?.GetValue<string>() ?? throw Invalid("Evento sem ID."), item["status"]?.GetValue<string>() == "cancelled",
+            item["organizer"]?["self"]?.GetValue<bool>() == true, SyncInstant(item["start"], allDay), SyncInstant(item["end"], allDay), allDay,
+            item["summary"]?.GetValue<string>(), item["location"]?.GetValue<string>(),
+            item["updated"]?.GetValue<string>() is { } updated ? ParseTimestamp(updated) : DateTimeOffset.UnixEpoch);
+    }
+
+    // All-day dates are midnight in the reference zone; Google's end.date is exclusive, so it is also midnight.
+    private static DateTimeOffset? SyncInstant(JsonNode? time, bool allDay)
+    {
+        if (time is null) return null;
+        if (!allDay) return time["dateTime"]?.GetValue<string>() is { } value ? ParseTimestamp(value) : null;
+        if (time["date"]?.GetValue<string>() is not { } text) return null;
+        var date = ParseDate(text);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(RuntimeContextProvider.ReferenceTimeZoneId);
+        return new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), zone.GetUtcOffset(date.ToDateTime(TimeOnly.MinValue)));
     }
 
     private static List<CalendarEventData> Ordered(IEnumerable<CalendarEventData> items) => items
@@ -398,6 +444,8 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
 
     private static CalendarException MapError(HttpStatusCode status, HashSet<string> reasons, string operation)
     {
+        if (status == HttpStatusCode.Gone && operation == "events.sync")
+            return new("calendar_sync_token_expired", "O token de sincronização expirou; a agenda será lida de novo.");
         if (reasons.Overlaps(["SERVICE_DISABLED", "accessNotConfigured"]))
             return new("calendar_api_disabled", "A Google Calendar API está desativada no projeto Google Cloud da conexão. Ative essa API no mesmo projeto e tente novamente.");
         if (reasons.Overlaps(["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]))
@@ -406,7 +454,7 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
             return new("calendar_temporarily_unavailable", "Google Calendar está temporariamente indisponível ou limitou as requisições. Tente novamente mais tarde.");
         return status switch
         {
-            HttpStatusCode.NotFound or HttpStatusCode.Gone => operation.StartsWith("calendarList", StringComparison.Ordinal) || operation is "events.list" or "events.insert"
+            HttpStatusCode.NotFound or HttpStatusCode.Gone => operation.StartsWith("calendarList", StringComparison.Ordinal) || operation is "events.list" or "events.insert" or "events.sync"
                 ? new("calendar_not_found", "Calendário não encontrado ou não está mais acessível.")
                 : new("calendar_event_not_found", "Evento não encontrado no calendário informado."),
             HttpStatusCode.Unauthorized => new("calendar_authentication_failed", "A autorização Google foi recusada. Autorize novamente a mesma conta."),

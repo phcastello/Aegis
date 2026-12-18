@@ -315,6 +315,9 @@ public sealed class TechnologyNewsSentinelTests
         public Task<SentinelAssessment> AssessGeneralAsync(SentinelObservation observation,
             IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null) =>
             throw new NotSupportedException();
+
+        public Task<SentinelAssessment> AssessCalendarAsync(SentinelObservation observation,
+            IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class RecordingSpeech : IAegisSpeechClient

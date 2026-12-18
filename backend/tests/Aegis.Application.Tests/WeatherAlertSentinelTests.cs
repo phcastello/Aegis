@@ -481,5 +481,8 @@ public sealed class WeatherAlertSentinelTests
         public Task<SentinelAssessment> AssessGeneralAsync(SentinelObservation observation,
             IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null) =>
             throw new NotSupportedException();
+
+        public Task<SentinelAssessment> AssessCalendarAsync(SentinelObservation observation,
+            IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) => throw new NotSupportedException();
     }
 }
