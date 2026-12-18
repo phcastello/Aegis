@@ -29,8 +29,8 @@ public sealed class WeatherAlertSource(IWeatherAlertFeed feed, IPlaceService pla
     internal const int PendingRecheckMinutes = 15;
     internal const int OrangeRecheckMinutes = 30;
     private const string Baseline = "weather:v1";
-    // The only INMET host the research reached; the link target is not a verified notice page.
-    private const string SourceUrl = "https://apiprevmet3.inmet.gov.br/avisos/rss";
+    // INMET's public alerts page (checked 2026-12-18); the feed has no per-alert page for people, only CAP XML.
+    private const string SourceUrl = "https://avisos.inmet.gov.br/";
     private const string Publisher = "INMET";
 
     public string Kind => SourceKind;
