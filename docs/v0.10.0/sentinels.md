@@ -331,35 +331,45 @@ vermelho durar. Dois Sentinels de clima com a mesma área avisariam duas vezes.
 Ativação: `sentinel_create` com `sources: ["google_calendar"]` e o objetivo do proprietário. O intervalo padrão é de 15 minutos e pode ser alterado no chat, como nos outros Sentinels.
 
 O que avisa:
+- Mudança feita numa agenda que não é do proprietário (compartilhada), inclusive num evento que ele mesmo organizou.
 - Convite novo de outra pessoa, com início nas próximas 48 horas.
-- Cancelamento de evento que estava nas próximas 48 horas.
+- Mudança feita por outra pessoa num evento que o proprietário organizou, em agenda própria com outros editores (ou quando a permissão não pode ser lida). Por limite da Google, o aviso não diz quem fez a mudança.
+- Cancelamento de evento que estava nas próximas 48 horas, exceto eventos que o proprietário organizou em agenda própria sem outros editores.
 - Mudança de início, fim ou dia inteiro, quando o horário antigo ou o novo cai nas próximas 48 horas. Isso inclui um evento que entrou na janela vindo de mais adiante.
 - Mudança de local ou de título, nas mesmas condições.
+- Várias ocorrências de uma mesma série alteradas na mesma rodada viram um único aviso ("3 ocorrências").
 
 O que não avisa:
 - Mudanças feitas pela própria Aegis (auditoria de ações de calendário com sucesso, com o mesmo evento e até 5 minutos de diferença do horário gravado pelo Google; sem horário, o último dia. A agenda principal é gravada como `primary`, e a auditoria casa com ela).
-- Eventos organizados pelo próprio proprietário (`organizer.self`). Ele fez a mudança, então não precisa de aviso. Num cancelamento, o organizador vem do estado guardado, porque a Google costuma omiti-lo em eventos excluídos.
+- Eventos que o proprietário organizou, numa agenda que é só dele, quando nenhum outro usuário, grupo ou domínio tem permissão de editor ou proprietário. Ele fez a mudança, então não precisa de aviso. Num cancelamento, o organizador vem do estado guardado, porque a Google costuma omiti-lo em eventos excluídos.
 - Mudanças só de descrição, respostas de participantes, lembretes, cores e demais campos fora da lista acima.
 - Agendas de feriados. Só as agendas legíveis (dono, editor ou leitor) entram no acompanhamento.
 - Mudanças fora das 48 horas, antes e depois da janela.
 
+Permissão nova: leitura das permissões de cada agenda própria (`https://www.googleapis.com/auth/calendar.acls.readonly`, método `acl.list`). Sem essa permissão, a Aegis não sabe se outra pessoa edita a agenda e avisa mesmo assim, registrando o motivo `calendar_acl_unknown` uma vez. Para conceder, reconecte a conta Google pelo fluxo de conexão do chat (`calendar_create_connect_link`); passos em `artifacts/calendar-sentinel/owner-steps.md`. A resposta de permissões fica no cursor por 6 horas.
+
 Como funciona:
-- Leitura incremental com `events.list`, `syncToken`, `singleEvents=true` e `showDeleted=true`. O primeiro conjunto de eventos vem de `timeMin` (um dia atrás). Pelo guia de sincronização, o token recebido na última página vale para a próxima rodada, e o `showDeleted=false` não é aceito com `syncToken`.
-- Resposta `410 Gone` ao usar o token: a agenda é lida de novo por completo e a nova base é gravada sem aviso (`calendar_resynced`).
-- Primeira rodada depois da ativação: grava a base e não avisa (`calendar_baseline`). A ativação em si não lê a agenda.
+- Primeira leitura de cada agenda: grava a base, sem aviso (`calendar_baseline`). A ativação em si não lê a agenda.
+- Leitura inicial com `events.list`, `singleEvents=true`, `showDeleted=true`, `orderBy=startTime`, `timeMin` (um dia atrás) e `timeMax` (60 dias à frente). Esses limites só são enviados na leitura sem token, porque a Google recusa `timeMin`, `timeMax` e `orderBy` junto com `syncToken`.
+- Rodadas seguintes: leitura incremental com `syncToken`, `singleEvents=true`, `showDeleted=true`. O token da última página vale para a próxima rodada.
+- Leitura completa de novo a cada 24 horas, e sempre que não há token. Ela compara com a base gravada, então uma mudança perdida entre duas rodadas ainda aparece, e eventos que entraram nos 60 dias são incluídos.
+- Limite de 20 páginas por leitura (5.000 eventos). Se a série for maior, a rodada guarda o que foi lido, os mais próximos primeiro, e tenta de novo na rodada seguinte (`calendar_window_truncated`). A fonte não falha a cada rodada.
+- Resposta `410 Gone` ao usar o token: a agenda é lida de novo por completo e a nova base é gravada sem aviso (`calendar_resynced`). Se a agenda não existir mais (`calendar_not_found`), só essa agenda é deixada de lado; as outras seguem.
 - Código decide o que mudou. O modelo só recebe o fato pronto (título, horário e o que mudou), sem descrição, participantes nem links. Sem mudança relevante, o modelo não é chamado (`calendar_no_change`).
 - Cada versão de um evento tem um id estável (agenda, evento e `updated`). A mesma mudança não avisa duas vezes.
-- O estado fica no cursor da fonte (`sentinel_source_states.Cursor`): token por agenda e o recorte de todos os eventos a partir de um dia atrás, mesmo os que ainda estão longe da janela, para que uma mudança feita antes de o evento entrar nas 48 horas seja comparada com o estado anterior. Até 2000 entradas. Não há migração nova.
+- O estado fica no cursor da fonte (`sentinel_source_states.Cursor`): token por agenda, data da última leitura completa, resposta de permissões e o recorte dos eventos de um dia atrás até 60 dias à frente. Até 5.000 entradas. Não há migração nova.
 
-Escopo do OAuth: o mesmo escopo que já lista eventos. Nenhum escopo novo.
+Escopo do OAuth: `calendar.events` (eventos), `calendar.calendarlist.readonly` (lista de agendas) e `calendar.acls.readonly` (permissões). O último é novo e entra no próximo pedido de conexão Google.
 
-Motivos de rodada: `calendar_baseline`, `calendar_no_change`, `calendar_resynced`, `calendar_unavailable` (falha de leitura, sem mudar o cursor), `window_capacity` (recorte acima de 2000 entradas). Quando há aviso candidato, a rodada é `calendar_changes`.
+Motivos de rodada: `calendar_baseline`, `calendar_no_change`, `calendar_resynced`, `calendar_unavailable` (falha de leitura, sem mudar o cursor), `calendar_window_truncated` (série maior que a leitura permitida), `calendar_acl_unknown` (permissão de agenda não lida), `window_capacity` (recorte acima de 5.000 entradas). Quando há aviso candidato, a rodada é `calendar_changes`.
 
-Referências: guia de sincronização do Google Calendar (https://developers.google.com/calendar/api/guides/sync) e referência de `events.list` (https://developers.google.com/calendar/api/v3/reference/events/list). Decisão de sincronização por polling e não por webhook: o servidor da Aegis só é acessível pela VPN privada do proprietário, então o Google não consegue chamar a Aegis.
+Referências: guia de sincronização do Google Calendar (https://developers.google.com/calendar/api/guides/sync), referência de `events.list` (https://developers.google.com/calendar/api/v3/reference/events/list), `acl.list` (https://developers.google.com/calendar/api/v3/reference/acl/list) e o recurso ACL (https://developers.google.com/calendar/api/v3/reference/acl). Decisão de sincronização por polling e não por webhook: o servidor da Aegis só é acessível pela VPN privada do proprietário, então o Google não consegue chamar a Aegis.
 
 Limites conhecidos:
 - Detecção por polling: o aviso pode atrasar até um intervalo.
+- Google não informa quem alterou um evento. Por isso, em agenda própria com outros editores, um evento organizado pelo proprietário gera aviso mesmo que ele tenha feito a mudança.
 - Agendas compartilhadas podem trazer mudanças de terceiros que o proprietário não tem interesse em ver.
-- Não há teste com a conta Google real: as chamadas HTTP são validadas com fakes. O formato do 410, de `organizer.self` e de `updated` precisa de validação em homologação com a VPN ativa.
-- Se o recorte for perdido (por exemplo em reset do Sentinel), um evento já existente na janela pode parecer convite novo. O reset refaz a base.
-- Parâmetros proibidos com `syncToken` (como `timeMin`, `timeMax`, `updatedMin`, `q` e `orderBy`): a chamada incremental usa só `singleEvents`, `showDeleted`, `maxResults` e `syncToken`, mas a lista oficial não foi reconferida nesta versão; validar na homologação.
+- Não há teste com a conta Google real: as chamadas HTTP são validadas com fakes. O formato do 410, de `organizer.self`, de `updated`, de `recurringEventId` e das permissões (`acl.list`) precisa de validação em homologação com a VPN ativa.
+- Se o recorte for perdido (por exemplo em reset do Sentinel), a primeira rodada refaz a base sem aviso.
+- Com várias agendas grandes, o recorte total pode passar de 5.000 entradas; o excedente (os mais distantes) não entra no recorte e pode parecer convite novo quando entrar na janela.
+- A lista de parâmetros proibidos com `syncToken` foi conferida na referência oficial (`timeMin`, `timeMax`, `orderBy`, `q`, `updatedMin`, `iCalUID` e as propriedades estendidas), e a chamada incremental não os envia. Validar na homologação mesmo assim.

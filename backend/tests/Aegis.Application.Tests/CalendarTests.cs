@@ -805,6 +805,41 @@ public sealed partial class CalendarTests
         async Task<object> List() => await f.Calendar.ListEventsAsync(null, null, null);
     }
 
+    [Theory]
+    [InlineData("writer", "user", "other@example.test", true)]
+    [InlineData("owner", "group", "team@example.test", true)]
+    [InlineData("writer", "domain", "example.test", true)]
+    [InlineData("reader", "user", "other@example.test", false)]
+    [InlineData("freeBusyReader", "default", "", false)]
+    [InlineData("owner", "user", "NAME@gmail.com", false)]
+    public async Task AclInterpretationCountsOnlyOthersWithWriterOrOwnerRole(string role, string type, string value, bool expected)
+    {
+        using var f = new Fixture();
+        f.Google.AclItems = new JsonArray(new JsonObject { ["role"] = role, ["scope"] = new JsonObject { ["type"] = type, ["value"] = value } });
+        Assert.Equal(expected, await f.Calendar.OthersCanWriteAsync("name@gmail.com", default));
+    }
+
+    [Fact]
+    public async Task AclReadWithoutTheAclScopeReportsAclScopeMissing()
+    {
+        using var f = new Fixture(GoogleScopes.Gmail + " " + GoogleScopes.Calendar + " " + GoogleScopes.CalendarList);
+        var error = await Assert.ThrowsAsync<CalendarException>(() => f.Calendar.OthersCanWriteAsync("name@gmail.com", default));
+        Assert.Equal("calendar_acl_scope_missing", error.Code);
+    }
+
+    [Fact]
+    public async Task SyncReadAtThePageCapKeepsWhatWasReadAndReturnsNoToken()
+    {
+        using var f = new Fixture();
+        f.Google.EventPageSize = 1;
+        for (var i = 0; i < 25; i++) f.Google.Events[$"e{i}"] = new JsonObject { ["id"] = $"e{i}", ["status"] = "confirmed", ["updated"] = "2026-01-01T00:00:00Z",
+            ["start"] = new JsonObject { ["dateTime"] = $"2026-02-01T10:{i:00}:00-03:00" }, ["end"] = new JsonObject { ["dateTime"] = $"2026-02-01T11:{i:00}:00-03:00" } };
+        var page = await f.Calendar.SyncEventsAsync("primary", null, null, null, default);
+        Assert.True(page.Truncated);
+        Assert.Null(page.NextSyncToken);
+        Assert.Equal(20, page.Events.Count);
+    }
+
     [Fact]
     public async Task ApiDisabledToolErrorExplainsActivationAndNeverReportsAccessDenied()
     {
@@ -1405,6 +1440,7 @@ public sealed partial class CalendarTests
         public string FailureBody { get; set; } = "{}";
         public string OAuthScopes { get; set; } = GoogleScopes.Combined;
         public string ProfileEmail { get; set; } = "name@gmail.com";
+        public JsonArray? AclItems { get; set; }
         public int Refreshes { get; private set; }
         public HttpStatusCode RefreshStatus { get; set; } = HttpStatusCode.OK;
         public int Mutations { get; private set; }
@@ -1458,6 +1494,8 @@ public sealed partial class CalendarTests
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split('=', 2))
                 .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+            if (uri.AbsolutePath.EndsWith("/acl"))
+                return Response(HttpStatusCode.OK, new JsonObject { ["items"] = AclItems?.DeepClone() ?? new JsonArray() }.ToJsonString());
             var calendarList = uri.AbsolutePath.Contains("/calendarList");
             var collection = uri.AbsolutePath.EndsWith("/events");
             var operation = calendarList ? (uri.AbsolutePath.EndsWith("/calendarList") ? "calendarList.list" : "calendarList.get")

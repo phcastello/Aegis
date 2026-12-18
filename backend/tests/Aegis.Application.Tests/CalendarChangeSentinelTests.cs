@@ -277,6 +277,144 @@ public sealed class CalendarChangeSentinelTests
         Assert.Contains("google_calendar", tool.ParametersSchema.GetRawText());
     }
 
+    [Fact]
+    public async Task Case_A_OwnerOrganizedEventOnASharedCalendarNotifies()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.AddCalendar("shared", owned: false);
+        await f.PollAsync();
+        f.Feed.Set("shared", Event(Start, "E1", 10, "Reunião compartilhada", self: true));
+        await f.PollAsync();
+        Assert.Single(await f.Notified(id));
+    }
+
+    [Fact]
+    public async Task Case_B_EventOrganizedByAnotherPersonOnTheOwnCalendarNotifies()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10, "Convite de outra pessoa", self: false));
+        await f.PollAsync();
+        Assert.Single(await f.Notified(id));
+    }
+
+    [Fact]
+    public async Task Case_C_OwnCalendarWithOtherWritersNotifiesWithoutNamingWho()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.OthersCanWrite("work");
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10, "Reunião", self: true));
+        await f.PollAsync();
+        var notified = Assert.Single(await f.Notified(id));
+        var message = await f.Db.ChatMessages.SingleAsync(m => m.Id == notified.MessageId);
+        Assert.Contains("Convite novo: Reunião", message.Content);
+        Assert.DoesNotContain("por ", message.Content);
+    }
+
+    [Fact]
+    public async Task Case_D_OwnCalendarWithNoOtherWriterSkipsOwnerOrganizedEvents()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10, self: true));
+        await f.PollAsync();
+        Assert.Empty(await f.Notified(id));
+        Assert.Equal(0, f.Evaluator.Calls);
+    }
+
+    [Fact]
+    public async Task Case_E_UnknownAclNotifiesAndNamesTheMissingPermissionOnce()
+    {
+        await using var f = new Fixture();
+        f.Feed.AclError("work", "calendar_acl_scope_missing");
+        var id = await f.CreateAsync();
+        await f.PollAsync();
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10, "Reunião", self: true));
+        await f.PollAsync();
+        await f.PollAsync();
+        Assert.Single(await f.Notified(id));
+        Assert.Single((await f.Service.HistoryAsync(id, 50, default)).Where(item => item.Reason == CalendarChangeSource.AclUnknown));
+    }
+
+    [Fact]
+    public async Task Case_F_AegisChangeIsSkippedEvenWhenOwnerOrganizedAndOthersCanWrite()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.OthersCanWrite("work");
+        await f.PollAsync();
+        f.Origins.Aegis.Add("E1");
+        f.Feed.Set("work", Event(Start, "E1", 10, self: true));
+        await f.PollAsync();
+        Assert.Empty(await f.Notified(id));
+    }
+
+    [Fact]
+    public async Task AclAnswerIsCachedForSixHours()
+    {
+        await using var f = new Fixture();
+        await f.CreateAsync();
+        await f.PollAsync();
+        Assert.Equal(1, f.Feed.AclReads);
+        for (var i = 0; i < 20; i++) await f.PollAsync();
+        Assert.Equal(1, f.Feed.AclReads);
+        for (var i = 0; i < 3; i++) await f.PollAsync();
+        Assert.Equal(2, f.Feed.AclReads);
+    }
+
+    [Fact]
+    public async Task HugeRecurringSeriesDoesNotFailEveryRound()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.CapAt = 5000;
+        for (var i = 0; i < 6000; i++) f.Feed.Set("work", Event(Start, $"R{i}", 1 + i * 0.0001, "Série", recurring: "S"));
+        await f.PollAsync();
+        for (var i = 0; i < 3; i++) await f.PollAsync();
+        Assert.DoesNotContain(await f.Service.HistoryAsync(id, 50, default), item => item.Reason == CalendarChangeSource.Unavailable);
+        // A change among the nearest instances is still seen while the listing stays capped.
+        // Moved earlier, so it stays among the nearest instances that the capped listing returns.
+        f.Feed.Set("work", Event(Start, "R0", 1, "Série", recurring: "S") with { Updated = f.Now.AddMinutes(1), StartAt = Start.AddHours(0.5) });
+        await f.PollAsync();
+        Assert.Single(await f.Notified(id));
+        Assert.DoesNotContain(await f.Service.HistoryAsync(id, 50, default), item => item.Reason == CalendarChangeSource.Unavailable);
+    }
+
+    [Fact]
+    public async Task RecurringInstancesChangedInOneRoundBecomeOneNotice()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        await f.PollAsync();
+        for (var i = 1; i <= 3; i++) f.Feed.Set("work", Event(Start, $"S{i}", 4 + i, "Stand-up", recurring: "S"));
+        await f.PollAsync();
+        var notified = Assert.Single(await f.Notified(id));
+        var message = await f.Db.ChatMessages.SingleAsync(m => m.Id == notified.MessageId);
+        Assert.Contains("3 ocorrências", message.Content);
+        Assert.Equal(1, f.Evaluator.Calls);
+    }
+
+    [Fact]
+    public async Task NotFoundAfterExpiredTokenSkipsOnlyThatCalendar()
+    {
+        await using var f = new Fixture();
+        f.Feed.AddCalendar("other", owned: false);
+        var id = await f.CreateAsync();
+        await f.PollAsync();
+        f.Feed.ExpireNext("work");
+        f.Feed.NotFoundOnNextFullRead("work");
+        f.Feed.Set("other", Event(Start, "O1", 12, "Outra agenda"));
+        await f.PollAsync();
+        Assert.Single(await f.Notified(id));
+        Assert.DoesNotContain(await f.Service.HistoryAsync(id, 50, default), item => item.Reason == CalendarChangeSource.Unavailable);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         public AegisDbContext Db { get; } = new(new DbContextOptionsBuilder<AegisDbContext>()
@@ -318,8 +456,9 @@ public sealed class CalendarChangeSentinelTests
         public ValueTask DisposeAsync() => Db.DisposeAsync();
     }
 
-    private static CalendarSyncEvent Event(DateTimeOffset now, string id, double hours, string title = "Reunião", bool self = false) =>
-        new(id, false, self, now.AddHours(hours), now.AddHours(hours + 1), false, title, null, now.AddMinutes(-30));
+    private static CalendarSyncEvent Event(DateTimeOffset now, string id, double hours, string title = "Reunião", bool self = false,
+        string? recurring = null) =>
+        new(id, false, self, now.AddHours(hours), now.AddHours(hours + 1), false, title, null, now.AddMinutes(-30), recurring);
 
     private sealed class CalendarClock : TimeProvider
     {
@@ -334,21 +473,49 @@ public sealed class CalendarChangeSentinelTests
         private readonly HashSet<string> expired = new(StringComparer.Ordinal);
         private int tokens;
 
+        private readonly Dictionary<string, bool> calendars = new(StringComparer.Ordinal) { ["work"] = true };
+        private readonly HashSet<string> othersWrite = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> aclErrors = new(StringComparer.Ordinal);
+        private readonly HashSet<string> notFoundOnFullRead = new(StringComparer.Ordinal);
+
         public int Reads { get; private set; }
+        public int AclReads { get; private set; }
+        // Full listings stop at this many events, like a capped Google listing.
+        public int CapAt { get; set; } = int.MaxValue;
 
-        public Task<IReadOnlyList<string>> ListMonitoredCalendarIdsAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<string>>(["work"]);
+        public void AddCalendar(string calendar, bool owned) => calendars[calendar] = owned;
+        public void OthersCanWrite(string calendar) => othersWrite.Add(calendar);
+        public void AclError(string calendar, string code) => aclErrors[calendar] = code;
+        public void NotFoundOnNextFullRead(string calendar) => notFoundOnFullRead.Add(calendar);
 
-        public Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, CancellationToken ct)
+        public Task<IReadOnlyList<MonitoredCalendar>> ListMonitoredCalendarsAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<MonitoredCalendar>>(calendars.Select(c => new MonitoredCalendar(c.Key, c.Value)).ToList());
+
+        public Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, DateTimeOffset? timeMax,
+            CancellationToken ct)
         {
             Reads++;
             if (syncToken is not null && expired.Remove(calendarId))
                 throw new CalendarException("calendar_sync_token_expired", "Token expirado.");
-            var items = syncToken is null
-                ? (Live(calendarId).Values.ToList())
-                : Pending(calendarId).ToList();
+            if (syncToken is null && notFoundOnFullRead.Remove(calendarId))
+                throw new CalendarException("calendar_not_found", "Calendário não encontrado.");
+            if (syncToken is not null)
+            {
+                var changes = Pending(calendarId).ToList();
+                Pending(calendarId).Clear();
+                return Task.FromResult(new CalendarSyncPage(changes, $"token-{++tokens}"));
+            }
+            var items = Live(calendarId).Values.OrderBy(e => e.StartAt).ToList();
             Pending(calendarId).Clear();
+            if (items.Count > CapAt) return Task.FromResult(new CalendarSyncPage(items.Take(CapAt).ToList(), null, Truncated: true));
             return Task.FromResult(new CalendarSyncPage(items, $"token-{++tokens}"));
+        }
+
+        public Task<bool> OthersCanWriteAsync(string calendarId, CancellationToken ct)
+        {
+            AclReads++;
+            if (aclErrors.TryGetValue(calendarId, out var code)) throw new CalendarException(code, "Permissão indisponível.");
+            return Task.FromResult(othersWrite.Contains(calendarId));
         }
 
         // Live state and pending changes move together, as they do in Google.

@@ -105,12 +105,15 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         return new(selectedEvents, selectedHolidays, moreEvents || moreHolidays, moreEvents, moreHolidays);
     }
 
-    public async Task<IReadOnlyList<string>> ListMonitoredCalendarIdsAsync(CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<MonitoredCalendar>> ListMonitoredCalendarsAsync(CancellationToken cancellationToken) =>
         (await DiscoverCalendarsAsync(await AccessTokenAsync(cancellationToken), cancellationToken))
-        .Where(calendar => CanReadEvents(calendar) && calendar.CalendarType != "holiday").Select(calendar => calendar.CalendarId).ToList();
+        .Where(calendar => CanReadEvents(calendar) && calendar.CalendarType != "holiday")
+        .Select(calendar => new MonitoredCalendar(calendar.CalendarId, calendar.AccessRole == "owner")).ToList();
 
-    // Sync reads keep deleted entries (showDeleted=true) and never send timeMin with syncToken: Google rejects that combination.
-    public async Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, CancellationToken cancellationToken)
+    // Sync reads keep deleted entries (showDeleted=true). Google rejects timeMin, timeMax and orderBy together with syncToken,
+    // so the window bounds and the order are sent only on the initial (token-less) read.
+    public async Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, DateTimeOffset? timeMax,
+        CancellationToken cancellationToken)
     {
         var token = await AccessTokenAsync(cancellationToken);
         var items = new List<CalendarSyncEvent>();
@@ -119,16 +122,50 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         {
             var parameters = new Dictionary<string, string> { ["singleEvents"] = "true", ["showDeleted"] = "true", ["maxResults"] = "250" };
             if (syncToken is not null) parameters["syncToken"] = syncToken;
-            else if (timeMin is { } from) parameters["timeMin"] = from.ToString("O");
+            else
+            {
+                parameters["orderBy"] = "startTime";
+                if (timeMin is { } from) parameters["timeMin"] = from.ToString("O");
+                if (timeMax is { } to) parameters["timeMax"] = to.ToString("O");
+            }
             if (pageToken is not null) parameters["pageToken"] = pageToken;
             var result = await SendAsync(HttpMethod.Get, Url(EventsUrl(calendarId), parameters), token, null, null,
                 "events.sync", cancellationToken);
             items.AddRange((result?["items"] as JsonArray ?? []).OfType<JsonObject>().Select(MapSync));
             pageToken = result?["nextPageToken"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(pageToken))
-                return new(items, result?["nextSyncToken"]?.GetValue<string>() ?? throw Invalid("Sincronização sem token."));
+            // A missing nextSyncToken is not fatal: the caller reads the calendar in full again next round.
+            if (string.IsNullOrEmpty(pageToken)) return new(items, result?["nextSyncToken"]?.GetValue<string>());
         }
-        throw new CalendarException("calendar_result_limit_exceeded", "A sincronização de eventos excedeu o limite defensivo; a leitura não está completa.");
+        // Page cap reached: the items read are kept (nearest first when ordered) and no token is returned, so the next round reads again.
+        return new(items, null, Truncated: true);
+    }
+
+    public async Task<bool> OthersCanWriteAsync(string calendarId, CancellationToken cancellationToken)
+    {
+        var account = (await connectionService.GetStatusAsync(cancellationToken)).EmailAddress;
+        string token;
+        try { token = await tokenProvider.GetAccessTokenAsync(GoogleScopes.CalendarAcl, cancellationToken); }
+        catch (GoogleScopeMissingException) { throw new CalendarException("calendar_acl_scope_missing", "Autorização para ler permissões de agenda ausente."); }
+        string? pageToken = null;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            var parameters = new Dictionary<string, string> { ["maxResults"] = "250" };
+            if (pageToken is not null) parameters["pageToken"] = pageToken;
+            var result = await SendAsync(HttpMethod.Get, Url(BaseUrl + "/calendars/" + Uri.EscapeDataString(calendarId) + "/acl", parameters),
+                token, null, null, "acl.list", cancellationToken);
+            foreach (var rule in (result?["items"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                var role = rule["role"]?.GetValue<string>();
+                if (role is not ("writer" or "owner" or "writerWithoutPrivateAccess")) continue;
+                var scope = rule["scope"] as JsonObject;
+                if (scope?["type"]?.GetValue<string>() == "user" &&
+                    string.Equals(scope["value"]?.GetValue<string>(), account, StringComparison.OrdinalIgnoreCase)) continue;
+                return true;
+            }
+            pageToken = result?["nextPageToken"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(pageToken)) return false;
+        }
+        throw new CalendarException("calendar_result_limit_exceeded", "A lista de permissões excedeu o limite defensivo de consulta.");
     }
 
     private static CalendarSyncEvent MapSync(JsonObject item)
@@ -137,7 +174,8 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         return new(item["id"]?.GetValue<string>() ?? throw Invalid("Evento sem ID."), item["status"]?.GetValue<string>() == "cancelled",
             item["organizer"]?["self"]?.GetValue<bool>() == true, SyncInstant(item["start"], allDay), SyncInstant(item["end"], allDay), allDay,
             item["summary"]?.GetValue<string>(), item["location"]?.GetValue<string>(),
-            item["updated"]?.GetValue<string>() is { } updated ? ParseTimestamp(updated) : DateTimeOffset.UnixEpoch);
+            item["updated"]?.GetValue<string>() is { } updated ? ParseTimestamp(updated) : DateTimeOffset.UnixEpoch,
+            item["recurringEventId"]?.GetValue<string>());
     }
 
     // All-day dates are midnight in the reference zone; Google's end.date is exclusive, so it is also midnight.

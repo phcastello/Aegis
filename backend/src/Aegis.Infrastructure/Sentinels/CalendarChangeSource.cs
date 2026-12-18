@@ -13,8 +13,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Aegis.Infrastructure.Sentinels;
 
-// Owner rules: warn only about changes that someone else made inside the next 48 hours (or cancellations of such events).
-// Changes made by Aegis or by the owner as organizer are ignored. Polling uses incremental sync; the first round only stores a baseline.
+// Owner rules: warn about changes made by someone else in the next 48 hours (or cancellations of such events).
+// Changes made by Aegis are always ignored. Events organized by the owner are ignored only on calendars the owner owns
+// and where nobody else has write access (Google does not say who changed an event). Polling uses incremental sync;
+// the first read of a calendar only stores its state. A full read runs when there is no token, every 24 hours, or after a 410.
 public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarActionOrigins origins, TimeProvider clock,
     ILogger<CalendarChangeSource>? log = null) : ISentinelSource
 {
@@ -25,10 +27,17 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
     public const string Resynced = "calendar_resynced";
     public const string Unavailable = "calendar_unavailable";
     public const string WindowCapacity = "window_capacity";
+    public const string WindowTruncated = "calendar_window_truncated";
+    public const string AclUnknown = "calendar_acl_unknown";
     internal const string Marker = "calendar:v1";
     internal static readonly TimeSpan Horizon = TimeSpan.FromHours(48);
     internal static readonly TimeSpan Lookback = TimeSpan.FromDays(1);
-    internal const int MaximumEntries = 2000;
+    // Events further ahead than this are not stored; a full read every FullRefresh brings in the ones that moved into range.
+    internal static readonly TimeSpan Retention = TimeSpan.FromDays(60);
+    internal static readonly TimeSpan FullRefresh = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan AclRefresh = TimeSpan.FromHours(6);
+    // Equal to the most a read can return (20 pages of 250), so everything read is kept; a smaller cap would make the rest look new.
+    internal const int MaximumEntries = 5000;
     private const int CursorVersion = 1;
     private static readonly string[] AuthenticationCodes =
         ["calendar_not_connected", "calendar_scope_missing", "calendar_list_scope_missing", "calendar_authentication_failed"];
@@ -49,59 +58,90 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
         var previous = Parse(cursor);
         try
         {
-            var ids = await feed.ListMonitoredCalendarIdsAsync(ct);
+            var calendars = await feed.ListMonitoredCalendarsAsync(ct);
             var sync = new Dictionary<string, string>(StringComparer.Ordinal);
+            var full = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+            var acl = new Dictionary<string, CalendarAclState>(StringComparer.Ordinal);
             var window = new Dictionary<(string Calendar, string Event), CalendarEntry>();
             foreach (var entry in previous?.Window ?? []) window[(entry.Calendar, entry.Event)] = entry;
-            var observations = new List<SentinelObservation>();
+            var pending = new List<PendingChange>();
             var resynced = false;
-            foreach (var id in ids.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            var truncated = false;
+            var aclDiagnostics = new List<string>();
+            foreach (var calendar in calendars.DistinctBy(c => c.CalendarId).OrderBy(c => c.CalendarId, StringComparer.Ordinal))
             {
+                var id = calendar.CalendarId;
                 var key = Digest(id);
                 var token = previous?.Sync.GetValueOrDefault(key);
+                DateTimeOffset? lastFull = previous?.Full is { } fulls && fulls.TryGetValue(key, out var at) ? at : null;
+                var silent = lastFull is null;
+                var fullRead = token is null || lastFull is null || now - lastFull.Value >= FullRefresh;
                 CalendarSyncPage page;
                 try
                 {
-                    page = await feed.SyncEventsAsync(id, token, token is null ? now - Lookback : null, ct);
+                    page = fullRead
+                        ? await feed.SyncEventsAsync(id, null, now - Lookback, now + Retention, ct)
+                        : await feed.SyncEventsAsync(id, token, null, null, ct);
                 }
                 catch (CalendarException error) when (error.Code == "calendar_sync_token_expired")
                 {
-                    // Google dropped the token: this calendar is read again in full and its baseline is stored without notice.
+                    // Google dropped the token: this calendar is read again in full and its events are stored without notice.
                     resynced = true;
-                    page = await feed.SyncEventsAsync(id, null, now - Lookback, ct);
-                    token = null;
+                    silent = true;
+                    fullRead = true;
+                    try { page = await feed.SyncEventsAsync(id, null, now - Lookback, now + Retention, ct); }
+                    catch (CalendarException again) when (again.Code == "calendar_not_found") { continue; }
                 }
                 catch (CalendarException error) when (error.Code == "calendar_not_found")
                 {
-                    // The calendar is no longer readable: it leaves the state and no notice is produced for it.
+                    // The calendar is no longer readable: it leaves the state and only this calendar is skipped.
                     continue;
                 }
-                if (token is null)
+                CalendarAclState? aclState = null;
+                if (calendar.Owned)
                 {
-                    // A calendar without a token is a baseline (first read or resync): its events only fill the window.
-                    foreach (var stale in window.Keys.Where(k => k.Calendar == key).ToArray()) window.Remove(stale);
-                    foreach (var item in page.Events) Store(window, key, item, now);
+                    aclState = await AclStateAsync(id, key, previous?.Acl is { } acls && acls.TryGetValue(key, out var cached) ? cached : null, now, ct);
+                    acl[key] = aclState;
+                    if (aclState.Unknown is not null && !aclState.Reported) aclDiagnostics.Add(key);
                 }
-                else
+                // Owner-organized events are skipped only when the owner's own calendar has no other writer (case d).
+                var skipOwnerOrganized = calendar.Owned && aclState?.Writers == false;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in page.Events.OrderBy(e => e.EventId, StringComparer.Ordinal))
                 {
-                    foreach (var item in page.Events.OrderBy(e => e.EventId, StringComparer.Ordinal))
+                    seen.Add(item.EventId);
+                    window.TryGetValue((key, item.EventId), out var prior);
+                    if (!silent && Classify(prior, item, now, skipOwnerOrganized) is { } change)
                     {
-                        window.TryGetValue((key, item.EventId), out var prior);
                         var (from, to) = AegisWindow(item, now);
-                        if (Classify(prior, item, now) is { } change && !await origins.IsAegisChangeAsync(id, item.EventId, from, to, ct))
-                            observations.Add(Observation(id, key, item, change, prior, now));
-                        Store(window, key, item, now);
+                        if (!await origins.IsAegisChangeAsync(id, item.EventId, from, to, ct))
+                            pending.Add(new(key, item, change, prior));
                     }
+                    Store(window, key, item, now);
                 }
-                sync[key] = page.NextSyncToken;
+                // A full read lists every event in range, so entries it no longer returns have left the range.
+                if (fullRead && !page.Truncated)
+                    foreach (var stale in window.Keys.Where(k => k.Calendar == key && !seen.Contains(k.Event)).ToArray()) window.Remove(stale);
+                truncated |= page.Truncated;
+                if (page.NextSyncToken is { } next && !page.Truncated) sync[key] = next;
+                full[key] = fullRead ? now : lastFull!.Value;
             }
-            // Entries of calendars that left the list, and events that ended before the lookback, are dropped.
-            var kept = window.Where(e => sync.ContainsKey(e.Key.Calendar) && Keeps(e.Value.Start, e.Value.End, now)).Select(e => e.Value).ToList();
+            var observations = Group(pending, now);
+            // Entries of calendars that left the list, or were skipped, are dropped.
+            var kept = window.Where(e => full.ContainsKey(e.Key.Calendar) && Keeps(e.Value.Start, e.Value.End, now)).Select(e => e.Value).ToList();
             var capacityExceeded = kept.Count > MaximumEntries;
-            var state = new CalendarCursor(CursorVersion, sync, kept.OrderBy(e => e.Start).Take(MaximumEntries).ToList());
+            var round = previous is null ? Baseline
+                : observations.Count > 0 ? ChangesSelected
+                : resynced ? Resynced
+                : truncated ? WindowTruncated
+                : aclDiagnostics.Count > 0 ? AclUnknown
+                : capacityExceeded ? WindowCapacity
+                : NoChange;
+            // The ACL diagnostic is recorded once: it is marked reported only in the round that names it.
+            if (round == AclUnknown) foreach (var key in aclDiagnostics) acl[key] = acl[key] with { Reported = true };
+            var state = new CalendarCursor(CursorVersion, sync, kept.OrderBy(e => e.Start).Take(MaximumEntries).ToList(), full, acl);
             var cursorText = JsonSerializer.Serialize(state, Json);
             if (previous is null) return new(cursorText, [], Rebaselined: true, Round: Baseline);
-            var round = observations.Count > 0 ? ChangesSelected : resynced ? Resynced : capacityExceeded ? WindowCapacity : NoChange;
             return new(cursorText, observations, Round: round);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -117,11 +157,27 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
         }
     }
 
+    // The ACL answer is cached for AclRefresh. Any failure (missing scope, 403, other) is "unknown", which notifies like "others can write".
+    private async Task<CalendarAclState> AclStateAsync(string calendarId, string key, CalendarAclState? cached, DateTimeOffset now, CancellationToken ct)
+    {
+        if (cached is not null && now - cached.At < AclRefresh) return cached;
+        bool? writers = null;
+        string? unknown = null;
+        try { writers = await feed.OthersCanWriteAsync(calendarId, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            unknown = error is CalendarException calendarError ? calendarError.Code : error.GetType().Name;
+            log?.LogWarning("Calendar ACL unknown: {Reason}.", unknown);
+        }
+        return new(writers, unknown, now, unknown is not null && unknown == cached?.Unknown && cached.Reported);
+    }
+
     // Owner rules are applied in code. The evaluator only judges the resulting fact.
-    internal static ChangeKind? Classify(CalendarEntry? prior, CalendarSyncEvent item, DateTimeOffset now)
+    internal static ChangeKind? Classify(CalendarEntry? prior, CalendarSyncEvent item, DateTimeOffset now, bool skipOwnerOrganized = true)
     {
         // A deleted item may come without its organizer, so the stored organizer decides for the owner's own events.
-        if (item.OrganizerSelf || prior?.OrganizerSelf == true) return null;
+        if (skipOwnerOrganized && (item.OrganizerSelf || prior?.OrganizerSelf == true)) return null;
         if (item.Cancelled)
             return prior is not null && (InWindow(prior.Start, prior.End, now) || InWindow(item.StartAt, item.EndAt, now))
                 ? ChangeKind.Cancelled : null;
@@ -138,9 +194,9 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
     private static bool InWindow(DateTimeOffset? start, DateTimeOffset? end, DateTimeOffset now) =>
         start is { } s && s >= now && s <= now + Horizon || end is { } e && e >= now && e <= now + Horizon;
 
-    // Snapshot keeps every event from the day before now on: an event far ahead must still be known when it moves into the window.
+    // Snapshot keeps events from the day before now up to Retention ahead; a full read refreshes the far ones.
     private static bool Keeps(DateTimeOffset start, DateTimeOffset? end, DateTimeOffset now) =>
-        start >= now - Lookback || end is { } e && e >= now - Lookback;
+        (end ?? start) >= now - Lookback && start <= now + Retention;
 
     // Google's updated is the moment of the write. A deleted item may omit it, so the last day is searched instead.
     private static (DateTimeOffset From, DateTimeOffset To) AegisWindow(CalendarSyncEvent item, DateTimeOffset now) =>
@@ -157,22 +213,59 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
             Clamp(item.Summary, 120), Clamp(item.Location, 120), item.OrganizerSelf, item.Updated);
     }
 
-    private static SentinelObservation Observation(string calendarId, string key, CalendarSyncEvent item, ChangeKind change,
-        CalendarEntry? prior, DateTimeOffset now)
+    // Changes of one recurring series with the same kind in the same round become one observation for the series.
+    private static List<SentinelObservation> Group(List<PendingChange> pending, DateTimeOffset now)
     {
+        var result = new List<SentinelObservation>();
+        foreach (var group in pending.GroupBy(p => (p.Key, Id: p.Item.RecurringEventId ?? p.Item.EventId, p.Change)))
+        {
+            var items = group.OrderBy(p => p.Item.StartAt).ToList();
+            result.Add(items.Count == 1 || items[0].Item.RecurringEventId is null
+                ? Observation(items[0], now)
+                : SeriesObservation(group.Key.Key, group.Key.Id, group.Key.Change, items, now));
+        }
+        return result;
+    }
+
+    private static SentinelObservation Observation(PendingChange change, DateTimeOffset now)
+    {
+        var item = change.Item;
         var title = Text(item.Summary, "Sem título", 120);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(RuntimeContextProvider.ReferenceTimeZoneId);
-        var text = change switch
+        var text = change.Change switch
         {
             ChangeKind.Invitation => $"Convite novo: {title}, {When(item.StartAt, item.AllDay, zone)}.",
-            ChangeKind.Cancelled => $"Cancelado: {title}, estava marcado para {When(prior?.Start ?? item.StartAt, prior?.AllDay ?? item.AllDay, zone)}.",
+            ChangeKind.Cancelled => $"Cancelado: {title}, estava marcado para {When(change.Prior?.Start ?? item.StartAt, change.Prior?.AllDay ?? item.AllDay, zone)}.",
             ChangeKind.Time => $"Horário alterado: {title}, agora {When(item.StartAt, item.AllDay, zone)}.",
             ChangeKind.Location => $"Local alterado: {title}, agora {Text(item.Location, "sem local", 120)}, {When(item.StartAt, item.AllDay, zone)}.",
             _ => $"Nome alterado para {title}, {When(item.StartAt, item.AllDay, zone)}.",
         };
-        return new(ObservationId(key, item), ThreadKey(key, item.EventId), now, title, "", text.Length > 400 ? text[..400] : text,
+        return new(ObservationId(change.Key, item), ThreadKey(change.Key, item.EventId), now, title, "", Limit(text),
             null, null);
     }
+
+    private static SentinelObservation SeriesObservation(string key, string seriesId, ChangeKind change, List<PendingChange> items, DateTimeOffset now)
+    {
+        var first = items[0];
+        var title = Text(first.Item.Summary, "Sem título", 120);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(RuntimeContextProvider.ReferenceTimeZoneId);
+        var label = change switch
+        {
+            ChangeKind.Invitation => "Convites novos",
+            ChangeKind.Cancelled => "Cancelamentos",
+            ChangeKind.Time => "Horários alterados",
+            ChangeKind.Location => "Locais alterados",
+            _ => "Nomes alterados",
+        };
+        var at = change == ChangeKind.Cancelled ? first.Prior?.Start ?? first.Item.StartAt : first.Item.StartAt;
+        var allDay = change == ChangeKind.Cancelled ? first.Prior?.AllDay ?? first.Item.AllDay : first.Item.AllDay;
+        var text = $"{label}: {title}, {items.Count} ocorrências; a primeira {When(at, allDay, zone)}.";
+        var updated = items.Max(p => p.Item.Updated);
+        return new($"calendar:{Digest(key + "\n" + seriesId + "\n" + change)}:{updated.ToString("O", CultureInfo.InvariantCulture)}",
+            ThreadKey(key, seriesId), now, title, "", Limit(text), null, null);
+    }
+
+    private static string Limit(string text) => text.Length > 400 ? text[..400] : text;
 
     private static string When(DateTimeOffset? start, bool allDay, TimeZoneInfo zone)
     {
@@ -211,15 +304,24 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
         catch (JsonException) { return null; }
     }
 
+    private sealed record PendingChange(string Key, CalendarSyncEvent Item, ChangeKind Change, CalendarEntry? Prior);
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 }
 
 public enum ChangeKind { Invitation, Cancelled, Time, Location, Title }
 
-// Compact cursor: the sync token per calendar (keyed by a hash of its id) and the snapshot around the window.
+// Compact cursor: the sync token per calendar (keyed by a hash of its id), the last full read per calendar,
+// the ACL answer per owned calendar, and the snapshot of events around the window.
 public sealed record CalendarCursor([property: JsonPropertyName("v")] int V,
     [property: JsonPropertyName("calendars")] Dictionary<string, string> Sync,
-    [property: JsonPropertyName("window")] List<CalendarEntry> Window);
+    [property: JsonPropertyName("window")] List<CalendarEntry> Window,
+    [property: JsonPropertyName("full")] Dictionary<string, DateTimeOffset>? Full = null,
+    [property: JsonPropertyName("acl")] Dictionary<string, CalendarAclState>? Acl = null);
+
+public sealed record CalendarAclState([property: JsonPropertyName("w")] bool? Writers,
+    [property: JsonPropertyName("u")] string? Unknown, [property: JsonPropertyName("at")] DateTimeOffset At,
+    [property: JsonPropertyName("r")] bool Reported);
 
 public sealed record CalendarEntry([property: JsonPropertyName("c")] string Calendar, [property: JsonPropertyName("e")] string Event,
     [property: JsonPropertyName("s")] DateTimeOffset Start, [property: JsonPropertyName("en")] DateTimeOffset? End,
