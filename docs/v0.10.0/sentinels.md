@@ -37,6 +37,23 @@ acompanhamento específico. Ele pode ter um horário de encerramento e também
 avisa na conversa **Aegis**. O histórico continua disponível depois que o prazo
 acaba.
 
+### Contas a pagar e rastreio de encomendas (Gmail geral)
+
+Sem modelo extra: o mesmo JSON de avaliação traz `bill` ou `parcel` quando o e-mail é
+uma conta com valor e vencimento ou uma atualização de encomenda. O código monta o aviso.
+
+- **Conta:** "Conta de {emissor} de R$ {valor} vence em {dd/mm}. Quer que eu crie um
+  lembrete?". Nada é criado sozinho: o lembrete sai só se você aceitar no chat.
+  Mesma conta (emissor, valor e vencimento) em outra conversa não avisa de novo.
+- **Encomenda:** avisa só quando o status muda para saiu para entrega, problema,
+  retirada ou taxa, ou entrega. Mesmo status duas vezes não avisa. Entrega fecha o
+  rastreio: e-mails posteriores do mesmo código ficam em silêncio. Sem consulta à
+  transportadora.
+- Remetente silenciado ou bloqueado não chega ao modelo. Nenhum valor, código,
+  comerciante ou assunto vai para o log.
+- Limite conhecido: o mesmo emissor com grafia diferente (ex.: "ENEL" e "Enel SP")
+  pode gerar um segundo aviso. Só normalizamos maiúsculas e acentos.
+
 ## Como a Aegis decide se vale avisar
 
 O Gmail combina sinais de leitura, interação e assunto para marcar mensagens
