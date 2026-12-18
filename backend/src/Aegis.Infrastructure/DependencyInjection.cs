@@ -265,6 +265,8 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Infrastructure.Sentinels.ITechnologyNewsSelector, Aegis.Infrastructure.Sentinels.TechnologyNewsSelector>();
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TechnologyNewsSource>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelTaskResearcher, Aegis.Infrastructure.Sentinels.SentinelTaskResearcher>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TaskSource>();
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();

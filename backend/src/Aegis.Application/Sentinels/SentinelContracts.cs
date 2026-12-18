@@ -16,7 +16,9 @@ public sealed class SentinelSourceException(string code, SentinelSourceAuthentic
 
 public sealed record SentinelObservation(string Id, string ThreadKey, DateTimeOffset ObservedAt,
     string Subject, string Sender, string Text, bool? IsRead, string? Url, bool IsStateOnly = false,
-    SentinelConfirmedFact? ConfirmedFact = null, string? SilentReason = null);
+    SentinelConfirmedFact? ConfirmedFact = null, string? SilentReason = null,
+    // Further facts told in the same notice: the worker records each as told, so it is not repeated.
+    IReadOnlyList<SentinelConfirmedFact>? JoinedFacts = null);
 
 public sealed record SentinelEvidenceLink(string Publisher, string OriginGroup, string Url);
 public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, IReadOnlyList<SentinelEvidenceLink> Links);
@@ -47,7 +49,7 @@ public sealed record SentinelRoundView(string Outcome, string Reason, DateTimeOf
 
 public sealed record SentinelView(Guid Id, string Objective, IReadOnlyList<string> Sources, int IntervalMinutes,
     string State, DateTimeOffset? NextRunAt, string? LastError, bool IsGeneral = false, DateTimeOffset? EndsAt = null,
-    SentinelRoundView? LastRound = null);
+    SentinelRoundView? LastRound = null, int? MaxNoticesPerDay = null);
 
 public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset ObservedAt, DateTimeOffset DecidedAt,
     string Outcome, string Reason, bool? IsRead, string Completion, DateTimeOffset? AcknowledgedAt,
@@ -56,12 +58,13 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
 public interface ISentinelService
 {
     Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
-        int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null);
+        int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null, int? maxNoticesPerDay = null);
     Task<SentinelView> EnableGeneralGmailAsync(CancellationToken ct);
     Task<SentinelView> EnableTechnologyNewsAsync(string? interests, CancellationToken ct);
     Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct);
     Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
-        int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null);
+        int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null,
+        int? maxNoticesPerDay = null, bool clearNoticeLimit = false);
     Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct);
     Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct);
 }
@@ -70,4 +73,16 @@ public interface ISentinelService
 public interface ISentinelScheduler
 {
     Task RequestRunAsync(Guid sentinelId, string source, DateTimeOffset when, CancellationToken ct);
+}
+
+// Scheduled tasks are the "task" source: any interval up to 31 days, no daily limit unless the owner sets one in chat.
+public static class SentinelTasks
+{
+    public const string SourceKind = "task";
+    public const int DefaultIntervalMinutes = 1440;
+    public const int MaximumIntervalMinutes = 44_640;
+    // Intervals below this are accepted, but the tool result asks the model to warn the owner.
+    public const int QuietIntervalMinutes = 60;
+    public const int ActiveCountWarning = 10;
+    public const int MaximumNoticesPerDay = 1000;
 }

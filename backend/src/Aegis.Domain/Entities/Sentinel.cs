@@ -16,4 +16,6 @@ public sealed class Sentinel
     public DateTimeOffset? LeaseUntil { get; set; }
     public int Revision { get; set; }
     public string? LastError { get; set; }
+    // Null means no daily limit. Only scheduled tasks (source task) set it.
+    public int? MaxNoticesPerDay { get; set; }
 }

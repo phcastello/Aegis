@@ -2319,6 +2319,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("LeaseUntil")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("MaxNoticesPerDay")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("NextRunAt")
                         .HasColumnType("timestamp with time zone");
 

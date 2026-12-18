@@ -198,7 +198,7 @@ public sealed class SentinelToolTests
         public int Acknowledgements { get; private set; }
 
         public Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
-            int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null)
+            int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null, int? maxNoticesPerDay = null)
         {
             CreatedIn = conversationId;
             RequestedObjective = objective;
@@ -226,7 +226,8 @@ public sealed class SentinelToolTests
         public Task<IReadOnlyList<SentinelView>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SentinelView>>([Sentinel]);
 
         public Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
-            int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null)
+            int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null,
+            int? maxNoticesPerDay = null, bool clearNoticeLimit = false)
         {
             Updates++;
             RequestedEndsAt = endsAt;

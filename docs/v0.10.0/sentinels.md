@@ -424,3 +424,30 @@ Sem o token, a ativação recusa a fonte e a Aegis informa o que criar. Não col
 
 Não verificado nesta versão: o escopo mínimo exato para ler notificações e se `repo` é necessário para repositórios privados. Confirme com um teste manual antes de publicar. A documentação do GitHub recomenda tokens fine-grained; o token clássico foi mantido por pedido do proprietário.
 Motivo do polling em vez de webhook: o servidor permanece fechado para a internet externa.
+
+## Tarefas programadas
+
+Uma tarefa é um Sentinel com a fonte `task`. Você pede no chat, por exemplo: "acompanha o andamento do Six Invitational 2027 e me avisa do que for importante". A Aegis cria a tarefa e confirma na conversa. Ela não cria tarefa por conta própria.
+
+- Em horários combinados, a Aegis pesquisa na internet pública com a mesma busca do chat e lê as páginas com `read_public_page`. Não tem outra ferramenta: não envia mensagem, não altera dados e não entra em contas.
+- A pesquisa é feita pelo modelo, que decide o que é importante para você. Não há lista fixa de assuntos. O aviso diz quem afirma cada coisa que não se prova sozinha (anúncio da própria organização, por exemplo).
+- Silêncio é o padrão. Quando nada novo vale um aviso, a rodada termina sem avisar e registra o motivo: `nothing_new` (o modelo não trouxe fato algum), `facts_rejected` (trouxe fatos, mas todos foram recusados pela validação: chave inválida, texto inválido ou sem fonte https lida), `all_duplicates` (todos já foram avisados), `daily_limit_reached`, `model_output_invalid` e outros.
+- Os fatos novos de uma rodada saem em um único aviso, com os textos juntos e as fontes de todos. Um login pedido sai à parte. Um limite diário conta esse aviso como um só.
+- Fatos já avisados no mesmo estado não se repetem. Se o estado mudou, a Aegis avisa de novo.
+- Cada aviso traz as fontes indicadas pelo modelo, cada uma com link https. A Aegis confere a forma do link, mas ainda não confere se a página foi mesmo lida nessa rodada.
+- Se uma página útil exigir conta, a Aegis avisa uma vez por site e pergunta como você quer tratar. Não guarda senha nem tenta entrar.
+
+Frequência e limite mudam só no chat, com `sentinel_update`:
+
+- Intervalo: de 1 minuto a 31 dias (`intervalMinutes`, até 44640). Padrão de 1440 minutos, uma vez por dia. Pesquisa semanal é só uma tarefa com intervalo de 10080.
+- Intervalo menor que 60 minutos é aceito, mas a Aegis avisa na conversa que isso gasta mais e gera mais avisos, e pergunta se você quer manter.
+- Limite de avisos por dia: não existe por padrão, e todos os avisos são entregues. Para limitar, peça no chat (`maxNoticesPerDay`). Para remover, peça para tirar o limite (`clearNoticeLimit`).
+- Quando há mais de 10 tarefas ativas, a Aegis avisa, mas não recusa a criação.
+
+Referências e condições de uso:
+
+- ChatGPT Tasks (página oficial de tarefas programadas): criação por pedido no chat, editar, pausar e excluir pelo painel; limite de tarefas ativas por plano; uma vez por dia no plano gratuito e até uma vez por hora nos pagos. Lido em 2026-12-17; confirme antes de citar.
+- Gemini, "Schedules in Gemini Apps" (página oficial): criação por pedido, até 10 agendamentos ativos ao mesmo tempo; editar pelo chat; pausar e excluir pela página de agendamentos.
+- Motivo da escolha: a Aegis já tinha o ciclo de Sentinels (fila, histórico, rodadas e avisos). Uma tarefa é só uma nova fonte nele, sem tela de configurações nova.
+
+Não verificado nesta versão: a checagem de que cada fonte foi lida, o comportamento com páginas que bloqueiam leitura automatizada, a qualidade de avisos com dados reais e o custo medido por rodada (a estimativa é de 10 a 30 mil tokens de entrada, sem medição). Conflitos com a agenda ficam para uma etapa posterior.

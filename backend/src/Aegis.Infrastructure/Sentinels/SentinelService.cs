@@ -27,14 +27,17 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     private readonly Dictionary<string, ISentinelSource> connectors = sources.ToDictionary(s => s.Kind, StringComparer.Ordinal);
 
     public async Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
-        int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null)
+        int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null, int? maxNoticesPerDay = null)
     {
         objective = ValidateObjective(objective);
         var kinds = ValidateSources(sources);
         if (kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
-        var interval = ValidateInterval(intervalMinutes ?? (kinds.Contains(WeatherAlertSource.SourceKind) ? DefaultWeatherIntervalMinutes
-            : kinds.Contains(CalendarChangeSource.SourceKind) ? DefaultCalendarIntervalMinutes : 5));
+        var task = kinds.Contains(SentinelTasks.SourceKind);
+        var interval = ValidateInterval(intervalMinutes ?? (task ? SentinelTasks.DefaultIntervalMinutes
+            : kinds.Contains(WeatherAlertSource.SourceKind) ? DefaultWeatherIntervalMinutes
+            : kinds.Contains(CalendarChangeSource.SourceKind) ? DefaultCalendarIntervalMinutes : 5), task);
+        ValidateNoticeLimit(maxNoticesPerDay, task);
         endsAt = ValidateEnd(endsAt, clock.GetUtcNow());
         var baselines = await GetBaselinesAsync(kinds, ct);
         return await transactions.Locked(async () =>
@@ -47,6 +50,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
                 Id = Guid.NewGuid(), ConversationId = conversationId, Objective = objective, IntervalMinutes = interval,
                 Status = endsAt is null ? "active" : TimedActiveStatus,
                 EndsAt = ValidateEnd(endsAt, now), CreatedAt = now, UpdatedAt = now, NextRunAt = now,
+                MaxNoticesPerDay = maxNoticesPerDay,
             };
             db.Sentinels.Add(sentinel);
             foreach (var kind in kinds)
@@ -149,15 +153,20 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     }
 
     public async Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
-        int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null)
+        int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null,
+        int? maxNoticesPerDay = null, bool clearNoticeLimit = false)
     {
         objective = objective is null ? null : ValidateObjective(objective);
-        var interval = intervalMinutes is { } intervalValue ? ValidateInterval(intervalValue) : (int?)null;
+        // Checked against the final sources below: only scheduled tasks accept more than a day.
+        var interval = intervalMinutes is { } intervalValue ? ValidateInterval(intervalValue, task: true) : (int?)null;
         if (state is not (null or "active" or "paused" or "deleted"))
             throw new SentinelException("sentinel_invalid_state", "Use ativo, pausado ou excluído.");
         var startedAt = clock.GetUtcNow();
         endsAt = ValidateEnd(endsAt, startedAt);
-        if (objective is null && sources is null && interval is null && state is null && endsAt is null)
+        if (clearNoticeLimit && maxNoticesPerDay is not null)
+            throw new SentinelException("sentinel_invalid_notice_limit", "Informe um limite ou pedido para remover o limite, não os dois.");
+        if (objective is null && sources is null && interval is null && state is null && endsAt is null &&
+            maxNoticesPerDay is null && !clearNoticeLimit)
             throw new SentinelException("sentinel_no_change", "Informe o que precisa mudar.");
 
         var current = await db.Sentinels.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id, ct);
@@ -172,6 +181,10 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var kinds = sources is null ? prior : ValidateSources(sources);
         if (!isNews && kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
+        var task = kinds.Contains(SentinelTasks.SourceKind);
+        if (!task && (interval ?? current!.IntervalMinutes) > 1440)
+            throw new SentinelException("sentinel_invalid_interval", "Use um intervalo entre 1 minuto e 24 horas.");
+        ValidateNoticeLimit(maxNoticesPerDay, task);
         var finalEnd = endsAt ?? current.EndsAt;
         if (state == "active" && finalEnd <= startedAt)
             throw new SentinelException("sentinel_expired", "Defina um novo horário de encerramento para reativar esse Sentinel.");
@@ -202,6 +215,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
             if (objective is not null) sentinel.Objective = objective;
             if (interval is { } value) sentinel.IntervalMinutes = value;
             if (endsAt is not null) sentinel.EndsAt = ValidateEnd(endsAt, now);
+            if (clearNoticeLimit || !task) sentinel.MaxNoticesPerDay = null;
+            if (maxNoticesPerDay is { } limit) sentinel.MaxNoticesPerDay = limit;
             if (willRun)
                 sentinel.Status = isNews ? NewsActiveStatus : sentinel.IsGeneral ? GeneralActiveStatus :
                     sentinel.EndsAt is null ? "active" : TimedActiveStatus;
@@ -222,7 +237,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     {
         if (limit is < 1 or > 100) throw new SentinelException("sentinel_invalid_limit", "Use entre 1 e 100 registros.");
         if (!await db.Sentinels.AnyAsync(s => s.Id == id && s.Status != "deleted", ct)) throw NotFound();
-        var decisions = await db.SentinelDecisions.AsNoTracking().Where(s => s.SentinelId == id)
+        var decisions = await db.SentinelDecisions.AsNoTracking().Where(s => s.SentinelId == id && s.Outcome != "joined")
             .OrderByDescending(s => s.DecidedAt).ThenByDescending(s => s.Id).Take(limit).ToListAsync(ct);
         return decisions.Select(Item).ToArray();
     }
@@ -328,6 +343,9 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var values = sources.Select(s => (s ?? "").Trim().ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order().ToArray();
         if (values.Length == 0 || values.Any(s => !connectors.ContainsKey(s)))
             throw new SentinelException("sentinel_invalid_source", "Escolha uma fonte disponível, como Gmail.");
+        // A task's 31-day interval must not relax the 24-hour rule of the other sources.
+        if (values.Contains(SentinelTasks.SourceKind) && values.Length > 1)
+            throw new SentinelException("sentinel_invalid_source", "Tarefa programada não pode ser combinada com outras fontes. Crie um Sentinel separado.");
         return values;
     }
 
@@ -335,8 +353,21 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= 1200 ? value.Trim() :
             throw new SentinelException("sentinel_invalid_objective", "Descreva o objetivo em até 1200 caracteres.");
 
-    private static int ValidateInterval(int value) => value is >= 1 and <= 1440 ? value :
-        throw new SentinelException("sentinel_invalid_interval", "Use um intervalo entre 1 minuto e 24 horas.");
+    // Other sources keep the 24-hour rule; scheduled tasks accept up to 31 days.
+    private static int ValidateInterval(int value, bool task = false) =>
+        value is >= 1 and <= 1440 || task && value is >= 1 and <= SentinelTasks.MaximumIntervalMinutes ? value :
+            throw new SentinelException("sentinel_invalid_interval", task
+                ? "Use um intervalo entre 1 minuto e 31 dias."
+                : "Use um intervalo entre 1 minuto e 24 horas.");
+
+    private static void ValidateNoticeLimit(int? limit, bool task)
+    {
+        if (limit is null) return;
+        if (!task)
+            throw new SentinelException("sentinel_invalid_notice_limit", "O limite diário de avisos vale só para tarefas programadas.");
+        if (limit is < 1 or > SentinelTasks.MaximumNoticesPerDay)
+            throw new SentinelException("sentinel_invalid_notice_limit", $"Use de 1 a {SentinelTasks.MaximumNoticesPerDay} avisos por dia, ou remova o limite.");
+    }
 
     private static DateTimeOffset? ValidateEnd(DateTimeOffset? value, DateTimeOffset now) =>
         value <= now ? throw new SentinelException("sentinel_invalid_end", "Escolha um horário de encerramento futuro.") : value?.ToUniversalTime();
@@ -355,7 +386,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     {
         var state = ViewState(s, now);
         return new(s.Id, s.Objective, kinds, s.IntervalMinutes, state, state == "active" ? s.NextRunAt : null, s.LastError,
-            s.IsGeneral || s.Id == NewsSentinelId, s.EndsAt, lastRound);
+            s.IsGeneral || s.Id == NewsSentinelId, s.EndsAt, lastRound, s.MaxNoticesPerDay);
     }
     private static SentinelHistoryItem Item(SentinelDecision s) =>
         new(s.Id, s.SourceKind, s.ObservedAt, s.DecidedAt, s.Outcome, s.Reason, s.IsRead, s.Completion,
