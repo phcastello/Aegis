@@ -460,6 +460,127 @@ public sealed class CalendarChangeSentinelTests
         public ValueTask DisposeAsync() => Db.DisposeAsync();
     }
 
+    [Fact]
+    public async Task InvitationOverlappingAnotherEventNamesTheFirstOne()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.Set("work", Event(Start, "E0", 10, "Dentista"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5, "Reunião de equipe"));
+        await f.PollAsync();
+        var text = await NoticeAsync(f, id);
+        Assert.Contains("Convite novo: Reunião de equipe", text);
+        Assert.Contains("Conflita com Dentista,", text);
+        Assert.DoesNotContain("outros", text);
+    }
+
+    [Fact]
+    public async Task TouchingEdgesAndNonOccupyingEventsDoNotConflict()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.Set("work", Event(Start, "Touch", 9.5));
+        f.Feed.Set("work", Event(Start, "Allday", 10) with { AllDay = true });
+        f.Feed.Set("work", Event(Start, "Free", 10) with { Transparent = true });
+        f.Feed.Set("work", Event(Start, "Declined", 10) with { SelfDeclined = true });
+        f.Feed.Set("work", Event(Start, "Birthday", 10) with { EventType = "birthday" });
+        f.Feed.Set("work", Event(Start, "Gone", 10) with { Cancelled = true });
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5));
+        await f.PollAsync();
+        var text = await NoticeAsync(f, id);
+        Assert.Contains("Convite novo: Reunião", text);
+        Assert.DoesNotContain("Conflita", text);
+    }
+
+    [Fact]
+    public async Task FreeOrDeclinedNewEventAndSeveralSeriesOccurrencesGetNoConflictNote()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.Set("work", Event(Start, "E0", 10, "Dentista"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "Free", 10.5, "Livre") with { Transparent = true });
+        f.Feed.Set("work", Event(Start, "Declined", 10.5, "Recusado") with { SelfDeclined = true });
+        f.Feed.Set("work", Event(Start, "S1", 10.2, "Série", recurring: "S"));
+        f.Feed.Set("work", Event(Start, "S2", 10.4, "Série", recurring: "S"));
+        await f.PollAsync();
+        var notified = await f.Notified(id);
+        Assert.Equal(3, notified.Count);
+        foreach (var n in notified)
+            Assert.DoesNotContain("Conflita", (await f.Db.ChatMessages.SingleAsync(m => m.Id == n.MessageId)).Content);
+    }
+
+    [Fact]
+    public async Task SeveralOverlapsNameOneAndSayThereAreOthers()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.Set("work", Event(Start, "E0", 10, "Dentista"));
+        f.Feed.Set("work", Event(Start, "E2", 10.25, "Reunião"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5, "Almoço"));
+        await f.PollAsync();
+        var text = await NoticeAsync(f, id);
+        Assert.Contains("Conflita com Dentista,", text);
+        Assert.Contains("há outros no mesmo horário", text);
+        Assert.DoesNotContain("Reunião", text);
+    }
+
+    [Fact]
+    public async Task ConflictAcrossTwoOwnedCalendarsIsFound()
+    {
+        await using var f = new Fixture();
+        f.Feed.AddCalendar("other", owned: true);
+        var id = await f.CreateAsync();
+        f.Feed.Set("other", Event(Start, "O1", 10, "Clínica"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5, "Reunião"));
+        await f.PollAsync();
+        Assert.Contains("Conflita com Clínica,", await NoticeAsync(f, id));
+    }
+
+    [Fact]
+    public async Task SharedCalendarsNeitherTakeNorGetConflictNotes()
+    {
+        await using var f = new Fixture();
+        f.Feed.AddCalendar("shared", owned: false);
+        var id = await f.CreateAsync();
+        f.Feed.Set("shared", Event(Start, "S0", 10, "Jogo X"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5, "Reunião de equipe"));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "W0", 14, "Consulta"));
+        await f.PollAsync();
+        f.Feed.Set("shared", Event(Start, "S2", 14.5, "Jantar da família"));
+        await f.PollAsync();
+        var notified = await f.Notified(id);
+        Assert.Equal(3, notified.Count);
+        foreach (var n in notified)
+            Assert.DoesNotContain("Conflita", (await f.Db.ChatMessages.SingleAsync(m => m.Id == n.MessageId)).Content);
+    }
+
+    [Fact]
+    public async Task MovedEventDoesNotConflictWithItsOwnPreviousVersion()
+    {
+        await using var f = new Fixture();
+        var id = await f.CreateAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10));
+        await f.PollAsync();
+        f.Feed.Set("work", Event(Start, "E1", 10.5) with { Updated = f.Now.AddMinutes(1) });
+        await f.PollAsync();
+        var text = await NoticeAsync(f, id);
+        Assert.Contains("Horário alterado: Reunião", text);
+        Assert.DoesNotContain("Conflita", text);
+    }
+
+    private static async Task<string> NoticeAsync(Fixture f, Guid id)
+    {
+        var notified = Assert.Single(await f.Notified(id));
+        return (await f.Db.ChatMessages.SingleAsync(m => m.Id == notified.MessageId)).Content;
+    }
+
     private static CalendarSyncEvent Event(DateTimeOffset now, string id, double hours, string title = "Reunião", bool self = false,
         string? recurring = null) =>
         new(id, false, self, now.AddHours(hours), now.AddHours(hours + 1), false, title, null, now.AddMinutes(-30), recurring);

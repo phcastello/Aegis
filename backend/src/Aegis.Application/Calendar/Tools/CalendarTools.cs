@@ -181,7 +181,7 @@ public abstract class CalendarPrepareActionTool(IAegisDbContext db, ICalendarSer
         db.AddPendingCalendarAction(action);
         await db.SaveChangesAsync(cancellationToken);
         return Ok(new { pendingActionId = action.Id, supersededActionIds = previous.Select(old => old.Id), action.ActionType, action.CalendarId, action.EventId, action.HumanSummary, action.ExpiresAt,
-            payload.ReminderMode, reminders = payload.Fields["reminders"], holidayWarnings = payload.HolidayWarnings ?? [], payload.HolidayWarningsHasMore,
+            payload.ReminderMode, reminders = payload.Fields["reminders"], holidayWarnings = payload.HolidayWarnings ?? [], payload.HolidayWarningsHasMore, conflictSummary = payload.ConflictSummary,
             userMessage = "Ação preparada. Apresente o resumo e peça confirmação em uma nova mensagem; ainda não executei a alteração." });
     }
     protected internal static JsonElement MutationSchema(bool create)
@@ -542,7 +542,7 @@ public sealed class CalendarConfirmPendingActionTool(IAegisDbContext db, ICalend
                 }
                 return Ok(new { pendingActionId = action.Id, calendarId = observedEvent?.CalendarId ?? action.CalendarId, action.EventId, action.HumanSummary,
                     status = "completed", verified = true, recoveredAfterFailure = failure is not null || previousPossibleEffects,
-                    payload.ReminderMode, reminders = payload.Fields["reminders"], holidayWarnings = payload.HolidayWarnings ?? [], payload.HolidayWarningsHasMore,
+                    payload.ReminderMode, reminders = payload.Fields["reminders"], holidayWarnings = payload.HolidayWarnings ?? [], payload.HolidayWarningsHasMore, conflictSummary = payload.ConflictSummary,
                     userMessage = immediateCreation ? "Evento criado e verificado no Google. Informe o resultado, sem pedir autorização novamente." : "Ação concluída e verificada no Google." });
             }
             db.AddCalendarActionAudit(new(action.Id, context.ConversationId, action.ActionType, action.EventId,

@@ -72,6 +72,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
             var resynced = false;
             var truncated = false;
             var aclDiagnostics = new List<string>();
+            var owned = new HashSet<string>(StringComparer.Ordinal);
             foreach (var calendar in calendars.DistinctBy(c => c.CalendarId).OrderBy(c => c.CalendarId, StringComparer.Ordinal))
             {
                 var id = calendar.CalendarId;
@@ -102,6 +103,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
                     continue;
                 }
                 CalendarAclState? aclState = null;
+                if (calendar.Owned) owned.Add(key);
                 if (calendar.Owned)
                 {
                     aclState = await AclStateAsync(id, key, previous?.Acl is { } acls && acls.TryGetValue(key, out var cached) ? cached : null, now, ct);
@@ -130,7 +132,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
                 if (page.NextSyncToken is { } next && !page.Truncated) sync[key] = next;
                 full[key] = fullRead ? now : lastFull!.Value;
             }
-            var observations = Group(pending, now);
+            var observations = Group(pending, window, owned, now);
             // Entries of calendars that left the list, or were skipped, are dropped.
             var kept = window.Where(e => full.ContainsKey(e.Key.Calendar) && Keeps(e.Value.Start, e.Value.End, now)).Select(e => e.Value).ToList();
             var capacityExceeded = kept.Count > MaximumEntries;
@@ -214,24 +216,38 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
             return;
         }
         window[(key, item.EventId)] = new(key, item.EventId, start, item.EndAt, item.AllDay,
-            Clamp(item.Summary, 120), Clamp(item.Location, 120), item.OrganizerSelf, item.Updated);
+            Clamp(item.Summary, 120), Clamp(item.Location, 120), item.OrganizerSelf, item.Updated, item.Transparent, item.SelfDeclined, item.EventType);
     }
 
     // Changes of one recurring series with the same kind in the same round become one observation for the series.
-    private static List<SentinelObservation> Group(List<PendingChange> pending, DateTimeOffset now)
+    private static List<SentinelObservation> Group(List<PendingChange> pending, Dictionary<(string Calendar, string Event), CalendarEntry> window,
+        HashSet<string> owned, DateTimeOffset now)
     {
         var result = new List<SentinelObservation>();
         foreach (var group in pending.GroupBy(p => (p.Key, Id: p.Item.RecurringEventId ?? p.Item.EventId, p.Change)))
         {
             var items = group.OrderBy(p => p.Item.StartAt).ToList();
             result.Add(items.Count == 1 || items[0].Item.RecurringEventId is null
-                ? Observation(items[0], now)
+                ? Observation(items[0], now, Conflict(items[0], window, owned))
                 : SeriesObservation(group.Key.Key, group.Key.Id, group.Key.Change, items, now));
         }
         return result;
     }
 
-    private static SentinelObservation Observation(PendingChange change, DateTimeOffset now)
+    // Names the first owned-calendar snapshot event that overlaps a new or moved event in an owned calendar. Recurring series do not get this note.
+    private static (CalendarEntry Entry, bool More)? Conflict(PendingChange change, Dictionary<(string Calendar, string Event), CalendarEntry> window,
+        HashSet<string> owned)
+    {
+        var item = change.Item;
+        if (!owned.Contains(change.Key) || change.Change is not (ChangeKind.Invitation or ChangeKind.Time) || item.StartAt is not { } start || item.EndAt is not { } end) return null;
+        if (!CalendarConflicts.Occupies(start, end, item.AllDay, item.Transparent, item.SelfDeclined, item.EventType)) return null;
+        var found = window.Values.Where(f => owned.Contains(f.Calendar) && f.Event != item.EventId && f.End is { } fe &&
+            CalendarConflicts.Occupies(f.Start, fe, f.AllDay, f.Transparent, f.SelfDeclined, f.EventType) &&
+            CalendarConflicts.Overlaps(start, end, f.Start, fe)).OrderBy(f => f.Start).ToList();
+        return found.Count == 0 ? null : (found[0], found.Count > 1);
+    }
+
+    private static SentinelObservation Observation(PendingChange change, DateTimeOffset now, (CalendarEntry Entry, bool More)? conflict)
     {
         var item = change.Item;
         var title = Text(item.Summary, "Sem título", 120);
@@ -244,6 +260,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
             ChangeKind.Location => $"Local alterado: {title}, agora {Text(item.Location, "sem local", 120)}, {When(item.StartAt, item.AllDay, zone)}.",
             _ => $"Nome alterado para {title}, {When(item.StartAt, item.AllDay, zone)}.",
         };
+        if (conflict is { } c) text += $" Conflita com {Text(c.Entry.Summary, "Sem título", 120)}, {When(c.Entry.Start, false, zone)}{(c.More ? "; há outros no mesmo horário" : "")}.";
         return new(ObservationId(change.Key, item), ThreadKey(change.Key, item.EventId), now, title, "", Limit(text),
             null, null);
     }
@@ -331,7 +348,8 @@ public sealed record CalendarEntry([property: JsonPropertyName("c")] string Cale
     [property: JsonPropertyName("s")] DateTimeOffset Start, [property: JsonPropertyName("en")] DateTimeOffset? End,
     [property: JsonPropertyName("a")] bool AllDay, [property: JsonPropertyName("t")] string? Summary,
     [property: JsonPropertyName("l")] string? Location, [property: JsonPropertyName("org")] bool OrganizerSelf,
-    [property: JsonPropertyName("u")] DateTimeOffset Updated);
+    [property: JsonPropertyName("u")] DateTimeOffset Updated, [property: JsonPropertyName("tr")] bool Transparent = false,
+    [property: JsonPropertyName("sd")] bool SelfDeclined = false, [property: JsonPropertyName("ty")] string? EventType = null);
 
 // Aegis actions on calendar events, recorded by the calendar tools. Used to skip changes that Aegis itself made.
 public interface ICalendarActionOrigins
