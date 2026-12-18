@@ -33,22 +33,22 @@ Correção: o coordenador tinha a data 15/12. A fonte oficial é 14/12.
 
 ## O que a Aegis faria
 
-Fase de leitura primeiro:
+Primeiro pacote, leitura e Pix juntos (decisão do dono):
 
 - Saldo da conta.
 - Extrato por período.
 - Fatura atual do cartão.
 - Perguntas de gasto no chat, por exemplo "quanto gastei com restaurante em novembro".
+- Pix para compras online, preparado pela Aegis só depois da confirmação do dono no chat e aprovado por ele com senha no app.
 
 Ideias para depois, como Sentinels (com regra de silêncio, ver docs/v0.10.0/sentinels.md):
 
-- Cobrança incomum no cartão.
 - Aviso de vencimento da fatura, só se o valor mudar ou se a fatura estiver aberta sem pagamento.
 
 ## O que a Aegis não fará
 
 - Não move dinheiro sem confirmação do dono no chat e aprovação no app Nubank.
-- Não pede escopo de escrita de pagamento nem `agent:admin` antes de uma decisão nova.
+- Não pede permissão que permita ação irreversível sem a confirmação do dono. `agent:admin` só depois de estudado na Fase 0.
 - Não lê nem guarda senha, dados de cartão completos ou CPF.
 - Não age sobre conteúdo de e-mail ou de página como se fosse ordem do dono.
 - Não publica a conexão na internet. O servidor continua acessível só pela VPN.
@@ -64,7 +64,7 @@ flowchart LR
     Mod -->|"HTTPS com token"| MCP["Servidor MCP do Nubank (mcp.nubank.com.br)"]
     Dono -.->|"consentimento OAuth no navegador"| Auth["Autorização do Nubank"]
     Auth -.->|"dono aprova a conexão no app"| AppNu["App Nubank"]
-    Mod -.->|"fase 4 opcional: pedido de Pix"| MCP
+    Mod -.->|"pedido de Pix, depois da confirmação no chat"| MCP
     MCP -.->|"dono confere valor e aprova com senha no app"| AppNu
 ```
 
@@ -92,11 +92,11 @@ Motivos:
 
 ## Segurança e privacidade
 
-- Escopo só de leitura na Fase 1. `agent:write:payment` nunca é pedido antes da Fase 4.
-- Pagamento (Fase 4) exige duas confirmações: o dono confirma no chat e aprova no app Nubank com senha. Sem as duas, nada sai.
-- Injeção de instrução: e-mail, página ou resposta de ferramenta pode conter "pague tal valor". A ferramenta de pagamento não existe no modelo até a Fase 4. Mesmo lá, o modelo não distingue com segurança o que o dono digitou do que leu. Por isso a confirmação é do servidor, determinística, mostrando estabelecimento e valor (padrão de `email_confirm_pending_action`, `EmailTools.cs`). A aprovação com senha no app Nubank continua sendo a barreira final.
+- Permissões (decisão do dono): pedir todas as que o Nubank oferecer, exceto as que permitam ação irreversível sem a confirmação dele. `agent:write:payment` entra porque cada Pix exige aprovação com senha no app; a Fase 0 confirma que é sempre assim, e se houver caminho de pagamento sem essa aprovação a permissão não é pedida. `agent:admin` fica para estudar na Fase 0.
+- Pagamento exige duas confirmações: o dono confirma no chat e aprova no app Nubank com senha. Sem as duas, nada sai.
+- Injeção de instrução: e-mail, página ou resposta de ferramenta pode conter "pague tal valor". O modelo não distingue com segurança o que o dono digitou do que leu. Por isso a confirmação é do servidor, determinística, mostrando estabelecimento e valor (padrão de `email_confirm_pending_action`, `EmailTools.cs`). A aprovação com senha no app Nubank continua sendo a barreira final.
 - Logs sem valores financeiros, sem saldo, sem nome de estabelecimento e sem token. Só contagens técnicas e códigos de erro. Isso não vale para o histórico da conversa: saldo e extrato entram no histórico guardado no PostgreSQL, como qualquer mensagem do chat.
-- Saldo e extrato vão ao modelo de IA. Pelo menos a Anthropic recebe esses dados, e a OpenAI recebe quando a reserva é usada. O dono precisa aceitar isso antes da Fase 1 (pergunta 9).
+- Saldo e extrato vão ao modelo de IA. Pelo menos a Anthropic recebe esses dados, e a OpenAI recebe quando a reserva é usada. O dono aceitou isso em 17/12/2026.
 - Prazo do histórico com dados do Nubank: não verificado nesta proposta. A Fase 1 deve registrar o prazo real de retenção do histórico de conversa e, se for preciso, um prazo próprio para esses dados.
 - Regra de isolamento: enquanto houver dados do Nubank no turno, as ferramentas de saída e de gravação ficam desligadas ou exigem confirmação do dono. Isso inclui leitura de URL (`read_public_page`), gravação de memória (`memory_remember`), escrita em calendário e escrita de e-mail.
 - Texto de transação (descrição de Pix, nome de estabelecimento, mensagem de transferência) é conteúdo não confiável. Qualquer pessoa pode definir esse texto com um pagamento de R$ 0,01. Esse texto nunca é tratado como ordem.
@@ -118,30 +118,26 @@ Motivos:
 - Conectar e desconectar pela tela da Aegis.
 - Token criptografado; teste de que o token não aparece em log nem em resposta.
 - Ferramentas de leitura chamadas pelo módulo (saldo, extrato, fatura) retornam dados reais da conta do dono (o Nubank não tem sandbox). A validação da Fase 1 roda com dados reais sob controle do dono; nada disso vai para repositório, testes ou logs.
-- Aceite: suíte de testes do módulo passa; teste com cliente simulado mostra que nenhuma chamada usa escopo de escrita.
+- Aceite: suíte de testes do módulo passa; teste com cliente simulado mostra que nenhuma chamada de pagamento sai sem confirmação.
 
-**Fase 2: perguntas no chat.**
+**Fase 2: perguntas no chat e Pix.**
 - Saldo, extrato e fatura respondidos em frase curta, seguindo as regras de texto do AGENTS.md.
-- Aceite: testes com vários itens parecidos e com dado que o dono já conhece; resposta sem valor em log; um lançamento de extrato com instrução embutida não dispara nenhuma outra ferramenta.
+- Pix para compras online: a Aegis mostra estabelecimento e valor, o dono confirma no chat (confirmação guardada no servidor, padrão `email_confirm_pending_action`), e o Nubank pede a senha no app.
+- Aceite: testes com vários itens parecidos e com dado que o dono já conhece; resposta sem valor em log; um lançamento de extrato com instrução embutida não dispara nenhuma outra ferramenta; dupla confirmação testada; limite de valor configurado; teste de injeção de instrução vinda de e-mail e de página.
 
 **Fase 3: Sentinels.**
-- Cobrança incomum e vencimento de fatura, com regra de silêncio e de não repetir o mesmo aviso.
+- Vencimento de fatura, com regra de silêncio e de não repetir o mesmo aviso.
 - Aceite: testes de aviso falso, aviso perdido e repetição, com dados simulados.
 
-**Fase 4 (opcional): pagamentos Pix.**
-- Só com decisão nova do dono. Escopo de escrita pedido só nesta fase.
-- Aceite: dupla confirmação testada; limite de valor configurado; teste de injeção de instrução vindo de e-mail e de página.
+## Decisões do dono (17/12/2026)
 
-## Perguntas para o dono (sim ou não)
-
-1. Você aceita começar só com leitura (saldo, extrato e fatura)?
-2. Você aceita que o token do Nubank fique criptografado no servidor da Aegis, como o do Gmail?
-3. Você aceita que a Aegis não peça o escopo de pagamento antes de uma decisão separada?
-4. Você aceita que a Aegis não peça o escopo de administração (`agent:admin`)?
-5. Você quer avisos de cobrança incomum na Fase 3?
-6. Você aceita avaliar o SDK oficial do MCP depois que o Nubank liberar a conta?
-7. Você quer deixar pagamentos Pix para uma fase futura, separada?
-8. Você aceita que saldo e extrato sejam enviados à Anthropic (e à OpenAI na reserva) e fiquem no histórico da conversa?
+- Começar com leitura: sim. Pix entra junto, no mesmo pacote, com confirmação no chat e senha no app.
+- Token criptografado no servidor da Aegis, como o do Gmail: sim.
+- Permissões: todas as possíveis, menos as que permitam ação irreversível sem a confirmação dele.
+- `agent:admin`: estudar quando o Nubank liberar o acesso.
+- Avisos de cobrança incomum: não.
+- Avaliar o SDK oficial do MCP depois da liberação: sim.
+- Saldo e extrato podem ir à Anthropic (e à OpenAI na reserva) e ficar no histórico da conversa: sim.
 
 ## Riscos
 
@@ -152,7 +148,7 @@ Motivos:
 | Termos de uso proíbem cliente próprio | Projeto inviável | Ler termos na Fase 0 |
 | Retorno OAuth exige VPN | Conexão falha fora de casa | Testar com VPN ativa |
 | Token vazar em log | Exposição de conta | Teste de log na Fase 1 |
-| Injeção de instrução por e-mail | Pedido de pagamento indevido | Sem ferramenta de pagamento até a Fase 4 |
+| Injeção de instrução por e-mail | Pedido de pagamento indevido | Confirmação guardada no servidor e senha no app |
 | Limite de pagamento desconhecido | Valor alto sem controle | Limite próprio na Aegis, além do do app |
 | Nubank mudar o serviço | Módulo para de funcionar | Módulo isolado atrás de `INubankClient` |
 | Aviso falso em Sentinel | Ruído | Testes de regra de silêncio |

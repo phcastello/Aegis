@@ -6,5 +6,5 @@ flowchart LR
     Mod -->|"HTTPS com token"| MCP["Servidor MCP do Nubank (mcp.nubank.com.br)"]
     Dono -.->|"consentimento OAuth no navegador"| Auth["Autorização do Nubank"]
     Auth -.->|"dono aprova a conexão no app"| AppNu["App Nubank"]
-    Mod -.->|"fase 4 opcional: pedido de Pix"| MCP
+    Mod -.->|"pedido de Pix, depois da confirmação no chat"| MCP
     MCP -.->|"dono confere valor e aprova com senha no app"| AppNu
