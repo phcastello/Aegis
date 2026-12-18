@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 export interface SharedAttachment { handle: string; fileName: string; contentType: string; sizeBytes: number; previewUrl?: string }
 
 export interface ClientEnvironment {

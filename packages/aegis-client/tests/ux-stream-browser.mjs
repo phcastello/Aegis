@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Real Chromium, Vue and HTTP streaming; private in-memory API and simulated
 // native IPC. These checks do not attest physical Android/Windows behavior.
 import assert from 'node:assert/strict';

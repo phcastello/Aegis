@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Layered Windows CI evidence: public/real NSIS upgrade, then the same sources'
 // isolated native runtimes using one API database, OS vault and WebView profile.
 // Published executables retain their production HTTPS configuration. They are

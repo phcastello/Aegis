@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Additional finalist check: one stream after 30 s public speech, no file resets."""
 import argparse
 import csv

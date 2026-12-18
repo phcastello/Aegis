@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Fedora voice capture and playback through the user's PipeWire session.
 use crate::{
     windows_voice_backend::{Result, TurnAudio},

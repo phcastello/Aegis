@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Display-only history. Fixed positions and cadence; narrower windows keep
 // fewer of the newest measurements instead of stretching bars or compressing time.
 export const VOICE_HISTORY_STEP_MS = 60;

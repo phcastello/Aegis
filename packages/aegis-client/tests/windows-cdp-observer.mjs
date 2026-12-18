@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Passed to CDP as a self-contained function. Tauri's invoke/ipc properties are
 // read-only; observe the browser transport without replacing native contracts.
 export function installWindowsIpcObserver(options = {}) {

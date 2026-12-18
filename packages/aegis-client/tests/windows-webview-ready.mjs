@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // CDP can publish a WebView target before its initial document navigation ends.
 // Retry only that known navigation race, with one deadline and a strict cap.
 export async function reloadReadyWindowsPage(getPage,isAlive,{timeoutMs=45000,maxAttempts=3,now=Date.now}={}) {

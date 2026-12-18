@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Preserve the official updater's signature/version verification, then bind the
 // same downloaded bytes to the shared distribution hash before native install.
 use crate::updates;

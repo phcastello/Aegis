@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Install the complete, pinned set of platform-independent wheels without running package code."""
 import hashlib
 from pathlib import Path, PurePosixPath

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Shared Vue UI with real Chromium layout/scrolling and an isolated HTTP fixture.
 // Native visibility/IPC are simulated; this is not an Android WebView acceptance.
 import assert from 'node:assert/strict';

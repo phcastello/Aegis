@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 use super::node_identity::{Record, Vault};
 // Names are part of the persisted identity contract; preserve them across releases.
 const SERVICE: &str = "com.aegis.node.identity.v1";

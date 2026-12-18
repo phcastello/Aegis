@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Opt-in embedding relevance benchmark against an isolated diagnostics API.
 
 Seed the manual acceptance fixture first. This script calls only retrieval, never chat.

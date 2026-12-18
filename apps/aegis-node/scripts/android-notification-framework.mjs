@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Only a disposable emulator/test APK is supported. This never operates on a physical Node.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

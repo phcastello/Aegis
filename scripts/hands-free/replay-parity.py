@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Replay frozen private WAVs through the Android C++ detector and accepted PoC.
 
 Run with the existing PoC Python environment. Requires the host build of the

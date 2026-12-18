@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Private development publication. No daemon, runner, or production DB test doubles.
 
 The state machine is deliberately separate from Docker/GitHub IO so failures can

@@ -1,3 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (C) 2026 Pedro Hasson Castello
+     See ADDITIONAL_TERMS.md for the attribution term. -->
+
 <script setup lang="ts">
 import license from '../../../../LICENSE?raw';
 import attribution from '../../../../ADDITIONAL_TERMS.md?raw';

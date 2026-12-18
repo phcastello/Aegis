@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import { dateLabel, type Geofence, type GeofenceDiagnosticEvent, type GeofencePresenceDiagnostic } from './domains.js';
 
 const observationReasons = new Set(['confirmed', 'awaiting_confirmation', 'accuracy_insufficient', 'near_boundary', 'outside_initial', 'inside_initial']);

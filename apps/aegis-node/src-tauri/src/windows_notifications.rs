@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Real Windows toast actions use a registered URI activation and a native durable outbox.
 //! Reminder-action URIs contain only an opaque local ActionId. Credentials and interaction tokens stay native.
 use crate::node_notification::{

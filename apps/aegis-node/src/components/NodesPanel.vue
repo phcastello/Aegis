@@ -1,3 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (C) 2026 Pedro Hasson Castello
+     See ADDITIONAL_TERMS.md for the attribution term. -->
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { nodeServices, notificationDiagnosticCodes, notificationServices, transportServices, type TransportStatus, type NodeView, type NotificationSettings } from '../services/nodes';

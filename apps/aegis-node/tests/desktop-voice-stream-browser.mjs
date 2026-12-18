@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Real Vue / Chromium, public API shape with in-memory fixtures, and simulated
 // native IPC. No microphone, private backend, model call or real audio playback.
 import assert from 'node:assert/strict';

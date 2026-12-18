@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Live tool-selection eval with simulated external effects using the production Gmail + Calendar + Reminder + Memory tool catalog."""
 
 import argparse

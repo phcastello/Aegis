@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Offline comparison of hands-free latency exports (desktop and Android, schema 2).
 
 Usage: python3 -I scripts/hands-free/compare-wake-exports.py FILE... [--days-since D] [--days-until D] [--json]

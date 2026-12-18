@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Process.MainWindowHandle can select Tauri's technically visible, layered IPC
 // HWND after the product window hides. Enumerate the exact owned product window.
 // https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows

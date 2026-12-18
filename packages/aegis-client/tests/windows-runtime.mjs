@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Real Windows/WebView2 smoke test. CDP is enabled only in this child process's CI environment.
 // Official mechanism: https://playwright.dev/dotnet/docs/webview2
 import assert from 'node:assert/strict';

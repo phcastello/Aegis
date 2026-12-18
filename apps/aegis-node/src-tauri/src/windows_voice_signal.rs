@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! PCM16 mono at 16 kHz. Election quality compares the last half-second with
 //! the preceding second, using the same windows as the Android node.
 use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;

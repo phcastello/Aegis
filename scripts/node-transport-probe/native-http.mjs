@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // The actual Rust HttpApi against real ASP.NET controllers/dispatcher/registry.
 // Isolated bootstrap + memory database; no production Node or FCM endpoint.
 import assert from 'node:assert/strict';

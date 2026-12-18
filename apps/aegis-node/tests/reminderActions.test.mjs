@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pendingActionLabel, actionDiagnosticRows, actionDiagnosticsUnavailable, mergeActionSettings } from '../.test-build/services/reminderActions.js';

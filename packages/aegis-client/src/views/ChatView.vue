@@ -1,3 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (C) 2026 Pedro Hasson Castello
+     See ADDITIONAL_TERMS.md for the attribution term. -->
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
 import { observeGoogleConnection } from '../services/googleConnection';

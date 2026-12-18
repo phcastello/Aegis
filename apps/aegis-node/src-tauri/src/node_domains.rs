@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Fixed domain IPC. The WebView cannot choose an origin, route, method, or credential.
 use crate::node_commands::NodeRuntime;
 use crate::node_domain_routes::route;

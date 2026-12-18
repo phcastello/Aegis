@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! Read the current Windows media state only when a reminder needs it.
 use std::time::{Duration, Instant};
 use tokio::{runtime::Handle, sync::Semaphore};

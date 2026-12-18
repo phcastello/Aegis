@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Synthetic signals only: prove the word-end classes, lags, gap filling and per-case error handling."""
 import array
 import contextlib

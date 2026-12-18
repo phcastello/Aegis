@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // A fresh CI runner can hit Maven Central rate limits while resolving Gradle
 // dependencies. Retry only a confirmed HTTP 429, preserving every other failure.
 import { spawn } from 'node:child_process';
