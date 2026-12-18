@@ -42,7 +42,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
     internal static readonly TimeSpan AclRefresh = TimeSpan.FromHours(6);
     // Equal to the most a read can return (20 pages of 250), so everything read is kept; a smaller cap would make the rest look new.
     internal const int MaximumEntries = 5000;
-    private const int CursorVersion = 1;
+    private const int CursorVersion = 2;
     private static readonly string[] AuthenticationCodes =
         ["calendar_not_connected", "calendar_scope_missing", "calendar_list_scope_missing", "calendar_authentication_failed"];
 
@@ -216,7 +216,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
             return;
         }
         window[(key, item.EventId)] = new(key, item.EventId, start, item.EndAt, item.AllDay,
-            Clamp(item.Summary, 120), Clamp(item.Location, 120), item.OrganizerSelf, item.Updated, item.Transparent, item.SelfDeclined, item.EventType);
+            Clamp(item.Summary, 120), Clamp(item.Location, 120), item.OrganizerSelf, item.Updated, item.Transparent, item.SelfDeclined, item.EventType, item.ICalUid);
     }
 
     // Changes of one recurring series with the same kind in the same round become one observation for the series.
@@ -241,7 +241,7 @@ public sealed class CalendarChangeSource(ICalendarSyncFeed feed, ICalendarAction
         var item = change.Item;
         if (!owned.Contains(change.Key) || change.Change is not (ChangeKind.Invitation or ChangeKind.Time) || item.StartAt is not { } start || item.EndAt is not { } end) return null;
         if (!CalendarConflicts.Occupies(start, end, item.AllDay, item.Transparent, item.SelfDeclined, item.EventType)) return null;
-        var found = window.Values.Where(f => owned.Contains(f.Calendar) && f.Event != item.EventId && f.End is { } fe &&
+        var found = window.Values.Where(f => owned.Contains(f.Calendar) && f.Event != item.EventId && (item.ICalUid is null || f.ICalUid != item.ICalUid) && f.End is { } fe &&
             CalendarConflicts.Occupies(f.Start, fe, f.AllDay, f.Transparent, f.SelfDeclined, f.EventType) &&
             CalendarConflicts.Overlaps(start, end, f.Start, fe)).OrderBy(f => f.Start).ToList();
         return found.Count == 0 ? null : (found[0], found.Count > 1);
@@ -349,7 +349,7 @@ public sealed record CalendarEntry([property: JsonPropertyName("c")] string Cale
     [property: JsonPropertyName("a")] bool AllDay, [property: JsonPropertyName("t")] string? Summary,
     [property: JsonPropertyName("l")] string? Location, [property: JsonPropertyName("org")] bool OrganizerSelf,
     [property: JsonPropertyName("u")] DateTimeOffset Updated, [property: JsonPropertyName("tr")] bool Transparent = false,
-    [property: JsonPropertyName("sd")] bool SelfDeclined = false, [property: JsonPropertyName("ty")] string? EventType = null);
+    [property: JsonPropertyName("sd")] bool SelfDeclined = false, [property: JsonPropertyName("ty")] string? EventType = null, [property: JsonPropertyName("i")] string? ICalUid = null);
 
 // Aegis actions on calendar events, recorded by the calendar tools. Used to skip changes that Aegis itself made.
 public interface ICalendarActionOrigins

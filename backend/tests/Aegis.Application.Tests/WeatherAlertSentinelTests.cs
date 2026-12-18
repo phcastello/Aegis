@@ -156,6 +156,44 @@ public sealed class WeatherAlertSentinelTests
     }
 
     [Fact]
+    public async Task TwoWeatherSentinelsForTheSameAlertNotifyOnce()
+    {
+        await using var f = new Fixture();
+        var first = await f.CreateAsync();
+        var second = await f.CreateAsync();
+        f.Places.Houses = [House("Casa A", HouseLat, HouseLon)];
+        f.Places.Latest = Fix(HouseLat + Lat(1000), HouseLon);
+        f.Feed.Body = Feed(Alert(9, 8, Polygon(Box(HouseLat - 0.01, HouseLon - 0.01, HouseLat + 0.01, HouseLon + 0.01))));
+
+        await f.PollAsync();
+        await f.PollAsync();
+
+        var notices = (await Decisions(f, first)).Concat(await Decisions(f, second)).Where(d => d.Outcome == "notified").ToList();
+        Assert.Single(notices);
+        var silent = Assert.Single((await Decisions(f, first)).Concat(await Decisions(f, second)), d => d.Outcome == "silent");
+        Assert.Equal("duplicate_alert", silent.Reason);
+    }
+
+    [Fact]
+    public async Task TwoWeatherSentinelsNotifyDifferentAlertsSeparately()
+    {
+        await using var f = new Fixture();
+        var first = await f.CreateAsync();
+        var second = await f.CreateAsync();
+        f.Places.Houses = [House("Casa A", HouseLat, HouseLon)];
+        f.Places.Latest = Fix(HouseLat + Lat(1000), HouseLon);
+        var box = Box(HouseLat - 0.01, HouseLon - 0.01, HouseLat + 0.01, HouseLon + 0.01);
+        f.Feed.Body = Feed(Alert(10, 8, Polygon(box)), Alert(11, 8, Polygon(box)));
+
+        await f.PollAsync();
+        await f.PollAsync();
+
+        var notices = (await Decisions(f, first)).Concat(await Decisions(f, second)).Where(d => d.Outcome == "notified").ToList();
+        Assert.Equal(2, notices.Count);
+
+    }
+
+    [Fact]
     public async Task OwnerInsideOneOfTwoHousesInsideTheAreaStaysSilent()
     {
         await using var f = new Fixture();

@@ -549,6 +549,13 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 decision.Outcome = "silent";
                 decision.Reason = "already_communicated";
             }
+            else if (source == WeatherAlertSource.SourceKind && await db.SentinelDecisions.AsNoTracking().AnyAsync(d => d.SourceKind == source &&
+                    d.FactKey == fact && d.Outcome == "notified" && d.SentinelId != sentinel.Id, ct))
+            {
+                // Another weather Sentinel of the owner already announced this alert for the same area.
+                decision.Outcome = "silent";
+                decision.Reason = "duplicate_alert";
+            }
             else if (source == TechnologyNewsSource.SourceKind && await NewsLimitReachedAsync(sentinel.Id, recent, now, ct))
             {
                 decision.Outcome = "silent";

@@ -26,4 +26,4 @@ public sealed record CalendarSyncPage(IReadOnlyList<CalendarSyncEvent> Events, s
 // StartAt and EndAt are null when Google gave no time (cancelled instances may omit them).
 public sealed record CalendarSyncEvent(string EventId, bool Cancelled, bool OrganizerSelf, DateTimeOffset? StartAt,
     DateTimeOffset? EndAt, bool AllDay, string? Summary, string? Location, DateTimeOffset Updated, string? RecurringEventId = null,
-    bool Transparent = false, bool SelfDeclined = false, string? EventType = null);
+    bool Transparent = false, bool SelfDeclined = false, string? EventType = null, string? ICalUid = null);
