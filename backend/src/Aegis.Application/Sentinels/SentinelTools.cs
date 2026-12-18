@@ -95,6 +95,22 @@ public abstract class SentinelTool(ISentinelService service, SentinelToolReferen
 
     protected abstract Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct);
 
+    // Notes for the model to pass on to the owner. They never refuse the change.
+    protected async Task<string[]> WarningsAsync(SentinelView sentinel, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        if (sentinel.State == "active" && sentinel.Sources.Contains(SentinelTasks.SourceKind))
+        {
+            var active = (await Service.ListAsync(ct)).Count(s => s.State == "active" && s.Sources.Contains(SentinelTasks.SourceKind));
+            if (active > SentinelTasks.ActiveCountWarning)
+                warnings.Add($"Há {active} tarefas programadas ativas, mais de {SentinelTasks.ActiveCountWarning}. Avise o usuário em uma frase e diga que ele pode pausar as que não usa.");
+            // Only a task that runs at this interval deserves the note; a paused or ended one does not.
+            if (sentinel.IntervalMinutes < SentinelTasks.QuietIntervalMinutes)
+                warnings.Add($"A tarefa roda a cada {sentinel.IntervalMinutes} minutos. Avise o usuário em uma frase que intervalos curtos gastam mais e geram mais avisos, e pergunte se quer manter.");
+        }
+        return warnings.ToArray();
+    }
+
     private void ValidateShape(JsonElement arguments)
     {
         if (arguments.ValueKind != JsonValueKind.Object)
@@ -119,22 +135,22 @@ public abstract class SentinelTool(ISentinelService service, SentinelToolReferen
 public sealed class SentinelCreateTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_create";
-    public override string Description => "Cria um acompanhamento específico de e-mails após pedido explícito ou aceitação do usuário. Para avisos importantes do GitHub, use sources [github]; o token precisa estar configurado no servidor. Para alertas vermelhos do INMET, avisados só quando você está na área e fora de casa, use sources [weather_alert]; o intervalo padrão é 180 minutos. Para mudanças no Google Agenda feitas por outras pessoas nas próximas 48 horas, use sources [google_calendar]; o intervalo padrão é 15 minutos. Preserve o assunto, o que ele quer descobrir e quando vale avisar em objective. Para o acompanhamento geral da caixa, use sentinel_enable_general_gmail. Para receber notícias de tecnologia continuamente, use sentinel_enable_technology_news. Use sources [gmail] quando ele pedir acompanhamento de e-mails ou delegar a fonte. Omita intervalMinutes quando ele não escolher um intervalo. Quando ele limitar a duração, como até sexta, passe o horário de encerramento em endsAt no formato ISO 8601 com fuso. Uma busca pontual no Gmail usa email_search.";
+    public override string Description => "Cria um acompanhamento específico após pedido explícito ou aceitação do usuário. Para tarefas programadas (monitorar um assunto público na internet), use sources [task] e descreva em objective o que pesquisar e quando avisar; intervalMinutes vai de 1 minuto a 31 dias (padrão 1440, uma vez por dia); maxNoticesPerDay é opcional e só se o usuário pedir um limite; sem ele não há limite diário. Se a resposta trouxer warnings, avise o usuário na conversa com o aviso dado. Para avisos importantes do GitHub, use sources [github]; o token precisa estar configurado no servidor. Para alertas vermelhos do INMET, avisados só quando você está na área e fora de casa, use sources [weather_alert]; o intervalo padrão é 180 minutos. Para mudanças no Google Agenda feitas por outras pessoas nas próximas 48 horas, use sources [google_calendar]; o intervalo padrão é 15 minutos. Preserve o assunto, o que ele quer descobrir e quando vale avisar em objective. Para o acompanhamento geral da caixa, use sentinel_enable_general_gmail. Para receber notícias de tecnologia continuamente, use sentinel_enable_technology_news. Use sources [gmail] quando ele pedir acompanhamento de e-mails ou delegar a fonte. Omita intervalMinutes quando ele não escolher um intervalo. Quando ele limitar a duração, como até sexta, passe o horário de encerramento em endsAt no formato ISO 8601 com fuso. Uma busca pontual no Gmail usa email_search.";
     public override JsonElement ParametersSchema { get; } = Schema("""
-        {"type":"object","properties":{"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail","weather_alert","google_calendar","github"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":1440},"endsAt":{"type":"string","format":"date-time","description":"Data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["objective"],"additionalProperties":false}
+        {"type":"object","properties":{"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","task"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":44640,"description":"Em e-mails, alertas e GitHub, até 1440. Em tarefas, até 44640 (31 dias)."},"maxNoticesPerDay":{"type":"integer","minimum":1,"maximum":1000,"description":"Limite diário de avisos de uma tarefa. Só se o usuário pedir; omitir significa sem limite."},"endsAt":{"type":"string","format":"date-time","description":"Data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["objective"],"additionalProperties":false}
         """);
 
     private sealed record Arguments(string Objective, string[]? Sources = null, int? IntervalMinutes = null,
-        JsonElement? EndsAt = null);
+        JsonElement? EndsAt = null, int? MaxNoticesPerDay = null);
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
         RequireUserTurn(context);
         var request = arguments.Deserialize<Arguments>(JsonOptions)!;
         var sentinel = await Service.CreateAsync(context.ConversationId, request.Objective,
-            request.Sources ?? ["gmail"], request.IntervalMinutes, ct, ReadEndsAt(request.EndsAt));
+            request.Sources ?? ["gmail"], request.IntervalMinutes, ct, ReadEndsAt(request.EndsAt), request.MaxNoticesPerDay);
         References.Remember(context.ConversationId, sentinel.Id);
-        return Ok(new { sentinel });
+        return Ok(new { sentinel, warnings = await WarningsAsync(sentinel, ct) });
     }
 }
 
@@ -193,26 +209,28 @@ public sealed class SentinelListTool(ISentinelService service, SentinelToolRefer
 public sealed class SentinelUpdateTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_update";
-    public override string Description => "Atualiza um acompanhamento após pedido explícito do usuário. Use um sentinelId observado nesta conversa. Omita os campos que devem ser preservados. Use state paused ou active para pausar ou retomar, inclusive no acompanhamento de notícias. Use deleted para excluir um acompanhamento específico. Em acompanhamentos específicos, passe endsAt no formato ISO 8601 com fuso para alterar a data de encerramento. Para redefinir os interesses de notícias, use sentinel_enable_technology_news quando o usuário pedir para acompanhar com o novo perfil. Esclareça qual é o alvo se houver ambiguidade.";
+    public override string Description => "Atualiza um acompanhamento após pedido explícito do usuário. Use um sentinelId observado nesta conversa. Omita os campos que devem ser preservados. Use state paused ou active para pausar ou retomar, inclusive no acompanhamento de notícias. Use deleted para excluir um acompanhamento específico. Para tarefas programadas, intervalMinutes e maxNoticesPerDay podem ser alterados aqui; clearNoticeLimit true remove o limite diário. Se a resposta trouxer warnings, avise o usuário na conversa. Em acompanhamentos específicos, passe endsAt no formato ISO 8601 com fuso para alterar a data de encerramento. Para redefinir os interesses de notícias, use sentinel_enable_technology_news quando o usuário pedir para acompanhar com o novo perfil. Esclareça qual é o alvo se houver ambiguidade.";
     public override JsonElement ParametersSchema { get; } = Schema("""
-        {"type":"object","properties":{"sentinelId":{"type":"string"},"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail","weather_alert","google_calendar","github"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":1440},"state":{"type":"string","enum":["active","paused","deleted"]},"endsAt":{"type":"string","format":"date-time","description":"Nova data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["sentinelId"],"additionalProperties":false}
+        {"type":"object","properties":{"sentinelId":{"type":"string"},"objective":{"type":"string","minLength":1},"sources":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","task"]}},"intervalMinutes":{"type":"integer","minimum":1,"maximum":44640,"description":"Em e-mails, alertas e GitHub, até 1440. Em tarefas, até 44640 (31 dias)."},"clearNoticeLimit":{"type":"boolean","description":"Use true para remover o limite diário da tarefa."},"maxNoticesPerDay":{"type":"integer","minimum":1,"maximum":1000,"description":"Limite diário de avisos de uma tarefa. Só se o usuário pedir; omitir significa sem limite."},"state":{"type":"string","enum":["active","paused","deleted"]},"endsAt":{"type":"string","format":"date-time","description":"Nova data e hora de encerramento em ISO 8601, com fuso explícito."}},"required":["sentinelId"],"additionalProperties":false}
         """);
 
     private sealed record Arguments(Guid SentinelId, string? Objective = null, string[]? Sources = null,
-        int? IntervalMinutes = null, string? State = null, JsonElement? EndsAt = null);
+        int? IntervalMinutes = null, string? State = null, JsonElement? EndsAt = null, int? MaxNoticesPerDay = null,
+        bool ClearNoticeLimit = false);
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
         RequireUserTurn(context);
         var request = arguments.Deserialize<Arguments>(JsonOptions)!;
         References.Require(context.ConversationId, request.SentinelId);
-        if (request is { Objective: null, Sources: null, IntervalMinutes: null, State: null, EndsAt: null })
+        if (request is { Objective: null, Sources: null, IntervalMinutes: null, State: null, EndsAt: null, MaxNoticesPerDay: null, ClearNoticeLimit: false })
             throw new ArgumentException("Informe a alteração solicitada.");
 
         var sentinel = await Service.UpdateAsync(request.SentinelId, request.Objective,
-            request.Sources, request.IntervalMinutes, request.State, ct, ReadEndsAt(request.EndsAt));
+            request.Sources, request.IntervalMinutes, request.State, ct, ReadEndsAt(request.EndsAt),
+            request.MaxNoticesPerDay, request.ClearNoticeLimit);
         References.Remember(context.ConversationId, sentinel.Id);
-        return Ok(new { sentinel });
+        return Ok(new { sentinel, warnings = await WarningsAsync(sentinel, ct) });
     }
 }
 

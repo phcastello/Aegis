@@ -300,6 +300,15 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             return new(observation, new("notify", "independent_sources", confirmed.FactKey, confirmed.MaterialKey,
                 Summary: observation.Text), Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
         }
+        if (kind == TaskSource.SourceKind)
+        {
+            // The source validated the owner-facing text and its public links; the notice needs at least one of them.
+            if (observation.ConfirmedFact is not { } task || NewsLinks(task).Length == 0 ||
+                observation.Text.Length is < 3 or > 400 || observation.Text.Any(char.IsControl))
+                return new(observation, new("silent", "unverified_evidence"));
+            return new(observation, new("notify", "task_fact", task.FactKey, task.MaterialKey, Summary: observation.Text),
+                Preview: SentinelNotificationPreview.FromSummary(observation.Text));
+        }
         if (kind == CalendarChangeSource.SourceKind)
         {
             // The source already chose the change; the preview is written from the model's summary without another model call.
@@ -332,12 +341,19 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             : null;
         var sent = db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
             d.SourceKind == kind && d.Outcome == "notified" && d.FactKey != null && d.MaterialKey != null);
+        // Scheduled tasks use their own limit, and none unless the owner set one in chat.
+        var limit = kind == TaskSource.SourceKind
+            ? (await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.MaxNoticesPerDay).SingleAsync(ct)) ?? int.MaxValue
+            : TechnologyNewsSource.MaximumDailyNotices;
         var cutoff = clock.GetUtcNow().AddDays(-1);
         var countToday = await sent.CountAsync(d => d.DecidedAt >= cutoff, ct);
-        if (countToday >= TechnologyNewsSource.MaximumDailyNotices) return new(claim.Objective, [], 0, decided);
-        var known = await sent.OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(40)
+        if (countToday >= limit) return new(claim.Objective, [], 0, decided);
+        // Joined facts were told inside another notice: they are known, but they are not counted as notices.
+        var known = await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id && d.SourceKind == kind &&
+                (d.Outcome == "notified" || d.Outcome == "joined") && d.FactKey != null && d.MaterialKey != null)
+            .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(40)
             .Select(d => new SentinelKnownFact(d.FactKey!, d.MaterialKey!, d.ReferenceUrl, d.ObservedAt)).ToArrayAsync(ct);
-        return new(claim.Objective, known, TechnologyNewsSource.MaximumDailyNotices - countToday, decided);
+        return new(claim.Objective, known, limit - countToday, decided);
     }
 
     private Task<SentinelPrior[]> PriorAsync(Claim claim, string thread, CancellationToken ct) =>
@@ -456,7 +472,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     // One row per round outcome. A repeat of the latest outcome only moves its time, so silent rounds do not flood the table.
     private async Task RecordRoundAsync(Guid sentinelId, string kind, string round, DateTimeOffset now, CancellationToken ct)
     {
-        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected or CalendarChangeSource.ChangesSelected
+        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected or CalendarChangeSource.ChangesSelected or TaskSource.FactsSelected
             ? "round_selected" : "round_silent";
         log?.LogInformation("Sentinel round outcome {Outcome}: {Reason}.", outcome, round);
         var latest = await db.SentinelDecisions.Where(d => d.SentinelId == sentinelId && d.SourceKind == kind &&
@@ -478,7 +494,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         IReadOnlyList<SentinelDecision> recent, DateTimeOffset now, CancellationToken ct)
     {
         var (observation, assessment, _, preview) = result;
-        var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind) && observation.ConfirmedFact is { } verified
+        var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind || source == TaskSource.SourceKind) && observation.ConfirmedFact is { } verified
             ? NewsLinks(verified) : [];
         var decision = new SentinelDecision
         {
@@ -569,6 +585,17 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             }
         }
         db.SentinelDecisions.Add(decision);
+        if (decision.Outcome == "notified" && observation.JoinedFacts is { } joined)
+        {
+            foreach (var fact in joined)
+                db.SentinelDecisions.Add(new()
+                {
+                    Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = source, ObservationId = observation.Id + ":" + fact.FactKey,
+                    ThreadKey = observation.ThreadKey, ObservedAt = observation.ObservedAt, DecidedAt = now, Outcome = "joined",
+                    Reason = "joined_notice", Completion = assessment.Completion, MessageId = decision.MessageId,
+                    FactKey = fact.FactKey, MaterialKey = fact.MaterialKey, ReferenceUrl = fact.Links.FirstOrDefault()?.Url,
+                });
+        }
         return decision;
     }
 
