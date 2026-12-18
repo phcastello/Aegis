@@ -316,6 +316,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         if (authentication is not null)
             return $"O Sentinel perdeu o acesso à fonte {authentication.SourceName}. Reconecte a conta para retomar o acompanhamento.";
 
+        if (code == "github_not_configured")
+            return "Para avisos do GitHub, crie um token clássico com o escopo notifications (repo só para repositórios privados), guarde-o como AEGIS_GITHUB_TOKEN no .env do servidor e reinicie a API.";
         return code == "gmail_api_disabled"
             ? "O Gmail está indisponível para este Sentinel. Confira o acesso à API do Gmail."
             : $"O Sentinel está temporariamente sem acesso a {(kind == "gmail" ? "Gmail" : "uma das fontes")}.";
