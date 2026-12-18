@@ -57,6 +57,8 @@ public sealed partial class TechnologyNewsFeedReader(HttpClient http, ILogger<Te
         new("Microsoft Research", "microsoft-research", new("https://www.microsoft.com/en-us/research/feed/"), "microsoft.com", "Microsoft"),
         new("NVIDIA", "nvidia", new("https://blogs.nvidia.com/feed/"), "blogs.nvidia.com", "NVIDIA"),
         new("Hugging Face", "hugging-face", new("https://huggingface.co/blog/feed.xml"), "huggingface.co", "Hugging Face"),
+        // Company-wide newsroom, not only AI: items are judged by the news selector. Meta AI and Anthropic have no working feed.
+        new("Meta", "meta", new("https://about.fb.com/news/feed/"), "about.fb.com", "Meta"),
     ];
 
 
