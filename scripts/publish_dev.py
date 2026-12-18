@@ -86,6 +86,10 @@ SAFE_MIGRATIONS = {
     # on its own column. Old writes omit the new columns; no row is rewritten.
     "20261217070641_AddGmailSenderRules":
         "1e9ee9800e97d130762f83d76d23e3b9edd5c57dcce1d67f14ec8fc2267eca0f",
+    # Up adds one nullable integer column, MaxNoticesPerDay, to sentinels.
+    # Existing rows read NULL (no limit); no row is rewritten.
+    "20261218032019_AddSentinelTaskNoticeLimit":
+        "082721ce7b2c355fd9daf868f8f15f13340eac8626d5acd81f6bb1a0c7c6e7f6",
 }
 
 
