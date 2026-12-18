@@ -303,10 +303,11 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run, waitedMinutes) :
             await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
         if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
-        if (claim.IsGeneral && kind == "gmail" && !assessment.IsUrgent) return new(observation, assessment);
+        // Bills and parcels are not summarized again: no digest and no preview model call.
+        if (claim.IsGeneral && kind == "gmail" && !assessment.IsUrgent && assessment.Structured is null) return new(observation, assessment);
 
         SentinelNotificationPreview? preview = null;
-        if (previews is not null)
+        if (previews is not null && assessment.Structured is null)
         {
             try { preview = await previews.GenerateAsync(summary, run); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
@@ -482,7 +483,24 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             RecheckEvidence = assessment.RecheckAt is null ? null : JsonSerializer.Serialize(observation with { Text = "" }),
             SenderAddress = source == GmailKind ? GmailSenderAddress.Parse(observation.Sender) : null,
         };
-        if (assessment is { Outcome: "notify", FactKey: { } fact, MaterialKey: { } material, Summary: { } summary })
+        if (assessment is { Outcome: "notify", FactKey: { } billFact, MaterialKey: { } billMaterial, Summary: { } billSummary } &&
+            assessment.Structured is not null)
+        {
+            // Bills and parcels dedupe across threads: a material notified once never repeats, and a delivered parcel is closed.
+            var prior = (await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == sentinel.Id &&
+                d.SourceKind == source && d.FactKey == billFact && d.Outcome == "notified").ToListAsync(ct))
+                .Concat(recent.Where(d => d.SourceKind == source && d.FactKey == billFact && d.Outcome == "notified")).ToList();
+            if (prior.Any(d => d.MaterialKey == billMaterial)) (decision.Outcome, decision.Reason) = ("silent", "duplicate_material");
+            else if (prior.Any(d => d.Completion == "completed")) (decision.Outcome, decision.Reason) = ("silent", "tracking_closed");
+            else if (prior.Any(d => d.ObservedAt > observation.ObservedAt)) (decision.Outcome, decision.Reason) = ("silent", "stale_evidence");
+            else
+            {
+                decision.MessageId = await NotifyAsync(sentinel, GmailNoticeContent(billSummary, decision.ReferenceUrl),
+                    SentinelNotificationPreview.FromSummary(billSummary), now, ct, speechText: billSummary);
+                decision.Outcome = "notified";
+            }
+        }
+        else if (assessment is { Outcome: "notify", FactKey: { } fact, MaterialKey: { } material, Summary: { } summary })
         {
             var last = recent.LastOrDefault(d => d.FactKey == fact && (d.Outcome == "notified" || d.PendingSummary != null) &&
                     (!sentinel.IsGeneral || d.ThreadKey == observation.ThreadKey))
