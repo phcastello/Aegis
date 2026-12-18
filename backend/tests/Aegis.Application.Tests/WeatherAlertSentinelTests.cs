@@ -37,7 +37,7 @@ public sealed class WeatherAlertSentinelTests
         var notified = Assert.Single(await Decisions(f, id), d => d.Outcome == "notified");
         Assert.Equal("official_alert", notified.Reason);
         Assert.Equal(WeatherAlertSource.SourceKind, notified.Source);
-        Assert.Equal("https://apiprevmet3.inmet.gov.br/avisos/rss", notified.ReferenceUrl);
+        Assert.Equal("https://avisos.inmet.gov.br/", notified.ReferenceUrl);
         var message = await f.Db.ChatMessages.SingleAsync(m => m.Id == notified.MessageId);
         Assert.Contains("Chuvas intensas", message.Content);
         Assert.Contains("INMET", message.Content);
