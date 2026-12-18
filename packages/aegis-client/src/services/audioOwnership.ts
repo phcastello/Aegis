@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { clientEnvironment } from './clientEnvironment';
 
 /** The returned lease is idempotent, including late callbacks after cancellation. */

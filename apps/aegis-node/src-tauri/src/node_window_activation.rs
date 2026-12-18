@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Windows notification actions start quietly; only a resolved body-open shows the UI.
 
 pub fn background_launch(args: &[String]) -> bool {

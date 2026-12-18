@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export type UpdatePhase = 'discovery' | 'download' | 'verification' | 'install_permission' | 'installer_launch';
 
 const messages: Record<string, [UpdatePhase, string]> = {

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Small live latency experiment on disposable resources; no personal data.
 
 Credentials are inherited in memory from the existing API container. The generated

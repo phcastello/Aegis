@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Net;
 using System.Net.Sockets;
 using System.Text;

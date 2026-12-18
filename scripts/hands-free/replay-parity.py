@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Replay frozen private WAVs through the Android C++ detector and accepted PoC.
 
 Run with the existing PoC Python environment. Requires the host build of the

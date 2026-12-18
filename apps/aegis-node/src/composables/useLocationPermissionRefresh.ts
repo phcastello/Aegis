@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { onBeforeUnmount, onMounted, type Ref } from 'vue';
 import { locationApi, type LocationPermissions } from '../services/domains.js';
 import type { Platform } from '../services/runtime.js';

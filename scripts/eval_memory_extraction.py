@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Opt-in, read-only live eval of the production Memory extractor policy and JSON schema."""
 
 import json

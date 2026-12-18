@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Build evaluation-only public negatives; never accesses the owner's recordings."""
 
 import argparse

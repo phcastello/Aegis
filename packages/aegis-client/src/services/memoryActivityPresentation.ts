@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { MemoryActivityKind, MemoryActivitySection } from '../types/chat';
 
 export const memoryActivityLabels: Record<MemoryActivityKind, { title: string; section: string }> = {

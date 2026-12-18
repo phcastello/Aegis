@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Provision, run and remove disposable live v0.6.0 Memory acceptance stacks.
 
 Requires Docker Compose, reachable real models and AEGIS_MEMORY_ACCEPTANCE_LIVE=YES.

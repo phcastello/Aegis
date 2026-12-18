@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Chromium, Vue and HTTP streaming; private in-memory API and simulated
 // native IPC. These checks do not attest physical Android/Windows behavior.
 import assert from 'node:assert/strict';

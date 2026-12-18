@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Fedora voice capture and playback through the user's PipeWire session.
 use crate::{
     windows_voice_backend::{Result, TurnAudio},

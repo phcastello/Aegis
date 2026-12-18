@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! One reminder-time MPRIS check on the current desktop session bus.
 use gtk::{
     gio::{bus_get_sync, prelude::CancellableExt, BusType, Cancellable, DBusCallFlags},

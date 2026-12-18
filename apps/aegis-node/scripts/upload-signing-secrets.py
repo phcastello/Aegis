@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Upload existing signing material to aegis-native-signing through gh's stdin."""
 import base64
 import json

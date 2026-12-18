@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Prompts;
 using Aegis.Application.Runtime;
 using Aegis.Infrastructure.Persistence;

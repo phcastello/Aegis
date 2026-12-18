@@ -1,3 +1,5 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script setup lang="ts">
 import { computed } from 'vue';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';

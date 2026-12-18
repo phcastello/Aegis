@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Exercise the actual production bundle, serving the existing Tauri CSP.
 // The simulated agent string exercises the branch; Android instrumentation
 // supplies evidence from the genuine WebView provider as well.

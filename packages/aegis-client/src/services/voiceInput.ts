@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Device IDs stay on this installation and are never sent with transcription metadata.
 const PREFERENCE_KEY = 'aegis.voice.input.v1';
 

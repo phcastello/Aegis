@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Windows PowerShell 5 projects the real WinRT history API. Inspect only Aegis's
 // generic outbox card; never return reminder text, XML, tokens or other apps.
 // https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotificationhistory.gethistory

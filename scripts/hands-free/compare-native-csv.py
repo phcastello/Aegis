@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Compare an on-device replay CSV with the accepted frozen PoC on the same WAV.
 
 The CSV is produced by replay-native.cpp (same core used by JNI). Run on the

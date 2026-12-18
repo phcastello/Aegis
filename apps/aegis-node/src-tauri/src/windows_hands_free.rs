@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! One opt-in listener per desktop installation. The worker owns the microphone,
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{

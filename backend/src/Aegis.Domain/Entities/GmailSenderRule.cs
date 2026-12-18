@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Domain.Entities;
 
 // One rule per exact sender address (lowercase). Absence of a row means no rule.

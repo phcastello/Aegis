@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """CPU whisper.cpp Tiny Q5_1 gated by streaming Silero VAD, without paid STT."""
 from collections import deque
 import importlib.metadata

@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Install the complete, pinned set of platform-independent wheels without running package code."""
 import hashlib
 from pathlib import Path, PurePosixPath

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Tools;
 
 /// <summary>Reads a public page from the Aegis server. Implementations must refuse non-public destinations.</summary>

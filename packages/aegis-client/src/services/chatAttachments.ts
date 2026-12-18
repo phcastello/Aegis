@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { clientEnvironment, type SharedAttachment } from './clientEnvironment';
 import { requestJson } from './aegisApi';
 

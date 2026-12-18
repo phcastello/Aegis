@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text.Json;

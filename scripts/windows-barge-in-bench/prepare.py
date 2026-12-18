@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Prepare reproducible public room-echo and locally synthesized voice fixtures.
 
 No private captures are used or uploaded; the explicit output directory is

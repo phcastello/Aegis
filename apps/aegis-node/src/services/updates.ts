@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { Channel, invoke, Resource } from '@tauri-apps/api/core';
 import { validateWindowsUpdate, type DistributionDetails } from './updateMetadata.js';
 import type { RuntimeInfo } from './runtime.js';

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // adb shell joins its arguments into a remote shell command. Optional empty
 // values must be omitted, otherwise am consumes the next option as their value.
 import assert from 'node:assert/strict';

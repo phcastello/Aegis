@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Layered Windows CI evidence: public/real NSIS upgrade, then the same sources'
 // isolated native runtimes using one API database, OS vault and WebView profile.
 // Published executables retain their production HTTPS configuration. They are

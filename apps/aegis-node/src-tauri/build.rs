@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 #[cfg(feature = "native-runtime")]
 #[path = "hands_free_acl.rs"]
 mod hands_free_acl;

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Validate and copy the frozen private model for explicit Android SAF import.
 
 No training, networking, model changes or public upload. Output must be new and

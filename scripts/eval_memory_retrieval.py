@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Opt-in embedding relevance benchmark against an isolated diagnostics API.
 
 Seed the manual acceptance fixture first. This script calls only retrieval, never chat.

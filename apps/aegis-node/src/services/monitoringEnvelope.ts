@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { Circle, Place } from './domains.js';
 
 // Uniform padding around every member of the real union, matching the backend.

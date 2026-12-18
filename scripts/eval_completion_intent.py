@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Bounded live intent eval: production catalog/prompt, synthetic tool results only.
 
 Does not execute application tools, send notifications, or contact Google. Uses

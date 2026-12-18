@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type MarkdownIt from 'markdown-it';
 import { researchFavicon, researchSite } from './researchSites';
 import type { WebResearch, WebResearchSource } from '../types/chat';

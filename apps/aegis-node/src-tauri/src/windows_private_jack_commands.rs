@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use crate::{desktop_private_speech, windows_private_jack as jack};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};

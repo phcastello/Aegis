@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Emulator-only comparison: one disposable database survives the actual APK upgrade.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';

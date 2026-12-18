@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Offline comparison of hands-free latency exports (desktop and Android, schema 2).
 
 Usage: python3 -I scripts/hands-free/compare-wake-exports.py FILE... [--days-since D] [--days-until D] [--json]

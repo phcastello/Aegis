@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Incremental CPU adapter for the locally trained, quantized microWakeWord model.
 
 Runtime needs numpy, pymicro-features and ai-edge-litert only; no TensorFlow.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Passed to CDP as a self-contained function. Tauri's invoke/ipc properties are
 // read-only; observe the browser transport without replacing native contracts.
 export function installWindowsIpcObserver(options = {}) {

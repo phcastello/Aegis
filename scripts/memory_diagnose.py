@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Format the opt-in Memory diagnostics API; retrieval may embed the query server-side."""
 
 import argparse

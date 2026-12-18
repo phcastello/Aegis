@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 from pathlib import Path
 import struct,json,hashlib,sys,math,os
 import numpy as np

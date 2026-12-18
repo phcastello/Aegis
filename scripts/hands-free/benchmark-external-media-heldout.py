@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Local-only replay of pre-selected held-out positives and media. The archive
 must contain index.json with name, decisionSample, pcmSha256 for each WAV.
 No audio, private filenames, event offsets or per-clip scores enter the report.

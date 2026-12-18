@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Real Windows toast actions use a registered URI activation and a native durable outbox.
 //! Reminder-action URIs contain only an opaque local ActionId. Credentials and interaction tokens stay native.
 use crate::node_notification::{

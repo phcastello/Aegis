@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Nodes;
 
 public sealed record NodeDomainCommand(Guid CommandId, string Capability, int CapabilityVersion, DateTimeOffset ExpiresAt, object Input);

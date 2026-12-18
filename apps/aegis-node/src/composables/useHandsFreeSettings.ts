@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { handsFree, handsFreeError, isBatteryAutomationLive, type HandsFreeDiagnosticCode, type HandsFreeOperation, type HandsFreeState, type HandsFreeOptions, type HandsFreeBatteryMode } from '../services/handsFree.js';
 

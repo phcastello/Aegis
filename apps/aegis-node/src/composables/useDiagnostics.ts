@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, ref } from 'vue';
 import { diagnosticServices, type BackendStatus, type DiagnosticServices, type RuntimeInfo } from '../services/runtime.js';
 

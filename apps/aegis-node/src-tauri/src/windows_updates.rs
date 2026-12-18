@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Preserve the official updater's signature/version verification, then bind the
 // same downloaded bytes to the shared distribution hash before native install.
 use crate::updates;

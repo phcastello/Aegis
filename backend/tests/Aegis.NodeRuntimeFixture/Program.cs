@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Reflection;
 using Aegis.Api.Controllers;
 using Aegis.Api.Nodes;

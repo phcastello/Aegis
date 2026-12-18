@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Actual reqwest HTTP requests, not an Api trait mock. Never report auth/token bodies.
 struct HttpFixture {
     origin: String,

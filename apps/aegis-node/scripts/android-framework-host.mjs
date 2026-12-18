@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // The native test reports only fixed phases and a numeric WebView provider
 // major. Neither an absent UI checkpoint nor an arbitrary timeout is evidence.
 export const handsFreeWebViewPhases=['hands_free_real_ipc_initial_state','hands_free_real_setup_ui','hands_free_unsupported_webview_warning'];

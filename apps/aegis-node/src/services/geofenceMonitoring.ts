@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { dateLabel, type Geofence, type GeofenceDiagnosticEvent, type GeofencePresenceDiagnostic } from './domains.js';
 
 const observationReasons = new Set(['confirmed', 'awaiting_confirmation', 'accuracy_insufficient', 'near_boundary', 'outside_initial', 'inside_initial']);

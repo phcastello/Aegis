@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Native reminder playback with a fixed headset route during quiet hours.
 use crate::{
     desktop_activity::RECENT_INPUT_MS,

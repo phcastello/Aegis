@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Opt-in queue for the private wake-word dataset. A clip belongs to the pairing
 //! that heard it. Release the SQLite lock before any network request.
 use crate::{

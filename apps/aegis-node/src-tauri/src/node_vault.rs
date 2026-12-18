@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use super::node_identity::{Record, Vault};
 // Names are part of the persisted identity contract; preserve them across releases.
 const SERVICE: &str = "com.aegis.node.identity.v1";

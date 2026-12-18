@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Closed native hands-free controls. Audio and credentials never cross WebView IPC.
 use serde_json::{json, Value};
 #[cfg(any(windows, target_os = "linux"))]

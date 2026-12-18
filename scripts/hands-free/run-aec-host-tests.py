@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Verify the APK's actual AEC3 JNI and Kotlin bridge with synthetic audio.
 
 Build the standalone app/src/main/cpp/echo CMake project on Linux, with JAVA_HOME

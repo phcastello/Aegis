@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use crate::node_identity::{HttpApi, Identity, IdentityStatus, NodeView, PairingCode};
 use crate::node_vault::OsVault;
 type NativeIdentity = Identity<OsVault, HttpApi>;

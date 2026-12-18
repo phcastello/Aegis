@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Verify the distributable APK using public identity and official Android tools.
 
 Provider configuration is compared in memory; no Firebase value is printed.

@@ -113,3 +113,23 @@ O [registro técnico da v0.7.2](docs/v0.7.2-implementation.md) preserva as etapa
 | [v0.1.2](https://github.com/phcastello/Aegis/tree/v0.1.2) | Bonk the Bot! | Avaliação das respostas da assistente. |
 | [v0.1.1](https://github.com/phcastello/Aegis/tree/v0.1.1) | Finding My Voice | Ajustes de comportamento e tom da conversa. |
 | [v0.1.0](https://github.com/phcastello/Aegis/tree/v0.1.0) | Hello, Aegis | Primeira versão funcional e acessível. |
+
+## Licença e autoria
+
+**Aegis — criada originalmente por Pedro Hasson Castello.**
+
+Copyright © 2026–2027 Pedro Hasson Castello. **Todos os direitos reservados.**
+
+O código está público somente para leitura. Nenhuma licença é concedida:
+copiar, modificar, distribuir, usar comercialmente ou vender exige autorização
+prévia e por escrito. Isso não afeta os direitos que os Termos de Serviço do
+GitHub dão de ver e fazer fork dentro do GitHub, nem os direitos de terceiros
+sobre o material deles. Fornecido sem garantia. Texto completo, em português e
+inglês, em [`LICENSE`](LICENSE). Veja também [`AUTHORS.md`](AUTHORS.md),
+[`NOTICE.md`](NOTICE.md) e [`docs/licenciamento.md`](docs/licenciamento.md). Na
+aplicação, os avisos estão em **Configurações → Sobre**.
+
+---
+
+Copyright © 2026–2027 Pedro Hasson Castello. **All rights reserved.** The source
+is public for reading only and no license is granted; see [`LICENSE`](LICENSE).

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! AGD4 reference-conditioned detector, sharing the exact frozen Aegis
 //! Android model weights and causal feature ordering. Its score is evidence,
 //! not a replacement for clock alignment, echo cancellation or VAD.

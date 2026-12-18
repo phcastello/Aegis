@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
 
 /** Touch-only drawer drag. Native vertical and nested horizontal scrolling keep priority. */

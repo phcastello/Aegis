@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Prompts;

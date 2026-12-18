@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! PCM16 mono at 16 kHz. Election quality compares the last half-second with
 //! the preceding second, using the same windows as the Android node.
 use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;

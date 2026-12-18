@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Infrastructure.Calendar;
 
 // Incremental sync reads (events.list with syncToken) and the ACL check. Implemented by GoogleCalendarService.

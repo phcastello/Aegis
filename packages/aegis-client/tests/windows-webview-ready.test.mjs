@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { reloadReadyWindowsPage } from './windows-webview-ready.mjs';

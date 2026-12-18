@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Development-only PNG helpers. Keep RGBA bytes intact, including translucent
 // outlines that a canvas premultiply/unpremultiply roundtrip can change.
 import assert from 'node:assert/strict';

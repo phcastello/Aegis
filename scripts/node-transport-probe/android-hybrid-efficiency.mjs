@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Emulator-only, six independent ten-minute windows. Never targets a physical Node.
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';

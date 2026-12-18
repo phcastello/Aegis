@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { clientEnvironment, onAuthorizationOpened } from './clientEnvironment';
 
 export function observeGoogleConnection(callbacks: { started?(): void; connected(): void }): () => void {

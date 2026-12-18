@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
     desktop_wake_report::{

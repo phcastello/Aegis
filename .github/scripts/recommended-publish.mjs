@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Executed only from reviewed main, after authorized dispatch and signature checks.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

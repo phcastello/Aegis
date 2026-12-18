@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Disposable emulator only. Same target-independent instrumentation measures accepted/candidate APKs.
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';

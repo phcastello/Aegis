@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { ref } from 'vue';
 import type { IdentityStatus, NodeServices, NodeView, PairingCode } from '../services/nodes.js';
 export function useNodes(services: NodeServices) {

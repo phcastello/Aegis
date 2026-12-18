@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Replay existing private WAVs through sherpa-onnx KWS; never runs Rustpotter."""
 
 import argparse

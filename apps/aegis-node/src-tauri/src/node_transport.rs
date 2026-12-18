@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Native control plane only. Never expose credentials, URLs with secrets or library errors.
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};

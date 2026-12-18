@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Compare bounded second-stage wake-word verifiers on preserved private replays.
 
 This does not train, import or activate models. Selection uses validation only;

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Run explicitly: this renders the real Vue SFCs and production styles with an
 // isolated update-state fixture. It never invokes Tauri, downloads or installs.
 import assert from 'node:assert/strict';

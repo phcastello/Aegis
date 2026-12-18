@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Build the same detector with official NDK and replay one private WAV via ADB.
 
 Explicit diagnostic session only. Uses a new shell-private /data/local/tmp

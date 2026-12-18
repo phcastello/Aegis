@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // The installed WebView identity assertions must never be retried. Only
 // discovery of the real Playwright webview on a still-live process may repeat.
 export function isWebViewAttachTimeout(error) {

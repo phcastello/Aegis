@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Windows app + Credential Manager + loopback ASP.NET Node API. No production account.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

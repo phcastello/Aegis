@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Microsoft.AspNetCore.Mvc;
 
 namespace Aegis.Api.Controllers;

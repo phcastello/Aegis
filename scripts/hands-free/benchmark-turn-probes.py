@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Additional bounded live probes on benchmark-latency's disposable API.
 
 stream: compare the first argument delta (not speakable) with complete final text.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;

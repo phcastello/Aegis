@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { requestJson } from './aegisApi';
 import type { WebResearchSourceCount } from '../types/chat';
 

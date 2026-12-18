@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Stream Open v2 using the Windows CPU inference engine and a pinned private model.
 use sha2::{Digest, Sha256};
 use std::{

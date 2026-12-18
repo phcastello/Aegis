@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Train one small ONNX head on frozen official openWakeWord embeddings, locally."""
 
 import argparse
