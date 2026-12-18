@@ -217,6 +217,16 @@ def reconciled_voice_switches(paths, before, after, runtime_env):
             and not any(key in runtime_env for key in ("AEGIS_VOICE_DIRECT_REPLY", "AEGIS_VOICE_PREWARM")))
 
 
+def reconciled_github_token(paths, before, after, runtime_env):
+    """Allow only the reviewed pass-through of the owner's GitHub token into the API container."""
+    old = "      AEGIS_VOICE_PREWARM: ${AEGIS_VOICE_PREWARM:-true}\n"
+    new = old + "      AEGIS_GITHUB_TOKEN: ${AEGIS_GITHUB_TOKEN:-}\n"
+    # The token is the owner's own value from the server's .env; the change only forwards it when the runtime has none.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and "AEGIS_GITHUB_TOKEN" not in runtime_env)
+
+
 def migration_policy(source, pending):
     for migration in pending:
         path = source / "backend/src/Aegis.Infrastructure/Migrations" / (migration + ".cs")
@@ -526,6 +536,8 @@ class PrivateHost:
                         reviewed_change = "ai-provider-routing-with-openai-still-active"
                     elif reconciled_voice_switches(paths, before, after, self.api_env):
                         reviewed_change = "voice-switches-on-by-default-and-unset"
+                    elif reconciled_github_token(paths, before, after, self.api_env):
+                        reviewed_change = "github-token-passthrough-to-api"
                     else:
                         settings = self.source / "backend/src/Aegis.Api/appsettings.json"
                         if settings.is_file() and reconciled_web_search_defaults(

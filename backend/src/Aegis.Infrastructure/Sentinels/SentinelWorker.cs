@@ -301,6 +301,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 Summary: observation.Text), Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
         }
         var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run, waitedMinutes) :
+            kind == GitHubNotificationSource.SourceKind ? await evaluator.AssessNotificationAsync(claim.Objective, observation, history, now, run) :
             await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
         if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
         if (claim.IsGeneral && kind == "gmail" && !assessment.IsUrgent) return new(observation, assessment);
@@ -516,7 +517,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             {
                 var content = newsLinks.Length > 0 ? summary + "\n\n### Fontes\n\n" +
                     string.Join('\n', newsLinks.Select(link => $"- [{link.Publisher}](<{link.Url}>)")) :
-                    GmailNoticeContent(summary, decision.ReferenceUrl);
+                    GmailNoticeContent(summary, decision.ReferenceUrl,
+                        source == GitHubNotificationSource.SourceKind ? "Abrir no GitHub" : "Abrir no Gmail");
                 // The link label stays out of the speech.
                 decision.MessageId = await NotifyAsync(sentinel, content, preview ?? SentinelNotificationPreview.FromSummary(summary), now, ct,
                     speechText: summary);
@@ -619,8 +621,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         }
     }
 
-    private static string GmailNoticeContent(string summary, string? url) =>
-        url is null ? summary : $"{summary}\n\n[Abrir no Gmail]({url})";
+    private static string GmailNoticeContent(string summary, string? url, string label = "Abrir no Gmail") =>
+        url is null ? summary : $"{summary}\n\n[{label}]({url})";
 
     private async Task<bool> NewsLimitReachedAsync(Guid id, IReadOnlyList<SentinelDecision> inBatch, DateTimeOffset now, CancellationToken ct)
     {
@@ -672,8 +674,9 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private static string SafeCode(string code) => code.Length <= 64 && code.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
         ? code : "sentinel_source_unavailable";
-    private static string? SafeLink(string source, string? value) => source == "gmail" &&
-        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
-        uri.Host == "mail.google.com" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+    private static string? SafeLink(string source, string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+        uri.UserInfo.Length == 0 && (source == "gmail" && uri.Host == "mail.google.com" ||
+            source == GitHubNotificationSource.SourceKind && uri.Host == "github.com") &&
         !uri.AbsoluteUri.Any(c => c is '(' or ')') ? uri.AbsoluteUri : null;
 }
