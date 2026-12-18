@@ -10,7 +10,7 @@ public sealed class EvalCasesTests
     private static readonly Dictionary<string, int> ExpectedCounts = new()
     {
         ["gmail_geral"] = 30, ["gmail_contas_encomendas"] = 10, ["noticias"] = 15, ["github"] = 8,
-        ["agenda"] = 8, ["tarefas"] = 10, ["chat"] = 10, ["juncao"] = 8,
+        ["agenda"] = 8, ["tarefas"] = 10, ["chat"] = 10, ["juncao"] = 9,
     };
 
     private static string CasesDirectory()
@@ -53,6 +53,6 @@ public sealed class EvalCasesTests
                 Assert.Equal(JsonValueKind.Array, row.GetProperty("tags").ValueKind);
             }
         }
-        Assert.Equal(99, ids.Count);
+        Assert.Equal(100, ids.Count);
     }
 }

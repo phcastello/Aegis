@@ -270,6 +270,7 @@ aponta para outros domínios.
 **Quem decide: o prompt.** O modelo decide se vale avisar, guiado pelo prompt
 de seleção. O código não repete esse julgamento com regras próprias: confere só a
 estrutura da resposta. Silêncio é o padrão e nunca há mais de dois avisos por dia.
+Notícias selecionadas na mesma rodada chegam em uma única mensagem, com um parágrafo e as fontes de cada uma, na ordem da seleção; a fala lê só os resumos. Uma notícia isolada segue como antes.
 **Afirmação de parte.** Quando a notícia é uma afirmação de uma empresa que o
 anúncio não prova (prova matemática, descoberta, recorde, benchmark, apuração
 anônima), o prompt manda dizer isso. Título e resumo apresentam o fato como
