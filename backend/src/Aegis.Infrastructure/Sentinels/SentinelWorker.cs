@@ -300,6 +300,13 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             return new(observation, new("notify", "independent_sources", confirmed.FactKey, confirmed.MaterialKey,
                 Summary: observation.Text), Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
         }
+        if (kind == CalendarChangeSource.SourceKind)
+        {
+            // The source already chose the change; the preview is written from the model's summary without another model call.
+            var calendarAssessment = await evaluator.AssessCalendarAsync(observation, history, now, run);
+            if (calendarAssessment is not { Outcome: "notify", Summary: { } calendarSummary }) return new(observation, calendarAssessment);
+            return new(observation, calendarAssessment, Preview: SentinelNotificationPreview.FromSummary(calendarSummary));
+        }
         var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run, waitedMinutes) :
             await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
         if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
@@ -447,7 +454,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     // One row per round outcome. A repeat of the latest outcome only moves its time, so silent rounds do not flood the table.
     private async Task RecordRoundAsync(Guid sentinelId, string kind, string round, DateTimeOffset now, CancellationToken ct)
     {
-        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected ? "round_selected" : "round_silent";
+        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected or CalendarChangeSource.ChangesSelected
+            ? "round_selected" : "round_silent";
         log?.LogInformation("Sentinel round outcome {Outcome}: {Reason}.", outcome, round);
         var latest = await db.SentinelDecisions.Where(d => d.SentinelId == sentinelId && d.SourceKind == kind &&
                 d.ThreadKey == TechnologyNewsSource.RoundThread)
