@@ -35,7 +35,9 @@ a revisão jurídica da cláusula de atribuição e da permissão da seção 5. 
 O repositório encontrado é [`phcastello/Aegis`](https://github.com/phcastello/Aegis),
 distinto de `phcastello/aegis-tts`. A conta conectada é `phcastello`, proprietária
 do repositório, com permissões de administração e escrita. O pedido autoriza
-a preparação da mudança em branch própria e PR; não autoriza merge ou release.
+a preparação da mudança em branch própria e PR, sem autorizar merge ou release.
+Registro histórico: essa autorização era específica daquele pedido de novembro e
+não vale para a versão 0.10.0.
 
 Na base não há `LICENSE`/`COPYING` geral, `AUTHORS` ou termo geral de licença no
 README. A busca dos nomes de arquivos de licença no histórico alcançável
@@ -69,7 +71,7 @@ termos de versões posteriores.
 | Biblioteca vendorizada | `android-native-keyring-store` 1.0.0 é MIT OU Apache-2.0. Os dois arquivos de licença, avisos e registro `AEGIS-PATCH.md` permanecem intactos; a atribuição à Aegis não lhes é aplicada. |
 | Android | O Gradle inclui `com.google.android.gms:play-services-location:21.3.0` e `com.google.firebase:firebase-messaging` (BoM `firebase-bom` 34.19.0), além de AndroidX e Material, em `apps/aegis-node/src-tauri/gen/android/app/build.gradle.kts`. Coberto pela permissão adicional da seção 5 de `ADDITIONAL_TERMS.md`; as dependências transitivas ainda não foram inventariadas. |
 | Infraestrutura e APIs | PostgreSQL, Qdrant, Neo4j Community e serviços externos são componentes separados no arranjo examinado. Comunicação por rede não os relicencia. Mapas, dados, modelos e APIs conservam seus termos. Este exame não decide a natureza de toda possível combinação futura. |
-| Recursos visuais | Atualizado: o titular declarou em 17/12/2026 que os desenhos e animações Ruri foram criados por ele. `packages/aegis-client/src/assets/ruri-source.md` ainda descreve o uso de PixelLab e deve ser atualizado. |
+| Recursos visuais | Atualizado: o titular declarou em 17/12/2026 que os desenhos e animações Ruri foram criados por ele. |
 
 ### Android: permissão adicional (atualizado em 17/12/2026)
 
@@ -97,19 +99,20 @@ identifica o alcance de cada entrada; não é um SBOM completo de binários.
 
 | Disposição | Aplicação nesta proposta |
 | --- | --- |
-| Seção 0: Avisos Legais Apropriados | Configurações → Sobre apresenta criador e copyright, ausência de garantia, direito de redistribuir sob a licença e acesso ao texto integral. |
-| Seção 5(d) | Atualizado: o aviso aparece em Configurações → Sobre do host nativo (Android e Windows), `apps/aegis-node/src/App.vue`. A PWA não tem tela Sobre nesta versão; a exceção da seção 5(d) para interfaces sem avisos é preservada. |
+| Seção 0: Avisos Legais Apropriados | Configurações → Sobre apresenta, antes dos quatro textos expansíveis: criação original e copyright de Pedro Hasson Castello, direito de usar, modificar e redistribuir sob AGPL-3.0-only, aviso SEM GARANTIA com remissão às seções 15 a 17, e link "Código-fonte do projeto" para o repositório. |
+| Seção 5(d) | Atualizado: o aviso aparece em Configurações → Sobre do host nativo (Android e Windows), `apps/aegis-node/src/App.vue`, pelo componente `packages/aegis-client/src/components/LegalNotices.vue`. A PWA não tem tela Sobre nesta versão; a exceção da seção 5(d) para interfaces sem avisos é preservada. |
 | Seção 7(b) | Apenas identificação razoável da pessoa que criou o material original. Aceita tradução, adaptação, consolidação e delimitação da contribuição; não força atribuição falsa de alterações. |
 | Seção 7: aviso nas fontes | Cabeçalho SPDX em arquivos de implementação próprios, com remissão a `ADDITIONAL_TERMS.md` (commit separado). Migrações, arquivos gerados, `vendor/` e `gen/` ficam sem cabeçalho. |
 | Seção 7: permissão Google/Firebase | `ADDITIONAL_TERMS.md`, seção 5. |
 | Seções 7 e 10: limites | Sem logotipo, link promocional, banner permanente, pagamento, restrição comercial ou necessidade de aprovação. Forks podem reorganizar os créditos e renomear o produto. Não se impede a remoção de restrições incompatíveis. |
 | Seção 13 | A seção Sobre oferece acesso ao repositório do projeto. Na publicação de uma versão modificada, oferecer de forma proeminente o Código-Fonte Correspondente exato aos usuários remotos; um link genérico ao upstream não basta para um fork diferente. |
 
-Os quatro textos legais são importados no componente Vue e ficam incluídos no
-JavaScript do aplicativo, para leitura mesmo sem rede após o carregamento.
-Como a PWA não importa o componente, o build Docker da PWA não muda. O link de código usa o navegador do sistema no host nativo e um
-link comum na PWA. Não foram alterados contratos de API, identidade de versão,
-atualizadores ou lógica funcional.
+Os quatro textos legais (LICENSE, ADDITIONAL_TERMS.md, AUTHORS.md e NOTICE.md) são
+importados no componente Vue e ficam incluídos no JavaScript do aplicativo, para
+leitura sem rede após o carregamento. A PWA não importa o componente, então seu
+build não muda. O link "Código-fonte do projeto" usa o navegador do sistema no
+host nativo, pelo `openClientLink`. Não foram alterados contratos de API, identidade
+de versão, atualizadores ou lógica funcional.
 
 O restante da disponibilização de Código-Fonte Correspondente, instruções de
 instalação quando exigíveis e avisos de terceiros deve acompanhar cada futura
@@ -160,7 +163,6 @@ instalador foi construído, assinado ou publicado nesta tarefa.
 - Dependências transitivas de Google Play Services e Firebase, e termos do Android SDK.
 - Revisão jurídica da cláusula de atribuição (seção 7(b)) e da permissão da seção 5.
 - Dependências Rust em MPL-2.0 e demais itens da tabela de dependências acima.
-- Atualizar `packages/aegis-client/src/assets/ruri-source.md`, que ainda descreve PixelLab.
 - Validação física em Android e Windows/WebView2 e build Docker, não executados nesta versão.
 
 ## Fontes normativas consultadas

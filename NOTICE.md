@@ -9,7 +9,8 @@ O código original da Aegis é disponibilizado sob a GNU Affero General Public
 License, **versão 3 exclusivamente** (`AGPL-3.0-only`), em [`LICENSE`](LICENSE).
 Os arquivos que remetem a [`ADDITIONAL_TERMS.md`](ADDITIONAL_TERMS.md) estão
 também sujeitos aos termos de atribuição razoável ali previstos, conforme a
-seção 7(b). O identificador da licença base, isoladamente, não descreve esses
+seção 7(b). A permissão adicional da seção 5 de `ADDITIONAL_TERMS.md` aplica-se a
+todo o programa, com ou sem cabeçalho de licença no arquivo. O identificador da licença base, isoladamente, não descreve esses
 termos adicionais. Este aviso e os termos adicionais não modificam o texto da
 AGPLv3.
 
