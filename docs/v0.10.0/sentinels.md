@@ -362,6 +362,7 @@ O que avisa:
 - Cancelamento de evento que estava nas próximas 48 horas, exceto eventos que o proprietário organizou em agenda própria sem outros editores.
 - Mudança de início, fim ou dia inteiro, quando o horário antigo ou o novo cai nas próximas 48 horas. Isso inclui um evento que entrou na janela vindo de mais adiante.
 - Mudança de local ou de título, nas mesmas condições.
+- Convite novo ou mudança de horário, numa agenda própria, que sobrepõe outro compromisso do proprietário em agenda própria: o aviso cita um deles e diz se há outros no mesmo horário. Eventos de agendas compartilhadas não entram nem recebem a nota. Regras de contagem e limites em [agenda-conflitos.md](agenda-conflitos.md). Várias ocorrências de uma série, avisadas juntas, não recebem essa nota.
 - Várias ocorrências de uma mesma série alteradas na mesma rodada viram um único aviso ("3 ocorrências").
 
 O que não avisa:
