@@ -1403,6 +1403,46 @@ public sealed partial class CalendarTests
     }
 
     [Fact]
+    public async Task MovedEventNamesNoCopyOfItselfInAnotherOwnedCalendar()
+    {
+        using var f = new Fixture();
+        f.Google.AddCalendar("diario", "Diario", "owner");
+        f.Google.AddEvent()["iCalUID"] = "uid-1";
+        var copy = SetTimes(f.Google.AddEvent("copia", "diario"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00");
+        copy["summary"] = "Reunião";
+        copy["iCalUID"] = "uid-1";
+        await new CalendarListEventsTool(f.Calendar, f.ToolContext).ExecuteAsync(Empty, await f.Context());
+        var moved = await f.Update.ExecuteAsync(Args(new { eventId = "event1", start = "2026-10-10T14:30:00-03:00", end = "2026-10-10T15:30:00-03:00" }), await f.Context());
+        Assert.True(moved.Success);
+        Assert.False(JsonDocument.Parse(moved.Content).RootElement.TryGetProperty("conflictSummary", out _));
+    }
+
+    [Fact]
+    public async Task CopyOfAnotherEventInTwoOwnedCalendarsIsNamedOnce()
+    {
+        using var f = new Fixture();
+        f.Google.AddCalendar("diario", "Diario", "owner");
+        var consulta = SetTimes(f.Google.AddEvent("consulta"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00");
+        consulta["summary"] = "Consulta";
+        consulta["iCalUID"] = "uid-2";
+        var copy = SetTimes(f.Google.AddEvent("copia", "diario"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00");
+        copy["summary"] = "Consulta";
+        copy["iCalUID"] = "uid-2";
+        var result = await f.LegacyCreate.ExecuteAsync(Args(new { summary = "Dentista", start = Start, end = End, allDay = false }), await f.Context());
+        Assert.Equal("Sobrepõe-se a Consulta no horário pedido.", JsonDocument.Parse(result.Content).RootElement.GetProperty("conflictSummary").GetString());
+    }
+
+    [Fact]
+    public async Task RecurringProposalNotesThatOnlyTheFirstOccurrenceWasChecked()
+    {
+        using var f = new Fixture();
+        SetTimes(f.Google.AddEvent("consulta"), "2026-10-10T14:30:00-03:00", "2026-10-10T15:30:00-03:00")["summary"] = "Consulta";
+        var result = await f.Calendar.PrepareAsync(CalendarActionTypes.Create, "primary", "new-id",
+            new(Summary: "Academia", Start: Start, End: End, AllDay: false, Recurrence: new CalendarRecurrenceData("weekly", 1, ["saturday"], 4)));
+        Assert.Equal("Sobrepõe-se a Consulta no horário pedido. Só a primeira ocorrência foi checada.", result.ConflictSummary);
+    }
+
+    [Fact]
     public async Task SharedCalendarTargetGetsNoConflictNoteAndOwnedTargetNamesOnlyOwnedEvents()
     {
         using var f = new Fixture();

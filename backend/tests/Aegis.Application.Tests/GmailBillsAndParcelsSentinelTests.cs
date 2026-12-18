@@ -55,6 +55,36 @@ public sealed class GmailBillsAndParcelsSentinelTests
     }
 
     [Theory]
+    [InlineData("ENEL", "Enel SP")]
+    [InlineData("Enel", "  ENEL S.A. ")]
+    [InlineData("Companhia Sabesp", "SABESP")]
+    public async Task OneIssuerWrittenDifferentlyWithSameAmountAndDateKeepsOneKey(string issuer, string other)
+    {
+        var first = await new SentinelEvaluator(new TestModel(Bill(BillQuote, issuer: issuer)))
+            .AssessGeneralAsync(Mail(BillText, thread: "t1", id: "m1"), [], Now, default);
+        var second = await new SentinelEvaluator(new TestModel(Bill(BillQuote, issuer: other)))
+            .AssessGeneralAsync(Mail(BillText, thread: "t2", id: "m2"), [], Now, default);
+
+        Assert.Equal(first.FactKey, second.FactKey);
+    }
+
+    // Negative case: different issuers with the same amount and due date are two bills, both notified.
+    [Theory]
+    [InlineData("ENEL", "Sabesp")]
+    [InlineData("Banco do Brasil", "Banco Bradesco")]
+    public async Task DifferentIssuersWithSameAmountAndDateKeepDistinctKeys(string issuer, string other)
+    {
+        var first = await new SentinelEvaluator(new TestModel(Bill(BillQuote, issuer: issuer)))
+            .AssessGeneralAsync(Mail(BillText, thread: "t1", id: "m1"), [], Now, default);
+        var second = await new SentinelEvaluator(new TestModel(Bill(BillQuote, issuer: other)))
+            .AssessGeneralAsync(Mail(BillText, thread: "t2", id: "m2"), [], Now, default);
+
+        Assert.Equal("notify", first.Outcome);
+        Assert.Equal("notify", second.Outcome);
+        Assert.NotEqual(first.FactKey, second.FactKey);
+    }
+
+    [Theory]
     [InlineData("shipped", "unknown", "status-shipped", "Loja Azul: pedido enviado")]
     [InlineData("out_for_delivery", "unknown", "status-out_for_delivery", "Loja Azul: saiu para entrega")]
     [InlineData("delivered", "completed", "status-delivered", "Loja Azul: entregue")]
