@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """PipeWire output-open bench for the Aegis Linux voice output (pw-play).
 
 Question: how much earlier would a sound start if the pw-play process were already

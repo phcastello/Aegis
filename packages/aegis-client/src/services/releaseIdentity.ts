@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 /** Editorial identity belongs to a release family; the caller owns its runtime/build version. */
 export function getReleaseIdentity(value?: string | null) {
   const version = value?.trim().replace(/^v/, '') ?? '';

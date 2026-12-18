@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Local pixel retouches of the owner's approved PixelLab/Pixelorama export.
 // No model, pose generation, body transforms or dependency on earlier wave art.
 import assert from 'node:assert/strict';

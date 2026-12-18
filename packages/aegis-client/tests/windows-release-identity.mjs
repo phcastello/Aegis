@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Launch the installed executable on a disposable Windows runner, without pairing.
 // CDP observes the real WebView2 and Tauri bridge; only private API data is stubbed.
 import assert from 'node:assert/strict';

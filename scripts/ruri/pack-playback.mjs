@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Pack existing approved pixels into one texture. Runtime loops only change
 // the crop, never the image URL or texture dimensions. No art is retouched here.
 import assert from 'node:assert/strict';

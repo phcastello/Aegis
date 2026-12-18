@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Read the current layout, never an IntersectionObserver snapshot from an older
 // conversation. Checking the final strip also works for messages taller than the
 // viewport and avoids exact intersection ratios on fractional WebView pixels.

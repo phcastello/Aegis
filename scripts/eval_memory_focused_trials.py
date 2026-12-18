@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Run critical v0.6.0 conversations once in each of three clean isolated APIs.
 
 Provide three disposable API URLs in AEGIS_MEMORY_FOCUSED_BASE_URLS, separated by commas.

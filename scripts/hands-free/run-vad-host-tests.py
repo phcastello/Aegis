@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Run real Kotlin endpointing against host JNI/libfvad; no microphone/model/network is used.
 
 Build aegis_microwakeword with AEGIS_BUILD_VAD_HOST_JNI=ON first. Standard Android

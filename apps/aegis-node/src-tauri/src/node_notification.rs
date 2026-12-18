@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! The only remotely executable operation. No credential or arbitrary OS error is public.
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, future::Future, pin::Pin};

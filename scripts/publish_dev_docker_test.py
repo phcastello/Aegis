@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Opt-in recovery rehearsal with synthetic data and already-built local images.
 
 AEGIS_PUBLISH_TEST_OLD_IMAGE=sha256:... AEGIS_PUBLISH_TEST_NEW_IMAGE=sha256:... \

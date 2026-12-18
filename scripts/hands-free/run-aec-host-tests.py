@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Verify the APK's actual AEC3 JNI and Kotlin bridge with synthetic audio.
 
 Build the standalone app/src/main/cpp/echo CMake project on Linux, with JAVA_HOME

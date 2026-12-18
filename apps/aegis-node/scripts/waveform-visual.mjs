@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Host visual inspection driven by production Kotlin output; no DSP is reimplemented here.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

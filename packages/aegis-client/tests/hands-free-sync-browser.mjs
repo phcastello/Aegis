@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Real Vue/Chromium + HTTP; native identity/event journal and remote writes are simulated. No device evidence.
 import assert from 'node:assert/strict';
 import http from 'node:http';

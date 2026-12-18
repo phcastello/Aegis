@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Pedro Hasson Castello
+# See ADDITIONAL_TERMS.md for the attribution term.
+
 """Incremental CPU adapter for the locally trained, quantized microWakeWord model.
 
 Runtime needs numpy, pymicro-features and ai-edge-litert only; no TensorFlow.

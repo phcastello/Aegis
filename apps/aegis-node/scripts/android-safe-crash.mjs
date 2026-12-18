@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Test-only crash evidence: discard messages, frames, paths and process/device identifiers.
 export function safeAndroidCrashTypes(logcat) {
   const types = new Set();

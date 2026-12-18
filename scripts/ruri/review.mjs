@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Development-only review artifacts. The shipped PNG, rather than the recipe's
 // reconstruction, is displayed. Diagnostic pixel counts never approve artwork.
 import { createHash } from 'node:crypto';

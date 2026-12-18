@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { getTranscriptionStatus, transcribeAudio } from '../services/aegisApi';
 import { DIGITAL_ZERO_FLOOR, classifyPcmSignal, getPreferredVoiceInput, setPreferredVoiceInput } from '../services/voiceInput';

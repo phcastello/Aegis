@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Device IDs stay on this installation and are never sent with transcription metadata.
 const PREFERENCE_KEY = 'aegis.voice.input.v1';
 

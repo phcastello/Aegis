@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 // Assertions shared by the real Windows WebView2 and Android WebView smoke tests.
 // API responses are disposable test data; the native IPC bridge is never replaced.
 import assert from 'node:assert/strict';

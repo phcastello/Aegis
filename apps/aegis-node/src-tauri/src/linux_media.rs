@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
 //! One reminder-time MPRIS check on the current desktop session bus.
 use gtk::{
     gio::{bus_get_sync, prelude::CancellableExt, BusType, Cancellable, DBusCallFlags},
