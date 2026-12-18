@@ -127,10 +127,13 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
                     (status.ValueKind != JsonValueKind.String || status.GetString() != "completed"))
                     throw new SentinelSourceException("sentinel_invalid_task_output");
             }
+            // The model may write prose before the object, fenced or not. The object must end the reply; trailing text or a second object fails the parse.
+            // shortcut: a brace in the prose before the object also fails the parse (round silent), upgrade if that shows up in practice.
             var content = response.Content.Trim();
-            if (content.StartsWith("```json\n", StringComparison.OrdinalIgnoreCase) && content.EndsWith("```", StringComparison.Ordinal))
-                content = content[8..^3].Trim();
-            return JsonSerializer.Deserialize<Output>(content, Json) ?? throw new SentinelSourceException("sentinel_invalid_task_output");
+            if (content.EndsWith("```", StringComparison.Ordinal)) content = content[..^3].TrimEnd();
+            var start = content.IndexOf('{');
+            if (start < 0) throw new SentinelSourceException("sentinel_invalid_task_output");
+            return JsonSerializer.Deserialize<Output>(content[start..], Json) ?? throw new SentinelSourceException("sentinel_invalid_task_output");
         }
         catch (JsonException) { throw new SentinelSourceException("sentinel_invalid_task_output"); }
     }
