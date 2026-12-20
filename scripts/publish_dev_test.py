@@ -343,6 +343,28 @@ class PublicationTests(unittest.TestCase):
         missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m"}}}}
         self.assertEqual(dev.apply_reviewed_env_updates(missing), (missing, []))
 
+    def test_deploy_applies_the_reviewed_update_to_the_candidate_only_when_backend_is_deployed(self):
+        def run(images):
+            with tempfile.TemporaryDirectory() as tmp:
+                host = object.__new__(dev.PrivateHost)
+                host.op, host.project, host.deploy_root = Path(tmp), "p", Path(tmp)
+                host.images = images
+                host.config = {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": "7000", "K": "v"}},
+                                            "aegis-pwa": {}}}
+                host.run = lambda *a, **k: ""
+                host.deploy({"sha": "a" * 40, "pending": []})
+                candidate = json.loads((host.op / "deployment.compose.private.json").read_text())
+                report = host.op / "env-updates.json"
+                return (candidate["services"]["aegis-api"]["environment"], host.config["services"]["aegis-api"]["environment"],
+                        json.loads(report.read_text()) if report.exists() else None)
+        env, original, report = run({"backend": "img"})
+        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v"})
+        self.assertEqual(original["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
+        self.assertEqual(report, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"}])
+        env, _, report = run({"pwa": "img"})
+        self.assertEqual(env["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
+        self.assertIsNone(report)
+
     def test_docs_only_no_application_mutation(self):
         host = FixtureHost()
         dev.publish(host, plan(components=()), {})
