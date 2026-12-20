@@ -399,7 +399,7 @@ public sealed partial class CalendarTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FiveEventBatchFitsExistingTurnBudgetAfterSevenQueries(bool streaming)
+    public async Task FiveEventBatchFitsExistingTurnBudgetAfterNineteenQueries(bool streaming)
     {
         using var f = new Fixture();
         var batch = Args(new { events = Enumerable.Range(1, 5).Select(i => DirectArgs("Prova " + i)).ToArray() });
@@ -417,7 +417,7 @@ public sealed partial class CalendarTests
             Assert.True(chunks[^1].IsDone);
         }
         else Assert.Equal("Cinco eventos criados.", (await loop.RunAsync(request, context)).Content);
-        Assert.Equal(9, model.Calls);
+        Assert.Equal(21, model.Calls);
         Assert.Equal(5, f.Google.Events.Count);
         Assert.Equal(5, f.Db.PendingCalendarActions.Count(a => a.ExecutedAt != null));
     }
@@ -428,13 +428,13 @@ public sealed partial class CalendarTests
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         {
             Calls++;
-            var name = Calls < 8 ? "calendar_get_status" : "calendar_create_event";
-            var args = Calls == 8 ? batch : Empty;
-            IReadOnlyList<ModelToolCall> calls = Calls < 9 ? [new("call_" + Calls, name, args)] : [];
-            if (Calls == 9) Assert.Empty(request.Tools);
-            IReadOnlyList<JsonElement> output = Calls < 9
+            var name = Calls < 20 ? "calendar_get_status" : "calendar_create_event";
+            var args = Calls == 20 ? batch : Empty;
+            IReadOnlyList<ModelToolCall> calls = Calls < 21 ? [new("call_" + Calls, name, args)] : [];
+            if (Calls == 21) Assert.Empty(request.Tools);
+            IReadOnlyList<JsonElement> output = Calls < 21
                 ? [Args(new { type = "function_call", call_id = "call_" + Calls, name, arguments = args.GetRawText() })] : [];
-            return Task.FromResult(new ModelToolResponse(Calls == 9 ? "Cinco eventos criados." : "", "fake", "fake", ModelPurpose.Chat,
+            return Task.FromResult(new ModelToolResponse(Calls == 21 ? "Cinco eventos criados." : "", "fake", "fake", ModelPurpose.Chat,
                 calls, output, null, null, new LlmRequestAuditData("fake", "fake", true, 1, "{}", 200, "{}", null, null)));
         }
         public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
