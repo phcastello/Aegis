@@ -26,7 +26,7 @@ public sealed class AegisToolLoop(
     WebSearchOptions? webSearchOptions = null,
     IModelCacheWarmer? cacheWarmer = null) : IAegisToolLoop
 {
-    private const int DefaultMaxIterations = 8;
+    private const int DefaultMaxIterations = 20;
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,
         "Solicite acesso à pesquisa web quando dados públicos atuais, fontes ou verificação externa forem necessários. " +

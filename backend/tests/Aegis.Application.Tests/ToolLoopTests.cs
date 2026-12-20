@@ -61,10 +61,10 @@ public sealed class ToolLoopTests
     [Fact]
     public async Task IterationLimitTerminatesSafely()
     {
-        var model = new FakeModelClient(Enumerable.Range(0, 9).Select(_ => Call("fake_tool")).ToArray());
+        var model = new FakeModelClient(Enumerable.Range(0, 21).Select(_ => Call("fake_tool")).ToArray());
         var chunks = await CollectAsync(CreateLoop(model, new FakeTool()));
 
-        Assert.Equal(9, model.StreamCalls);
+        Assert.Equal(21, model.StreamCalls);
         Assert.Contains(chunks, chunk => chunk.Content?.Contains("limite de etapas") == true);
         Assert.True(chunks[^1].IsDone);
     }
@@ -81,13 +81,13 @@ public sealed class ToolLoopTests
         if (streaming) await foreach (var _ in loop.StreamAsync(new ModelRequest("prompt", "pedido"), context)) { }
         else await loop.RunAsync(new ModelRequest("prompt", "pedido"), context);
 
-        Assert.Equal(9, model.Requests.Count);
+        Assert.Equal(21, model.Requests.Count);
         Assert.Contains(model.Requests[0].Tools, tool => tool.Name == "fake_tool");
-        Assert.Empty(model.Requests[8].Tools);
-        for (var iteration = 0; iteration < 8; iteration++)
+        Assert.Empty(model.Requests[20].Tools);
+        for (var iteration = 0; iteration < 20; iteration++)
             Assert.False(HasDeveloperNote(model.Requests[iteration].InputItems, note));
-        Assert.True(HasDeveloperNote(model.Requests[8].InputItems, note));
-        Assert.True(HasDeveloperNote(model.Requests[8].AuditInputItems, note));
+        Assert.True(HasDeveloperNote(model.Requests[20].InputItems, note));
+        Assert.True(HasDeveloperNote(model.Requests[20].AuditInputItems, note));
     }
 
     private static bool HasDeveloperNote(IReadOnlyList<JsonElement>? items, string note) =>
