@@ -26,7 +26,7 @@ public sealed class AegisToolLoop(
     WebSearchOptions? webSearchOptions = null,
     IModelCacheWarmer? cacheWarmer = null) : IAegisToolLoop
 {
-    private const int DefaultMaxIterations = 4;
+    private const int DefaultMaxIterations = 8;
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,
         "Solicite acesso à pesquisa web quando dados públicos atuais, fontes ou verificação externa forem necessários. " +
@@ -638,6 +638,16 @@ public sealed class AegisToolLoop(
             var guidanceItem = ToJsonElement(new { role = "developer", content = guidance });
             realInput = [.. (realInput ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), guidanceItem];
             auditInput = [.. (auditInput ?? request.AuditInputItems ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), guidanceItem];
+        }
+
+        if (!ordinaryRound && roundTools.Count == 0)
+        {
+            // Without this note the model narrates a read it can no longer make and the turn ends on that narration.
+            const string finalRoundNote = "Não há mais ferramentas neste turno. Responda agora ao usuário com o que já obteve. " +
+                "Se faltou confirmar algo, diga isso em uma frase. Não anuncie novas buscas nem leituras.";
+            var noteItem = ToJsonElement(new { role = "developer", content = finalRoundNote });
+            realInput = [.. (realInput ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), noteItem];
+            auditInput = [.. (auditInput ?? request.AuditInputItems ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), noteItem];
         }
 
         return new ModelToolRequest(request, roundTools, DefaultMaxIterations,
