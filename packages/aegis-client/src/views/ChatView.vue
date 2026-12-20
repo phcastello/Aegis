@@ -19,6 +19,7 @@ import ConversationMenu from '../components/ConversationMenu.vue';
 import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
+import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
 import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
@@ -1920,10 +1921,14 @@ function handleKeydown(event: KeyboardEvent): void {
     return;
   }
 
-  if (event.key === 'Enter' && !event.shiftKey && canSend.value) {
+  if (event.key === 'Enter' && enterSends(composerProfileNow(), event.shiftKey) && canSend.value) {
     event.preventDefault();
     void handleSubmit();
   }
+}
+
+function composerProfileNow(): ComposerProfile {
+  return composerProfile(clientEnvironment().voiceMeterProfile, window.matchMedia('(pointer: coarse)').matches);
 }
 
 async function toggleRecording(): Promise<void> {
@@ -2401,6 +2406,7 @@ onBeforeUnmount(() => {
                 ref="composerInput"
                 @input="resizeComposer"
                 @paste="pasteFiles"
+                enterkeyhint="enter"
                 @keydown="handleKeydown"
               ></textarea>
 
@@ -2425,7 +2431,7 @@ onBeforeUnmount(() => {
         <template v-if="!nativeComposerActive">
           <p v-if="transcription.errorMessage.value" class="composer-error" role="status">{{ transcription.errorMessage.value }}</p>
           <p v-if="voice.voiceMessage.value && !voice.voiceAvailable.value" class="composer-error" role="status">{{ voice.voiceMessage.value }}</p>
-          <span class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
+          <span v-if="transcription.isBusy.value || composerProfileNow() === 'desktop'" class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
         </template>
       </form>
       </section>
