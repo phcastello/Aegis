@@ -330,22 +330,18 @@ class PublicationTests(unittest.TestCase):
                         host.preflight(candidate)
                     self.assertFalse((host.op / "compose-reconciliation.json").exists())
 
-    def test_reviewed_max_output_tokens_change_is_the_only_running_env_difference(self):
-        compose = {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "AEGIS_CHAT_MODEL": "gpt-6.1-terra", "UNSET": None}
-        running = {"AEGIS_MAX_OUTPUT_TOKENS": "7000", "AEGIS_CHAT_MODEL": "gpt-6.1-terra"}
-        self.assertEqual(dev.reviewed_env_differences(compose, running),
-                         {"AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000")})
-        self.assertEqual(dev.reviewed_env_differences(compose, {**running, "AEGIS_MAX_OUTPUT_TOKENS": "15000"}), {})
-        cases = [
-            {**compose, "AEGIS_MAX_OUTPUT_TOKENS": "20000"},
-            {**compose, "AEGIS_CHAT_MODEL": "gpt-6-luna"},
-        ]
-        for effective in cases:
-            with self.subTest(compose=effective):
-                self.assertIsNone(dev.reviewed_env_differences(effective, running))
-        self.assertIsNone(dev.reviewed_env_differences(compose, {**running, "AEGIS_MAX_OUTPUT_TOKENS": "4000"}))
-        self.assertIsNone(dev.reviewed_env_differences(compose, {k: v for k, v in running.items() if k != "AEGIS_MAX_OUTPUT_TOKENS"}))
-        self.assertIsNone(dev.reviewed_env_differences(compose, {**running, "AEGIS_CHAT_MODEL": "other"}))
+    def test_reviewed_max_output_tokens_update_is_applied_only_from_the_old_value(self):
+        def config(value):
+            return {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": value, "AEGIS_CHAT_MODEL": "m"}}}}
+        original = config("7000")
+        updated, applied = dev.apply_reviewed_env_updates(original)
+        self.assertEqual(applied, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"}])
+        self.assertEqual(updated, config("15000"))
+        self.assertEqual(original, config("7000"))
+        self.assertEqual(dev.apply_reviewed_env_updates(config("15000")), (config("15000"), []))
+        self.assertEqual(dev.apply_reviewed_env_updates(config("4000")), (config("4000"), []))
+        missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m"}}}}
+        self.assertEqual(dev.apply_reviewed_env_updates(missing), (missing, []))
 
     def test_docs_only_no_application_mutation(self):
         host = FixtureHost()
