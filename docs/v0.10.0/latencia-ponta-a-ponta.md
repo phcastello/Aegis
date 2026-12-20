@@ -361,6 +361,12 @@ Essa soma junta medições feitas em pontos diferentes. Só uma medição no seu
 - Os tempos da Anthropic variam com a hora. As faixas vêm de 4 sessões no mesmo dia.
 - Os interruptores `AEGIS_VOICE_DIRECT_REPLY` e `AEGIS_VOICE_PREWARM` entraram no `docker-compose.yml` do repositório depois desta rodada, ligados por padrão. O caminho de volta é uma mudança da instalação, sem republicar: a variável com `false` no Compose e no `.env` reais e a API recriada.
 
+### 12.7 Primeiro relato de uso real (20/12/2026)
+
+O proprietário usou o mãos-livres no celular e percebeu cerca de 4 segundos de ponta a ponta, da fala dele até ouvir a resposta. É uma impressão de uso, não uma medição com o protocolo: é um bom indício, mas faltam mais testes medidos.
+
+Na mesma época apareceu no aplicativo a mensagem "O controle nativo não conseguiu concluir a operação." (falha `native_failure` do mãos-livres) sem nenhum erro percebido no uso. A origem não foi investigada.
+
 ## 13. Fontes
 
 Medições e registros do projeto:
