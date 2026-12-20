@@ -242,15 +242,20 @@ def reconciled_github_token(paths, before, after, runtime_env):
             and "AEGIS_GITHUB_TOKEN" not in runtime_env)
 
 
-# The owner raised chat output from 7000 to 15000; the running API keeps 7000 until this publication.
-REVIEWED_ENV_CHANGES = {"AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000")}
+# The owner raised the chat output limit on 2026-12-20; production still reads 7000 from the previous publication.
+REVIEWED_ENV_UPDATES = {"AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000")}
 
 
-def reviewed_env_differences(effective_env, running_env):
-    """Return the running-vs-Compose differences when all are reviewed, otherwise None."""
-    diffs = {k: (running_env.get(k), str(v)) for k, v in effective_env.items()
-             if v is not None and running_env.get(k) != str(v)}
-    return diffs if all(REVIEWED_ENV_CHANGES.get(k) == pair for k, pair in diffs.items()) else None
+def apply_reviewed_env_updates(config):
+    """Return a copy of the Compose config with reviewed aegis-api values raised, and the applied changes."""
+    updated = json.loads(json.dumps(config))
+    env = updated["services"]["aegis-api"].get("environment", {})
+    applied = []
+    for key, (old, new) in REVIEWED_ENV_UPDATES.items():
+        if env.get(key) == old:
+            env[key] = new
+            applied.append({"key": key, "old": old, "new": new})
+    return updated, applied
 
 
 def migration_policy(source, pending):
@@ -477,11 +482,8 @@ class PrivateHost:
         self.api_env = dict(x.split("=", 1) for x in self.api["Config"]["Env"])
         require(self.api_env.get("ASPNETCORE_ENVIRONMENT") == "Production", "Private API must be in Production.")
         effective_env = self.config["services"]["aegis-api"]["environment"]
-        diffs = reviewed_env_differences(effective_env, self.api_env)
-        require(diffs is not None,
+        require(all(self.api_env.get(k) == str(v) for k, v in effective_env.items() if v is not None),
                 "Compose environment differs from the running API; reconcile without changing credentials.")
-        if diffs:
-            save(self.op / "env-reconciliation.json", {"reviewedChanges": diffs})
         self.url = self.api_env["AEGIS_PUBLIC_APP_URL"].rstrip("/")
         require(self.url.startswith("https://"), "Private HTTPS endpoint required.")
         for service, container in (("aegis-api", self.api), ("aegis-pwa", self.pwa)):
@@ -742,6 +744,10 @@ class PrivateHost:
             service = "aegis-api" if component == "backend" else "aegis-pwa"
             config["services"][service]["image"] = image
             config["services"][service].setdefault("labels", {})[REVISION] = plan["sha"]
+        if "backend" in self.images:
+            config, env_updates = apply_reviewed_env_updates(config)
+            if env_updates:
+                save(self.op / "env-updates.json", env_updates)
         candidate = self.op / "deployment.compose.private.json"
         save(candidate, config)
         self.ndc = ["docker", "compose", "--project-directory", str(self.deploy_root), "-p", self.project, "-f", str(candidate)]
