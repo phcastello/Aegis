@@ -269,7 +269,7 @@ public sealed partial class GmailService : ISentinelSource
         new(id, $"{account}:{message.ThreadId}", SentinelMessageDate(message) ?? DateTimeOffset.UtcNow,
             Truncate(GetHeader(message, "Subject") ?? "", 500), Truncate(GetHeader(message, "From") ?? "", 300), text,
             message.LabelIds is null ? null : !message.LabelIds.Contains("UNREAD", StringComparer.Ordinal),
-            $"https://mail.google.com/mail/#all/{Uri.EscapeDataString(message.ThreadId!)}", isStateOnly);
+            GmailLinks.ThreadUrl(message.ThreadId!), isStateOnly);
 
     private static DateTimeOffset? SentinelMessageDate(GmailMessageResponse message) =>
         ParseInternalDate(message.InternalDate) ?? ParseHeaderDate(GetHeader(message, "Date"));
