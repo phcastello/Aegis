@@ -65,3 +65,8 @@ test('The native thread command is granted only to the local Android main window
   assert.equal(scope.remote, undefined);
   assert.deepEqual(scope.permissions, ['allow-node-open-gmail-thread']);
 });
+
+test('Chat links on Android go through the same native opener as the Gmail thread command', () => {
+  const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /openExternalUrl: url => openNativeLink\(url, runtime\.platform\)/);
+});

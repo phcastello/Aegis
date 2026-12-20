@@ -79,7 +79,7 @@ public sealed class EmailSearchTool(
     public override string Name => "email_search";
 
     public override string Description =>
-        "Busca emails na conta Gmail conectada. Use quando Pedro pedir acesso a emails; combine os filtros pedidos na consulta Gmail.";
+        "Busca emails na conta Gmail conectada. Use quando Pedro pedir acesso a emails; combine os filtros pedidos na consulta Gmail. Ao achar o e-mail pedido, cite-o com o campo link como link markdown curto, por exemplo [Abrir no Gmail](link); nunca invente uma URL.";
 
     public override JsonElement ParametersSchema { get; } = Schema("""
         {
