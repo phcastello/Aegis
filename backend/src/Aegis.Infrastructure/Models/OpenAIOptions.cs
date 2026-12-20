@@ -22,6 +22,6 @@ public sealed class OpenAIOptions
 
     public string ServiceTier { get; set; } = "auto";
 
-    public int MaxOutputTokens { get; set; } = 4000;
+    public int MaxOutputTokens { get; set; } = 15000;
 
 }

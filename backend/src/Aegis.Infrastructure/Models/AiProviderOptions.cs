@@ -20,5 +20,5 @@ public sealed class AnthropicOptions
     public string ChatModel { get; set; } = "claude-sonnet-5-5";
     public string UtilityModel { get; set; } = "claude-haiku-5-5";
     public string ChatReasoningEffort { get; set; } = "low";
-    public int MaxOutputTokens { get; set; } = 4000;
+    public int MaxOutputTokens { get; set; } = 15000;
 }
