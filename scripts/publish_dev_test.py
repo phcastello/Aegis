@@ -352,10 +352,9 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(applied, [
             {"key": "AEGIS_ANTHROPIC_CHAT_MODEL", "old": "claude-sonnet-5-5", "new": "claude-opus-5-6"},
             {"key": "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT", "old": "low", "new": "high"}])
-        # A server that already chose another model keeps its value.
+        # A server that already chose another model keeps its value, and its effort is left alone too.
         self.assertEqual(dev.apply_reviewed_env_updates(config("claude-sonnet-5-6", "low")),
-                         (config("claude-sonnet-5-6", "high"), [
-                             {"key": "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT", "old": "low", "new": "high"}]))
+                         (config("claude-sonnet-5-6", "low"), []))
 
     def test_deploy_applies_the_reviewed_update_to_the_candidate_only_when_backend_is_deployed(self):
         def run(images):
