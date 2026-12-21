@@ -96,15 +96,18 @@ outro modelo e outro nível de raciocínio e depois em **Salvar**.
   Baixo. Assim a resposta falada começa rápido. Esse modelo de voz é configurado
   no servidor (`AEGIS_ANTHROPIC_VOICE_MODEL` e `AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT`)
   e não aparece no seletor.
-- **Tarefas de fundo:** Sentinels, avisos proativos, seleção de notícias e os
-  juízes de voz (que decidem se uma fala é para a Aegis e se uma interrupção
-  para o que ela diz) usam o Sonnet 5.5 com raciocínio Baixo. O seletor não muda
+- **Juízes de voz:** os dois juízes (que decidem se uma fala é para a Aegis e se
+  uma interrupção é para o que ela diz) usam o mesmo par da conversa de voz, o
+  Sonnet 5.6 com raciocínio Baixo. Assim o juiz decide com o modelo que fala.
+  O limite de 1,5 s e a precisão dos juízes foram medidos no Sonnet 5.5
+  (`docs/v0.8.0/utterance-directedness.md`); os números do 5.6 são medidos à parte
+  pelo coordenador e ainda não estão nesta documentação.
+- **Tarefas de fundo:** Sentinels, avisos proativos, seleção de notícias e a
+  pesquisa de tarefas agendadas usam o Sonnet 5.5 com raciocínio Baixo. O seletor não muda
   esse modelo. Ele é configurado no servidor (`AEGIS_ANTHROPIC_BACKGROUND_MODEL` e
   `AEGIS_ANTHROPIC_BACKGROUND_REASONING_EFFORT`) e, se não houver valor, usa esse padrão.
-- **Por que o Sonnet 5.5 nessas tarefas:** os limites de tempo e a precisão dos
-  juízes de voz foram medidos nele (`docs/v0.8.0/utterance-directedness.md`).
-  Os Sentinels também foram calibrados com ele. Trocá-lo mudaria esses resultados
-  sem medição.
+- **Por que o Sonnet 5.5 nas tarefas de fundo:** os Sentinels e as notícias foram
+  calibrados com ele. Trocá-lo mudaria esses resultados sem medição.
 - **Por que o modo de voz não usa "nenhum" no 5.6:** nos modelos 5.6 o raciocínio
   não pode ser desligado. A opção mais baixa é Baixo. Por isso o modo de voz envia
   Baixo, e não uma opção sem raciocínio.
