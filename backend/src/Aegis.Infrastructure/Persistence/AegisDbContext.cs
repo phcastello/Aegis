@@ -605,6 +605,8 @@ public sealed class AegisDbContext(
             entity.HasKey(p => p.Id);
             entity.Property(p => p.Id).ValueGeneratedNever();
             entity.Property(p => p.CustomInstructions).HasMaxLength(Aegis.Domain.Entities.OwnerPreferences.MaximumInstructionsLength);
+            entity.Property(p => p.ChatModel).HasMaxLength(64);
+            entity.Property(p => p.ChatReasoningEffort).HasMaxLength(16);
             entity.Property(p => p.Revision).IsConcurrencyToken();
             entity.HasData(new OwnerPreferences());
         });

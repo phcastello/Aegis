@@ -14,12 +14,23 @@ namespace Aegis.Infrastructure.Models;
 /// <summary>Translates the existing turn contract into a stateless Messages request.</summary>
 internal static class AnthropicPayload
 {
+    /// <summary>Model and effort for a request: the request's own choice, else the voice or chat defaults.</summary>
+    internal static (string Model, string Effort) Target(ModelRequest request, AnthropicOptions options)
+    {
+        var model = request.Model ?? (request.Voice ? options.VoiceModel : options.ChatModel);
+        var effort = request.ReasoningEffort ?? (request.Voice ? options.VoiceReasoningEffort : options.ChatReasoningEffort);
+        if (!ChatModelCatalog.Efforts.Any(option => option.Id == effort))
+            throw new InvalidOperationException("Claude reasoning effort is not supported.");
+        return (model, effort);
+    }
+
     internal static object Create(ModelToolRequest request, AnthropicOptions options, bool stream, bool audit = false)
     {
+        var (model, effort) = Target(request.Request, options);
         var input = request.InputItems is { Count: > 0 } ? request.InputItems : request.Request.InputItems;
         // Native replay can contain signed thinking, private tool arguments and attachment bytes.
         // The loop's redactor only knows about projected calls, so never serialize replay in an audit.
-        if (audit) return new { model = options.ChatModel, stream, inputItems = input?.Count ?? 1, tools = request.Tools.Count };
+        if (audit) return new { model, stream, inputItems = input?.Count ?? 1, tools = request.Tools.Count };
         if (!string.IsNullOrWhiteSpace(request.PreviousResponseId))
             throw new InvalidOperationException("Claude requires the complete turn history.");
 
@@ -29,7 +40,7 @@ internal static class AnthropicPayload
         var replay = new List<(string? Prefix, List<JsonElement> Blocks)>();
         List<object>? results = null;
         var promptItems = request.Request.InputItems?.Count ?? 0;
-        var stable = request.Request.StableInputCount is { } count && count > 0 && count <= promptItems && SystemMessages(options.ChatModel) ? count : (int?)null;
+        var stable = request.Request.StableInputCount is { } count && count > 0 && count <= promptItems && SystemMessages(model) ? count : (int?)null;
         var turnContext = new List<string>();
         string? lastRole = null;
 
@@ -137,10 +148,9 @@ internal static class AnthropicPayload
         FlushTurnContext();
         foreach (var output in request.ToolOutputs ?? []) Result(output.CallId, output.Output);
 
-        var effort = options.ChatReasoningEffort;
         var payload = new Dictionary<string, object>
         {
-            ["model"] = options.ChatModel,
+            ["model"] = model,
             ["messages"] = messages,
             ["max_tokens"] = options.MaxOutputTokens,
             ["stream"] = stream,
@@ -157,9 +167,9 @@ internal static class AnthropicPayload
 
         if (effort is "low" or "medium" or "high")
         {
-            if (options.ChatModel.StartsWith("claude-sonnet-5-5", StringComparison.Ordinal))
+            if (model.StartsWith("claude-sonnet-5-5", StringComparison.Ordinal))
                 payload["thinking"] = new { type = "between_tools" };
-            else if (options.ChatModel.StartsWith("claude-haiku-5-5", StringComparison.Ordinal))
+            else if (model.StartsWith("claude-haiku-5-5", StringComparison.Ordinal))
                 payload["thinking"] = new { type = "disabled" };
         }
 

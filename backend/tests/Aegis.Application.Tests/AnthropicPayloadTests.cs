@@ -263,12 +263,52 @@ public sealed class AnthropicPayloadTests
     [InlineData("claude-haiku-5-5", "low", "disabled")]
     [InlineData("claude-sonnet-5-5", "max", null)]
     [InlineData("claude-opus-5-5", "high", null)]
+    [InlineData("claude-opus-5-6", "high", null)]
     public void OnlyUsesThinkingControlsSupportedByTheModel(string model, string effort, string? expected)
     {
         var options = new AnthropicOptions { ChatModel = model, ChatReasoningEffort = effort };
         var body = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), options, stream: false));
         Assert.Equal(effort, body.GetProperty("output_config").GetProperty("effort").GetString());
         Assert.Equal(expected, body.TryGetProperty("thinking", out var thinking) ? thinking.GetProperty("type").GetString() : null);
+    }
+
+    [Fact]
+    public void RequestChoiceOverridesTheChatDefaultsAndVoiceUsesItsOwnPair()
+    {
+        var chat = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Model: "claude-sonnet-5-6", ReasoningEffort: "xhigh"), []),
+            new AnthropicOptions(), stream: false));
+        Assert.Equal("claude-sonnet-5-6", chat.GetProperty("model").GetString());
+        Assert.Equal("xhigh", chat.GetProperty("output_config").GetProperty("effort").GetString());
+
+        var defaults = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), new AnthropicOptions(), stream: false));
+        Assert.Equal("claude-opus-5-6", defaults.GetProperty("model").GetString());
+        Assert.Equal("high", defaults.GetProperty("output_config").GetProperty("effort").GetString());
+
+        var voice = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Voice: true), []), new AnthropicOptions(), stream: false));
+        Assert.Equal("claude-sonnet-5-6", voice.GetProperty("model").GetString());
+        Assert.Equal("low", voice.GetProperty("output_config").GetProperty("effort").GetString());
+        Assert.False(voice.TryGetProperty("thinking", out _));
+    }
+
+    [Theory]
+    [InlineData("claude-opus-5-6")]
+    [InlineData("claude-sonnet-5-6")]
+    public void FiveSixModelsNeverSendBetweenToolsOrDisabledThinking(string model)
+    {
+        foreach (var effort in new[] { "low", "medium", "high", "xhigh", "max" })
+        {
+            var body = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Model: model, ReasoningEffort: effort), []),
+                new AnthropicOptions(), stream: false));
+            Assert.Equal(effort, body.GetProperty("output_config").GetProperty("effort").GetString());
+            Assert.False(body.TryGetProperty("thinking", out _));
+        }
+    }
+
+    [Fact]
+    public void UnsupportedEffortIsNeverSent()
+    {
+        Assert.Throws<InvalidOperationException>(() => AnthropicPayload.Create(
+            new(new ModelRequest("", "question", ReasoningEffort: "none"), []), new AnthropicOptions(), stream: false));
     }
 
     private const string ContextText = "Contexto operacional (use apenas quando relevante):\nAgora 12:30";

@@ -50,6 +50,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisDbContext>(provider => provider.GetRequiredService<AegisDbContext>());
         services.AddScoped<IPrimaryConversation, PrimaryConversationService>();
         services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
+        services.AddScoped<IChatModelSettings, OwnerChatModelStore>();
         services.AddScoped<ChatUploadStore>();
         services.AddSingleton<IScriptArtifactStore, ScriptArtifactStore>();
         services.AddHostedService<ChatUploadCleanup>();
@@ -113,6 +114,9 @@ public static class DependencyInjection
             options.UtilityModel = Read(configuration, "AEGIS_ANTHROPIC_UTILITY_MODEL", options.UtilityModel);
             options.ChatReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT",
                 options.ChatReasoningEffort).ToLowerInvariant();
+            options.VoiceModel = Read(configuration, "AEGIS_ANTHROPIC_VOICE_MODEL", options.VoiceModel);
+            options.VoiceReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT",
+                options.VoiceReasoningEffort).ToLowerInvariant();
             options.MaxOutputTokens = ReadInt(configuration, "AEGIS_MAX_OUTPUT_TOKENS", options.MaxOutputTokens);
         });
         services.AddOptions<AiProviderOptions>().Configure(options =>

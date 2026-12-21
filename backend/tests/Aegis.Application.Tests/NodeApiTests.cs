@@ -8,6 +8,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Aegis.Api.Controllers;
 using Aegis.Api.Nodes;
+using Aegis.Application.Models;
 using Aegis.Application.Nodes;
 using Aegis.Application.Prompts;
 using Aegis.Infrastructure.Nodes;
@@ -28,6 +29,7 @@ public sealed class NodeApiTests
         builder.Services.AddControllers().AddApplicationPart(typeof(NodesController).Assembly);
         builder.Services.AddNodeApi(); builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
+        builder.Services.AddScoped<IChatModelSettings, OwnerChatModelStore>();
         builder.Services.AddDbContext<AegisDbContext>(o => o.UseInMemoryDatabase(name)); builder.Services.AddScoped<INodeRegistry, NodeRegistry>();
         var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.UseRateLimiter(); app.MapControllers();
         app.MapGet("/existing-chat-boundary", (Microsoft.AspNetCore.Http.HttpContext context) => new { authenticated = context.User.Identity?.IsAuthenticated ?? false }); await app.StartAsync();
