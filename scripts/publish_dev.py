@@ -255,7 +255,11 @@ def apply_reviewed_env_updates(config):
     updated = json.loads(json.dumps(config))
     env = updated["services"]["aegis-api"].get("environment", {})
     applied = []
+    # The effort was reviewed only for the Sonnet 5.5 model, so it moves only when the model update applies.
+    model_applies = env.get("AEGIS_ANTHROPIC_CHAT_MODEL") == "claude-sonnet-5-5"
     for key, (old, new) in REVIEWED_ENV_UPDATES.items():
+        if key == "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT" and not model_applies:
+            continue
         if env.get(key) == old:
             env[key] = new
             applied.append({"key": key, "old": old, "new": new})
