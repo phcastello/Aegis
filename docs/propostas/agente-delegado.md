@@ -24,7 +24,7 @@ Premissa: este mapa assume `AEGIS_AI_PROVIDER=anthropic`. O padrão do código �
 - Voz: o app espera o resultado final pelo endpoint de fala (`ResearchJobsController.cs:41-64`). É aí que está o silêncio.
 - Chat sem buffer: o texto é transmitido à medida que chega (`AegisToolLoop.cs:287-298`). Dois caminhos geram o anúncio duplicado:
   1. Texto escrito antes de uma ferramenta, em rodada anterior ou na mesma rodada, já é transmitido ao chat (`:287-298`).
-  2. Ao delegar, a frase `intent` é anexada depois desse texto como `"\n\n" + intent` (`:364`). Resultado possível: "Vou pesquisar." seguido de "Vou pesquisar X.".
+  2. Ao delegar, a frase `intent` é anexada depois desse texto como `"\n\n" + intent` (`:365`). Resultado possível: "Vou pesquisar." seguido de "Vou pesquisar X.".
 - No worker, `content.Append(chunk.Content)` (`ResearchWorker.cs:117`) junta o texto de todas as rodadas do próprio loop. Se houver narração entre ferramentas, ela entra na resposta delegada.
 - Em `AnthropicPayload.cs:158-164`, o campo `thinking` só é enviado com esforço `low`, `medium` ou `high`, e só para `claude-sonnet-5-5` (`between_tools`) e `claude-haiku-5-5` (`disabled`). Com `xhigh` ou `max`, nenhum campo `thinking` é enviado, em nenhum modelo. Não há regra para os modelos 5.6 hoje.
 
