@@ -18,10 +18,11 @@ pode dar o link para abri-lo. No Android, o link do Gmail abre o aplicativo Gmai
 
 ## Modelo
 
-A descrição de `email_search` pede uma citação curta como link markdown, por exemplo
-`[Abrir no Gmail](link)`, e proíbe inventar URL. O texto falado não contém links: o filtro
-de fala (`SpeechTextFilter`) remove `[rótulo](url)` inteiro, conforme AGENTS.md
-("links, códigos e rótulos de botão ficam fora da fala").
+A descrição de `email_search` pede uma citação curta como link markdown, com um rótulo
+como "Abrir no Gmail", e proíbe inventar URL. O texto falado não contém links: o filtro
+de fala (`SpeechTextFilter`) tira o endereço de todo link. Um rótulo de botão, que começa com
+"Abrir", também sai da fala; outro rótulo, como o nome de um evento, é falado como texto comum,
+conforme AGENTS.md ("links, códigos e rótulos de botão ficam fora da fala").
 
 ## Cliente
 
