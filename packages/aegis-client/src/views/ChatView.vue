@@ -171,6 +171,7 @@ const messagesContainer = ref<HTMLElement | null>(null);
 const messagesContent = ref<HTMLElement | null>(null);
 const composerInput = ref<HTMLTextAreaElement | null>(null);
 const isComposerScrollable = ref(false);
+const isComposerStacked = ref(false);
 const feedbackTarget = ref<{ message: LocalChatMessage; rating: FeedbackRating } | null>(null);
 const feedbackStatusByMessageId = ref<Record<string, string>>({});
 const feedbackErrorMessage = ref<string | null>(null);
@@ -627,10 +628,20 @@ function handleMessagesLayout(): void {
 function resizeComposer(): void {
   nextTick(() => {
     const input = composerInput.value;
-    if (!input) {
+    const field = input?.parentElement;
+    if (!input || !field) {
       return;
     }
 
+    // Decide from the single-row layout, which does not depend on the current layout:
+    // no flicker and no oscillation between the two layouts. Nothing paints in between.
+    field.classList.remove('composer-field--stacked');
+    input.style.height = 'auto';
+    const style = getComputedStyle(input);
+    const oneLineHeight = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const stacked = input.value.includes('\n') || input.scrollHeight > oneLineHeight + 1;
+    field.classList.toggle('composer-field--stacked', stacked);
+    isComposerStacked.value = stacked;
     input.style.height = 'auto';
     isComposerScrollable.value = input.scrollHeight > COMPOSER_MAX_HEIGHT;
     input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
@@ -2115,6 +2126,8 @@ function navigateNativeVoiceConversation(target: string | null): void {
   conversationChanged(target, false);
 }
 watch(nativeComposerActive, active => { if (!active) resizeComposer(); });
+// Covers drafts changed in code (send, restore, clear, conversation switch) and a remounted textarea.
+watch([draft, composerInput], resizeComposer);
 watch(() => props.nativeVoiceActive, active => { if (!active) clearNativeVoiceStreams(true); });
 watch(isRestoring, restoring => {
   if (restoring) return;
@@ -2397,14 +2410,14 @@ onBeforeUnmount(() => {
           <template v-if="!nativeComposerActive">
             <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
               @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
-            <div v-else class="composer-field">
+            <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }">
               <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" />
               <textarea
                 v-model="draft"
                 rows="1"
                 placeholder="Escreva para a Aegis..."
                 aria-label="Mensagem"
-                :class="{ 'composer-input--scrollable': isComposerScrollable }"
+                :class="{ 'composer-input--scrollable': isComposerScrollable, 'composer-input--empty': !draft }"
                 ref="composerInput"
                 @input="resizeComposer"
                 @paste="pasteFiles"
