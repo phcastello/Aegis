@@ -20,6 +20,7 @@ import type {
   TranscriptionStatus
 } from '../types/chat';
 
+import type { ChatModelSaveResult, ChatModelSettings } from './chatModelSettings';
 import { clientEnvironment } from './clientEnvironment';
 import { parseWebResearchSourceCounts } from './streamTextPresentation';
 
@@ -361,3 +362,11 @@ export function getProactiveMessages(id: string, after: number, signal?: AbortSi
   return requestJson(`/api/chat/conversations/${encodeURIComponent(id)}/proactive-messages?after=${after}`, { signal });
 }
 export function markProactiveRead(id: string, sequence: number): Promise<void> { return requestJson(`/api/chat/conversations/${encodeURIComponent(id)}/proactive-read`, { method: 'POST', body: JSON.stringify({ sequence }) }); }
+
+export function getChatModelSettings(signal?: AbortSignal): Promise<ChatModelSettings> {
+  return requestJson<ChatModelSettings>('/api/nodes/settings/chat-model', { cache: 'no-store', signal });
+}
+
+export function saveChatModelSettings(input: { model: string; reasoningEffort: string; revision: string }): Promise<ChatModelSaveResult> {
+  return requestJson<ChatModelSaveResult>('/api/nodes/settings/chat-model', { method: 'PUT', body: JSON.stringify(input) });
+}
