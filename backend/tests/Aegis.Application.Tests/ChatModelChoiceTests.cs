@@ -26,12 +26,34 @@ namespace Aegis.Application.Tests;
 public sealed class ChatModelChoiceTests
 {
     [Fact]
+    public async Task UnsavedTextTurnsSendTheConfiguredChatDefaultExplicitly()
+    {
+        var database = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new AegisDbContext(database);
+        await db.Database.EnsureCreatedAsync();
+        using var metrics = new AegisMetrics();
+        using var registry = new ActiveTurnRegistry(metrics);
+        var voice = DispatchProxy.Create<IVoiceService, HandsFreeVoiceTests.Proxy>();
+        ((HandsFreeVoiceTests.Proxy)(object)voice).Call = (_, args) => Task.FromResult(registry.Register((Guid)args![0]!, (Guid)args[1]!));
+        var titles = DispatchProxy.Create<IConversationTitleJobQueue, HandsFreeVoiceTests.Proxy>();
+        ((HandsFreeVoiceTests.Proxy)(object)titles).Call = (_, _) => ValueTask.CompletedTask;
+        var loop = new CaptureLoop();
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, titles, registry, voice,
+            chatModels: new OwnerChatModelStore(db, Options.Create(new AnthropicOptions())));
+
+        await chat.SendMessageAsync(new SendMessageRequest { TurnId = Guid.NewGuid(), Content = "Oi" });
+        Assert.Equal("claude-opus-5-6", loop.Request!.Model);
+        Assert.Equal("high", loop.Request.ReasoningEffort);
+        Assert.False(loop.Request.Voice);
+    }
+
+    [Fact]
     public async Task SavedChoiceReachesTextTurnsAndHandsFreeKeepsTheVoiceDefault()
     {
         var database = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AegisDbContext(database);
         await db.Database.EnsureCreatedAsync();
-        var settings = new OwnerChatModelStore(db);
+        var settings = new OwnerChatModelStore(db, Options.Create(new AnthropicOptions()));
         var initial = await settings.ReadAsync(default);
         Assert.Null(initial.Model);
         Assert.NotNull(await settings.UpdateAsync("claude-sonnet-5-6", "xhigh", initial.Revision, default));
@@ -63,7 +85,7 @@ public sealed class ChatModelChoiceTests
         var database = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AegisDbContext(database);
         await db.Database.EnsureCreatedAsync();
-        var settings = new OwnerChatModelStore(db);
+        var settings = new OwnerChatModelStore(db, Options.Create(new AnthropicOptions()));
         var controller = new OwnerInstructionsController(new OwnerInstructionsStore(db), settings, Options.Create(new AnthropicOptions()));
         var revision = (await settings.ReadAsync(default)).Revision;
 

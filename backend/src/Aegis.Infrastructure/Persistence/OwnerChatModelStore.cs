@@ -4,15 +4,27 @@
 
 using Aegis.Application.Models;
 using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Persistence;
 
-public sealed class OwnerChatModelStore(AegisDbContext db) : IChatModelSettings
+public sealed class OwnerChatModelStore(AegisDbContext db, IOptions<AnthropicOptions> anthropic) : IChatModelSettings
 {
     public Task<ChatModelChoice> ReadAsync(CancellationToken ct) =>
         db.OwnerPreferences.Where(p => p.Id == OwnerPreferences.SingletonId)
             .Select(p => new ChatModelChoice(p.ChatModel, p.ChatReasoningEffort, p.Revision)).SingleAsync(ct);
+
+    public async Task<ChatModelChoice> ReadEffectiveAsync(CancellationToken ct)
+    {
+        var choice = await ReadAsync(ct);
+        return choice with
+        {
+            Model = choice.Model ?? anthropic.Value.ChatModel,
+            ReasoningEffort = choice.ReasoningEffort ?? anthropic.Value.ChatReasoningEffort
+        };
+    }
 
     public async Task<ChatModelChoice?> UpdateAsync(string model, string reasoningEffort, Guid expectedRevision, CancellationToken ct)
     {

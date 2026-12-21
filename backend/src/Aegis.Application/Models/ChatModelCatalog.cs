@@ -12,6 +12,8 @@ public sealed record ChatModelChoice(string? Model, string? ReasoningEffort, Gui
 public interface IChatModelSettings
 {
     Task<ChatModelChoice> ReadAsync(CancellationToken ct);
+    /// <summary>The choice to send: the saved one, or the configured chat defaults. Never null.</summary>
+    Task<ChatModelChoice> ReadEffectiveAsync(CancellationToken ct);
     Task<ChatModelChoice?> UpdateAsync(string model, string reasoningEffort, Guid expectedRevision, CancellationToken ct);
 }
 

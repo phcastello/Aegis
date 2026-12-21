@@ -266,8 +266,8 @@ public sealed class AnthropicPayloadTests
     [InlineData("claude-opus-5-6", "high", null)]
     public void OnlyUsesThinkingControlsSupportedByTheModel(string model, string effort, string? expected)
     {
-        var options = new AnthropicOptions { ChatModel = model, ChatReasoningEffort = effort };
-        var body = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), options, stream: false));
+        var body = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Model: model, ReasoningEffort: effort), []),
+            new AnthropicOptions(), stream: false));
         Assert.Equal(effort, body.GetProperty("output_config").GetProperty("effort").GetString());
         Assert.Equal(expected, body.TryGetProperty("thinking", out var thinking) ? thinking.GetProperty("type").GetString() : null);
     }
@@ -280,9 +280,9 @@ public sealed class AnthropicPayloadTests
         Assert.Equal("claude-sonnet-5-6", chat.GetProperty("model").GetString());
         Assert.Equal("xhigh", chat.GetProperty("output_config").GetProperty("effort").GetString());
 
-        var defaults = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), new AnthropicOptions(), stream: false));
-        Assert.Equal("claude-opus-5-6", defaults.GetProperty("model").GetString());
-        Assert.Equal("high", defaults.GetProperty("output_config").GetProperty("effort").GetString());
+        var background = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), new AnthropicOptions(), stream: false));
+        Assert.Equal("claude-sonnet-5-5", background.GetProperty("model").GetString());
+        Assert.Equal("low", background.GetProperty("output_config").GetProperty("effort").GetString());
 
         var voice = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Voice: true), []), new AnthropicOptions(), stream: false));
         Assert.Equal("claude-sonnet-5-6", voice.GetProperty("model").GetString());
@@ -325,7 +325,7 @@ public sealed class AnthropicPayloadTests
         Dev(context), Dev(OriginText)
     ];
     private static JsonElement Send(string model, ModelRequest request, IReadOnlyList<JsonElement> loop) =>
-        Json(AnthropicPayload.Create(new ModelToolRequest(request, [], InputItems: loop), new AnthropicOptions { ChatModel = model }, stream: false));
+        Json(AnthropicPayload.Create(new ModelToolRequest(request with { Model = model }, [], InputItems: loop), new AnthropicOptions(), stream: false));
     private static string?[] Roles(JsonElement messages) =>
         messages.EnumerateArray().Select(m => m.GetProperty("role").GetString()).ToArray();
     private static string? TextOf(JsonElement message)

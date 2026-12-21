@@ -14,11 +14,12 @@ namespace Aegis.Infrastructure.Models;
 /// <summary>Translates the existing turn contract into a stateless Messages request.</summary>
 internal static class AnthropicPayload
 {
-    /// <summary>Model and effort for a request: the request's own choice, else the voice or chat defaults.</summary>
+    /// <summary>Model and effort for a request: its own choice, else the voice pair, else the background pair.
+    /// Owner chat turns always set their choice explicitly, so the chat picker never reaches background work.</summary>
     internal static (string Model, string Effort) Target(ModelRequest request, AnthropicOptions options)
     {
-        var model = request.Model ?? (request.Voice ? options.VoiceModel : options.ChatModel);
-        var effort = request.ReasoningEffort ?? (request.Voice ? options.VoiceReasoningEffort : options.ChatReasoningEffort);
+        var model = request.Model ?? (request.Voice ? options.VoiceModel : options.BackgroundModel);
+        var effort = request.ReasoningEffort ?? (request.Voice ? options.VoiceReasoningEffort : options.BackgroundReasoningEffort);
         if (!ChatModelCatalog.Efforts.Any(option => option.Id == effort))
             throw new InvalidOperationException("Claude reasoning effort is not supported.");
         return (model, effort);

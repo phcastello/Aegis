@@ -148,7 +148,7 @@ public sealed class VoiceInterruptionDecisionService(IAegisModelClient model, IA
             JsonSerializer.SerializeToElement(new { role = "user", content = input })
         };
         var completion = await model.RespondWithToolsAsync(new ModelToolRequest(
-            new ModelRequest(Guidance, input, Voice: true), [Definition], MaxIterations: 1, InputItems: messages), ct);
+            new ModelRequest(Guidance, input), [Definition], MaxIterations: 1, InputItems: messages), ct);
         if (completion.ToolCalls.Count != 1 || completion.ToolCalls[0] is not { Name: ToolName } call ||
             call.Arguments.ValueKind != JsonValueKind.Object || !call.Arguments.TryGetProperty("disposition", out var value) ||
             value.ValueKind != JsonValueKind.String)
