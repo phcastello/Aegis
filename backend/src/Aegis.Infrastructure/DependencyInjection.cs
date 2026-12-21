@@ -117,6 +117,9 @@ public static class DependencyInjection
             options.VoiceModel = Read(configuration, "AEGIS_ANTHROPIC_VOICE_MODEL", options.VoiceModel);
             options.VoiceReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT",
                 options.VoiceReasoningEffort).ToLowerInvariant();
+            options.BackgroundModel = Read(configuration, "AEGIS_ANTHROPIC_BACKGROUND_MODEL", options.BackgroundModel);
+            options.BackgroundReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_BACKGROUND_REASONING_EFFORT",
+                options.BackgroundReasoningEffort).ToLowerInvariant();
             options.MaxOutputTokens = ReadInt(configuration, "AEGIS_MAX_OUTPUT_TOKENS", options.MaxOutputTokens);
         });
         services.AddOptions<AiProviderOptions>().Configure(options =>

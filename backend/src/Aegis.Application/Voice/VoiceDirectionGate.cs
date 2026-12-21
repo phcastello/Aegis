@@ -54,7 +54,7 @@ public sealed class VoiceDirectionGate(IAegisModelClient model, ILogger<VoiceDir
         Task<bool?>? opinion = null;
         try
         {
-            var request = new ModelToolRequest(new ModelRequest(instructions, input, Voice: true), []);
+            var request = new ModelToolRequest(new ModelRequest(instructions, input), []);
             Task<ModelToolResponse> Ask() => Detached(() => model.RespondWithToolsAsync(request, limit.Token));
             opinion = second is null ? null : Detached(() => second.AttendAsync(instructions, input, limit.Token));
             var call = Ask();

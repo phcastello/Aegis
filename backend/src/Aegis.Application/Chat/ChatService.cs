@@ -958,8 +958,8 @@ public sealed class ChatService(
             if (request.VoiceSegments) metadata["voice_segments"] = "1";
             metadata["voice_session_id"] = request.VoiceSessionId!.Value.ToString("D");
         }
-        // Hands-free turns always use the voice model; text turns use the owner's saved choice when there is one.
-        var choice = request.IsHandsFree || chatModels is null ? null : await chatModels.ReadAsync(cancellationToken);
+        // Hands-free turns always use the voice model; text turns always send the owner's choice or the chat default.
+        var choice = request.IsHandsFree || chatModels is null ? null : await chatModels.ReadEffectiveAsync(cancellationToken);
         return new ModelRequest(
             promptResult.Prompt,
             userContent,
