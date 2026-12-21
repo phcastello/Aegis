@@ -79,6 +79,29 @@ Os nomes das seções são os mesmos de antes. O título de cada tela é o nome 
 - Limite: o servidor não envia aviso de mudanças feitas em outro aparelho. Essas
   mudanças aparecem quando você abre a tela ou volta ao app.
 
+## Modelo do chat
+
+No cabeçalho da conversa, o botão mostra o modelo e o raciocínio em uso, por
+exemplo **Opus 5.6 · Alto**. Toque nele (ou clique, no computador) para escolher
+outro modelo e outro nível de raciocínio e depois em **Salvar**.
+
+- **Modelos:** Opus 5.6, Sonnet 5.6 e Haiku 5.5.
+- **Raciocínio:** Baixo, Médio, Alto, Muito alto e Máximo. Quanto mais alto, mais
+  tempo a resposta costuma levar e mais raciocínio o modelo faz antes de responder.
+- **Padrão:** Opus 5.6 com raciocínio Alto. Vale enquanto você não salvar outra escolha.
+- **Onde fica:** a escolha é salva no servidor, então o celular e o computador
+  usam a mesma. Ela vale para as próximas mensagens de texto. Mensagens por voz
+  usam o modelo de voz, descrito abaixo.
+- **Conversa de voz (modo mãos livres):** usa sempre o Sonnet 5.6 com raciocínio
+  Baixo. Assim a resposta falada começa rápido. Esse modelo de voz é configurado
+  no servidor (`AEGIS_ANTHROPIC_VOICE_MODEL` e `AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT`)
+  e não aparece no seletor.
+- **Por que o modo de voz não usa "nenhum" no 5.6:** nos modelos 5.6 o raciocínio
+  não pode ser desligado. A opção mais baixa é Baixo. Por isso o modo de voz envia
+  Baixo, e não uma opção sem raciocínio.
+- Se a escolha mudar em outro aparelho enquanto a janela está aberta, a Aegis
+  avisa. Confira a escolha e salve de novo.
+
 ## Referências
 
 - Android Design, padrão de configurações:
