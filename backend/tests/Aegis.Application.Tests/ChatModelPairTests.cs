@@ -32,18 +32,18 @@ public sealed class ChatModelPairTests
     }
 
     [Fact]
-    public async Task VoiceDirectionGateJudgesOnTheBackgroundPair()
+    public async Task VoiceDirectionGateJudgesOnTheVoicePair()
     {
         var model = new JudgeCapture();
         var gate = new VoiceDirectionGate(model, NullLogger<VoiceDirectionGate>.Instance);
         Assert.True(await gate.AttendAsync([], "Oi", default));
         Assert.NotNull(model.Request);
-        Assert.False(model.Request.Request.Voice);
-        Assert.Equal(("claude-sonnet-5-5", "low"), AnthropicPayload.Target(model.Request.Request, new AnthropicOptions()));
+        Assert.True(model.Request.Request.Voice);
+        Assert.Equal(("claude-sonnet-5-6", "low"), AnthropicPayload.Target(model.Request.Request, new AnthropicOptions()));
     }
 
     [Fact]
-    public async Task VoiceInterruptionDecisionJudgesOnTheBackgroundPair()
+    public async Task VoiceInterruptionDecisionJudgesOnTheVoicePair()
     {
         var database = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AegisDbContext(database);
@@ -55,8 +55,8 @@ public sealed class ChatModelPairTests
             new VoiceInterruptionReceipts(TimeProvider.System));
         await judge.ClassifyAsync(new VoiceInterruptionRequest(Guid.NewGuid(), null, "espera"), null, default);
         Assert.NotNull(model.Request);
-        Assert.False(model.Request.Request.Voice);
-        Assert.Equal(("claude-sonnet-5-5", "low"), AnthropicPayload.Target(model.Request.Request, new AnthropicOptions()));
+        Assert.True(model.Request.Request.Voice);
+        Assert.Equal(("claude-sonnet-5-6", "low"), AnthropicPayload.Target(model.Request.Request, new AnthropicOptions()));
     }
 
     [Fact]
