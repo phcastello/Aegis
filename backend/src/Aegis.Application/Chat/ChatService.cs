@@ -38,7 +38,8 @@ public sealed class ChatService(
     IResearchDelegationQueue? researchQueue = null,
     VoiceInterruptionReceipts? interruptionReceipts = null,
     IScriptWorkspaceCleanup? scriptWorkspaces = null,
-    IVoiceDirectionGate? voiceDirection = null) : IChatService
+    IVoiceDirectionGate? voiceDirection = null,
+    IChatModelSettings? chatModels = null) : IChatService
 {
     private const int DefaultConversationSummaryLimit = 30;
     private const int MaxConversationSummaryLimit = 100;
@@ -84,7 +85,7 @@ public sealed class ChatService(
         try
         {
             await using var artifacts = new ScriptArtifacts();
-            var modelRequest = CreateModelRequest(promptResult, userContent, request);
+            var modelRequest = await CreateModelRequestAsync(promptResult, userContent, request, cancellationToken);
             var completion = await TurnLatencyProfile.MeasureAsync("chat.model_and_tools", () =>
                 RunToolCompletionAsync(modelRequest, conversation.Id, userMessage.Id, userContent, request, promptResult.AttachmentReader, artifacts, receipts, turnToken,
                     defer ? ct => AcceptTurnAsync(pending, request, effectiveTurnId, ct) : null));
@@ -237,7 +238,7 @@ public sealed class ChatService(
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request,
             directReply: direct, decisionElsewhere: direct && defer);
-        var modelRequest = CreateModelRequest(promptResult, userContent, request);
+        var modelRequest = await CreateModelRequestAsync(promptResult, userContent, request, cancellationToken);
         await using var artifacts = new ScriptArtifacts();
         var receipts = new List<ToolReceipt>();
         IAsyncEnumerable<ModelStreamChunk> chunks = toolLoop.StreamAsync(
@@ -940,10 +941,11 @@ public sealed class ChatService(
             cancellationToken);
     }
 
-    private static ModelRequest CreateModelRequest(
+    private async Task<ModelRequest> CreateModelRequestAsync(
         PromptBuildResult promptResult,
         string userContent,
-        SendMessageRequest request)
+        SendMessageRequest request,
+        CancellationToken cancellationToken)
     {
         var metadata = new Dictionary<string, string>
         {
@@ -956,6 +958,8 @@ public sealed class ChatService(
             if (request.VoiceSegments) metadata["voice_segments"] = "1";
             metadata["voice_session_id"] = request.VoiceSessionId!.Value.ToString("D");
         }
+        // Hands-free turns always use the voice model; text turns use the owner's saved choice when there is one.
+        var choice = request.IsHandsFree || chatModels is null ? null : await chatModels.ReadAsync(cancellationToken);
         return new ModelRequest(
             promptResult.Prompt,
             userContent,
@@ -963,7 +967,10 @@ public sealed class ChatService(
             metadata,
             promptResult.InputItems,
             promptResult.AuditInputItems,
-            ReplyStyleInstructions: promptResult.ReplyStyleInstructions)
+            ReplyStyleInstructions: promptResult.ReplyStyleInstructions,
+            Model: choice?.Model,
+            ReasoningEffort: choice?.ReasoningEffort,
+            Voice: request.IsHandsFree)
         { StableInputCount = promptResult.StableInputCount };
     }
 

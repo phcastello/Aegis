@@ -72,7 +72,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         [EnumeratorCancellation] CancellationToken ct)
     {
         var timer = Stopwatch.StartNew();
-        var model = options.Value.ChatModel;
+        var model = AnthropicPayload.Target(request.Request, options.Value).Model;
         var safeRequest = JsonSerializer.Serialize(AnthropicPayload.Create(request, options.Value, stream, audit: true));
         int? status = null;
         var resumed = false;

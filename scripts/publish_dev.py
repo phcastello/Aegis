@@ -243,7 +243,11 @@ def reconciled_github_token(paths, before, after, runtime_env):
 
 
 # The owner raised the chat output limit on 2026-12-20; production still reads 7000 from the previous publication.
-REVIEWED_ENV_UPDATES = {"AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000")}
+REVIEWED_ENV_UPDATES = {
+    "AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000"),
+    "AEGIS_ANTHROPIC_CHAT_MODEL": ("claude-sonnet-5-5", "claude-opus-5-6"),
+    "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": ("low", "high"),
+}
 
 
 def apply_reviewed_env_updates(config):

@@ -343,6 +343,20 @@ class PublicationTests(unittest.TestCase):
         missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m"}}}}
         self.assertEqual(dev.apply_reviewed_env_updates(missing), (missing, []))
 
+    def test_reviewed_chat_model_update_moves_only_the_old_sonnet_default_to_opus_high(self):
+        def config(model, effort):
+            return {"services": {"aegis-api": {"environment": {
+                "AEGIS_ANTHROPIC_CHAT_MODEL": model, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": effort}}}}
+        updated, applied = dev.apply_reviewed_env_updates(config("claude-sonnet-5-5", "low"))
+        self.assertEqual(updated, config("claude-opus-5-6", "high"))
+        self.assertEqual(applied, [
+            {"key": "AEGIS_ANTHROPIC_CHAT_MODEL", "old": "claude-sonnet-5-5", "new": "claude-opus-5-6"},
+            {"key": "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT", "old": "low", "new": "high"}])
+        # A server that already chose another model keeps its value.
+        self.assertEqual(dev.apply_reviewed_env_updates(config("claude-sonnet-5-6", "low")),
+                         (config("claude-sonnet-5-6", "high"), [
+                             {"key": "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT", "old": "low", "new": "high"}]))
+
     def test_deploy_applies_the_reviewed_update_to_the_candidate_only_when_backend_is_deployed(self):
         def run(images):
             with tempfile.TemporaryDirectory() as tmp:
