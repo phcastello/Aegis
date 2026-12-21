@@ -55,13 +55,14 @@ async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
   await page.addInitScript(() => { localStorage.setItem('aegis.voice.autoSpeak', 'false'); });
   const puts = [];
   let revision = 'r1';
+  let current = { model: 'claude-opus-5-6', reasoningEffort: 'high' };
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/nodes/settings/chat-model' && request.method() === 'GET') {
       if (getStatus !== 200) return json({ error: 'Falha ao carregar.' }, getStatus);
-      return json(settingsFor('claude-opus-5-6', 'high', revision, false));
+      return json(settingsFor(current.model, current.reasoningEffort, revision, false));
     }
     if (path === '/api/nodes/settings/chat-model' && request.method() === 'PUT') {
       const body = request.postDataJSON();
@@ -78,8 +79,10 @@ async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
     if (path === '/api/voice/transcription/status') return json({ enabled: false, configured: false });
     return json({ error: 'Operação não permitida.' }, 400);
   });
+  // Another device or the custom-instructions panel moves the revision after the picker has mounted.
+  const external = { change() { revision = 'r9'; current = { model: 'claude-sonnet-5-6', reasoningEffort: 'low' }; } };
   await page.goto(`${origin}/__model-picker`);
-  return { page, puts };
+  return { page, puts, external };
 }
 
 const trigger = page => page.locator('.chat-model-picker__trigger');
@@ -123,7 +126,23 @@ try {
     await page.close();
   }
 
-  // Stale revision: the panel stays open with a message, and the draft can be saved again.
+  // Revision changed after mount: opening reloads it, so the first save applies.
+  {
+    const { page, puts, external } = await openPage(412);
+    await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
+    external.change();
+    await trigger(page).click();
+    await panel(page).waitFor();
+    ok(await page.locator('.chat-model-picker__panel input[value="claude-sonnet-5-6"]').isChecked(), 'reopen: server model shown');
+    await page.getByLabel('Máximo').check();
+    await page.getByRole('button', { name: 'Salvar' }).click();
+    await panel(page).waitFor({ state: 'detached' });
+    equal(JSON.stringify(puts), JSON.stringify([{ model: 'claude-sonnet-5-6', reasoningEffort: 'max', revision: 'r9' }]), 'reopen: saves with the reloaded revision');
+    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6 · Máximo', 'reopen: summary follows saved value');
+    await page.close();
+  }
+
+  // Stale revision: the panel stays open with a message and shows the server's value, ready to save again.
   {
     const { page, puts } = await openPage(412, { saveMode: 'stale' });
     await trigger(page).click();
@@ -132,7 +151,8 @@ try {
     await page.getByRole('button', { name: 'Salvar' }).click();
     await page.waitForSelector('.chat-model-picker__panel [role="alert"]');
     ok((await page.textContent('.chat-model-picker__panel [role="alert"]')).includes('mudou em outro lugar'), 'stale: message shown');
-    equal(await page.locator('.chat-model-picker__panel input[value="medium"]').isChecked(), true, 'stale: draft kept');
+    equal(await page.locator('.chat-model-picker__panel input[value="high"]').isChecked(), true, 'stale: draft reset to server value');
+    equal(await page.locator('.chat-model-picker__panel input[value="medium"]').isChecked(), false, 'stale: rejected draft cleared');
     equal(puts.length, 1, 'stale: one save attempt');
     await page.close();
   }

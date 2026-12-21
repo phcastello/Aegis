@@ -32,8 +32,10 @@ async function load() {
 
 async function toggle() {
   if (open.value) return close();
-  if (!settings.value) return load();
   dismissKeyboard();
+  // Re-read on every open: the revision also moves when custom instructions are saved elsewhere.
+  await load();
+  if (!settings.value) return;
   draftModel.value = settings.value.model;
   draftEffort.value = settings.value.reasoningEffort;
   saveError.value = null;
@@ -59,8 +61,11 @@ async function save() {
   try {
     const result = await saveChatModelSettings({ model: draftModel.value, reasoningEffort: draftEffort.value, revision: settings.value.revision });
     settings.value = result.settings;
-    if (result.applied) close();
-    else saveError.value = 'A escolha mudou em outro lugar. Confira e salve de novo.';
+    if (result.applied) return close();
+    // Show the server's value so the owner sees what is saved before choosing again.
+    draftModel.value = result.settings.model;
+    draftEffort.value = result.settings.reasoningEffort;
+    saveError.value = 'A escolha mudou em outro lugar. Confira e salve de novo.';
   } catch (error) {
     saveError.value = error instanceof Error ? error.message : 'Não foi possível salvar a escolha.';
   } finally {
