@@ -30,7 +30,8 @@ public sealed class AegisToolLoop(
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,
         "Solicite acesso à pesquisa web quando dados públicos atuais, fontes ou verificação externa forem necessários. " +
-        "Use como única chamada e somente depois de entender que o pedido foi dirigido à Aegis. " +
+        "Use como única chamada de ferramenta da rodada e somente depois de entender que o pedido foi dirigido à Aegis. " +
+        "A frase curta de intenção, quando couber, vem antes desta chamada. " +
         "Esta chamada autoriza a pesquisa na próxima rodada e não aceita argumentos.",
         JsonSerializer.SerializeToElement(new
         {
@@ -601,9 +602,9 @@ public sealed class AegisToolLoop(
                 "Não repita as referências em uma lista separada nem escreva URLs só para indicar a fonte. " +
                 "Inclua links ou listas de fontes quando o usuário pedir.";
             if (canDelegate)
-                guidance += " Decida antes da primeira busca. Para uma verificação pontual, use request_web_search quando estiver disponível. " +
+                guidance += " Decida antes da primeira busca. Para uma verificação pontual, diga em uma frase curta o que vai conferir e use request_web_search quando estiver disponível. " +
                     "Quando prever várias etapas, comparação de fontes ou uma espera perceptível, " +
-                    "use delegate_web_research para dizer o que vai fazer e delegar a pesquisa. Nessa etapa o usuário deve " +
+                    "diga em uma frase curta o que vai fazer e use delegate_web_research para delegar a pesquisa. Nessa etapa o usuário deve " +
                     "poder continuar conversando. Não inicie uma busca direta antes de delegar. " +
                     "Tarefas breves e respostas que não precisam de pesquisa mantêm o fluxo normal.";
             if (handsFree && webSearchRequested)

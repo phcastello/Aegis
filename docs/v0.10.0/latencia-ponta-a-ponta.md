@@ -367,7 +367,7 @@ O proprietário usou o mãos-livres no celular e percebeu cerca de 4 segundos de
 
 Na mesma época apareceu no aplicativo a mensagem "O controle nativo não conseguiu concluir a operação." (falha `native_failure` do mãos-livres) sem nenhum erro percebido no uso. A origem não foi investigada.
 
-### 12.4 Anúncio de intenção antes de pesquisa (21/12/2026)
+### 12.8 Anúncio de intenção antes de pesquisa (21/12/2026)
 
 **Regra.** Antes de um trabalho que leva tempo (pesquisa na web, várias ferramentas, análise longa), o modelo diz uma vez, em uma frase curta, o que vai fazer. Em voz, essa frase fica dentro de `<fala>` e é falada assim que termina, antes da próxima chamada ao modelo. Em pedidos simples, a Aegis responde direto, sem anúncio. Essa regra está em `backend/src/Aegis.Api/Prompts/aegis_identity.md` (seção "Ferramentas e operações", compartilhada por texto e voz) e na orientação de voz `SpokenReply.Guidance` (`backend/src/Aegis.Application/Voice/SpokenReply.cs`).
 
@@ -381,6 +381,15 @@ Na mesma época apareceu no aplicativo a mensagem "O controle nativo não conseg
 - Pedidos simples (2 pedidos × 2 modelos: conta e dica de sono): nenhum anúncio, em 4 de 4 casos. Os dois modelos responderam direto em `<fala>`.
 
 Limites dessa evidência: são 10 chamadas em uma única execução, sem repetição estatística. Ela mostra que o modelo segue a instrução; não garante que ele siga em todos os casos. Não foi medido no celular nem na voz ponta a ponta.
+
+**Medição no caminho da voz da Aegis (21/12/2026).** Teste temporário que monta o turno de voz como o `ChatService` (prompt de identidade, contexto de voz, `<fala>`, portão `request_web_search`, delegação ligada), com Sonnet 5.6 baixo e só leitura de páginas e busca como ferramentas (`artifacts/voice-latency/`):
+
+- Só a instrução na identidade: 11 de 40 perguntas com pesquisa começaram pela frase de intenção. O modelo costumava chamar `request_web_search` direto.
+- Com a frase também na descrição de `request_web_search` e na orientação da pesquisa: 17 de 20 perguntas com pesquisa começaram pela intenção. A primeira fala veio em 1,2 s (mediana), contra 6,6 s antes da mudança. O tempo total ficou igual (7,1 s contra 6,6 s).
+- Perguntas sem pesquisa: 0 de 20 anúncios; primeira fala em 0,96 s (mediana).
+- Nenhuma resposta repetiu o anúncio.
+
+No chat, com Opus 5.6 alto (`artifacts/chat-live-answer/picker/`), as perguntas com pesquisa direta começaram por uma frase de intenção em 4 de 4 casos e a pergunta simples não teve anúncio. Quando a pesquisa é delegada, a frase veio antes da delegação em 2 de 4 casos (1,8 a 2,7 s); nos outros dois, veio pela própria delegação, depois de 6 a 9 s.
 
 **Testes.** `DirectVoiceReplyTests`: `VoiceIntentInTheGateRoundIsSpokenBeforeTheSearchRoundStarts` (a frase da rodada de `request_web_search` é falada antes da requisição da rodada seguinte), `TextIntentBeforeADelegationIsAnnouncedOnlyOnce`, `TextDelegationWithoutEarlierTextAnnouncesItsIntentOnce`, e `ResearchDelegationAfterSpeechDoesNotThrowOrSpeakAnotherIntent` para a voz. `IntentAnnouncementPromptTests` confere a instrução na identidade e na orientação de voz em vários pedidos parecidos.
 
