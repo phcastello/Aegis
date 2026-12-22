@@ -90,6 +90,11 @@ SAFE_MIGRATIONS = {
     # Existing rows read NULL (no limit); no row is rewritten.
     "20261218032019_AddSentinelTaskNoticeLimit":
         "082721ce7b2c355fd9daf868f8f15f13340eac8626d5acd81f6bb1a0c7c6e7f6",
+    # Up adds two nullable text columns to owner_preferences: ChatModel (64)
+    # and ChatReasoningEffort (16). Existing rows read NULL (configured chat
+    # default); no row is rewritten.
+    "20261221120000_AddOwnerChatModel":
+        "c1491ec9c835c6cd045768c629c6b27c687361b84ffc78c35e5507360ee6f916",
 }
 
 
