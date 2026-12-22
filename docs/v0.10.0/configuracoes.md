@@ -100,8 +100,11 @@ outro modelo e outro nível de raciocínio e depois em **Salvar**.
   uma interrupção é para o que ela diz) usam o mesmo par da conversa de voz, o
   Sonnet 5.6 com raciocínio Baixo. Assim o juiz decide com o modelo que fala.
   O limite de 1,5 s e a precisão dos juízes foram medidos no Sonnet 5.5
-  (`docs/v0.8.0/utterance-directedness.md`); os números do 5.6 são medidos à parte
-  pelo coordenador e ainda não estão nesta documentação.
+  (`docs/v0.8.0/utterance-directedness.md`). Em 21/12/2026, o juiz de direção real
+  rodou duas vezes as 153 falas rotuladas desse benchmark, só com texto e sem a
+  segunda opinião: o Sonnet 5.6 Baixo acertou 306 de 306, nunca passou de 1,5 s
+  (mediana 0,64 s, máximo 1,3 s); o Sonnet 5.5 passou do limite 40 vezes e errou
+  4 das respostas dentro do prazo (`artifacts/judge-bench/`).
 - **Tarefas de fundo:** Sentinels, avisos proativos, seleção de notícias e a
   pesquisa de tarefas agendadas usam o Sonnet 5.5 com raciocínio Baixo. O seletor não muda
   esse modelo. Ele é configurado no servidor (`AEGIS_ANTHROPIC_BACKGROUND_MODEL` e
