@@ -274,6 +274,22 @@ public sealed class DirectVoiceReplyTests
         Assert.Equal("Vou pesquisar a previsão.", string.Concat(chunks.Where(chunk => chunk.Content is not null).Select(chunk => chunk.Content)));
     }
 
+    [Fact]
+    public async Task WhitespaceBeforeADelegationStillAnnouncesTheIntent()
+    {
+        var delegation = new ModelToolCall("call_1", ResearchToolName, JsonSerializer.SerializeToElement(new
+        {
+            intent = "Vou pesquisar a previsão.", brief = "Pesquisar a previsão do tempo de amanhã."
+        }));
+        var model = new ScriptedModel([new Round(["\n\n"], Done([delegation]))]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance,
+            new AegisMetrics(), new WebSearchOptions());
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "pedido", AllowResearchDelegation: true);
+        var chunks = await Run(loop, context, new ConcurrentQueue<string>());
+
+        Assert.Equal("Vou pesquisar a previsão.", string.Concat(chunks.Where(chunk => chunk.Content is not null).Select(chunk => chunk.Content)).Trim());
+    }
+
     private static string[] DeveloperTexts(ModelToolRequest request) => request.InputItems!
         .Where(item => item.TryGetProperty("role", out var role) && role.GetString() == "developer")
         .Select(item => item.GetProperty("content").GetString()!)
