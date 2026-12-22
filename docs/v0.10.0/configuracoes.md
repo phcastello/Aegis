@@ -79,6 +79,44 @@ Os nomes das seções são os mesmos de antes. O título de cada tela é o nome 
 - Limite: o servidor não envia aviso de mudanças feitas em outro aparelho. Essas
   mudanças aparecem quando você abre a tela ou volta ao app.
 
+## Modelo do chat
+
+No cabeçalho da conversa, o botão mostra o modelo e o raciocínio em uso, por
+exemplo **Opus 5.6 · Alto**. Toque nele (ou clique, no computador) para escolher
+outro modelo e outro nível de raciocínio e depois em **Salvar**.
+
+- **Modelos:** Opus 5.6, Sonnet 5.6 e Haiku 5.5.
+- **Raciocínio:** Baixo, Médio, Alto, Muito alto e Máximo. Quanto mais alto, mais
+  tempo a resposta costuma levar e mais raciocínio o modelo faz antes de responder.
+- **Padrão:** Opus 5.6 com raciocínio Alto. Vale enquanto você não salvar outra escolha.
+- **Onde fica:** a escolha é salva no servidor, então o celular e o computador
+  usam a mesma. Ela vale só para as conversas de texto e para as pesquisas
+  iniciadas a partir delas.
+- **Conversa de voz (modo mãos livres):** usa sempre o Sonnet 5.6 com raciocínio
+  Baixo. Assim a resposta falada começa rápido. Esse modelo de voz é configurado
+  no servidor (`AEGIS_ANTHROPIC_VOICE_MODEL` e `AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT`)
+  e não aparece no seletor.
+- **Juízes de voz:** os dois juízes (que decidem se uma fala é para a Aegis e se
+  uma interrupção é para o que ela diz) usam o mesmo par da conversa de voz, o
+  Sonnet 5.6 com raciocínio Baixo. Assim o juiz decide com o modelo que fala.
+  O limite de 1,5 s e a precisão dos juízes foram medidos no Sonnet 5.5
+  (`docs/v0.8.0/utterance-directedness.md`). Em 21/12/2026, o juiz de direção real
+  rodou duas vezes as 153 falas rotuladas desse benchmark, só com texto e sem a
+  segunda opinião: o Sonnet 5.6 Baixo acertou 306 de 306, nunca passou de 1,5 s
+  (mediana 0,64 s, máximo 1,3 s); o Sonnet 5.5 passou do limite 40 vezes e errou
+  4 das respostas dentro do prazo (`artifacts/judge-bench/`).
+- **Tarefas de fundo:** Sentinels, avisos proativos, seleção de notícias e a
+  pesquisa de tarefas agendadas usam o Sonnet 5.5 com raciocínio Baixo. O seletor não muda
+  esse modelo. Ele é configurado no servidor (`AEGIS_ANTHROPIC_BACKGROUND_MODEL` e
+  `AEGIS_ANTHROPIC_BACKGROUND_REASONING_EFFORT`) e, se não houver valor, usa esse padrão.
+- **Por que o Sonnet 5.5 nas tarefas de fundo:** os Sentinels e as notícias foram
+  calibrados com ele. Trocá-lo mudaria esses resultados sem medição.
+- **Por que o modo de voz não usa "nenhum" no 5.6:** nos modelos 5.6 o raciocínio
+  não pode ser desligado. A opção mais baixa é Baixo. Por isso o modo de voz envia
+  Baixo, e não uma opção sem raciocínio.
+- A janela relê a escolha sempre que você a abre. Se ela tiver mudado em outro
+  aparelho, a Aegis mostra a escolha atual. Confira e salve de novo.
+
 ## Referências
 
 - Android Design, padrão de configurações:

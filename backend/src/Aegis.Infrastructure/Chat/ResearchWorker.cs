@@ -101,7 +101,10 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             var preferences = job.Instructions ??
                 await services.GetRequiredService<IOwnerInstructions>().ReadAsync(jobCancellation.Token);
             OwnerInstructions.Include(input, audit, preferences.Text);
-            var request = new ModelRequest(instructions, job.Content, InputItems: input, AuditInputItems: audit);
+            // Research uses the owner's chat choice (or the chat default), read when the job runs.
+            var choice = await services.GetRequiredService<IChatModelSettings>().ReadEffectiveAsync(jobCancellation.Token);
+            var request = new ModelRequest(instructions, job.Content, InputItems: input, AuditInputItems: audit,
+                Model: choice.Model, ReasoningEffort: choice.ReasoningEffort);
             var context = new ToolExecutionContext(job.ConversationId, job.UserMessageId, job.Content,
                 AttachmentReader: attachments.OffersReader ? attachments : null);
             await using var artifacts = context.Artifacts;

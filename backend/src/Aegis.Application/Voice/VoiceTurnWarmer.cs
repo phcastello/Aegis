@@ -16,7 +16,7 @@ public sealed class VoiceTurnWarmer(IPromptBuilder promptBuilder, IAegisToolLoop
     {
         var prompt = await promptBuilder.BuildPromptAsync([], ".", null, cancellationToken, null);
         var request = new ModelRequest(prompt.Prompt, ".", ModelPurpose.Chat, null, prompt.InputItems, prompt.AuditInputItems,
-            ReplyStyleInstructions: prompt.ReplyStyleInstructions)
+            ReplyStyleInstructions: prompt.ReplyStyleInstructions, Voice: true)
         { StableInputCount = prompt.StableInputCount };
         // Mirrors ChatService for a voice turn without attachments: same origin, segments, delegation flags and judge outcome.
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), ".", HandsFreeReply.Origin, Guid.NewGuid(),

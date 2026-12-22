@@ -227,6 +227,69 @@ public sealed class DirectVoiceReplyTests
         Assert.DoesNotContain(guidance, text => text.Contains("sem função terminal de fala", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task VoiceIntentInTheGateRoundIsSpokenBeforeTheSearchRoundStarts()
+    {
+        var events = new ConcurrentQueue<string>();
+        var model = new ScriptedModel([
+            new Round(["<fala>Vou conferir a previsão.</fala>"], Done([Call("request_web_search")])),
+            new Round(["<fala>Amanhã fica ensolarado.</fala>"], Done([]), _ => events.Enqueue("round2"))]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance,
+            new AegisMetrics(), new WebSearchOptions());
+        var chunks = await Run(loop, Voice(events), events);
+
+        Assert.Equal(new[] { "Vou conferir a previsão.", "Amanhã fica ensolarado." }, Segments(chunks));
+        Assert.True(IndexOf(events, "segment:Vou conferir a previsão.") < IndexOf(events, "round2"));
+    }
+
+    [Fact]
+    public async Task TextIntentBeforeADelegationIsAnnouncedOnlyOnce()
+    {
+        var delegation = new ModelToolCall("call_1", ResearchToolName, JsonSerializer.SerializeToElement(new
+        {
+            intent = "Vou pesquisar a previsão.", brief = "Pesquisar a previsão do tempo de amanhã."
+        }));
+        var model = new ScriptedModel([new Round(["Vou pesquisar a previsão."], Done([delegation]))]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance,
+            new AegisMetrics(), new WebSearchOptions());
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "pedido", AllowResearchDelegation: true);
+        var chunks = await Run(loop, context, new ConcurrentQueue<string>());
+
+        Assert.Equal("Vou pesquisar a previsão.", string.Concat(chunks.Where(chunk => chunk.Content is not null).Select(chunk => chunk.Content)));
+    }
+
+    [Fact]
+    public async Task TextDelegationWithoutEarlierTextAnnouncesItsIntentOnce()
+    {
+        var delegation = new ModelToolCall("call_1", ResearchToolName, JsonSerializer.SerializeToElement(new
+        {
+            intent = "Vou pesquisar a previsão.", brief = "Pesquisar a previsão do tempo de amanhã."
+        }));
+        var model = new ScriptedModel([new Round([], Done([delegation]))]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance,
+            new AegisMetrics(), new WebSearchOptions());
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "pedido", AllowResearchDelegation: true);
+        var chunks = await Run(loop, context, new ConcurrentQueue<string>());
+
+        Assert.Equal("Vou pesquisar a previsão.", string.Concat(chunks.Where(chunk => chunk.Content is not null).Select(chunk => chunk.Content)));
+    }
+
+    [Fact]
+    public async Task WhitespaceBeforeADelegationStillAnnouncesTheIntent()
+    {
+        var delegation = new ModelToolCall("call_1", ResearchToolName, JsonSerializer.SerializeToElement(new
+        {
+            intent = "Vou pesquisar a previsão.", brief = "Pesquisar a previsão do tempo de amanhã."
+        }));
+        var model = new ScriptedModel([new Round(["\n\n"], Done([delegation]))]);
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance,
+            new AegisMetrics(), new WebSearchOptions());
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "pedido", AllowResearchDelegation: true);
+        var chunks = await Run(loop, context, new ConcurrentQueue<string>());
+
+        Assert.Equal("Vou pesquisar a previsão.", string.Concat(chunks.Where(chunk => chunk.Content is not null).Select(chunk => chunk.Content)).Trim());
+    }
+
     private static string[] DeveloperTexts(ModelToolRequest request) => request.InputItems!
         .Where(item => item.TryGetProperty("role", out var role) && role.GetString() == "developer")
         .Select(item => item.GetProperty("content").GetString()!)
