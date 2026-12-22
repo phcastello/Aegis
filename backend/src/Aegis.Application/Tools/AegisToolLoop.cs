@@ -361,8 +361,9 @@ public sealed class AegisToolLoop(
                 {
                     if (segmented)
                         yield return new ModelStreamChunk(null, false, FinalSpeechSegment: delegation.Intent);
-                    else
-                        yield return new ModelStreamChunk(emittedText.Length > 0 ? "\n\n" + delegation.Intent : delegation.Intent, false);
+                    else if (emittedText.Length == 0)
+                        // One announcement per turn: text already written this turn stands as the announcement.
+                        yield return new ModelStreamChunk(delegation.Intent, false);
                 }
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
