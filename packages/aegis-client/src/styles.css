@@ -1178,13 +1178,24 @@ button:disabled {
 .composer-field {
   display: flex;
   gap: 6px;
-  align-items: flex-end;
+  align-items: center;
   padding: 7px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface-soft);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
+
+/* Two or more lines: the text takes the full width; "+" stays left and mic/send go right, below it. */
+.composer-field--stacked {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 42px 42px;
+  grid-template-areas: "text text text text" "attach . mic send";
+}
+.composer .composer-field--stacked > textarea { grid-area: text; padding-left: 9px; }
+.composer-field--stacked > .attachment-picker { grid-area: attach; }
+.composer-field--stacked > .record-button { grid-area: mic; }
+.composer-field--stacked > .send-button { grid-area: send; }
 
 .attachment-list {
   display: flex;
@@ -1248,7 +1259,7 @@ button:disabled {
   min-height: 42px;
   max-height: 168px;
   overflow-y: hidden;
-  padding: 10px 9px;
+  padding: 10px 9px 10px 2px;
   border: 0;
   resize: none;
   color: var(--text);
@@ -1256,6 +1267,13 @@ button:disabled {
   outline: none;
   line-height: 1.45;
   scrollbar-width: none;
+}
+
+/* Empty single row: the placeholder stays on one line and is cut with an ellipsis. */
+.composer textarea.composer-input--empty {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer textarea:focus-visible {
