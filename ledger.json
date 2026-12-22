@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000020,
+  "highWaterMark": 10000021,
   "reservations": [
     {
       "schema": 2,
@@ -3112,6 +3112,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000020
+    },
+    {
+      "schema": 2,
+      "sha": "f04cb56c0afb5181bf28ddfc5d4aba4be7c28ab3",
+      "branch": "feat/v0.10.0-configuracoes-sentinel-gmail",
+      "number": 26,
+      "platform": "both",
+      "version": "0.10.0-unstable.26",
+      "kind": "normal",
+      "sourceCommit": "f04cb56c0afb5181bf28ddfc5d4aba4be7c28ab3",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "f04cb56c0afb5181bf28ddfc5d4aba4be7c28ab3",
+        "backend": "f04cb56c0afb5181bf28ddfc5d4aba4be7c28ab3",
+        "pwa": "27d49b2247297eb7da4c8f5b7b26eefbb7c119d4",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-22T22:11:07.464Z",
+      "repository": "phcastello/Aegis",
+      "runId": "51183027325",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000021
     }
   ],
   "recommended": {
