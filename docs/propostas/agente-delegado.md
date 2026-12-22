@@ -139,6 +139,15 @@ Responda sim ou não. Cada pergunta traz a recomendação.
 6. Quer que o worker de pesquisa use Opus 5.6, mesmo custando mais por pesquisa? Recomendação: decidir depois da medição, não agora.
 7. Aceita o custo de mais uma etapa (advisor ou delegação) se a medição pedir? Recomendação: decidir depois da medição, não agora.
 
+## 6.1 Respostas do dono (21/12/2026)
+
+- 1 e 2: sim (chat em Opus 5.6 alto; voz em Sonnet 5.6 baixo, trocada só depois da medição que mostrou que ele é mais rápido).
+- 3: sim, medir no ambiente de teste.
+- 4: não. No chat a frase do modelo fica: no chat a prioridade é a precisão; na voz, a latência.
+- 5: não. Nenhuma frase fixa escrita pelo código.
+- 6 e 7: decidir depois da medição.
+- Depois: o anúncio de intenção escrito pelo modelo é bem-vindo quando o pedido exige pesquisa, várias ferramentas ou análise, uma vez por resposta. Implementado e medido em `docs/v0.10.0/latencia-ponta-a-ponta.md` (seção 12.8).
+
 ## 7. Fontes
 
 - Advisor tool (verificada hoje): https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool
