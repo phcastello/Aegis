@@ -13,7 +13,7 @@ public static class SpokenReply
     public const string CloseTag = "</fala>";
     public const string Guidance =
         "Formato da fala: escreva a resposta final dentro de <fala>…</fala>, em texto corrido. O que está dentro de <fala> é dito em voz alta, frase a frase, assim que cada frase termina; nada fora de <fala> é dito. " +
-        "Abra <fala> somente para a resposta final, depois de concluir as ferramentas necessárias; quando não precisar de ferramenta, comece direto por <fala>, sem escrever nada antes. " +
+        "Abra <fala> para a resposta final, depois de concluir as ferramentas necessárias, e também para a única frase de intenção antes de um trabalho demorado; quando não precisar de ferramenta, comece direto por <fala>, sem escrever nada antes. " +
         "Depois de fechar </fala>, escreva <continua/> somente quando esperar uma resposta do proprietário; caso contrário, não escreva mais nada.";
 
     private static readonly Regex SpokenBlock = new("<fala>(.*?)(?:</fala>|\\z)", RegexOptions.Singleline);

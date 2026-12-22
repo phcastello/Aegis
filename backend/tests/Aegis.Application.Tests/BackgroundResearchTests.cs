@@ -463,6 +463,56 @@ public sealed class BackgroundResearchTests
         Assert.DoesNotContain("93742", audit.RequestPayloadJson + audit.ResponseBody);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResearchJobsSendTheOwnersChatChoiceOrTheChatDefault(bool saved)
+    {
+        var model = new ChoiceModel();
+        await using var services = Services(model, new ConversationChanges(), new ScriptRunner());
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var conversation = new Conversation(Conversation.DefaultTitle);
+            var origin = conversation.AddMessage(ChatRoles.User, "Pesquise algo.");
+            db.Conversations.Add(conversation);
+            db.ChatMessages.Add(origin);
+            await db.SaveChangesAsync();
+            var settings = scope.ServiceProvider.GetRequiredService<IChatModelSettings>();
+            if (saved)
+            {
+                var initial = await settings.ReadAsync(CancellationToken.None);
+                Assert.NotNull(await settings.UpdateAsync("claude-sonnet-5-6", "xhigh", initial.Revision, CancellationToken.None));
+            }
+            scope.ServiceProvider.GetRequiredService<ResearchJobStore>().Stage(origin, "Pesquise algo.");
+            await db.SaveChangesAsync();
+        }
+
+        await Worker(services).ProcessNextAsync(CancellationToken.None);
+        Assert.NotNull(model.Request);
+        Assert.Equal(saved ? "claude-sonnet-5-6" : "claude-opus-5-6", model.Request.Model);
+        Assert.Equal(saved ? "xhigh" : "high", model.Request.ReasoningEffort);
+    }
+
+    private sealed class ChoiceModel : IAegisModelClient
+    {
+        public ModelRequest? Request;
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
+        {
+            Request = request.Request;
+            throw new NotSupportedException("The research test stops after the first request.");
+        }
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Request = request.Request;
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+
     private static ServiceProvider Services(IAegisModelClient model, ConversationChanges changes,
         IPythonScriptRunner? script = null, bool webEnabled = true)
     {
@@ -479,6 +529,8 @@ public sealed class BackgroundResearchTests
         services.AddSingleton<AegisMetrics>();
         services.AddScoped<ResearchJobStore>();
         services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
+        services.AddScoped<IChatModelSettings, OwnerChatModelStore>();
+        services.AddSingleton(Options.Create(new AnthropicOptions()));
         services.AddScoped<IResearchDelegationQueue>(provider => provider.GetRequiredService<ResearchJobStore>());
         var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
