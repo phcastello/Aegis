@@ -16,7 +16,7 @@ internal sealed record ResearchDelegation(string Intent, string Brief, bool Dele
 
     public static ModelToolDefinition Definition { get; } = CreateDefinition(ToolName,
         "Delegue uma pesquisa web que provavelmente exigirá tempo, por exemplo várias verificações independentes, " +
-        "comparação entre fontes ou levantamento amplo. Use antes de iniciar a pesquisa, como única chamada e sem texto separado. " +
+        "comparação entre fontes ou levantamento amplo. Use antes de iniciar a pesquisa, como única chamada. Se você já tiver dito a intenção nesta resposta, ela não será falada de novo. " +
         "Não use para uma consulta rápida, se o usuário pediu para não pesquisar, ou para executar uma ação externa.",
         "Uma frase em linguagem natural dizendo ao usuário o que você vai pesquisar. Pode ser falada imediatamente. Não prometa que o resultado já está pronto.",
         "Pedido de pesquisa autossuficiente com objetivo, referências públicas e restrições relevantes do diálogo. Preserve o que o usuário quer saber. Exclua mensagens privadas, dados pessoais, credenciais, localização exata e memórias.");
