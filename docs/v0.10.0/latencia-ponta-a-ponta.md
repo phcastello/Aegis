@@ -367,6 +367,23 @@ O proprietário usou o mãos-livres no celular e percebeu cerca de 4 segundos de
 
 Na mesma época apareceu no aplicativo a mensagem "O controle nativo não conseguiu concluir a operação." (falha `native_failure` do mãos-livres) sem nenhum erro percebido no uso. A origem não foi investigada.
 
+### 12.4 Anúncio de intenção antes de pesquisa (21/12/2026)
+
+**Regra.** Antes de um trabalho que leva tempo (pesquisa na web, várias ferramentas, análise longa), o modelo diz uma vez, em uma frase curta, o que vai fazer. Em voz, essa frase fica dentro de `<fala>` e é falada assim que termina, antes da próxima chamada ao modelo. Em pedidos simples, a Aegis responde direto, sem anúncio. Essa regra está em `backend/src/Aegis.Api/Prompts/aegis_identity.md` (seção "Ferramentas e operações", compartilhada por texto e voz) e na orientação de voz `SpokenReply.Guidance` (`backend/src/Aegis.Application/Voice/SpokenReply.cs`).
+
+**Decisões do proprietário.** O anúncio é bem-vindo em pesquisa, raciocínio mais longo, uso de várias ferramentas e análise. Repetições constantes de "vou pesquisar" foram rejeitadas. Nenhuma frase fixa é escrita pelo código: a frase é do modelo. No chat de texto, vale o texto que o modelo escreveu.
+
+**Um anúncio por turno.** Se o modelo já escreveu ou falou texto nesse turno e depois delega a pesquisa (`delegate_web_research`), o `intent` da delegação não é repetido. Em texto, `AegisToolLoop.cs` só acrescenta o `intent` quando nenhum texto foi emitido antes no turno. Em voz direta, a guarda existente (`spoken.Count == 0`) já cobria o caso.
+
+**Evidência ao vivo (21/12/2026).** Chamadas diretas à API com a instrução de sistema equivalente, em `artifacts/intent56/run1.txt`, uma execução por pedido:
+
+- Pedidos de pesquisa (3 pedidos × 2 modelos): a intenção veio como texto normal, antes do primeiro `server_tool_use`, em 5 de 6 casos (0,65 a 0,8 s). Só `claude-sonnet-5-6` (baixo) em "quanto tá o dólar hoje?" começou direto pela pesquisa.
+- Pedidos simples (2 pedidos × 2 modelos: conta e dica de sono): nenhum anúncio, em 4 de 4 casos. Os dois modelos responderam direto em `<fala>`.
+
+Limites dessa evidência: são 10 chamadas em uma única execução, sem repetição estatística. Ela mostra que o modelo segue a instrução; não garante que ele siga em todos os casos. Não foi medido no celular nem na voz ponta a ponta.
+
+**Testes.** `DirectVoiceReplyTests`: `VoiceIntentInTheGateRoundIsSpokenBeforeTheSearchRoundStarts` (a frase da rodada de `request_web_search` é falada antes da requisição da rodada seguinte), `TextIntentBeforeADelegationIsAnnouncedOnlyOnce`, `TextDelegationWithoutEarlierTextAnnouncesItsIntentOnce`, e `ResearchDelegationAfterSpeechDoesNotThrowOrSpeakAnotherIntent` para a voz. `IntentAnnouncementPromptTests` confere a instrução na identidade e na orientação de voz em vários pedidos parecidos.
+
 ## 13. Fontes
 
 Medições e registros do projeto:
