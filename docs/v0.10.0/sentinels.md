@@ -432,7 +432,7 @@ Configuração do proprietário:
 1. Crie um token clássico em GitHub > Configurações > Developer settings > Personal access tokens > Tokens (classic) > Generate new token (classic).
 2. Marque o escopo `notifications`. Marque `repo` só se quiser notificações de repositórios privados.
 3. Defina uma validade.
-4. Guarde o valor no `.env` do servidor como `AEGIS_GITHUB_TOKEN=` e reinicie o container da API.
+4. Guarde o valor no `.env` do servidor como `AEGIS_GITHUB_TOKEN=` e publique com o `publish-dev`. A publicação leva a chave para a API quando ela ainda não tem uma; reiniciar o container não basta.
 
 Sem o token, a ativação recusa a fonte e a Aegis informa o que criar. Não cole o token no chat nem em logs.
 
