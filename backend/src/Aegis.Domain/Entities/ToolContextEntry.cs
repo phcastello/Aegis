@@ -84,4 +84,11 @@ public sealed class ToolContextEntry : AuditableEntity
         ReplacedAt ??= now ?? DateTimeOffset.UtcNow;
         Touch(ReplacedAt);
     }
+
+    // Removes the stored data of an entry that carried erased text; the caller passes the empty JSON of its type.
+    public void ClearData(string emptyJson, DateTimeOffset now)
+    {
+        DataJson = emptyJson;
+        Touch(now);
+    }
 }

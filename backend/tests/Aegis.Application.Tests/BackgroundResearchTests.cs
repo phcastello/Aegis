@@ -56,7 +56,7 @@ public sealed class BackgroundResearchTests
         var loop = new AegisToolLoop(model, new AegisToolRegistry([new BackgroundWorkStatusTool(store)]),
             NullLogger<AegisToolLoop>.Instance, services.GetRequiredService<AegisMetrics>());
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "Como está?", HandsFreeReply.Origin,
-            Guid.NewGuid(), VoiceSegments: true, AcceptVoiceTurn: _ =>
+            Guid.NewGuid(), VoiceSegments: true, AcceptVoiceTurn: (_, _) =>
             {
                 accepted = true;
                 return Task.CompletedTask;

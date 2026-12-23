@@ -16,40 +16,40 @@ public sealed class VoiceDirectionGateTests
     private static readonly (string Role, string Content)[] NoContext = [];
 
     [Theory]
-    [InlineData("IGNORAR", false)]
-    [InlineData("  ignorar  ", false)]
-    [InlineData("ATENDER", true)]
-    [InlineData("ignorado?", true)]
-    [InlineData("", true)]
-    [InlineData("Outra coisa", true)]
-    public async Task OnlyAClearIgnorarDropsTheUtterance(string reply, bool expected)
+    [InlineData("IGNORAR", VoiceDirectionOutcome.NotDirected)]
+    [InlineData("  ignorar  ", VoiceDirectionOutcome.NotDirected)]
+    [InlineData("ATENDER", VoiceDirectionOutcome.Directed)]
+    [InlineData("ignorado?", VoiceDirectionOutcome.Directed)]
+    [InlineData("", VoiceDirectionOutcome.Directed)]
+    [InlineData("Outra coisa", VoiceDirectionOutcome.Directed)]
+    public async Task OnlyAClearIgnorarDropsTheUtterance(string reply, VoiceDirectionOutcome expected)
     {
         var gate = Gate(new FakeModel((_, _) => Task.FromResult(Response(reply))));
         Assert.Equal(expected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
-    public async Task AModelFailureAttendsTheUtterance()
+    public async Task AModelFailureIsUnavailableNotDirected()
     {
         var gate = Gate(new FakeModel((_, _) => throw new InvalidOperationException("falha simulada")));
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
-    public async Task ACallThatNeverReturnsAttendsAfterTheTimeLimit()
+    public async Task ACallThatNeverReturnsIsUnavailableAfterTheTimeLimit()
     {
         var gate = Gate(new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task), TimeSpan.FromMilliseconds(50));
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
-    public async Task CallerCancellationAttendsWithoutFaulting()
+    public async Task CallerCancellationIsUnavailableWithoutFaulting()
     {
         using var cancellation = new CancellationTokenSource();
         var gate = Gate(new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task));
         var decision = gate.AttendAsync(NoContext, "fala", cancellation.Token);
         cancellation.Cancel();
-        Assert.True(await decision);
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await decision);
     }
 
     [Fact]
@@ -69,7 +69,7 @@ public sealed class VoiceDirectionGateTests
             : Task.FromResult(Response("IGNORAR")));
         var gate = Gate(model, timeLimit: TimeSpan.FromSeconds(5), hedgeAfter: TimeSpan.FromMilliseconds(50));
 
-        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.Equal(2, model.Requests.Count);
     }
 
@@ -88,7 +88,7 @@ public sealed class VoiceDirectionGateTests
         await Task.Delay(50);
         second.SetResult(Response("IGNORAR"));
 
-        Assert.False(await verdict);
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await verdict);
     }
 
     [Fact]
@@ -97,18 +97,18 @@ public sealed class VoiceDirectionGateTests
         var model = new FakeModel((_, _) => Task.FromResult(Response("IGNORAR")));
         var gate = Gate(model, timeLimit: TimeSpan.FromSeconds(5), hedgeAfter: TimeSpan.FromSeconds(2));
 
-        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.Single(model.Requests);
     }
 
     [Fact]
-    public async Task BothCallsStuckAttendAtTheTimeLimit()
+    public async Task BothCallsStuckAreUnavailableAtTheTimeLimit()
     {
         var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
         var gate = Gate(model, timeLimit: TimeSpan.FromMilliseconds(100), hedgeAfter: TimeSpan.FromMilliseconds(20));
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(90));
     }
 

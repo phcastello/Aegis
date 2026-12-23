@@ -22,6 +22,8 @@ public sealed class ActiveTurn : IDisposable
     public Guid TurnId { get; }
     public Guid ConversationId { get; }
     public Guid? UserMessageId { get; internal set; }
+    /// <summary>How the "was this for Aegis?" decision was reached for the accepted turn; null before acceptance.</summary>
+    public Aegis.Application.Voice.VoiceDirectionOutcome? Direction { get; internal set; }
     public Guid? AssistantMessageId { get; internal set; }
     public Guid? SpeechRequestId { get; internal set; }
     public string? NativeSpeechRequestId { get; internal set; }

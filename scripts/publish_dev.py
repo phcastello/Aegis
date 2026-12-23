@@ -95,6 +95,14 @@ SAFE_MIGRATIONS = {
     # default); no row is rewritten.
     "20261221120000_AddOwnerChatModel":
         "c1491ec9c835c6cd045768c629c6b27c687361b84ffc78c35e5507360ee6f916",
+    # Up adds nullable claim columns to memory_records and memory_entities (IsOwner
+    # defaults to false), four new tables, indexes and check constraints. Two checks
+    # are replaced by wider ones. No row is deleted or rewritten.
+    "20261223082020_AddMemoryClaimFoundation":
+        "9797d59ddd7971ee437a5091c860f6f8814f192728abefe37d4c897a92a24ab9",
+    # Up widens one check constraint with the Held extraction status. No row changes.
+    "20261224000000_HeldMemoryExtractionJobs":
+        "e0b17bec681bf7097a79974f0871d087691b039463a1cc1ce83ec67d30a54c17",
 }
 
 
@@ -252,6 +260,8 @@ REVIEWED_ENV_UPDATES = {
     "AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000"),
     "AEGIS_ANTHROPIC_CHAT_MODEL": ("claude-sonnet-5-5", "claude-opus-5-6"),
     "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": ("low", "high"),
+    # Turns on the reworked memory once. An explicit "false" on the server is kept.
+    "AEGIS_MEMORY_CLAIMS_ENABLED": (None, "true"),
 }
 
 

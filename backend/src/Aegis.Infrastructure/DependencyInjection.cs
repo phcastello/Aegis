@@ -395,10 +395,15 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(20);
         }).RemoveAllLoggers();
         services.AddScoped<IMemoryStore, MemoryStore>();
+        services.AddScoped<MemoryClaimStore>();
+        services.AddScoped<IMemoryClaimStore>(sp => sp.GetRequiredService<MemoryClaimStore>());
         services.AddScoped<IMemoryActivityStore, MemoryActivityStore>();
         var automatic = new MemoryAutomaticOptions();
         configuration.GetSection("MemoryAutomatic").Bind(automatic);
         automatic.Enabled = ReadBool(configuration, "AEGIS_MEMORY_AUTOMATIC_WRITES_ENABLED", automatic.Enabled);
+        automatic.ClaimsEnabled = ReadBool(configuration, "AEGIS_MEMORY_CLAIMS_ENABLED", automatic.ClaimsEnabled);
+        // Without a configured name, the owner is the entity the existing graph already treats as the owner.
+        automatic.OwnerName = Read(configuration, "AEGIS_OWNER_NAME", MemoryHybridRetriever.PersonalHubName);
         automatic.Model = Read(configuration, "AEGIS_MEMORY_EXTRACTION_MODEL", automatic.Model);
         automatic.ReasoningEffort = Read(configuration, "AEGIS_MEMORY_EXTRACTION_REASONING_EFFORT", automatic.ReasoningEffort);
         automatic.BaseUrl = Read(configuration, "AEGIS_MEMORY_EXTRACTION_BASE_URL", automatic.BaseUrl);
@@ -410,7 +415,17 @@ public static class DependencyInjection
             automatic.PollSeconds is < 1 or > 60 || automatic.ReasoningEffort is not ("none" or "low" or "medium" or "high"))
             throw new InvalidOperationException("Invalid MemoryAutomatic configuration.");
         services.AddSingleton(automatic);
+        if (automatic.ClaimsEnabled)
+        {
+            services.AddScoped<IAegisTool, MemoryForgetEntityTool>();
+            services.AddScoped<IAegisTool, MemoryRestrictEntityTool>();
+        }
         services.AddHttpClient<IMemoryExtractionClient, OpenAiMemoryExtractionClient>(client =>
+        {
+            client.BaseAddress = new Uri(automatic.BaseUrl.TrimEnd('/') + "/");
+            client.Timeout = TimeSpan.FromSeconds(automatic.TimeoutSeconds + 5);
+        }).RemoveAllLoggers();
+        services.AddHttpClient<IMemoryClaimExtractionClient, OpenAiMemoryClaimExtractionClient>(client =>
         {
             client.BaseAddress = new Uri(automatic.BaseUrl.TrimEnd('/') + "/");
             client.Timeout = TimeSpan.FromSeconds(automatic.TimeoutSeconds + 5);

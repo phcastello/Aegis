@@ -91,7 +91,7 @@ public sealed class OpenAiStreamingToolTests
         var accepted = 0;
         await using var stream = loop.StreamAsync(new("prompt", "pedido"),
             new(Guid.NewGuid(), Guid.NewGuid(), "pedido", "hands_free", Guid.NewGuid(), true,
-                _ => { accepted++; return Task.CompletedTask; })).GetAsyncEnumerator();
+                (_, _) => { accepted++; return Task.CompletedTask; })).GetAsyncEnumerator();
         Assert.True(await stream.MoveNextAsync());
         Assert.Equal("Pois é, o Dr. Silva chegou às 15:30.", stream.Current.FinalSpeechSegment);
         Assert.Equal(1, accepted);
@@ -120,7 +120,7 @@ public sealed class OpenAiStreamingToolTests
         var accepted = 0;
         await using var stream = loop.StreamAsync(new("prompt", "pedido"),
             new(Guid.NewGuid(), Guid.NewGuid(), "pedido", "hands_free", Guid.NewGuid(), true,
-                _ => { accepted++; return Task.CompletedTask; })).GetAsyncEnumerator();
+                (_, _) => { accepted++; return Task.CompletedTask; })).GetAsyncEnumerator();
         Assert.True(await stream.MoveNextAsync());
         Assert.NotNull(stream.Current.FinalSpeechSegment);
         Assert.Equal(1, accepted);

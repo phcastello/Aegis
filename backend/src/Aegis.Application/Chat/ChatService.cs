@@ -39,7 +39,8 @@ public sealed class ChatService(
     VoiceInterruptionReceipts? interruptionReceipts = null,
     IScriptWorkspaceCleanup? scriptWorkspaces = null,
     IVoiceDirectionGate? voiceDirection = null,
-    IChatModelSettings? chatModels = null) : IChatService
+    IChatModelSettings? chatModels = null,
+    MemoryClaimRetriever? claims = null) : IChatService
 {
     private const int DefaultConversationSummaryLimit = 30;
     private const int MaxConversationSummaryLimit = 100;
@@ -73,7 +74,7 @@ public sealed class ChatService(
         var userMessage = pending.UserMessage;
         userContent = pending.ModelContent;
         var turnToken = pending.Token;
-        if (!defer) await AcceptTurnAsync(pending, request, effectiveTurnId, turnToken);
+        if (!defer) await AcceptTurnAsync(pending, request, effectiveTurnId, UndecidedVoiceOutcome(request, acceptedInterruption), turnToken);
 
         var promptResult = await BuildPromptForTurnAsync(
             conversation.Messages.Where(message => message.Id != userMessage.Id)
@@ -88,7 +89,7 @@ public sealed class ChatService(
             var modelRequest = await CreateModelRequestAsync(promptResult, userContent, request, cancellationToken);
             var completion = await TurnLatencyProfile.MeasureAsync("chat.model_and_tools", () =>
                 RunToolCompletionAsync(modelRequest, conversation.Id, userMessage.Id, userContent, request, promptResult.AttachmentReader, artifacts, receipts, turnToken,
-                    defer ? ct => AcceptTurnAsync(pending, request, effectiveTurnId, ct) : null));
+                    defer ? (outcome, ct) => AcceptTurnAsync(pending, request, effectiveTurnId, outcome, ct) : null));
             if (completion.Ignored)
             {
                 if (!defer || pending.Turn is not null) throw new InvalidOperationException("Unexpected ignored turn.");
@@ -216,10 +217,14 @@ public sealed class ChatService(
         var turnToken = pending.Token;
         // Direct voice reply: the "was this for Aegis?" judge runs beside the main request and gates speech.
         var direct = request.IsHandsFree && request.VoiceSegments && voiceDirection is not null;
+        // Memory section 8: the judge and the second opinion read the same list, so forgotten messages are dropped once here.
+        var judgeExcluded = defer && direct && memory is not null
+            ? await memory.FindContextExcludedAsync(conversation.Messages.Select(m => m.Id).ToArray(), cancellationToken)
+            : new HashSet<Guid>();
         var voiceDecision = defer && direct
             ? voiceDirection!.AttendAsync(
                 conversation.Messages
-                    .Where(message => message.Id != userMessage.Id && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                    .Where(message => message.Id != userMessage.Id && !judgeExcluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
                     .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id)
                     .Select(message => (message.Role, message.Content)).ToList(),
                 userContent, turnToken)
@@ -227,7 +232,7 @@ public sealed class ChatService(
         var announced = false;
         if (!defer)
         {
-            await AcceptTurnAsync(pending, request, turnId, turnToken);
+            await AcceptTurnAsync(pending, request, turnId, UndecidedVoiceOutcome(request, acceptedInterruption), turnToken);
             announced = true;
             yield return ChatStreamEvent.Conversation(turnId, conversation.Id);
         }
@@ -238,13 +243,24 @@ public sealed class ChatService(
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request,
             directReply: direct, decisionElsewhere: direct && defer);
+        // Hands-free recall: local only and short. It runs after the prompt because both read through the same database context.
+        // The judge is already deciding meanwhile, and the lines go out only when it says Directed.
+        var recalled = voiceDecision is not null && automaticMemory?.ClaimsEnabled == true && claims is not null
+            ? await claims.BuildAutomaticContextResultAsync(userContent, conversation.Messages
+                .Where(message => message.Id != userMessage.Id && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).TakeLast(4).Select(message => message.Content).ToArray(),
+                turnToken, localOnly: true)
+            : null;
+        // Lines found: the request waits for the judge; only Directed carries them. Unavailable and NotDirected send them nowhere.
+        if (recalled is { MemoryIds.Count: > 0 } && (await voiceDecision!) == VoiceDirectionOutcome.Directed)
+            promptResult = AddRecalledLines(promptResult, recalled.Text!);
         var modelRequest = await CreateModelRequestAsync(promptResult, userContent, request, cancellationToken);
         await using var artifacts = new ScriptArtifacts();
         var receipts = new List<ToolReceipt>();
         IAsyncEnumerable<ModelStreamChunk> chunks = toolLoop.StreamAsync(
             modelRequest, new ToolExecutionContext(conversation.Id, userMessage.Id, userContent,
                 request.IsHandsFree ? HandsFreeReply.Origin : null, request.VoiceSessionId, request.VoiceSegments,
-                defer ? ct => AcceptTurnAsync(pending, request, turnId, ct) : null,
+                defer ? (outcome, ct) => AcceptTurnAsync(pending, request, turnId, outcome, ct) : null,
                 AllowResearchDelegation: researchQueue is not null,
                 AllowPythonDelegation: researchQueue is not null, AttachmentReader: promptResult.AttachmentReader)
                 { Artifacts = artifacts, Receipts = receipts, DirectVoiceReply = direct, VoiceDirection = voiceDecision }, turnToken);
@@ -363,6 +379,9 @@ public sealed class ChatService(
         }
         finally
         {
+            // A verdict that arrived after the last round check still counts: this speech is not for Aegis.
+            if (!streamCompleted && pending.Turn is null && voiceDecision is { IsCompletedSuccessfully: true, Result: VoiceDirectionOutcome.NotDirected })
+                pending.MarkIgnored();
             if (!streamCompleted && pending.Turn is { } turn)
             {
                 if (segmentedMessage is not null)
@@ -583,7 +602,11 @@ public sealed class ChatService(
             VoicePlaybackContext.Attach(userMessage, playback, conversation.Messages);
         else
             VoicePlaybackContext.Attach(userMessage, request, conversation.Messages);
-        return new PendingChatTurn(conversation, userMessage, modelContent, attachments, isNewConversation, playback, cancellationToken);
+        return new PendingChatTurn(conversation, userMessage, modelContent, attachments, isNewConversation, playback, cancellationToken)
+        {
+            // Speech from an interrupted turn whose verdict never arrived: it is context for this answer, never learning.
+            CarriesUnjudgedSpeech = interruptedContent is not null,
+        };
     }
 
     private static string? RetainInterruptedContent(string? previous)
@@ -605,8 +628,12 @@ public sealed class ChatService(
         return content.Replace(CurrentSpeechLabel, "\n", StringComparison.Ordinal);
     }
 
+    // Accepted without a judge: hands-free speech that cannot be ignored has no direction verdict, so it is not a positive sign.
+    private static VoiceDirectionOutcome UndecidedVoiceOutcome(SendMessageRequest request, bool acceptedInterruption) =>
+        request.IsHandsFree && !acceptedInterruption ? VoiceDirectionOutcome.Unavailable : VoiceDirectionOutcome.Directed;
+
     private async Task AcceptTurnAsync(PendingChatTurn pending, SendMessageRequest request,
-        Guid turnId, CancellationToken cancellationToken)
+        Guid turnId, VoiceDirectionOutcome outcome, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var conversation = pending.Conversation;
@@ -617,6 +644,7 @@ public sealed class ChatService(
             voiceService.RegisterTurnAsync(turnId, conversation.Id, cancellationToken));
         if (!turnRegistry.TryTransition(turn.TurnId, TurnStatus.Created, TurnStatus.GeneratingText))
             throw new OperationCanceledException(turn.Cancellation.Token);
+        turn.Direction = outcome;
         pending.Activate(turn);
         pending.Token.ThrowIfCancellationRequested();
         if (pending.IsNewConversation) dbContext.AddConversation(conversation);
@@ -626,8 +654,13 @@ public sealed class ChatService(
         if (pending.Attachments.Files.Count > 0) dbContext.AddChatAttachments(pending.Attachments.Files);
         if (automaticMemory?.Enabled == true)
         {
-            dbContext.AddMemoryExtractionJob(new MemoryExtractionJob(conversation.Id, userMessage.Id,
-                (clock ?? TimeProvider.System).GetUtcNow()));
+            var now = (clock ?? TimeProvider.System).GetUtcNow();
+            // A positive acceptance says earlier held speech was for Aegis. A typed message, or an accepted interruption, is one.
+            if (outcome == VoiceDirectionOutcome.Directed)
+                await dbContext.ReleaseHeldMemoryExtractionJobsAsync(conversation.Id, now, pending.Token);
+            // Unjudged speech waits for a positive sign only when the claims flag is on; with it off, learning is as before.
+            var held = automaticMemory.ClaimsEnabled && (pending.CarriesUnjudgedSpeech || outcome == VoiceDirectionOutcome.Unavailable);
+            dbContext.AddMemoryExtractionJob(new MemoryExtractionJob(conversation.Id, userMessage.Id, now, held));
         }
         await TurnLatencyProfile.MeasureAsync("chat.user_persist", () => dbContext.SaveChangesAsync(pending.Token));
         if (automaticMemory?.Enabled == true) metrics?.MemoryExtractionJobsCreated.Add(1);
@@ -645,6 +678,7 @@ public sealed class ChatService(
         public ChatAttachmentContent Attachments { get; } = attachments;
         public string ModelContent { get; } = modelContent;
         public bool IsNewConversation { get; } = isNewConversation;
+        public bool CarriesUnjudgedSpeech { get; init; }
         public ActiveTurn? Turn { get; private set; }
         public CancellationToken Token => cancellation.Token;
 
@@ -698,6 +732,17 @@ public sealed class ChatService(
             AuditInputItems = [.. prompt.AuditInputItems ?? prompt.InputItems, guidance, audit] };
     }
 
+    // Recalled lines are data added to this request only; nothing is stored, so a discarded turn leaves no trace.
+    private static PromptBuildResult AddRecalledLines(PromptBuildResult prompt, string lines)
+    {
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new { role = "user", content = lines });
+        return prompt with
+        {
+            InputItems = [.. prompt.InputItems, data],
+            AuditInputItems = [.. prompt.AuditInputItems ?? prompt.InputItems, data]
+        };
+    }
+
     private async Task<PromptBuildResult> BuildPromptForTurnAsync(
         IReadOnlyList<ChatMessage> history,
         string userContent,
@@ -707,6 +752,12 @@ public sealed class ChatService(
         ChatAttachmentContent attachments,
         CancellationToken cancellationToken)
     {
+        // Memory section 8: a message that repeats forgotten content reaches no model. Applied once, to the history all consumers read.
+        if (memory is not null && history.Count > 0)
+        {
+            var excluded = await memory.FindContextExcludedAsync(history.Select(m => m.Id).ToArray(), cancellationToken);
+            if (excluded.Count > 0) history = history.Where(m => !excluded.Contains(m.Id)).ToList();
+        }
         using var timing = TurnLatencyProfile.Measure("chat.prepare", metrics?.ChatPreparationSeconds);
         var states = new List<string>();
         var email = (await TurnLatencyProfile.MeasureAsync("context.pending_email", () => dbContext.GetUnresolvedPendingEmailActionsAsync(conversationId, cancellationToken)))
@@ -737,8 +788,12 @@ public sealed class ChatService(
             states.Add(reminderContext);
         var playbackContext = VoicePlaybackContext.Describe(history, userMessage);
         var pendingState = string.Join("\n", states);
-        var automaticContext = handsFree || hybrid is null ? MemoryAutomaticContextResult.Empty :
-            await TurnLatencyProfile.MeasureAsync("context.automatic_memory", () => hybrid.BuildAutomaticContextResultAsync(userContent, cancellationToken));
+        var automaticContext = handsFree ? MemoryAutomaticContextResult.Empty
+            : automaticMemory?.ClaimsEnabled == true && claims is not null
+                ? await TurnLatencyProfile.MeasureAsync("context.automatic_memory", () => claims.BuildAutomaticContextResultAsync(userContent,
+                    history.TakeLast(4).Select(m => m.Content).ToArray(), cancellationToken))
+            : hybrid is null ? MemoryAutomaticContextResult.Empty
+            : await TurnLatencyProfile.MeasureAsync("context.automatic_memory", () => hybrid.BuildAutomaticContextResultAsync(userContent, cancellationToken));
         var observedContext = memory is null ? MemoryObservedContextResult.Empty :
             await TurnLatencyProfile.MeasureAsync("context.observed_memory", () => memory.GetContextResultAsync(conversationId, cancellationToken));
         var memoryContext = string.Join("\n", new[] { observedContext.Text, automaticContext.Text }
@@ -822,7 +877,7 @@ public sealed class ChatService(
         ScriptArtifacts artifacts,
         List<ToolReceipt> receipts,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task>? acceptVoiceTurn = null)
+        Func<VoiceDirectionOutcome, CancellationToken, Task>? acceptVoiceTurn = null)
     {
         var response = await toolLoop.RunAsync(
             request,
@@ -913,8 +968,11 @@ public sealed class ChatService(
             return;
         }
 
+        // Memory section 8: a forgotten message never reaches the title model.
+        var titleExcluded = memory is null ? new HashSet<Guid>()
+            : await memory.FindContextExcludedAsync(conversation.Messages.Select(m => m.Id).ToArray(), cancellationToken);
         var firstUserMessage = conversation.Messages
-            .Where(message => message.Role == ChatRoles.User)
+            .Where(message => message.Role == ChatRoles.User && !titleExcluded.Contains(message.Id))
             .OrderBy(message => message.CreatedAt)
             .ThenBy(message => message.Id)
             .FirstOrDefault();
@@ -924,7 +982,7 @@ public sealed class ChatService(
         }
 
         var firstAssistantMessage = conversation.Messages
-            .Where(message => message.Role == ChatRoles.Assistant)
+            .Where(message => message.Role == ChatRoles.Assistant && !titleExcluded.Contains(message.Id))
             .OrderBy(message => message.CreatedAt)
             .ThenBy(message => message.Id)
             .FirstOrDefault();

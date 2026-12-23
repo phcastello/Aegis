@@ -4,6 +4,7 @@
 
 using Aegis.Application.Memory;
 using Aegis.Application.Observability;
+using Aegis.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -31,17 +32,30 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
                 metrics.MemoryExtractionJobsCompleted.Add(1);
                 return true;
             }
-            // A secret never reaches the extraction model, neither in this message nor in the recent ones.
-            source = source with
+            // A secret value never reaches a model; the rest of the message is still extracted.
+            source = source with { Target = MemorySecretGuard.Redact(source.Target),
+                Recent = source.Recent.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray() };
+            MemoryExtractionSummary summary;
+            if (options.ClaimsEnabled)
             {
-                Target = MemorySecretGuard.Redact(source.Target),
-                Recent = source.Recent.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray()
-            };
-            var ingestion = scope.ServiceProvider.GetRequiredService<MemoryAutomaticIngestionService>();
-            var input = await ingestion.BuildInputAsync(source, ct);
-            // Claim has already committed. No PostgreSQL transaction remains open during model I/O.
-            var output = await scope.ServiceProvider.GetRequiredService<IMemoryExtractionClient>().ExtractAsync(input, ct);
-            var summary = await ingestion.ApplyAsync(source, input, output, ct);
+                var claimIngestion = scope.ServiceProvider.GetRequiredService<MemoryClaimIngestionService>();
+                var claimInput = await claimIngestion.BuildInputAsync(source, ct);
+                // Claim has already committed. No PostgreSQL transaction remains open during model I/O.
+                if (claimInput is null) summary = new(0, 0, 0, 0, 0, 0, 0);
+                else
+                {
+                    var claimOutput = await scope.ServiceProvider.GetRequiredService<IMemoryClaimExtractionClient>().ExtractAsync(claimInput, ct);
+                    summary = await claimIngestion.ApplyAsync(source, claimInput, claimOutput, ct);
+                }
+            }
+            else
+            {
+                var ingestion = scope.ServiceProvider.GetRequiredService<MemoryAutomaticIngestionService>();
+                var input = await ingestion.BuildInputAsync(source, ct);
+                // Claim has already committed. No PostgreSQL transaction remains open during model I/O.
+                var output = await scope.ServiceProvider.GetRequiredService<IMemoryExtractionClient>().ExtractAsync(input, ct);
+                summary = await ingestion.ApplyAsync(source, input, output, ct);
+            }
             if (await jobs.CompleteAsync(claim, summary, clock.GetUtcNow(), ct))
                 metrics.MemoryExtractionJobsCompleted.Add(1);
         }
@@ -61,8 +75,24 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
         return true;
     }
 
+    // Old records get their participants once, from data already stored: no model call, and a restart repeats nothing.
+    private async Task LinkLegacyAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var result = await new MemoryLegacyLinker(scope.ServiceProvider.GetRequiredService<AegisDbContext>(), clock)
+                .RunAsync(options.OwnerName, 200, ct);
+            logger.LogInformation("Memory legacy links: records={Records} participants={Participants} owners={Owners}",
+                result.Records, result.Participants, result.Owners);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { logger.LogWarning("Memory legacy linking stopped: memory_legacy_link_failed"); }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (options.ClaimsEnabled) await LinkLegacyAsync(stoppingToken);
         if (!options.Enabled) return;
         while (!stoppingToken.IsCancellationRequested)
         {

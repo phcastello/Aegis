@@ -16,9 +16,10 @@ public sealed class MemorySemanticSearch(IMemoryStore store, IMemoryEmbeddingCli
     public sealed record SearchTrace(double Threshold, IReadOnlyList<CandidateTrace> Semantic,
         IReadOnlyList<CandidateTrace> Lexical, string Mode, string? FallbackReason = null);
 
-    public async Task<(IReadOnlyList<MemoryRecord> Results, string Mode)> SearchAsync(string query, int limit, CancellationToken ct)
+    public async Task<(IReadOnlyList<MemoryRecord> Results, string Mode)> SearchAsync(string query, int limit, CancellationToken ct,
+        bool includeHistorical = false)
     {
-        var (results, mode) = await SearchDetailedAsync(query, limit, clock.GetUtcNow(), options.SearchScoreThreshold, ct);
+        var (results, mode, _) = await SearchTracedAsync(query, limit, clock.GetUtcNow(), options.SearchScoreThreshold, ct, includeHistorical);
         return (results.Select(x => x.Record).ToArray(), mode);
     }
 

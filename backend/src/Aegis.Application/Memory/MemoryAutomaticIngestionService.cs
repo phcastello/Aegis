@@ -131,6 +131,8 @@ public sealed class MemoryAutomaticIngestionService(IMemoryStore store, MemorySe
             return new(c.Action, Skipped: true, SkipReason: "invalid_relation_ref");
         var old = oldRef is null ? null : await s.FindRecordAsync(oldRef.Record.Id, ct);
         if (oldRef is not null && old is null) return new(c.Action, Skipped: true, SkipReason: "invalid_memory_ref");
+        // memoria.md section 10: the old extractor creates claims and never edits one that carries Basis.
+        if (old is not null && old.Basis is not null && (c.Action is "correct" or "transition")) return new(c.Action, Skipped: true, SkipReason: "claim_basis");
         var at = c.TransitionAt ?? c.ValidFrom ?? source.ObservedAt;
         if (c.Action == "transition" && (old!.Status != MemoryStatus.Active ||
             old.ValidFrom is not null && at <= old.ValidFrom || old.ValidUntil is not null && old.ValidUntil != at))

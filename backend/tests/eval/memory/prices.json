@@ -1,0 +1,27 @@
+{
+  "_note": "Preço por milhão de tokens em USD. null = não informado: chamada paga com preço nulo é recusada. Preencha com a tabela vigente antes de qualquer execução ao vivo.",
+  "currency": "USD",
+  "unit": "per 1M tokens",
+  "models": {
+    "scripted": {
+      "input": 0,
+      "output": 0
+    },
+    "claude-opus-5-6": {
+      "input": 4,
+      "output": 20
+    },
+    "claude-sonnet-5-6": {
+      "input": 2,
+      "output": 10
+    },
+    "gpt-6-luna": {
+      "input": 0.1,
+      "output": 0.5
+    },
+    "text-embedding-3-large": {
+      "input": 0.13,
+      "output": 0
+    }
+  }
+}

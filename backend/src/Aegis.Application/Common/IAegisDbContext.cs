@@ -61,6 +61,9 @@ public interface IAegisDbContext
 
     void AddMemoryExtractionJob(MemoryExtractionJob job);
 
+    /// <summary>Makes the conversation's held extraction jobs claimable; saved with the caller's next SaveChanges.</summary>
+    Task ReleaseHeldMemoryExtractionJobsAsync(Guid conversationId, DateTimeOffset now, CancellationToken cancellationToken = default);
+
     void AddMessageFeedback(MessageFeedback feedback);
 
     void AddLlmRequestAudit(LlmRequestAudit audit);

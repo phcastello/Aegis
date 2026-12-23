@@ -83,7 +83,7 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
     {
         var recentCutoff = now.AddDays(-30);
         var upcomingLimit = now.AddDays(45);
-        var messages = await db.ChatMessages.AsNoTracking().Where(message => message.Role == ChatRoles.User &&
+        var messages = await db.ChatMessages.AsNoTracking().Where(message => message.Role == ChatRoles.User && !db.MemoryContextExclusions.Any(x => x.MessageId == message.Id) &&
                 message.CreatedAt >= recentCutoff && message.Conversation != null && message.Conversation.DeletedAt == null)
             .OrderByDescending(message => message.CreatedAt).ThenByDescending(message => message.Id).Take(80)
             .Select(message => new { Text = message.Content.Length <= 450 ? message.Content : message.Content.Substring(0, 450),

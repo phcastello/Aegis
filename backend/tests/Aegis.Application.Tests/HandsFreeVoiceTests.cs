@@ -501,6 +501,106 @@ public sealed class HandsFreeVoiceTests
     }
 
     [Fact]
+    public async Task SpeechCarriedFromAnUnjudgedInterruptionIsHeldFromLearningWhenClaimsAreOn()
+    {
+        using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        using var metrics = new AegisMetrics(); using var registry = new ActiveTurnRegistry(metrics);
+        var prior = Guid.NewGuid(); var session = Guid.NewGuid();
+        var model = new Model([SegmentReply(), SegmentReply()]);
+        model.OnRespond = () => { if (model.Requests.Count == 1) registry.CancelAndGetInfo(prior, "interrupted"); };
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, Titles(), registry, HandoffVoice(registry),
+            automaticMemory: new() { Enabled = true, ClaimsEnabled = true });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(prior, session, "Conte uma história."))) { }
+        });
+        await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(Guid.NewGuid(), session, "Na verdade, curta.", new(prior, "fallback")))) { }
+        // The prior speech stays in this answer's context, but its verdict never came: the message cannot teach yet.
+        var user = await db.ChatMessages.SingleAsync(x => x.Role == Aegis.Domain.ChatRoles.User);
+        Assert.Contains("Conte uma história.", user.Content);
+        Assert.Equal(MemoryExtractionStatus.Held, (await db.MemoryExtractionJobs.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task SpeechCarriedFromAnUnjudgedInterruptionLearnsAsBeforeWithoutTheClaimsFlag()
+    {
+        using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        using var metrics = new AegisMetrics(); using var registry = new ActiveTurnRegistry(metrics);
+        var prior = Guid.NewGuid(); var session = Guid.NewGuid();
+        var model = new Model([SegmentReply(), SegmentReply()]);
+        model.OnRespond = () => { if (model.Requests.Count == 1) registry.CancelAndGetInfo(prior, "interrupted"); };
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, Titles(), registry, HandoffVoice(registry),
+            automaticMemory: new() { Enabled = true, ClaimsEnabled = false });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(prior, session, "Conte uma história.", null))) { }
+        });
+        await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(Guid.NewGuid(), session, "Na verdade, curta.", new(prior, "fallback")))) { }
+        // Without the flag the carried speech is not held back: a forget turn cannot be undone by its later release.
+        Assert.Equal(MemoryExtractionStatus.Pending, (await db.MemoryExtractionJobs.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task NotDirectedVerdictThatArrivesMidRoundIsNotCarriedIntoTheNextTurn()
+    {
+        using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        using var metrics = new AegisMetrics(); using var registry = new ActiveTurnRegistry(metrics);
+        var prior = Guid.NewGuid(); var session = Guid.NewGuid();
+        var verdict = new TaskCompletionSource<VoiceDirectionOutcome>();
+        var model = new InterruptedFirstRound(new Model([SegmentReply()]), () =>
+        {
+            // The judge answers while the first round is still speaking; the next utterance then interrupts it.
+            verdict.SetResult(VoiceDirectionOutcome.NotDirected);
+            registry.CancelAndGetInfo(prior, "interrupted");
+        });
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics);
+        var chat = new ChatService(db, new PromptBuilder(new Runtime()), loop, Titles(), registry, HandoffVoice(registry),
+            voiceDirection: new Judges(verdict.Task, Task.FromResult(VoiceDirectionOutcome.Directed)),
+            automaticMemory: new() { Enabled = true, ClaimsEnabled = true });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(prior, session, "Fala alheia da sala."))) { }
+        });
+        await foreach (var _ in chat.StreamMessageAsync(VoiceRequest(Guid.NewGuid(), session, "Que horas são?", new(prior, "Fala alheia da sala.")))) { }
+        // The judged-alien speech must not reach the prompt or the persisted owner message, nor teach later.
+        var user = await db.ChatMessages.SingleAsync(x => x.Role == Aegis.Domain.ChatRoles.User);
+        Assert.Equal("Que horas são?", user.Content);
+        Assert.Equal(MemoryExtractionStatus.Pending, (await db.MemoryExtractionJobs.SingleAsync()).Status);
+    }
+
+    private sealed class Judges(params Task<VoiceDirectionOutcome>[] verdicts) : IVoiceDirectionGate
+    {
+        private int next;
+
+        public Task<VoiceDirectionOutcome> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken) =>
+            verdicts[next++];
+    }
+
+    // The first round is cancelled before it yields any speech, as a real stream is when new speech arrives.
+    private sealed class InterruptedFirstRound(IAegisModelClient next, Action interrupt) : IAegisModelClient
+    {
+        private bool interrupted;
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default) =>
+            next.RespondWithToolsAsync(request, cancellationToken);
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (!interrupted)
+            {
+                interrupted = true;
+                interrupt();
+                await Task.Yield();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            await foreach (var chunk in next.RespondWithToolsStreamAsync(request, cancellationToken)) yield return chunk;
+        }
+    }
+
+    [Fact]
     public async Task ThinkingInterruptionAfterFirstSegmentReusesCommittedConversationAndMarksZeroPlayed()
     {
         using var db = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);

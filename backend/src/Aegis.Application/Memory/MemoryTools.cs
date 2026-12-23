@@ -6,6 +6,9 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+using System.Text;
+using Aegis.Application.Common;
 using Aegis.Application.Tools;
 using Aegis.Domain.Entities;
 
@@ -60,13 +63,19 @@ public sealed class MemoryRememberTool(MemoryService service) : MemoryToolBase(s
     private sealed record Arguments(string Content, string? ValidFrom = null, string? ValidUntil = null);
 }
 
-public sealed class MemorySearchTool(MemoryService service) : MemoryToolBase(service)
+public sealed class MemorySearchTool(MemoryService service, MemoryClaimRetriever? claims = null, MemoryAutomaticOptions? automatic = null) : MemoryToolBase(service)
 {
+    // Flag off (claims disabled or no retriever) keeps the legacy schema, description and handler exactly.
+    private readonly bool claimsOn = claims is not null && automatic?.ClaimsEnabled == true;
     public override string Name => "memory_search";
-    public override string Description => "Busca conhecimento persistente com memória semântica e relações relevantes. Use para perguntas sobre fatos lembrados, inclusive históricos; asOf é opcional em RFC3339 com offset quando o usuário especifica um instante passado. Retorna conhecimento canônico válido naquele instante e referências temporárias para correção/esquecimento. Para comparar o presente com um instante passado, faça consultas separadas: uma atual e outra com asOf no instante passado. Não conclua que um fato histórico está ausente apenas porque ele não apareceu na consulta atual. Não busca RAM, cache, Calendar, Gmail nem lembretes.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":30},"asOf":{"type":"string","description":"Opcional: instante histórico RFC3339 com offset."}},"required":["query"],"additionalProperties":false}""");
+    public override string Description => claimsOn
+        ? "Busca a memória do proprietário sobre pessoas, lugares, coisas e projetos. Retorna status (found, not_found, conflict ou failed) e linhas com quem disse, certeza, período e data da última confirmação. conflict indica nomes iguais de entidades diferentes: pergunte qual. Use about para o alvo; when e knownAt para perguntas sobre o passado."
+        : "Busca conhecimento persistente com memória semântica e relações relevantes. Use para perguntas sobre fatos lembrados, inclusive históricos; asOf é opcional em RFC3339 com offset quando o usuário especifica um instante passado. Retorna conhecimento canônico válido naquele instante e referências temporárias para correção/esquecimento. Para comparar o presente com um instante passado, faça consultas separadas: uma atual e outra com asOf no instante passado. Não conclua que um fato histórico está ausente apenas porque ele não apareceu na consulta atual. Não busca RAM, cache, Calendar, Gmail nem lembretes.";
+    public override JsonElement ParametersSchema => claimsOn ? Schema("""{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200,"description":"Termo ou reformulação da busca."},"limit":{"type":"integer","minimum":1,"maximum":30},"about":{"type":"string","maxLength":200,"description":"owner para o proprietário, nome de uma pessoa ou coisa, ou omitido."},"when":{"type":"string","description":"Opcional; RFC3339 com offset: instante em que o fato deve valer."},"knownAt":{"type":"string","description":"Opcional; RFC3339 com offset: instante em que a Aegis já deveria saber."}},"required":["query"],"additionalProperties":false}""")
+        : Schema("""{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":30},"asOf":{"type":"string","description":"Opcional: instante histórico RFC3339 com offset."}},"required":["query"],"additionalProperties":false}""");
     protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
     {
+        if (claimsOn) return await RunClaimsAsync(args, context, ct);
         var a = args.Deserialize<Arguments>(JsonOptions)!;
         var asOf = Instant(a.AsOf);
         var userQuestion = context.UserContent.Trim();
@@ -99,6 +108,27 @@ public sealed class MemorySearchTool(MemoryService service) : MemoryToolBase(ser
         return response;
     }
     private sealed record Arguments(string Query, int Limit = MemoryService.DefaultSearchLimit, string? AsOf = null);
+
+    // The owner's own words and the model's reformulation are searched together; they are data, not a single seed.
+    private async Task<AegisToolResult> RunClaimsAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
+    {
+        var a = args.Deserialize<ClaimArguments>(JsonOptions)!;
+        if (a.Limit is < 1 or > MemoryService.MaxSearchLimit) throw new ArgumentException("limit deve estar entre 1 e 30.");
+        var question = context.UserContent.Trim();
+        var texts = (question.Length is > 0 and <= 200 ? new[] { question, a.Query } : new[] { a.Query }).Distinct().ToArray();
+        var result = await claims!.SearchAsync(new(texts, [], a.About, Instant(a.When), Instant(a.KnownAt), a.Limit, 4000), ct);
+        await Service.ObserveClaimsAsync(context, result.Items.Select(x => x.Id).ToArray(), ct);
+        await Service.RecordConsultedAsync(context, result.Items.Select(x => x.Id).ToArray(), Array.Empty<Guid>(), ct);
+        return Ok(new
+        {
+            status = result.Status,
+            memories = result.Items.Select((x, i) => new { position = i + 1, memoryId = x.Id, line = x.Line }),
+            homonyms = result.Homonyms,
+            semanticSearchFailed = result.SemanticFailed
+        });
+    }
+
+    private sealed record ClaimArguments(string Query, int Limit = MemoryService.DefaultSearchLimit, string? About = null, string? When = null, string? KnownAt = null);
 }
 
 public sealed class MemoryUpdateTool(MemoryService service) : MemoryToolBase(service)
@@ -121,4 +151,99 @@ public sealed class MemoryForgetTool(MemoryService service) : MemoryToolBase(ser
     public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"memoryId":{"type":"string"}},"required":["memoryId"],"additionalProperties":false}""");
     protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct) =>
         Ok(new { memory = View(await Service.ForgetAsync(args.GetProperty("memoryId").GetGuid(), context, ct)) });
+}
+
+// Section 8, flag on only (registered by the infrastructure when AEGIS_MEMORY_CLAIMS_ENABLED is true).
+public abstract class MemoryEntityToolBase(MemoryService service) : MemoryToolBase(service)
+{
+    // One entity from a name or an id. Ambiguous names return only the name, the type and a count, never the content.
+    protected async Task<(MemoryEntity? Entity, AegisToolResult? Answer)> ResolveAsync(string? name, string? entityId, CancellationToken ct)
+    {
+        MemoryEntity? entity;
+        if (entityId is not null) entity = await Service.FindEntityAsync(Guid.Parse(entityId), ct);
+        else
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Informe o nome ou o entityId.");
+            var found = await Service.FindEntitiesByNameAsync(name, ct);
+            if (found.Count > 1)
+            {
+                var candidates = new List<object>();
+                foreach (var e in found)
+                    candidates.Add(new { entityId = e.Id, name = e.CanonicalName, type = e.EntityType, claims = (await Service.MeasureForgetReachAsync(e.Id, ct)).ClaimIds.Count });
+                return (null, Ok(new { status = "ambiguous", candidates, instruction = "Pergunte qual deles. Nada foi alterado." }));
+            }
+            entity = found.FirstOrDefault();
+        }
+        if (entity is null || entity.RetiredAt is not null || entity.MergedIntoId is not null) throw new MemoryException("memory_entity_not_found", "Entidade não encontrada.");
+        if (entity.IsOwner) throw new MemoryException("memory_entity_is_owner", "Não se aplica ao próprio proprietário.");
+        return (entity, null);
+    }
+}
+
+public sealed class MemoryForgetEntityTool(MemoryService service, IAegisDbContext db, TimeProvider clock) : MemoryEntityToolBase(service)
+{
+    private static readonly TimeSpan Validity = TimeSpan.FromMinutes(10);
+    // Shortcut: the key lives in memory, so a restart invalidates open confirmations and the owner is asked again. Upgrade: persist it if that ever annoys.
+    private static readonly byte[] Key = RandomNumberGenerator.GetBytes(32);
+    public override string Name => "memory_forget_entity";
+    public override string Description => "Esquece tudo sobre uma pessoa ou coisa (nome ou entityId). Passo 1, só com name ou entityId: não altera nada e devolve o alcance e uma confirmation. Diga o alcance ao proprietário e pergunte. Passo 2, só depois que ele aceitar em uma mensagem posterior: chame de novo com o mesmo entityId e a confirmation. Nome ambíguo devolve candidatos; pergunte qual. Nunca invente a confirmation.";
+    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"name":{"type":"string","maxLength":200},"entityId":{"type":"string"},"confirmation":{"type":"string","maxLength":200}},"required":[],"additionalProperties":false}""");
+    protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
+    {
+        var a = args.Deserialize<Arguments>(JsonOptions)!;
+        var (entity, answer) = await ResolveAsync(a.Name, a.EntityId, ct);
+        if (answer is not null) return answer;
+        var reach = await Service.MeasureForgetReachAsync(entity!.Id, ct);
+        var setHash = reach.SetHash(entity.Id);
+        var now = clock.GetUtcNow();
+        if (a.Confirmation is not null && TryOpen(a.Confirmation, setHash, now, out var preparedAt))
+        {
+            if (!await PendingActionGuard.HasValidUserMessageAsync(db, context, preparedAt, ct))
+                throw new MemoryException("confirmation_required", "O alcance precisa ser apresentado e aceito pelo proprietário em uma mensagem posterior.");
+            return Ok(new { status = "forgotten", claims = await Service.ForgetEntityAsync(entity.Id, context, ct) });
+        }
+        var stamp = now.ToUnixTimeMilliseconds();
+        return Ok(new
+        {
+            status = a.Confirmation is null ? "needs_confirmation" : "reach_changed_ask_again",
+            entityId = entity.Id, name = entity.CanonicalName,
+            claims = reach.ClaimIds.Count, links = reach.RelationIds.Count, sharedWithOthers = reach.Shared,
+            confirmation = $"{stamp}.{Sign(setHash, stamp)}",
+            instruction = "Nada foi apagado. Diga o alcance e pergunte. Só execute depois que o proprietário aceitar em uma mensagem posterior."
+        });
+    }
+    private static string Sign(string setHash, long stamp) => Convert.ToHexString(HMACSHA256.HashData(Key, Encoding.UTF8.GetBytes(setHash + "|" + stamp)));
+    // Valid only for the same set, within the validity window; a changed set or an expired one asks again.
+    private static bool TryOpen(string confirmation, string setHash, DateTimeOffset now, out DateTimeOffset preparedAt)
+    {
+        preparedAt = default;
+        var parts = confirmation.Split('.');
+        if (parts.Length != 2 || !long.TryParse(parts[0], out var stamp)) return false;
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(parts[1]), Encoding.UTF8.GetBytes(Sign(setHash, stamp)))) return false;
+        preparedAt = DateTimeOffset.FromUnixTimeMilliseconds(stamp);
+        return now - preparedAt <= Validity;
+    }
+    private sealed record Arguments(string? Name = null, string? EntityId = null, string? Confirmation = null);
+}
+
+public sealed class MemoryRestrictEntityTool(MemoryService service) : MemoryEntityToolBase(service)
+{
+    public override string Name => "memory_restrict_entity";
+    public override string Description => "Restringe uma pessoa ou coisa (nome ou entityId). mode do_not_learn: não aprender mais sobre ela. do_not_mention: não puxar o assunto por conta própria; pergunta direta do proprietário continua respondida. lift: remove as duas restrições. Nome ambíguo devolve candidatos; pergunte qual.";
+    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"name":{"type":"string","maxLength":200},"entityId":{"type":"string"},"mode":{"type":"string","enum":["do_not_learn","do_not_mention","lift"]}},"required":["mode"],"additionalProperties":false}""");
+    protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
+    {
+        var a = args.Deserialize<Arguments>(JsonOptions)!;
+        var (entity, answer) = await ResolveAsync(a.Name, a.EntityId, ct);
+        if (answer is not null) return answer;
+        switch (a.Mode)
+        {
+            case "do_not_learn": await Service.RestrictEntityAsync(MemoryRestrictionKind.DoNotLearn, entity!.Id, ct); break;
+            case "do_not_mention": await Service.RestrictEntityAsync(MemoryRestrictionKind.DoNotMention, entity!.Id, ct); break;
+            case "lift": return Ok(new { status = "lifted", removed = await Service.LiftEntityRestrictionsAsync(entity!.Id, ct) });
+            default: throw new ArgumentException("mode inválido.");
+        }
+        return Ok(new { status = "restricted", mode = a.Mode, name = entity!.CanonicalName });
+    }
+    private sealed record Arguments(string Mode, string? Name = null, string? EntityId = null);
 }

@@ -105,6 +105,10 @@ public sealed class AegisDbContext(
     public DbSet<MemoryRelationEvidence> MemoryRelationEvidences => Set<MemoryRelationEvidence>();
     public DbSet<MemoryProjectionJob> MemoryProjectionJobs => Set<MemoryProjectionJob>();
     public DbSet<MemoryExtractionJob> MemoryExtractionJobs => Set<MemoryExtractionJob>();
+    public DbSet<MemoryParticipant> MemoryParticipants => Set<MemoryParticipant>();
+    public DbSet<MemoryClaimLink> MemoryClaimLinks => Set<MemoryClaimLink>();
+    public DbSet<MemoryRestriction> MemoryRestrictions => Set<MemoryRestriction>();
+    public DbSet<MemoryContextExclusion> MemoryContextExclusions => Set<MemoryContextExclusion>();
     public DbSet<MemoryActivityEvent> MemoryActivityEvents => Set<MemoryActivityEvent>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
     public DbSet<ReminderDeliveryAttempt> ReminderDeliveryAttempts => Set<ReminderDeliveryAttempt>();
@@ -243,6 +247,23 @@ public sealed class AegisDbContext(
     }
 
     public void AddMemoryExtractionJob(MemoryExtractionJob job) => MemoryExtractionJobs.Add(job);
+
+    public async Task ReleaseHeldMemoryExtractionJobsAsync(Guid conversationId, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var held = await MemoryExtractionJobs
+                .Where(job => job.ConversationId == conversationId && job.Status == MemoryExtractionStatus.Held)
+                .ToListAsync(cancellationToken);
+            foreach (var job in held) job.Release(now);
+            return;
+        }
+        // Conditional on Held: a concurrent forget that suppressed a job keeps it, and a processing job is never reset.
+        await Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE memory_extraction_jobs SET "Status" = 'Pending', "UpdatedAt" = {now}
+            WHERE "ConversationId" = {conversationId} AND "Status" = 'Held'
+            """, cancellationToken);
+    }
 
     public void AddMessageFeedback(MessageFeedback feedback)
     {

@@ -332,7 +332,8 @@ class PublicationTests(unittest.TestCase):
 
     def test_reviewed_max_output_tokens_update_is_applied_only_from_the_old_value(self):
         def config(value):
-            return {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": value, "AEGIS_CHAT_MODEL": "m"}}}}
+            return {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": value, "AEGIS_CHAT_MODEL": "m",
+                                                                  "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
         original = config("7000")
         updated, applied = dev.apply_reviewed_env_updates(original)
         self.assertEqual(applied, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"}])
@@ -340,13 +341,23 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(original, config("7000"))
         self.assertEqual(dev.apply_reviewed_env_updates(config("15000")), (config("15000"), []))
         self.assertEqual(dev.apply_reviewed_env_updates(config("4000")), (config("4000"), []))
-        missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m"}}}}
+        missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m", "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
         self.assertEqual(dev.apply_reviewed_env_updates(missing), (missing, []))
+
+    def test_reworked_memory_is_turned_on_only_when_the_server_has_no_choice(self):
+        def config(**env):
+            return {"services": {"aegis-api": {"environment": env}}}
+        updated, applied = dev.apply_reviewed_env_updates(config())
+        self.assertEqual(updated, config(AEGIS_MEMORY_CLAIMS_ENABLED="true"))
+        self.assertEqual(applied, [{"key": "AEGIS_MEMORY_CLAIMS_ENABLED", "old": None, "new": "true"}])
+        off = config(AEGIS_MEMORY_CLAIMS_ENABLED="false")
+        self.assertEqual(dev.apply_reviewed_env_updates(off), (off, []))
 
     def test_reviewed_chat_model_update_moves_only_the_old_sonnet_default_to_opus_high(self):
         def config(model, effort):
             return {"services": {"aegis-api": {"environment": {
-                "AEGIS_ANTHROPIC_CHAT_MODEL": model, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": effort}}}}
+                "AEGIS_ANTHROPIC_CHAT_MODEL": model, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": effort,
+                "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
         updated, applied = dev.apply_reviewed_env_updates(config("claude-sonnet-5-5", "low"))
         self.assertEqual(updated, config("claude-opus-5-6", "high"))
         self.assertEqual(applied, [
@@ -389,9 +400,11 @@ class PublicationTests(unittest.TestCase):
                 return (candidate["services"]["aegis-api"]["environment"], host.config["services"]["aegis-api"]["environment"],
                         json.loads(report.read_text()) if report.exists() else None)
         env, original, report = run({"backend": "img"})
-        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v", "AEGIS_GITHUB_TOKEN": "fake-token"})
+        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v", "AEGIS_GITHUB_TOKEN": "fake-token",
+                               "AEGIS_MEMORY_CLAIMS_ENABLED": "true"})
         self.assertEqual(original["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
         self.assertEqual(report, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"},
+                                  {"key": "AEGIS_MEMORY_CLAIMS_ENABLED", "old": None, "new": "true"},
                                   {"key": "AEGIS_GITHUB_TOKEN", "old": "unset", "new": "set from .env"}])
         env, _, report = run({"pwa": "img"})
         self.assertEqual(env["AEGIS_MAX_OUTPUT_TOKENS"], "7000")

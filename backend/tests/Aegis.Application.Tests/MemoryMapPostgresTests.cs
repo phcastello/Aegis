@@ -72,4 +72,42 @@ public sealed class MemoryMapPostgresTests
         }
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
     }
+
+    [PostgresFact]
+    public async Task Store_loads_participants_of_active_claims_and_the_map_links_their_pair()
+    {
+        var schema = "memory_map_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var dora = new MemoryEntity("Dora Vieira", "person", Now);
+            var felipe = new MemoryEntity("Felipe Nunes", "person", Now);
+            var ghost = new MemoryEntity("Nome Retirado", "person", Now);
+            ghost.Retire(Now);
+            db.MemoryEntities.AddRange(dora, felipe, ghost);
+            var claim = new MemoryRecord("Dora e Felipe Nunes combinaram a viagem.", null, null, Now);
+            var forgotten = new MemoryRecord("Dora falou com Felipe Nunes.", null, null, Now);
+            forgotten.Forget(Now);
+            db.MemoryRecords.AddRange(claim, forgotten);
+            db.MemoryParticipants.AddRange(
+                new MemoryParticipant(claim.Id, dora.Id, "viajante", null, null, null, MemoryParticipantLink.Resolved, Now),
+                new MemoryParticipant(claim.Id, felipe.Id, "viajante", null, null, null, MemoryParticipantLink.Resolved, Now),
+                new MemoryParticipant(claim.Id, ghost.Id, "viajante", null, null, null, MemoryParticipantLink.Resolved, Now),
+                new MemoryParticipant(forgotten.Id, dora.Id, "viajante", null, null, null, MemoryParticipantLink.Resolved, Now));
+            await db.SaveChangesAsync();
+            var source = await new MemoryStore(db).LoadMapSourceAsync(default);
+            var map = MemoryMapService.Build(source, Now);
+            var json = JsonSerializer.Serialize(map);
+            Assert.DoesNotContain("falou com", json);
+            Assert.DoesNotContain("Nome Retirado", json);
+            var link = Assert.Single(map.Links);
+            Assert.Equal("viajante", link.Label);
+            Assert.Equal(new[] { claim.Id }, link.Facts);
+            Assert.Equal(2, map.Nodes.Count);
+            Assert.Empty(map.Unlinked);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
 }

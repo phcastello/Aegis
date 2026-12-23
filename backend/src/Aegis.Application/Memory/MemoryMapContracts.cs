@@ -10,7 +10,8 @@ public sealed record MemoryMapSource(
     IReadOnlyList<MemoryEntityAlias> Aliases,
     IReadOnlyList<MemoryRelation> Relations,
     IReadOnlyList<MemoryRelationEvidence> Evidence,
-    IReadOnlyList<MemoryRecord> Memories);
+    IReadOnlyList<MemoryRecord> Memories,
+    IReadOnlyList<MemoryParticipant> Participants);
 public sealed record MemoryMapResponse(DateTimeOffset GeneratedAt, bool Truncated,
     IReadOnlyList<MemoryMapNode> Nodes, IReadOnlyList<MemoryMapLink> Links, IReadOnlyList<MemoryMapFact> Unlinked);
 public sealed record MemoryMapNode(Guid Id, string Name, IReadOnlyList<string> Aliases, string? Kind, bool IsOwner,

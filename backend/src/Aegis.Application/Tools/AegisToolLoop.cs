@@ -94,7 +94,7 @@ public sealed class AegisToolLoop(
             ValidateResearchCalls(round, response.ToolCalls, webSearchRequested);
             if (ResearchDelegation.Read(round, response.ToolCalls) is { } delegation)
             {
-                if (decisionPending) await context.AcceptVoiceTurn!(cancellationToken);
+                if (decisionPending) await context.AcceptVoiceTurn!(VoiceDirectionOutcome.Directed, cancellationToken);
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
                 return response with
@@ -112,7 +112,7 @@ public sealed class AegisToolLoop(
 
             if (handsFree && !webSearchRequested && HandsFreeReply.TryRead(response.ToolCalls, out var speech, out var continuation))
             {
-                if (decisionPending) await context.AcceptVoiceTurn!(cancellationToken);
+                if (decisionPending) await context.AcceptVoiceTurn!(VoiceDirectionOutcome.Directed, cancellationToken);
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
                 return response with
@@ -128,7 +128,7 @@ public sealed class AegisToolLoop(
 
             if (decisionPending)
             {
-                await context.AcceptVoiceTurn!(cancellationToken);
+                await context.AcceptVoiceTurn!(VoiceDirectionOutcome.Directed, cancellationToken);
                 decisionPending = false;
             }
 
@@ -222,12 +222,14 @@ public sealed class AegisToolLoop(
         var videoStarted = false;
         var spoken = new List<string>();
 
-        // Accepts the turn once the parallel judge (when there is one) says it was for Aegis.
+        // Accepts the turn once the parallel judge (when there is one) does not say it was for another listener.
+        // Without a judge the main request's own answer is the decision, so its acceptance is Directed.
         async Task<bool> AcceptAsync()
         {
             if (!decisionPending) return true;
-            if (context.VoiceDirection is { } direction && !await direction.WaitAsync(cancellationToken)) return false;
-            await context.AcceptVoiceTurn!(cancellationToken);
+            var outcome = context.VoiceDirection is { } direction ? await direction.WaitAsync(cancellationToken) : VoiceDirectionOutcome.Directed;
+            if (outcome == VoiceDirectionOutcome.NotDirected) return false;
+            await context.AcceptVoiceTurn!(outcome, cancellationToken);
             decisionPending = false;
             return true;
         }
@@ -242,7 +244,7 @@ public sealed class AegisToolLoop(
         for (var iteration = 1; iteration <= DefaultMaxIterations + 1; iteration++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (decisionPending && context.VoiceDirection is { IsCompletedSuccessfully: true, Result: false })
+            if (decisionPending && context.VoiceDirection is { IsCompletedSuccessfully: true, Result: VoiceDirectionOutcome.NotDirected })
             {
                 TurnLatencyProfile.Mark("chat.voice_ignored");
                 yield return new ModelStreamChunk(null, true, Ignored: true);
@@ -380,7 +382,12 @@ public sealed class AegisToolLoop(
                 var validated = FinalSpeechSegments.Read(completed.ToolCalls, out var segmentDecision);
                 if (!validated.Take(finalSegments.Count).SequenceEqual(finalSegments) || validated.Length < finalSegments.Count)
                     throw new InvalidOperationException("Final speech units were changed by the provider.");
-                if (decisionPending) await context.AcceptVoiceTurn!(cancellationToken);
+                if (!await AcceptAsync())
+                {
+                    TurnLatencyProfile.Mark("chat.voice_ignored");
+                    yield return new ModelStreamChunk(null, true, Ignored: true);
+                    yield break;
+                }
                 foreach (var segment in validated.Skip(finalSegments.Count))
                     yield return new ModelStreamChunk(null, false, FinalSpeechSegment: segment);
                 stopwatch.Stop();

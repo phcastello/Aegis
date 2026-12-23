@@ -8,10 +8,14 @@ using Microsoft.Extensions.Logging;
 
 namespace Aegis.Application.Voice;
 
+/// <summary>Outcome of the "was this said to Aegis?" decision. Unavailable means no verdict: the turn is still answered,
+/// but its speech does not teach memory until a positive sign arrives.</summary>
+public enum VoiceDirectionOutcome { Directed, NotDirected, Unavailable }
+
 public interface IVoiceDirectionGate
 {
-    /// <summary>True when the utterance should be attended. Never throws; false only on a clear "IGNORAR".</summary>
-    Task<bool> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken);
+    /// <summary>Never throws. NotDirected only on a clear "IGNORAR"; Unavailable when neither judge gave a verdict in time.</summary>
+    Task<VoiceDirectionOutcome> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken);
 }
 
 /// <summary>Small-model "was this said to Aegis?" opinion, asked beside the main judge. Null when it has no verdict; never throws.</summary>
@@ -39,7 +43,7 @@ public sealed class VoiceDirectionGate(IAegisModelClient model, ILogger<VoiceDir
         return text.Append("Fala atual: ").Append(utterance).ToString();
     }
 
-    public async Task<bool> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken)
+    public async Task<VoiceDirectionOutcome> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(TimeLimit);
@@ -68,7 +72,8 @@ public sealed class VoiceDirectionGate(IAegisModelClient model, ILogger<VoiceDir
             var response = await call.WaitAsync(limit.Token);
             // The main judge is authoritative: stop the second opinion, which is no longer needed.
             limit.Cancel();
-            return !response.Content.Trim().StartsWith("IGNORAR", StringComparison.OrdinalIgnoreCase);
+            return response.Content.Trim().StartsWith("IGNORAR", StringComparison.OrdinalIgnoreCase)
+                ? VoiceDirectionOutcome.NotDirected : VoiceDirectionOutcome.Directed;
         }
         catch (Exception exception)
         {
@@ -82,20 +87,20 @@ public sealed class VoiceDirectionGate(IAegisModelClient model, ILogger<VoiceDir
     }
 
     // Used only when the main judge failed or passed the limit: the second opinion's verdict counts if it has one in time.
-    private async Task<bool> SecondOpinionOrAttend(Task<bool?>? opinion, CancellationToken limitToken)
+    private async Task<VoiceDirectionOutcome> SecondOpinionOrAttend(Task<bool?>? opinion, CancellationToken limitToken)
     {
         try
         {
             if (opinion is not null && await opinion.WaitAsync(limitToken) is { } verdict)
             {
                 logger.LogInformation("Segunda opinião do juiz de direção de voz decidiu: {Verdict}.", verdict ? "atender" : "ignorar");
-                return verdict;
+                return verdict ? VoiceDirectionOutcome.Directed : VoiceDirectionOutcome.NotDirected;
             }
         }
         catch (Exception)
         {
-            // Past the limit or failed: fall through and attend, as without a second opinion.
+            // Past the limit or failed: no verdict from this judge.
         }
-        return true;
+        return VoiceDirectionOutcome.Unavailable;
     }
 }

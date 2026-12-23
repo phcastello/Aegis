@@ -21,7 +21,7 @@ public sealed class VoiceTurnWarmer(IPromptBuilder promptBuilder, IAegisToolLoop
         // Mirrors ChatService for a voice turn without attachments: same origin, segments, delegation flags and judge outcome.
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), ".", HandsFreeReply.Origin, Guid.NewGuid(),
             VoiceSegments: true, AllowResearchDelegation: researchQueue is not null, AllowPythonDelegation: researchQueue is not null)
-        { DirectVoiceReply = true, VoiceDirection = Task.FromResult(true) };
+        { DirectVoiceReply = true, VoiceDirection = Task.FromResult(VoiceDirectionOutcome.Directed) };
         await toolLoop.WarmVoiceAsync(request, context, cancellationToken);
     }
 }

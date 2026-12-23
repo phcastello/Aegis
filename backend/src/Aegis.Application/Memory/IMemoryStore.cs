@@ -15,9 +15,17 @@ public interface IMemoryStore
     Task<bool> HasEvidenceAsync(Guid memoryId, MemorySourceKind kind, Guid? messageId, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> SearchAsync(string query, int limit, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> SearchHistoricalAsync(string query, int limit, CancellationToken ct);
+    Task<IReadOnlyList<MemoryRecord>> FindClaimsForEntitiesAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset validAt,
+        DateTimeOffset? knownAt, int limit, CancellationToken ct, bool withEnded = false);
+    // Entities (with everything merged into them) the owner asked not to hear about by themselves.
+    Task<IReadOnlySet<Guid>> FindDoNotMentionEntitiesAsync(CancellationToken ct);
+    Task<IReadOnlyList<(Guid ClaimId, Guid EntityId)>> FindClaimParticipantEntitiesAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindClaimsWithProbableParticipantsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadHistoricalByIdsAsync(IReadOnlyList<Guid> ids,
         DateTimeOffset now, CancellationToken ct);
+    Task<IReadOnlyList<MemoryRecord>> LoadAnyByIdsAsync(IReadOnlyList<Guid> ids, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindContextExcludedAsync(IReadOnlyList<Guid> messageIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadRecentConversationMemoriesAsync(Guid conversationId,
         IReadOnlyList<Guid> messageIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> FindSupersededByReplacementIdsAsync(IReadOnlyList<Guid> ids,
@@ -42,6 +50,7 @@ public interface IMemoryStore
     Task<bool> HasRelationEvidenceAsync(Guid relationId, Guid memoryId, CancellationToken ct);
     Task<bool> SourceIsAvailableAsync(MemoryExtractionSource source, CancellationToken ct);
     Task SuppressExtractionForMessageAsync(Guid? messageId, DateTimeOffset now, CancellationToken ct);
+    Task SuppressUnprocessedExtractionsUntilAsync(DateTimeOffset limit, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<(MemoryEntity Entity, string Name)>> ListEntityNamesAsync(CancellationToken ct);
     Task<IReadOnlyList<MemoryRelationContext>> FindRelationsByMemoryAsync(IReadOnlyList<Guid> memoryIds, DateTimeOffset asOf, int limit, CancellationToken ct);
     Task<IReadOnlyList<MemoryRelationContext>> FindRelationsByEntitiesAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset asOf, int limit, CancellationToken ct);

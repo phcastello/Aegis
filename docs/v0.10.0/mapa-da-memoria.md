@@ -15,6 +15,8 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
 - `truncated` é `true` quando algum limite cortou dados.
 - Memórias esquecidas, substituídas e entidades aposentadas não saem do servidor em nenhum campo.
 - Relações sem memória ativa de apoio não aparecem.
+- Memórias com participantes resolvidos viram fatos dos nós deles; duas ou mais entidades resolvidas geram uma ligação por par (com o dono, quando ele participa), sem duplicar pares já ligados por relação.
+- Participantes prováveis ou pendentes não criam nó, fato nem ligação.
 - Menções exigem nome completo ou apelido por palavras inteiras, sem diferenciar acento nem maiúsculas. Nomes compartilhados por mais de uma entidade não geram menções.
 
 ## Contrato
@@ -57,4 +59,4 @@ Decisões:
 
 - Decisão de interface: protótipo aprovado em 2026-12-23, `artifacts/memory-map/approved-2026-12-23.html` (fora do repositório).
 - Código: `backend/src/Aegis.Application/Memory/MemoryMapService.cs`, `MemoryMapContracts.cs`, `backend/src/Aegis.Api/Controllers/MemoryMapController.cs`.
-- Consultas: `MemoryStore.LoadMapSourceAsync`, cinco consultas sem rastreamento e sem consulta por nó.
+- Consultas: `MemoryStore.LoadMapSourceAsync`, seis consultas sem rastreamento e sem consulta por nó.

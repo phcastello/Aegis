@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aegis.Application.Voice;
 
 namespace Aegis.Application.Tools;
 
@@ -14,7 +15,7 @@ public sealed record ToolExecutionContext(
     string? Origin = null,
     Guid? VoiceSessionId = null,
     bool VoiceSegments = false,
-    Func<CancellationToken, Task>? AcceptVoiceTurn = null,
+    Func<VoiceDirectionOutcome, CancellationToken, Task>? AcceptVoiceTurn = null,
     bool AllowResearchDelegation = false,
     bool AllowPythonDelegation = false,
     Aegis.Application.Chat.ChatAttachmentContent? AttachmentReader = null)
@@ -28,8 +29,9 @@ public sealed record ToolExecutionContext(
     public List<JsonElement> PageReads { get; init; } = [];
     /// <summary>Reply contract of this voice turn: spoken text inside &lt;fala&gt;, plain-text ending, no terminal tool.</summary>
     public bool DirectVoiceReply { get; init; }
-    /// <summary>The parallel "was this for Aegis?" decision. Null: the main request decides (hands_free_ignore).</summary>
-    public Task<bool>? VoiceDirection { get; init; }
+    /// <summary>The parallel "was this for Aegis?" decision. Null: the main request decides (hands_free_ignore),
+    /// and its own answer is the positive decision.</summary>
+    public Task<VoiceDirectionOutcome>? VoiceDirection { get; init; }
 }
 
 /// <summary>Trusted record of a tool call: name and outcome only. "started" stays when the call was cut mid-flight.</summary>

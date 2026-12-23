@@ -10,8 +10,10 @@ namespace Aegis.Application.Memory;
 
 public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisMetrics metrics,
     MemorySemanticSearch? semantic = null, MemoryHybridRetriever? hybrid = null,
-    IMemoryActivityStore? activity = null)
+    IMemoryActivityStore? activity = null, MemoryAutomaticOptions? automatic = null, MemoryClaimIngestionService? claims = null,
+    IMemoryClaimStore? claimStore = null)
 {
+    private bool ClaimsOn => claimStore is not null && automatic?.ClaimsEnabled == true;
     public const int DefaultSearchLimit = 10;
     public const int MaxSearchLimit = 30;
     public Task<string?> GetContextAsync(Guid conversationId, CancellationToken ct) => store.GetContextAsync(conversationId, clock.GetUtcNow(), ct);
@@ -36,6 +38,9 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
     public async Task<(MemoryRecord Record, bool Deduplicated)> RememberAsync(string content, DateTimeOffset? validFrom, DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct)
     {
         MemorySecretGuard.RejectIfSecret(content);
+        // Flag on: the same claim path as extraction, with no model call (the owner stated it explicitly).
+        if (automatic?.ClaimsEnabled == true && claims is not null)
+            return await claims.RememberExplicitAsync(content, validFrom, validUntil, context, ct);
         var now = clock.GetUtcNow();
         var candidate = new MemoryRecord(content, validFrom, validUntil, now);
         var result = await store.WriteAsync(async s =>
@@ -102,6 +107,21 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
             if (old is null || old.Status != MemoryStatus.Active) throw new MemoryException("memory_not_active", "Essa memória não está vigente. Consulte memory_search novamente.");
             if (validFrom is null && validUntil is null && (old.ValidFrom > now || old.ValidUntil <= now))
                 throw new MemoryException("memory_not_current", "A memória observada está fora da validade atual; consulte e informe a nova validade antes de corrigi-la.");
+            if (ClaimsOn)
+            {
+                // A claim is revised as a claim: the new version keeps its participants, lineage and evidence (section 2.1).
+                if (old.Content == content && validFrom is null && validUntil is null) return (old, false, false);
+                var revised = await claimStore!.ReviseAsync(old.Id, MemorySupersessionKind.Correction, content,
+                    validFrom ?? old.ValidFrom, validUntil ?? old.ValidUntil, now, ct);
+                if (!await s.HasEvidenceAsync(revised.Id, MemorySourceKind.ExplicitMemoryRequest, context.UserMessageId, ct))
+                    s.Add(new MemoryEvidence(revised.Id, MemorySourceKind.ExplicitMemoryRequest, context.ConversationId, context.UserMessageId, now, now));
+                await s.ObserveAsync(context.ConversationId, [revised], "memory_update", now, ct);
+                if (activity is not null)
+                    await activity.RecordAsync(new(context.ConversationId, context.UserMessageId,
+                        MemoryActivityKind.Updated, MemoryActivitySource.ExplicitTool,
+                        MemoryActivityTargetType.MemoryRecord, revised.Id, now), ct);
+                return (revised, true, false);
+            }
             var candidate = new MemoryRecord(content, validFrom ?? old.ValidFrom, validUntil ?? old.ValidUntil, now);
             if (old.ContentHash == candidate.ContentHash)
             {
@@ -145,13 +165,25 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
         {
             if (!await s.WasObservedAsync(context.ConversationId, id, now, ct)) throw new MemoryException("memory_reference_required", "Consulte memory_search e escolha uma memória inequívoca e ainda válida.");
             var found = await s.FindRecordAsync(id, ct) ?? throw new MemoryException("memory_not_found", "Memória não encontrada.");
-            var didChange = found.Forget(now);
-            if (didChange) s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Semantic, MemoryAggregateType.MemoryRecord, found.Id, found.Revision, MemoryProjectionOperation.Delete, now));
-            if (didChange)
-                foreach (var relation in await s.FindRelationsExclusivelySupportedByMemoryAsync(found.Id, now, ct))
-                    if (relation.Forget(now)) s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph,
-                        MemoryAggregateType.MemoryRelation, relation.Id, relation.Revision, MemoryProjectionOperation.Delete, now));
+            bool didChange;
+            if (ClaimsOn)
+            {
+                // Section 8: every version, quote and context copy loses its text in this transaction, and the forget limit is set.
+                didChange = found.Status == MemoryStatus.Active || found.Content.Length > 0;
+                await claimStore!.EraseLineageAsync(found.Id, MemoryForgetReason.OwnerRequest, now, ct);
+            }
+            else
+            {
+                didChange = found.Forget(now);
+                if (didChange) s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Semantic, MemoryAggregateType.MemoryRecord, found.Id, found.Revision, MemoryProjectionOperation.Delete, now));
+                if (didChange)
+                    foreach (var relation in await s.FindRelationsExclusivelySupportedByMemoryAsync(found.Id, now, ct))
+                        if (relation.Forget(now)) s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph,
+                            MemoryAggregateType.MemoryRelation, relation.Id, relation.Revision, MemoryProjectionOperation.Delete, now));
+            }
             await s.SuppressExtractionForMessageAsync(context.UserMessageId, now, ct);
+            // Held speech is released by a later positive turn, so the forget must also stop the earlier unprocessed speech.
+            if (automatic?.ClaimsEnabled == true) await s.SuppressUnprocessedExtractionsUntilAsync(now, now, ct);
             if (didChange && activity is not null)
                 await activity.RecordAsync(new(context.ConversationId, context.UserMessageId,
                     MemoryActivityKind.Deleted, MemoryActivitySource.ExplicitTool,
@@ -160,6 +192,50 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
         }, ct);
         if (changed) { metrics.MemoryForgotten.Add(1); metrics.MemoryProjectionJobsCreated.Add(1); }
         return record;
+    }
+
+    public Task<IReadOnlyList<MemoryEntity>> FindEntitiesByNameAsync(string name, CancellationToken ct) =>
+        ClaimsOn ? claimStore!.FindEntitiesByNameAsync(name, ct) : throw new MemoryException("claims_disabled", "Indisponível nesta configuração.");
+
+    public Task<MemoryEntity?> FindEntityAsync(Guid id, CancellationToken ct) => store.FindEntityAsync(id, ct);
+
+    public Task<MemoryForgetReach> MeasureForgetReachAsync(Guid entityId, CancellationToken ct) => claimStore!.MeasureForgetReachAsync(entityId, ct);
+
+    // Section 8: one transaction erases the entity's claims, links and message copies, records the limit, and stops pending extraction.
+    public async Task<int> ForgetEntityAsync(Guid entityId, ToolExecutionContext context, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var erased = await store.WriteAsync(async s =>
+        {
+            var claimIds = await claimStore!.EraseEntityAsync(entityId, now, ct);
+            await s.SuppressExtractionForMessageAsync(context.UserMessageId, now, ct);
+            await s.SuppressUnprocessedExtractionsUntilAsync(now, now, ct);
+            if (activity is not null)
+                foreach (var id in claimIds)
+                    await activity.RecordAsync(new(context.ConversationId, context.UserMessageId, MemoryActivityKind.Deleted,
+                        MemoryActivitySource.ExplicitTool, MemoryActivityTargetType.MemoryRecord, id, now), ct);
+            return claimIds.Count;
+        }, ct);
+        if (erased > 0) { metrics.MemoryForgotten.Add(erased); metrics.MemoryProjectionJobsCreated.Add(erased); }
+        return erased;
+    }
+
+    public Task RestrictEntityAsync(MemoryRestrictionKind kind, Guid entityId, CancellationToken ct) =>
+        store.WriteAsync(async _ => { await claimStore!.SetRestrictionAsync(kind, entityId, clock.GetUtcNow(), ct); return 0; }, ct);
+
+    public Task<int> LiftEntityRestrictionsAsync(Guid entityId, CancellationToken ct) =>
+        store.WriteAsync(async _ => await claimStore!.LiftRestrictionsAsync(entityId, ct), ct);
+
+    public Task<IReadOnlySet<Guid>> FindContextExcludedAsync(IReadOnlyList<Guid> messageIds, CancellationToken ct) =>
+        store.FindContextExcludedAsync(messageIds, ct);
+
+    // Claims shown by memory_search are observed, so memory_update and memory_forget may name them (as for the legacy path).
+    public async Task ObserveClaimsAsync(ToolExecutionContext context, IReadOnlyList<Guid> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return;
+        var now = clock.GetUtcNow();
+        var records = await store.LoadAnyByIdsAsync(ids, ct);
+        if (records.Count > 0) await store.ObserveAsync(context.ConversationId, records, "memory_search", now, ct);
     }
 
     public async Task<MemoryRecord> CloseRecordValidityAsync(Guid id, DateTimeOffset at, CancellationToken ct)

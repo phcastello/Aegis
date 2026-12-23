@@ -9,10 +9,14 @@ namespace Aegis.Application.Memory;
 public sealed class MemoryAutomaticOptions
 {
     public bool Enabled { get; set; } = true;
+    /// <summary>AEGIS_MEMORY_CLAIMS_ENABLED: holds speech whose direction was unavailable until a positive sign.</summary>
+    public bool ClaimsEnabled { get; set; }
     public string Model { get; set; } = "gpt-6-luna";
     public string ReasoningEffort { get; set; } = "low";
     public string BaseUrl { get; set; } = "https://api.openai.com";
     public string ApiKey { get; set; } = "";
+    /// <summary>AEGIS_OWNER_NAME: the owner's name as data for the claim extractor and the owner entity. Empty when unset.</summary>
+    public string OwnerName { get; set; } = "";
     public int TimeoutSeconds { get; set; } = 30;
     public int MaxOutputTokens { get; set; } = 2000;
     public int PollSeconds { get; set; } = 5;

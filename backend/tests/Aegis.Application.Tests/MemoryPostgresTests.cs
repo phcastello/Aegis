@@ -260,6 +260,41 @@ public sealed class MemoryPostgresTests
     }
 
     [PostgresFact]
+    public Task ForgetWithClaimsSuppressesEarlierHeldSpeechInAnyConversation() => ForgetSuppressesHeldSpeechAsync(claims: true);
+
+    [PostgresFact]
+    public Task ForgetWithoutClaimsLeavesEarlierHeldSpeechUntouched() => ForgetSuppressesHeldSpeechAsync(claims: false);
+
+    private static async Task ForgetSuppressesHeldSpeechAsync(bool claims)
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var earlier = new Conversation();
+            var earlierMessage = earlier.AddMessage("user", "Speech held before the forget.");
+            var current = new Conversation();
+            var message = current.AddMessage("user", "Lembra que Pedro usa RX 6700 XT.");
+            db.Conversations.AddRange(earlier, current);
+            await db.SaveChangesAsync();
+            var clock = new FixedClock(); using var metrics = new AegisMetrics();
+            var service = new MemoryService(new MemoryStore(db), clock, metrics, automatic: new() { ClaimsEnabled = claims });
+            var record = (await service.RememberAsync("Pedro usa RX 6700 XT.", null, null,
+                new ToolExecutionContext(current.Id, message.Id, message.Content), default)).Record;
+            db.MemoryExtractionJobs.Add(new MemoryExtractionJob(earlier.Id, earlierMessage.Id, clock.GetUtcNow(), held: true));
+            await db.SaveChangesAsync();
+
+            await service.ForgetAsync(record.Id, new ToolExecutionContext(current.Id, Guid.Empty, ""), default);
+
+            var status = (await db.MemoryExtractionJobs.AsNoTracking().SingleAsync()).Status;
+            Assert.Equal(claims ? MemoryExtractionStatus.Suppressed : MemoryExtractionStatus.Held, status);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
+    [PostgresFact]
     public async Task CanonicalWritesAndTextFallbackSurviveQdrantOutage()
     {
         var schema = "memory_" + Guid.NewGuid().ToString("N");

@@ -27,7 +27,7 @@ public sealed class VoiceDirectionSecondOpinionTests
         var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(false)), TimeSpan.FromMilliseconds(200));
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(180));
     }
 
@@ -37,7 +37,7 @@ public sealed class VoiceDirectionSecondOpinionTests
         var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
         var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(true)), TimeSpan.FromMilliseconds(200));
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Directed, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
@@ -47,7 +47,7 @@ public sealed class VoiceDirectionSecondOpinionTests
         var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(false)), TimeSpan.FromSeconds(5));
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Directed, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
     }
 
@@ -57,7 +57,7 @@ public sealed class VoiceDirectionSecondOpinionTests
         var model = new FakeModel((_, _) => Task.FromResult(Response("IGNORAR")));
         var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(true)), TimeSpan.FromSeconds(5));
 
-        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
@@ -71,36 +71,45 @@ public sealed class VoiceDirectionSecondOpinionTests
         });
         var gate = Gate(model, second, TimeSpan.FromSeconds(3));
 
-        Assert.False(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
-    public async Task AMainJudgeThatNeverAnswersAndASecondOpinionThatNeverAnswersAttendsAtTheLimit()
+    public async Task AMainJudgeThatNeverAnswersAndASecondOpinionThatNeverAnswersIsUnavailableAtTheLimit()
     {
         var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
         var gate = Gate(model, new FakeSecond((_, _, _) => new TaskCompletionSource<bool?>().Task), TimeSpan.FromMilliseconds(200));
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
         Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(180));
     }
 
     [Fact]
-    public async Task ANullSecondOpinionAttends()
+    public async Task AFailedMainJudgeTakesTheVerdictOfTheSecondOpinion()
+    {
+        var model = new FakeModel((_, _) => throw new InvalidOperationException("falha simulada"));
+        var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(true)), TimeSpan.FromSeconds(3));
+
+        Assert.Equal(VoiceDirectionOutcome.Directed, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ANullSecondOpinionIsUnavailable()
     {
         var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
         var gate = Gate(model, new FakeSecond((_, _, _) => Task.FromResult<bool?>(null)), TimeSpan.FromMilliseconds(200));
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]
-    public async Task AThrowingSecondOpinionAttendsAndTheGateDoesNotThrow()
+    public async Task AThrowingSecondOpinionIsUnavailableAndTheGateDoesNotThrow()
     {
         var model = new FakeModel((_, _) => new TaskCompletionSource<ModelToolResponse>().Task);
         var gate = Gate(model, new FakeSecond((_, _, _) => throw new InvalidOperationException("falha simulada")), TimeSpan.FromMilliseconds(200));
 
-        Assert.True(await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await gate.AttendAsync(NoContext, "fala", CancellationToken.None));
     }
 
     [Fact]

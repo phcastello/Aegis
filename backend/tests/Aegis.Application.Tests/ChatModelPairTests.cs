@@ -36,7 +36,7 @@ public sealed class ChatModelPairTests
     {
         var model = new JudgeCapture();
         var gate = new VoiceDirectionGate(model, NullLogger<VoiceDirectionGate>.Instance);
-        Assert.True(await gate.AttendAsync([], "Oi", default));
+        Assert.Equal(VoiceDirectionOutcome.Directed, await gate.AttendAsync([], "Oi", default));
         Assert.NotNull(model.Request);
         Assert.True(model.Request.Request.Voice);
         Assert.Equal(("claude-sonnet-5-6", "low"), AnthropicPayload.Target(model.Request.Request, new AnthropicOptions()));

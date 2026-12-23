@@ -376,7 +376,7 @@ public sealed class RefusalReplyLoopTests
 
     private static ToolExecutionContext Voice(bool direct) =>
         new(Guid.NewGuid(), Guid.NewGuid(), "pedido", Origin: HandsFreeReply.Origin, VoiceSessionId: Guid.NewGuid(),
-            VoiceSegments: true, AcceptVoiceTurn: _ => Task.CompletedTask)
+            VoiceSegments: true, AcceptVoiceTurn: (_, _) => Task.CompletedTask)
         { DirectVoiceReply = direct };
 
     private static async Task<List<ModelStreamChunk>> Run(AegisToolLoop loop, ToolExecutionContext context)

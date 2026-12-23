@@ -127,10 +127,10 @@ public sealed class VoiceCacheWarmTests
 
     private static ToolExecutionContext Voice(bool research) =>
         new(Guid.NewGuid(), Guid.NewGuid(), "pedido", HandsFreeReply.Origin, Guid.NewGuid(), VoiceSegments: true,
-            AcceptVoiceTurn: _ => Task.CompletedTask, AllowResearchDelegation: research, AllowPythonDelegation: research)
+            AcceptVoiceTurn: (_, _) => Task.CompletedTask, AllowResearchDelegation: research, AllowPythonDelegation: research)
         {
             DirectVoiceReply = true,
-            VoiceDirection = Task.FromResult(true)
+            VoiceDirection = Task.FromResult(VoiceDirectionOutcome.Directed)
         };
 
     private static JsonObject Payload(ModelToolRequest request, bool stream) =>

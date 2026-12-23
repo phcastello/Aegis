@@ -115,7 +115,7 @@ public sealed class MemoryHybridRetriever(IMemoryStore store, MemorySemanticSear
     }
 
     private static bool IsPersonalHub(MemoryEntity entity) => IsPersonalHub(entity.CanonicalName);
-    internal const string PersonalHubName = "Pedro";
+    public const string PersonalHubName = "Pedro";
     internal static bool IsPersonalHub(string name) => name.Equals(PersonalHubName, StringComparison.OrdinalIgnoreCase);
     private static bool IsBroadPersonalQuery(string query) =>
         query.Contains("sobre mim", StringComparison.OrdinalIgnoreCase) ||

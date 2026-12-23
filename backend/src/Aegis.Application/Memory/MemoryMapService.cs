@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Pedro Hasson Castello
 // See ADDITIONAL_TERMS.md for the attribution term.
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Aegis.Domain.Entities;
@@ -32,6 +33,12 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
             .ToDictionary(g => g.Key, g => g.Select(a => a.Alias).ToArray());
         var evidence = source.Evidence.Where(v => memoryById.ContainsKey(v.MemoryId))
             .GroupBy(v => v.RelationId).ToDictionary(g => g.Key, g => g.Select(v => v.MemoryId).ToArray());
+        // Only Resolved participants of kept claims and non-retired entities take part in the map.
+        var participantsByClaim = source.Participants
+            .Where(p => p.Link == MemoryParticipantLink.Resolved && p.EntityId is Guid e && entities.ContainsKey(e) && memoryById.ContainsKey(p.ClaimId))
+            .GroupBy(p => p.ClaimId).ToDictionary(g => g.Key, g => g.Select(p => (Entity: p.EntityId!.Value, p.Role)).DistinctBy(x => x.Entity).ToArray());
+        var ownerIds = entities.Values.Where(e => MemoryHybridRetriever.IsPersonalHub(e.CanonicalName))
+            .Select(e => e.Id).ToHashSet();
 
         // Links keep the store's most-recent-first order. A link that would push the node count over the cap is dropped.
         var nodeOrder = new List<Guid>();
@@ -50,7 +57,41 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
             links.Add(relation);
         }
 
+        // Claims with Resolved participants: each is a fact of its participants' nodes, and two or more give one link per pair.
+        var existingPairs = links.Select(r => PairKey(r.SubjectEntityId, r.ObjectEntityId)).ToHashSet();
+        var claimPairs = new Dictionary<(Guid, Guid), (Guid From, Guid To, string Label, DateTimeOffset CreatedAt, List<Guid> Claims)>();
+        var pairOrder = new List<(Guid, Guid)>();
+        var claimNodes = new List<(Guid Claim, Guid[] Entities)>();
+        foreach (var memory in memories)
+        {
+            if (!participantsByClaim.TryGetValue(memory.Id, out var people)) continue;
+            var missing = people.Where(p => !nodeSet.Contains(p.Entity)).Select(p => p.Entity).ToArray();
+            if (nodeSet.Count + missing.Length > MaxNodes) { truncated = true; continue; }
+            foreach (var id in missing) { nodeSet.Add(id); nodeOrder.Add(id); }
+            claimNodes.Add((memory.Id, people.Select(p => p.Entity).ToArray()));
+            // Doubt, hearsay, impressions and plans stay as facts on the nodes. Only what is stated and real draws a line.
+            if (people.Length < 2 || memory.Mode is not (null or MemoryMode.Actual) || memory.Certainty is not (null or MemoryCertainty.Firm) ||
+                memory.Basis is not (null or MemoryBasis.Stated)) continue;
+            // The owner anchors every pair when it takes part; otherwise the first participant does.
+            var anchor = people.Select(p => p.Entity).FirstOrDefault(ownerIds.Contains);
+            if (anchor == Guid.Empty) anchor = people[0].Entity;
+            foreach (var other in people.Where(p => p.Entity != anchor))
+            {
+                var key = PairKey(anchor, other.Entity);
+                if (existingPairs.Contains(key)) continue;
+                if (!claimPairs.TryGetValue(key, out var pair))
+                {
+                    pair = (anchor, other.Entity, string.IsNullOrWhiteSpace(other.Role) ? "RELATED_TO" : other.Role, memory.CreatedAt, new List<Guid>());
+                    claimPairs[key] = pair;
+                    pairOrder.Add(key);
+                }
+                pair.Claims.Add(memory.Id);
+            }
+        }
+
         var factsByNode = nodeOrder.ToDictionary(id => id, _ => new HashSet<Guid>());
+        foreach (var (claim, entityIds) in claimNodes)
+            foreach (var id in entityIds) factsByNode[id].Add(claim);
         var mapLinks = new List<MemoryMapLink>(links.Count);
         foreach (var relation in links)
         {
@@ -60,6 +101,15 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
             var ended = relation.ValidUntil is { } until && until <= now;
             mapLinks.Add(new(relation.Id, relation.SubjectEntityId, relation.ObjectEntityId, relation.Predicate, ended,
                 relation.ValidFrom, relation.ValidUntil, relation.CreatedAt, null, supporting));
+        }
+
+        foreach (var key in pairOrder)
+        {
+            if (mapLinks.Count == MaxLinks) { truncated = true; break; }
+            var pair = claimPairs[key];
+            var ended = pair.Claims.All(id => memoryById[id].ValidUntil <= now);
+            mapLinks.Add(new(PairLinkId(key), pair.From, pair.To, pair.Label, ended, null,
+                ended ? pair.Claims.Max(id => memoryById[id].ValidUntil) : null, pair.CreatedAt, null, pair.Claims));
         }
 
         // Mentions: whole-word, accent- and case-insensitive matches of a name that only one entity carries.
@@ -74,8 +124,6 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
             }
         var nameToEntity = nameOwners.Where(x => x.Value.Count == 1).ToDictionary(x => x.Key, x => x.Value.Single());
         var maxWords = nameToEntity.Keys.Select(k => k.Count(c => c == ' ') + 1).DefaultIfEmpty(0).Max();
-        var ownerIds = entities.Values.Where(e => MemoryHybridRetriever.IsPersonalHub(e.CanonicalName))
-            .Select(e => e.Id).ToHashSet();
         var mentionsByEntity = new Dictionary<Guid, List<MemoryRecord>>();
         foreach (var memory in memories)
         {
@@ -108,6 +156,12 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
         var unlinked = memories.Where(m => !shown.Contains(m.Id)).Select(ToFact).ToArray();
         return new(now, truncated, nodes, mapLinks, unlinked);
     }
+
+    private static (Guid, Guid) PairKey(Guid a, Guid b) => a.CompareTo(b) <= 0 ? (a, b) : (b, a);
+
+    // Same pair, same id on every request, so the client keeps its layout.
+    private static Guid PairLinkId((Guid, Guid) key) =>
+        new(MD5.HashData(Encoding.UTF8.GetBytes($"{key.Item1:N}{key.Item2:N}")));
 
     private static MemoryMapNode BuildNode(MemoryEntity entity, IReadOnlyDictionary<Guid, string[]> aliases,
         HashSet<Guid> factIds, Dictionary<Guid, List<MemoryRecord>> mentionsByEntity,

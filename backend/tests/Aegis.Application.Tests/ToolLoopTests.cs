@@ -339,7 +339,7 @@ public sealed class ToolLoopTests
         var acceptances = 0;
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input,
             Origin: "hands_free", VoiceSessionId: Guid.NewGuid(), VoiceSegments: true,
-            AcceptVoiceTurn: _ =>
+            AcceptVoiceTurn: (_, _) =>
             {
                 Assert.Single(model.Requests);
                 acceptances++;
@@ -418,7 +418,7 @@ public sealed class ToolLoopTests
         var acceptances = 0;
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input,
             Origin: handsFree ? "hands_free" : null, VoiceSegments: handsFree,
-            AcceptVoiceTurn: handsFree ? _ => { acceptances++; return Task.CompletedTask; } : null,
+            AcceptVoiceTurn: handsFree ? (_, _) => { acceptances++; return Task.CompletedTask; } : null,
             AllowResearchDelegation: true);
 
         if (streaming)
@@ -455,7 +455,7 @@ public sealed class ToolLoopTests
         var request = new ModelRequest("identity", "fala alheia");
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input,
             Origin: "hands_free", VoiceSessionId: Guid.NewGuid(),
-            AcceptVoiceTurn: _ => throw new InvalidOperationException("Não deveria aceitar."),
+            AcceptVoiceTurn: (_, _) => throw new InvalidOperationException("Não deveria aceitar."),
             AllowResearchDelegation: true);
         if (streaming)
         {
@@ -632,7 +632,7 @@ public sealed class ToolLoopTests
         var accepted = 0;
         var request = new ModelRequest("identity", brief);
         var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input,
-            Origin: "hands_free", VoiceSegments: true, AcceptVoiceTurn: _ => { accepted++; return Task.CompletedTask; },
+            Origin: "hands_free", VoiceSegments: true, AcceptVoiceTurn: (_, _) => { accepted++; return Task.CompletedTask; },
             AllowPythonDelegation: true);
         if (streaming)
         {

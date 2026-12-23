@@ -56,11 +56,11 @@ public sealed class DirectVoiceReplyTests
     public async Task ADecisionThatSaysIgnoreProducesOneIgnoredChunkAndRunsNoTool()
     {
         var events = new ConcurrentQueue<string>();
-        var judge = new TaskCompletionSource<bool>();
+        var judge = new TaskCompletionSource<VoiceDirectionOutcome>();
         var model = new ScriptedModel([new Round([], Done([Call("reminder_list")]), stage =>
         {
             events.Enqueue(stage);
-            judge.SetResult(false);
+            judge.SetResult(VoiceDirectionOutcome.NotDirected);
         })]);
         var chunks = await Run(CreateLoop(model, new RecordingTool("reminder_list", events)), Voice(events, judge.Task), events);
 
@@ -75,7 +75,7 @@ public sealed class DirectVoiceReplyTests
     {
         var events = new ConcurrentQueue<string>();
         var model = new ScriptedModel([new Round(["<fala>Oi.</fala>"], Done([]))]);
-        var chunks = await Run(CreateLoop(model), Voice(events, Task.FromResult(false)), events);
+        var chunks = await Run(CreateLoop(model), Voice(events, Task.FromResult(VoiceDirectionOutcome.NotDirected)), events);
 
         Assert.True(Assert.Single(chunks).Ignored);
         Assert.Empty(model.Requests);
@@ -86,7 +86,7 @@ public sealed class DirectVoiceReplyTests
     public async Task APendingDecisionHoldsSpeechUntilItCompletesTrue()
     {
         var events = new ConcurrentQueue<string>();
-        var judge = new TaskCompletionSource<bool>();
+        var judge = new TaskCompletionSource<VoiceDirectionOutcome>();
         var secondDelta = new TaskCompletionSource();
         var model = new ScriptedModel([new Round(["<fala>Olá. ", "Tudo bem?</fala>"], Done([]),
             stage =>
@@ -101,7 +101,7 @@ public sealed class DirectVoiceReplyTests
         Assert.False(run.IsCompleted);
         Assert.DoesNotContain(events, e => e.StartsWith("segment:", StringComparison.Ordinal));
 
-        judge.SetResult(true);
+        judge.SetResult(VoiceDirectionOutcome.Directed);
         var chunks = await run;
         Assert.Equal(new[] { "Olá.", "Tudo bem?" }, Segments(chunks));
     }
@@ -113,7 +113,7 @@ public sealed class DirectVoiceReplyTests
         var model = new ScriptedModel([
             new Round([], Done([Call("reminder_list")])),
             new Round(["<fala>Pronto.</fala>"], Done([]))]);
-        await Run(CreateLoop(model, new RecordingTool("reminder_list", events)), Voice(events, Task.FromResult(true)), events);
+        await Run(CreateLoop(model, new RecordingTool("reminder_list", events)), Voice(events, Task.FromResult(VoiceDirectionOutcome.Directed)), events);
 
         var first = ToolNames(model.Requests[0]);
         Assert.DoesNotContain(HandsFreeDirection.IgnoreToolName, first);
@@ -307,9 +307,9 @@ public sealed class DirectVoiceReplyTests
     private static AegisToolLoop CreateLoop(ScriptedModel model, params IAegisTool[] tools) =>
         new(model, new AegisToolRegistry(tools), NullLogger<AegisToolLoop>.Instance, new AegisMetrics());
 
-    private static ToolExecutionContext Voice(ConcurrentQueue<string> events, Task<bool>? judge = null, bool direct = true, bool research = false) =>
+    private static ToolExecutionContext Voice(ConcurrentQueue<string> events, Task<VoiceDirectionOutcome>? judge = null, bool direct = true, bool research = false) =>
         new(Guid.NewGuid(), Guid.NewGuid(), "pedido", Origin: HandsFreeReply.Origin, VoiceSessionId: Guid.NewGuid(),
-            VoiceSegments: true, AcceptVoiceTurn: _ => { events.Enqueue("accept"); return Task.CompletedTask; },
+            VoiceSegments: true, AcceptVoiceTurn: (_, _) => { events.Enqueue("accept"); return Task.CompletedTask; },
             AllowResearchDelegation: research)
         {
             DirectVoiceReply = direct,

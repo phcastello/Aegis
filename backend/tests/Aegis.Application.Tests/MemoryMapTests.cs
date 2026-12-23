@@ -43,7 +43,17 @@ public sealed class MemoryMapTests
             return relation;
         }
 
-        public MemoryMapSource Source() => new(Entities, Aliases, Relations, Evidence, Memories);
+        public List<MemoryParticipant> Participants { get; } = [];
+
+        public MemoryParticipant Participant(MemoryRecord claim, MemoryEntity? entity, string role,
+            MemoryParticipantLink link = MemoryParticipantLink.Resolved)
+        {
+            var participant = new MemoryParticipant(claim.Id, entity?.Id, role, null, null, null, link, Now);
+            Participants.Add(participant);
+            return participant;
+        }
+
+        public MemoryMapSource Source() => new(Entities, Aliases, Relations, Evidence, Memories, Participants);
         public MemoryMapResponse Build() => MemoryMapService.Build(Source(), Now);
     }
 
@@ -78,6 +88,112 @@ public sealed class MemoryMapTests
         Assert.Equal(2, map.Nodes.Count);
         Assert.All(map.Nodes, node => Assert.Equal(new[] { fact.Id }, node.Facts.Select(f => f.Id)));
         Assert.Empty(map.Unlinked);
+    }
+
+    [Fact]
+    public void Claim_with_one_resolved_participant_becomes_a_fact_and_a_node_without_a_link()
+    {
+        var g = new Graph();
+        var ines = g.Entity("Inês Matos", "person");
+        var town = g.Entity("Curitiba Sul", "place");
+        var fact = g.Memory("Inês mora na zona sul da cidade.");
+        g.Participant(fact, ines, "resident");
+        g.Participant(fact, town, "place", MemoryParticipantLink.Probable);
+        var map = g.Build();
+        Assert.Empty(map.Links);
+        var node = Assert.Single(map.Nodes);
+        Assert.Equal(ines.Id, node.Id);
+        Assert.Equal(new[] { fact.Id }, node.Facts.Select(f => f.Id));
+        Assert.Empty(map.Unlinked);
+    }
+
+    [Fact]
+    public void Claims_on_the_same_pair_give_one_link_labelled_by_the_other_role()
+    {
+        var g = new Graph();
+        var otavio = g.Entity("Otávio Lins", "person");
+        var marta = g.Entity("Marta Feijó", "person");
+        var first = g.Memory("Otávio é colega de Marta Feijó.");
+        var second = g.Memory("Marta Feijó fez a reunião com Otávio Lins.");
+        g.Participant(first, otavio, "colega");
+        g.Participant(first, marta, "colega");
+        g.Participant(second, otavio, "reunião");
+        g.Participant(second, marta, "anfitriã");
+        var map = g.Build();
+        var link = Assert.Single(map.Links);
+        Assert.Equal("colega", link.Label); // the newest claim of the pair sets the label
+        Assert.Equal(new[] { first.Id, second.Id }, link.Facts);
+        Assert.Equal(2, map.Nodes.Count);
+        Assert.Empty(map.Unlinked);
+    }
+
+    // Story: "I think she will become my partner" is a doubt, and a course that ended is over. Neither is a current tie.
+    [Fact]
+    public void A_doubt_draws_no_line_and_an_ended_claim_draws_an_ended_one()
+    {
+        var data = new Graph();
+        var a = data.Entity("Noêmia", "person"); var b = data.Entity("Baltazar", "person"); var c = data.Entity("Oficina Azul", "place");
+        var doubt = new MemoryRecord("Talvez Noêmia vire sócia de Baltazar", null, null, Now, new(MemoryMode.Actual, MemoryCertainty.Tentative,
+            MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+        var over = new MemoryRecord("Noêmia estudou na Oficina Azul", null, Now.AddDays(-3), Now, new(MemoryMode.Actual, MemoryCertainty.Firm,
+            MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+        data.Memories.AddRange([doubt, over]);
+        data.Participant(doubt, a, "sócia"); data.Participant(doubt, b, "sócio");
+        data.Participant(over, a, "aluna"); data.Participant(over, c, "escola");
+
+        var map = MemoryMapService.Build(data.Source(), Now);
+        var link = Assert.Single(map.Links);
+        Assert.True(link.Ended);
+        Assert.Equal([over.Id], link.Facts);
+        Assert.Contains(map.Nodes.Single(n => n.Id == b.Id).Facts, f => f.Id == doubt.Id);
+    }
+
+    [Fact]
+    public void Owner_anchors_pairs_and_no_combination_is_added()
+    {
+        var g = new Graph();
+        var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        var lia = g.Entity("Lia Prado", "person");
+        var bruno = g.Entity("Bruno Teles", "person");
+        var fact = g.Memory("Lia e Bruno Teles vieram ao jantar.");
+        g.Participant(fact, lia, "convidada");
+        g.Participant(fact, bruno, "convidado");
+        g.Participant(fact, owner, "declarante");
+        var map = g.Build();
+        Assert.Equal(2, map.Links.Count);
+        Assert.All(map.Links, link => Assert.Equal(owner.Id, link.From));
+        Assert.Equal(new[] { "convidada", "convidado" }, map.Links.Select(l => l.Label).OrderBy(x => x));
+        Assert.Equal(3, map.Nodes.Count);
+        Assert.Empty(map.Unlinked);
+    }
+
+    [Fact]
+    public void Existing_relation_blocks_a_new_pair_link_and_retired_or_probable_claims_stay_out()
+    {
+        var g = new Graph();
+        var marta = g.Entity("Marta Feijó", "person");
+        var otavio = g.Entity("Otávio Lins", "person");
+        var retired = g.Entity("Nome Desativado", "person", retired: true);
+        var support = g.Memory("Marta e Otávio trabalham juntos.");
+        g.Link(marta, "WORKS_WITH", otavio, support);
+        g.Participant(support, marta, "colega");
+        g.Participant(support, otavio, "colega");
+        var probable = g.Memory("Talvez Marta conheça alguém.");
+        g.Participant(probable, marta, "conhecida", MemoryParticipantLink.Probable);
+        g.Participant(probable, otavio, "conhecido", MemoryParticipantLink.Probable);
+        var retiredClaim = g.Memory("Marta falou com a pessoa desativada.");
+        g.Participant(retiredClaim, marta, "falante");
+        g.Participant(retiredClaim, retired, "pessoa");
+        var map = g.Build();
+        var link = Assert.Single(map.Links);
+        Assert.Equal("WORKS_WITH", link.Label);
+        Assert.Equal(new[] { support.Id }, link.Facts);
+        Assert.Contains(probable.Id, map.Unlinked.Select(f => f.Id));
+        Assert.DoesNotContain(retired.Id, map.Nodes.Select(n => n.Id));
+        // The claim with a retired co-participant keeps only the live participant as its node.
+        var martaNode = Assert.Single(map.Nodes, n => n.Id == marta.Id);
+        Assert.Contains(martaNode.Facts, f => f.Id == retiredClaim.Id);
+        Assert.DoesNotContain(map.Unlinked, f => f.Id == retiredClaim.Id);
     }
 
     [Fact]
