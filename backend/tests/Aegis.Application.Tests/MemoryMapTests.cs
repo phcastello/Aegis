@@ -276,6 +276,25 @@ public sealed class MemoryMapTests
     }
 
     [Fact]
+    public void Owner_is_marked_by_the_shared_identification_and_is_never_a_mention()
+    {
+        var g = new Graph();
+        var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        var ana = g.Entity("Ana Souza");
+        g.Link(owner, "FRIEND_OF", ana, g.Memory("Ana é amiga de casa."));
+        g.Memory($"Hoje {MemoryHybridRetriever.PersonalHubName} falou com Ana Souza.");
+
+        var nodes = g.Build().Nodes;
+
+        var ownerNode = nodes.Single(n => n.Id == owner.Id);
+        Assert.True(ownerNode.IsOwner);
+        Assert.Equal(MemoryHybridRetriever.IsPersonalHub(ownerNode.Name), ownerNode.IsOwner);
+        Assert.Empty(ownerNode.Mentions);
+        Assert.Single(nodes.Single(n => n.Id == ana.Id).Mentions);
+        Assert.False(nodes.Single(n => n.Id == ana.Id).IsOwner);
+    }
+
+    [Fact]
     public void Emoji_and_long_names_are_kept_as_given()
     {
         var g = new Graph();
