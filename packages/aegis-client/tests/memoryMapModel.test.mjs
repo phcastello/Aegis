@@ -17,58 +17,58 @@ test('owner is the centre, memories without a link fall back to their kind', () 
   for (const star of built.stars) if (!star.isOwner) assert.ok(star.group >= 0, `${star.name} has a group`);
 });
 
-test('communities of linked memories are grouped without the owner', () => {
-  const data = memoryData({ count: 6 });
-  // Two islands with no owner link between them: n0-n1 and n3-n4 are linked, n2 and n5 stand alone.
-  data.links = [
-    { id: 'a', from: 'n0', to: 'n1', label: 'uses', ended: false, validFrom: null, validUntil: null, createdAt: '2021-01-01T00:00:00Z', certainty: 'firm', facts: [] },
-    { id: 'b', from: 'n3', to: 'n4', label: 'uses', ended: false, validFrom: null, validUntil: null, createdAt: '2021-01-01T00:00:00Z', certainty: 'firm', facts: [] }
-  ];
+const link = (id, from, to, extra = {}) => ({ id, from, to, label: 'uses', ended: false, validFrom: null, validUntil: null, createdAt: '2021-01-01T00:00:00Z', certainty: null, facts: [], ...extra });
+const node = (id, name, kind, text = 'Um fato.') => ({ id, name, aliases: [], kind, isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact(`f-${id}`, text)], mentions: [] });
+const groupOf = (built, id) => built.groups[built.stars[built.indexById.get(id)].group];
+
+test('a community needs at least three stars linked without the owner', () => {
+  const data = memoryData({ count: 8 });
+  data.links = [link('a', 'n0', 'n1'), link('b', 'n1', 'n2'), link('c', 'n4', 'n5')];
   const built = model.buildMapModel(data);
-  const g = name => built.stars[built.indexById.get(name)].group;
-  assert.equal(g('n0'), g('n1'));
-  assert.equal(g('n3'), g('n4'));
-  assert.notEqual(g('n0'), g('n3'));
-  const community = built.groups.find(group => group.key.startsWith('c:') && group.members.includes(built.indexById.get('n0')));
-  assert.ok(community.members.length === 2);
+  assert.equal(groupOf(built, 'n0'), groupOf(built, 'n2'));
+  assert.equal(groupOf(built, 'n0').community, true);
+  assert.equal(groupOf(built, 'n0').members.length, 3);
+  assert.equal(groupOf(built, 'n4').community, false, 'two linked stars are too few');
 });
 
 test('a link to the owner does not join two memories into one community', () => {
   const data = memoryData({ count: 4 });
-  data.links = [
-    { id: 'x', from: 'owner', to: 'n0', label: 'friend_of', ended: false, validFrom: null, validUntil: null, createdAt: '2021-01-01T00:00:00Z', certainty: 'firm', facts: [] },
-    { id: 'y', from: 'owner', to: 'n1', label: 'friend_of', ended: false, validFrom: null, validUntil: null, createdAt: '2021-01-01T00:00:00Z', certainty: 'firm', facts: [] }
-  ];
+  data.links = [link('x', 'owner', 'n0'), link('y', 'owner', 'n1'), link('z', 'owner', 'n2')];
   const built = model.buildMapModel(data);
-  assert.notEqual(built.stars[built.indexById.get('n0')].group, built.stars[built.indexById.get('n1')].group);
+  assert.ok(built.groups.every(group => !group.community));
 });
 
-test('captions only when a group has one clear known kind', () => {
+test('everyone else goes by the family of the kind, each with its caption', () => {
   const data = memoryData({ count: 0 });
-  data.nodes.push(
-    { id: 'p1', name: 'Alfa', aliases: [], kind: 'pessoa', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('a', 'Um.')], mentions: [] },
-    { id: 'p2', name: 'Beta', aliases: [], kind: 'pessoa', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('b', 'Dois.')], mentions: [] },
-    { id: 'z1', name: 'Gama', aliases: [], kind: 'algo-novo', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('c', 'Três.')], mentions: [] },
-    { id: 'z2', name: 'Delta', aliases: [], kind: null, isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('d', 'Quatro.')], mentions: [] }
-  );
+  data.nodes.push(node('p1', 'Alfa', 'PERSON'), node('p2', 'Beta', 'PET'), node('l1', 'Gama', 'PLACE'), node('t1', 'Delta', 'SOFTWARE'), node('t2', 'Épsilon', 'PROJECT'), node('e1', 'Zeta', 'EVENT'), node('u1', 'Eta', 'algo-novo'), node('u2', 'Teta', null));
   const built = model.buildMapModel(data);
-  const captioned = built.groups.filter(group => group.caption);
-  assert.deepEqual(captioned.map(group => group.caption), ['Pessoas']);
-  // Unknown and missing kinds share one neutral group, with no caption.
-  assert.ok(built.groups.some(group => group.caption === null && group.members.length === 2));
+  const caption = id => groupOf(built, id).caption;
+  assert.equal(caption('p1'), 'Pessoas'); assert.equal(caption('p2'), 'Pessoas');
+  assert.equal(caption('l1'), 'Lugares');
+  assert.equal(caption('t1'), 'Coisas e projetos'); assert.equal(caption('t2'), 'Coisas e projetos');
+  assert.equal(caption('e1'), 'Eventos');
+  assert.equal(caption('u1'), 'Coisas e projetos', 'unknown kinds stay with the things');
 });
 
-test('a community of mixed kinds has no caption', () => {
-  const data = memoryData({ count: 0 });
-  data.nodes.push(
-    { id: 'm1', name: 'Ponte', aliases: [], kind: 'pessoa', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('e', 'Um.')], mentions: [] },
-    { id: 'm2', name: 'Praça', aliases: [], kind: 'lugar', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [fact('f', 'Dois.')], mentions: [] }
-  );
-  data.links.push({ id: 'ml', from: 'm1', to: 'm2', label: 'lives_in', ended: false, validFrom: null, validUntil: null, createdAt: '2020-01-01T00:00:00Z', certainty: 'firm', facts: [] });
+test('the common English kinds of the server map to the looks, the unknown stays neutral', () => {
+  for (const [kind, name] of [['PERSON', 'Pessoa'], ['PET', 'Animal'], ['ANIMAL', 'Animal'], ['PLACE', 'Lugar'], ['PROJECT', 'Projeto'], ['EVENT', 'Evento'], ['DEVICE', 'Coisa'], ['SOFTWARE', 'Coisa'], ['SERVICE', 'Coisa'], ['GAME', 'Coisa'], ['ORGANIZATION', 'Organização'], ['TEAM', 'Organização']]) {
+    assert.equal(labels.kindName(kind), name, kind);
+    assert.equal(labels.kindLook(kind).known, true, kind);
+  }
+  assert.equal(labels.kindLook('FLORB').known, false);
+  assert.ok(labels.kindLook('FLORB').hue && labels.kindLook('FLORB').icon);
+});
+
+test('a link still in force is not ended, an ended one is, and a past month uses its own date', () => {
+  const data = memoryData({ count: 2 });
+  data.links = [link('live', 'n0', 'n1', { validUntil: '2026-12-31T00:00:00Z' }), link('over', 'n0', 'n1', { ended: true, validUntil: '2025-03-01T00:00:00Z' })];
   const built = model.buildMapModel(data);
-  const community = built.groups.find(group => group.members.includes(built.indexById.get('m1')));
-  assert.equal(community.members.length, 2);
-  assert.equal(community.caption, null);
+  const [live, over] = built.links;
+  const now = built.monthMax;
+  assert.equal(model.linkEnded(live, now, now), false, 'valid until the end of the month, the server says not ended');
+  assert.equal(model.linkEnded(over, now, now), true);
+  assert.equal(model.linkEnded(over, model.monthOf('2025-02-10T00:00:00Z'), now), false, 'before it stopped');
+  assert.equal(model.linkEnded(over, model.monthOf('2025-04-10T00:00:00Z'), now), true, 'after it stopped');
 });
 
 test('unknown kinds still build and keep a neutral look', () => {

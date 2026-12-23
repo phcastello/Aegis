@@ -55,3 +55,11 @@ test('shortenText keeps emoji whole', () => {
   assert.equal(Array.from(out).length, 10);
   assert.ok(out.endsWith('…'));
 });
+
+test('relationInfo: a known predicate gives its word, a code never reaches the screen', () => {
+  const facts = new Map([['f1', 'Combinou de ligar na sexta']]);
+  assert.equal(labels.relationInfo({ label: 'develops', facts: [], from: 'a' }, facts).phrase, 'desenvolve');
+  assert.equal(labels.relationInfo({ label: 'REMINDER_ABOUT', facts: [], from: 'a' }, facts).phrase, 'ligado a');
+  assert.equal(labels.relationInfo({ label: 'follow_up_with', facts: ['f1'], from: 'a' }, facts).phrase, 'Combinou de ligar na sexta');
+  assert.equal(labels.relationInfo({ label: 'planeja expandir', facts: [], from: 'a' }, facts).phrase, 'planeja expandir');
+});

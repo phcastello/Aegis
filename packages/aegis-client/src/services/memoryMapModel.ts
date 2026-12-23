@@ -3,7 +3,7 @@
 // See ADDITIONAL_TERMS.md for the attribution term.
 
 import type { MemoryMapData, MemoryMapFact, MemoryMapLink, MemoryMapNode } from '../types/memoryMap';
-import { foldText, kindName, normalizeKind } from './memoryMapLabels';
+import { FAMILY_CAPTION, FAMILY_ORDER, foldText, kindFamily, type Family } from './memoryMapLabels';
 
 export interface MapStar {
   index: number;
@@ -39,6 +39,8 @@ export interface MapGroup {
   members: number[];
   caption: string | null;
   kind: string | null;
+  family: Family | null;
+  community: boolean;
 }
 
 export interface MapModel {
@@ -71,7 +73,9 @@ function findRoot(parent: number[], value: number): number {
   return root;
 }
 
-// Communities: linked memories without the owner. Memories with no such link fall back to their kind.
+// Communities: stars linked to each other without the owner, when at least three share one.
+// Everyone else goes by the family of the kind (people, places, things and projects, events).
+const MIN_COMMUNITY = 3;
 function groupStars(stars: MapStar[], links: MapLink[], owner: number): MapGroup[] {
   const parent = stars.map((_, index) => index);
   for (const link of links) {
@@ -84,20 +88,24 @@ function groupStars(stars: MapStar[], links: MapLink[], owner: number): MapGroup
     const root = findRoot(parent, index);
     sizes.set(root, (sizes.get(root) ?? 0) + 1);
   });
-  const buckets = new Map<string, number[]>();
+  const communities = new Map<number, number[]>();
+  const families = new Map<Family, number[]>();
   stars.forEach((star, index) => {
     if (index === owner) return;
     const root = findRoot(parent, index);
-    const community = (sizes.get(root) ?? 0) >= 2;
-    const key = community ? `c:${root}` : `k:${normalizeKind(star.kind) ?? ''}`;
-    buckets.set(key, [...(buckets.get(key) ?? []), index]);
+    if ((sizes.get(root) ?? 0) >= MIN_COMMUNITY) communities.set(root, [...(communities.get(root) ?? []), index]);
+    else { const family = kindFamily(star.kind); families.set(family, [...(families.get(family) ?? []), index]); }
   });
-  const groups = [...buckets].map(([key, members]) => {
-    const kinds = new Set(members.map(index => normalizeKind(stars[index].kind)));
-    const single = kinds.size === 1 ? [...kinds][0] : null;
-    return { key, members, kind: single, caption: single ? kindName(single, true) : null };
+  const groups: Omit<MapGroup, 'index'>[] = [];
+  const lead = (members: number[]) => members.reduce((best, index) => (stars[index].facts.length > stars[best].facts.length ? index : best), members[0]);
+  [...communities.values()].sort((p, q) => q.length - p.length || p[0] - q[0]).forEach(members => {
+    const leader = stars[lead(members)];
+    groups.push({ key: `c:${leader.id}`, members, kind: null, family: null, community: true, caption: `Em torno de ${leader.name}` });
   });
-  groups.sort((p, q) => q.members.length - p.members.length || p.key.localeCompare(q.key));
+  for (const family of FAMILY_ORDER) {
+    const members = families.get(family);
+    if (members?.length) groups.push({ key: `f:${family}`, members, kind: null, family, community: false, caption: FAMILY_CAPTION[family] });
+  }
   return groups.map((group, index) => ({ ...group, index }));
 }
 
@@ -149,9 +157,10 @@ export function starVisible(star: MapStar, month: number): boolean { return star
 export function linkVisible(link: MapLink, model: MapModel, month: number): boolean {
   return link.month <= month && starVisible(model.stars[link.a], month) && starVisible(model.stars[link.b], month);
 }
+// At the current month the server decides; a link that stopped earlier shows as ended from the month it stopped.
 export function linkEnded(link: MapLink, month: number, monthMax: number): boolean {
-  if (link.validUntilMonth !== null) return link.validUntilMonth <= month;
-  return link.ended && month >= monthMax;
+  if (month >= monthMax) return link.ended;
+  return link.validUntilMonth !== null && link.validUntilMonth <= month;
 }
 export function factsAt(star: MapStar, month: number): MemoryMapFact[] {
   return star.facts.filter(fact => (monthOf(fact.createdAt) ?? 0) <= month);

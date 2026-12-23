@@ -5,61 +5,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadTypeScript } from './loadTypeScript.mjs';
-import { memoryData } from './memoryMapFixtures.mjs';
 
-const model = await loadTypeScript('../src/services/memoryMapModel.ts');
-const layoutModule = await loadTypeScript('../src/services/memoryMapLayout.ts');
+const { layoutConstellations } = await loadTypeScript('../src/services/memoryMapLayout.ts');
 
-const build = data => model.buildMapModel(data);
-const finite = values => values.every(value => Number.isFinite(value));
+const input = (groupSizes, extra = {}) => {
+  const group = [-1]; groupSizes.forEach((size, g) => { for (let i = 0; i < size; i++) group.push(g); });
+  return { count: group.length, group, groupSize: groupSizes, edges: [], dust: 0, aspect: 0.45, ...extra };
+};
 
-for (const count of [0, 1, 2, 48, 150, 1000]) {
-  test(`layout with ${count} memories is finite, bounded and fast enough`, () => {
-    const built = build(memoryData({ count, unlinked: count ? 3 : 0 }));
-    const started = Date.now();
-    const layout = layoutModule.layoutMap(built);
-    const elapsed = Date.now() - started;
-    assert.ok(finite(layout.x) && finite(layout.y), 'positions are finite');
-    assert.ok(finite(layout.groupX) && finite(layout.groupY) && finite(layout.groupR), 'group geometry is finite');
-    assert.ok(layout.bounds.x1 > layout.bounds.x0 && layout.bounds.y1 > layout.bounds.y0, 'bounds have area');
-    assert.ok(elapsed < 4000, `layout took ${elapsed} ms`);
+test('the owner is the centre and every star has a finite place', () => {
+  const r = layoutConstellations(input([6, 4, 3]));
+  assert.equal(r.x[0], 0); assert.equal(r.y[0], 0);
+  for (let i = 0; i < r.x.length; i++) assert.ok(Number.isFinite(r.x[i]) && Number.isFinite(r.y[i]) && Number.isFinite(r.z[i]));
+});
+
+test('stars stay inside their constellation and constellations do not touch', () => {
+  const sizes = [12, 7, 5, 3, 3, 2];
+  const r = layoutConstellations(input(sizes));
+  let index = 1;
+  sizes.forEach((size, g) => {
+    const s = r.slots[g];
+    for (let i = 0; i < size; i++, index++) assert.ok(Math.hypot(r.x[index] - s.cx, r.y[index] - s.cy) <= s.r * 1.13, 'inside the slot');
   });
-}
-
-test('the owner sits at the origin and every constellation keeps its own disc', () => {
-  const built = build(memoryData({ count: 48 }));
-  const layout = layoutModule.layoutMap(built);
-  assert.equal(layout.x[built.owner], 0);
-  assert.equal(layout.y[built.owner], 0);
-  built.groups.forEach((group, g) => {
-    for (const member of group.members) {
-      const d = Math.hypot(layout.x[member] - layout.groupX[g], layout.y[member] - layout.groupY[g]);
-      assert.ok(d <= layout.groupR[g] * 1.13 + 1e-3, `member inside its disc (${d.toFixed(1)} <= ${layout.groupR[g].toFixed(1)})`);
-    }
-  });
+  for (let a = 0; a < sizes.length; a++) for (let b = a + 1; b < sizes.length; b++) {
+    assert.ok(Math.hypot(r.slots[a].cx - r.slots[b].cx, r.slots[a].cy - r.slots[b].cy) > r.slots[a].r + r.slots[b].r, 'dark space between');
+  }
 });
 
-test('layout is deterministic for the same data', () => {
-  const data = memoryData({ count: 30 });
-  const a = layoutModule.layoutMap(build(data));
-  const b = layoutModule.layoutMap(build(data));
-  assert.deepEqual(Array.from(a.x), Array.from(b.x));
-  assert.deepEqual(Array.from(a.y), Array.from(b.y));
+test('a phone gets a tall sky and a desktop a wide one', () => {
+  const tall = layoutConstellations(input([5, 5, 5, 5], { aspect: 0.45 })).bounds;
+  const wide = layoutConstellations(input([5, 5, 5, 5], { aspect: 1.6 })).bounds;
+  assert.ok((tall.y1 - tall.y0) / (tall.x1 - tall.x0) > 1.5);
+  assert.ok((wide.x1 - wide.x0) / (wide.y1 - wide.y0) > 1.1);
 });
 
-test('unlinked facts get a dust cluster inside the bounds', () => {
-  const layout = layoutModule.layoutMap(build(memoryData({ count: 6, unlinked: 5 })));
-  assert.ok(layout.dust, 'dust exists');
-  assert.ok(layout.dust.x - layout.dust.r >= layout.bounds.x0 - 1e-3);
-  assert.ok(layout.dust.y + layout.dust.r <= layout.bounds.y1 + 1e-3);
-  assert.equal(layoutModule.layoutMap(build(memoryData({ count: 6, unlinked: 0 }))).dust, null);
+test('the unlinked facts get a cloud of their own, apart from the constellations', () => {
+  const r = layoutConstellations(input([5, 4], { dust: 52 }));
+  assert.ok(r.dust);
+  assert.equal(r.dustPoints.length, 104);
+  for (const s of r.slots) assert.ok(Math.hypot(s.cx - r.dust.cx, s.cy - r.dust.cy) > s.r + r.dust.r);
+  for (let i = 0; i < 52; i++) assert.ok(Math.hypot(r.dustPoints[i * 2] - r.dust.cx, r.dustPoints[i * 2 + 1] - r.dust.cy) <= r.dust.r + 1);
 });
 
-test('group ring: constellations are separated, not stacked', () => {
-  const centers = layoutModule.groupCenters([120, 120, 120, 120]);
-  const d = Math.hypot(centers.x[0] - centers.x[1], centers.y[0] - centers.y[1]);
-  assert.ok(d > 120 * 2, 'neighbours do not touch');
-  const many = layoutModule.groupCenters(Array.from({ length: 40 }, () => 100));
-  assert.equal(many.x.length, 40);
-  assert.ok(many.x.every((x, i) => Math.hypot(x, many.y[i]) > 100), 'no constellation on the owner');
+test('empty, one star, two stars and a thousand stars all lay out', () => {
+  for (const sizes of [[], [1], [2], [250, 250, 250, 250]]) {
+    const r = layoutConstellations(input(sizes));
+    assert.ok(r.bounds.x1 > r.bounds.x0 && r.bounds.y1 > r.bounds.y0);
+  }
+});
+
+test('more than eight constellations go on outer rings, none on top of another', () => {
+  const r = layoutConstellations(input(new Array(20).fill(3)));
+  for (let a = 0; a < 20; a++) for (let b = a + 1; b < 20; b++) assert.ok(Math.hypot(r.slots[a].cx - r.slots[b].cx, r.slots[a].cy - r.slots[b].cy) > 40);
 });

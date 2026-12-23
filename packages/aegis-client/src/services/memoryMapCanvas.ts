@@ -2,100 +2,55 @@
 // Copyright (C) 2026 Pedro Hasson Castello
 // See ADDITIONAL_TERMS.md for the attribution term.
 
-import { BG_COUNT, LINK_STRIDE, STAR_STRIDE, backgroundField, type MapFrame, type Renderer } from './memoryMapRender';
+// Canvas 2D fallback of the approved prototype: same look, simpler. Used when WebGL2 is missing or fails.
+import type { FrameBuffers, FrameParams, Renderer } from './memoryMapGl';
+import { rng } from './memoryMapMath';
 
-// Canvas 2D fallback for devices without WebGL2: same arrangement, simpler light.
-const GROUP_COLOURS = [[0.72, 0.62, 1], [0.45, 0.72, 1], [0.45, 0.55, 0.95], [0.35, 0.9, 0.7], [1, 0.74, 0.4], [1, 0.45, 0.62]];
+const BGF = (() => { const R = rng(21), a: number[][] = []; for (let i = 0; i < 320; i++) a.push([R(), R(), [.05, .12, .26][i % 3], .6 + R() * 1.2, .2 + R() * .6, R() * 6.3]); return a; })();
 
-export class MemoryMapCanvas implements Renderer {
-  readonly kind = 'canvas2d' as const;
-  private ctx: CanvasRenderingContext2D | null;
-  private readonly background = backgroundField();
-  private readonly sprites = new Map<string, HTMLCanvasElement>();
-
-  private constructor(private readonly canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
-    this.ctx = ctx;
-  }
-
-  static create(canvas: HTMLCanvasElement): MemoryMapCanvas | null {
-    const ctx = canvas.getContext('2d');
-    return ctx ? new MemoryMapCanvas(canvas, ctx) : null;
-  }
-
-  resize(width: number, height: number, dpr: number): void {
-    const cw = Math.round(width * dpr), ch = Math.round(height * dpr);
-    if (this.canvas.width !== cw || this.canvas.height !== ch) { this.canvas.width = cw; this.canvas.height = ch; }
-  }
-
-  private sprite(r: number, g: number, b: number): HTMLCanvasElement {
-    const key = `${Math.round(r * 10)}.${Math.round(g * 10)}.${Math.round(b * 10)}`;
-    const cached = this.sprites.get(key);
-    if (cached) return cached;
-    const size = 64, c = document.createElement('canvas');
-    c.width = c.height = size;
-    const ctx = c.getContext('2d');
-    if (!ctx) return c;
-    const col = (a: number) => `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
-    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    grad.addColorStop(0, 'rgba(255,250,240,1)'); grad.addColorStop(0.06, 'rgba(255,250,240,.95)');
-    grad.addColorStop(0.12, col(0.7)); grad.addColorStop(0.3, col(0.2)); grad.addColorStop(0.62, col(0.05)); grad.addColorStop(1, col(0));
-    ctx.fillStyle = grad; ctx.fillRect(0, 0, size, size);
-    this.sprites.set(key, c);
-    return c;
-  }
-
-  draw(frame: MapFrame): void {
-    const ctx = this.ctx;
-    if (!ctx) return;
-    const { width: W, height: H, dpr } = frame;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    const sky = ctx.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, '#050a1a'); sky.addColorStop(1, '#0a1228');
-    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
-    ctx.globalCompositeOperation = 'lighter';
-    for (let g = 0; g < 6; g++) {
-      const weight = frame.nebula[g * 4 + 3];
-      if (weight < 0.02) continue;
-      const x = frame.nebula[g * 4], y = frame.nebula[g * 4 + 1], r = frame.nebula[g * 4 + 2] * 1.5;
-      const c = GROUP_COLOURS[g];
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${0.1 * weight * frame.dim})`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
-    }
-    for (let i = 0; i < BG_COUNT; i++) {
-      const o = i * 10, depth = this.background[o + 2];
-      const x = (((this.background[o] * W - (frame.parallaxX * depth)) % W) + W) % W;
-      const y = (((this.background[o + 1] * H - frame.parallaxY * depth) % H) + H) % H;
-      ctx.globalAlpha = this.background[o + 7] * (frame.reduced ? 1 : 0.75 + 0.25 * Math.sin(frame.time * 1.1 + this.background[o + 8]));
-      ctx.fillStyle = '#dfe8ff';
-      ctx.fillRect(x, y, this.background[o + 3], this.background[o + 3]);
-    }
-    ctx.globalAlpha = 1; ctx.lineCap = 'round';
-    for (let i = 0; i < frame.linkCount; i++) {
-      const o = i * LINK_STRIDE, alpha = Math.min(1, frame.links[o + 11] * 0.8);
-      if (alpha < 0.02) continue;
-      ctx.strokeStyle = `rgba(${Math.round(frame.links[o + 8] * 255)},${Math.round(frame.links[o + 9] * 255)},${Math.round(frame.links[o + 10] * 255)},${alpha})`;
-      ctx.lineWidth = Math.max(0.5, frame.links[o + 6]);
-      const kind = frame.links[o + 7];
-      ctx.setLineDash(kind === 1 ? [1.5, 3.5] : kind === 4 ? [7, 5] : []);
-      ctx.beginPath(); ctx.moveTo(frame.links[o], frame.links[o + 1]);
-      ctx.quadraticCurveTo(frame.links[o + 4], frame.links[o + 5], frame.links[o + 2], frame.links[o + 3]);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    for (let i = 0; i < frame.starCount; i++) {
-      const o = i * STAR_STRIDE, half = frame.stars[o + 2];
-      ctx.globalAlpha = Math.min(1, frame.stars[o + 7]);
-      ctx.drawImage(this.sprite(frame.stars[o + 4], frame.stars[o + 5], frame.stars[o + 6]), frame.stars[o] - half, frame.stars[o + 1] - half, half * 2, half * 2);
-    }
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-  }
-
-  dispose(): void {
-    this.sprites.clear();
-    this.ctx = null;
-    this.canvas.width = 0; this.canvas.height = 0;
-  }
+export function createFallbackRenderer(canvas: HTMLCanvasElement, buf: FrameBuffers, tintOf: (index: number) => number[], camOf: () => { x: number; y: number; s: number }): Renderer {
+  const g = canvas.getContext('2d')!;
+  const SPR = new Map<string, HTMLCanvasElement>();
+  const sprite = (rgb: number[], key: string) => {
+    const hit = SPR.get(key); if (hit) return hit;
+    const S = 64, c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d')!;
+    const col = (a: number) => 'rgba(' + (rgb[0] * 255 | 0) + ',' + (rgb[1] * 255 | 0) + ',' + (rgb[2] * 255 | 0) + ',' + a + ')';
+    const gr = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    gr.addColorStop(0, 'rgba(255,250,240,1)'); gr.addColorStop(.06, 'rgba(255,250,240,.95)'); gr.addColorStop(.12, col(.7)); gr.addColorStop(.3, col(.2)); gr.addColorStop(.62, col(.05)); gr.addColorStop(1, col(0));
+    x.fillStyle = gr; x.fillRect(0, 0, S, S); SPR.set(key, c); return c;
+  };
+  return {
+    mode: 'canvas2d',
+    canvas: () => canvas,
+    draw(p: FrameParams) {
+      const { W, H, DPR, T, RM, dim, nStar, nLink } = p, { UG, ND, LD } = buf, cam = camOf();
+      const cw = Math.round(W * DPR), ch = Math.round(H * DPR);
+      if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+      g.setTransform(DPR, 0, 0, DPR, 0, 0); g.globalCompositeOperation = 'source-over';
+      const bgg = g.createLinearGradient(0, 0, 0, H); bgg.addColorStop(0, '#050a1a'); bgg.addColorStop(1, '#0a1228'); g.fillStyle = bgg; g.fillRect(0, 0, W, H);
+      g.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < UG.length / 4; i++) {
+        if (UG[i * 4 + 3] < .02) continue;
+        const x = UG[i * 4], y = UG[i * 4 + 1], r = UG[i * 4 + 2] * 1.5, gr = g.createRadialGradient(x, y, 0, x, y, r), c = tintOf(i);
+        const col = (a: number) => 'rgba(' + (c[0] * 255 | 0) + ',' + (c[1] * 255 | 0) + ',' + (c[2] * 255 | 0) + ',' + a + ')';
+        gr.addColorStop(0, col(.1 * UG[i * 4 + 3] * dim)); gr.addColorStop(1, col(0)); g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+      }
+      for (const s of BGF) { const x = ((s[0] * W - cam.x * cam.s * .5 * s[2]) % W + W) % W, y = ((s[1] * H - cam.y * cam.s * .5 * s[2]) % H + H) % H; g.globalAlpha = s[4] * (RM ? 1 : .75 + .25 * Math.sin(T * 1.1 + s[5])); g.fillStyle = '#dfe8ff'; g.fillRect(x, y, s[3], s[3]); }
+      g.globalAlpha = 1; g.lineCap = 'round';
+      for (let i = 0; i < nLink; i++) {
+        const o = i * 16, kind = LD[o + 7], a = LD[o + 11] * .8; if (a < .02) continue;
+        g.strokeStyle = 'rgba(' + (LD[o + 8] * 255 | 0) + ',' + (LD[o + 9] * 255 | 0) + ',' + (LD[o + 10] * 255 | 0) + ',' + Math.min(1, a) + ')';
+        g.lineWidth = Math.max(.5, LD[o + 6]); g.setLineDash(kind === 1 ? [1.5, 3.5] : kind === 4 ? [7, 5] : []);
+        g.beginPath(); g.moveTo(LD[o], LD[o + 1]); g.quadraticCurveTo(LD[o + 4], LD[o + 5], LD[o + 2], LD[o + 3]); g.stroke();
+      }
+      g.setLineDash([]);
+      for (let i = 0; i < nStar; i++) {
+        const o = i * 12, half = ND[o + 2], rgb = [ND[o + 4], ND[o + 5], ND[o + 6]];
+        g.globalAlpha = Math.min(1, ND[o + 7]);
+        g.drawImage(sprite(rgb, (rgb[0] * 10 | 0) + '.' + (rgb[1] * 10 | 0) + '.' + (rgb[2] * 10 | 0)), ND[o] - half, ND[o + 1] - half, half * 2, half * 2);
+      }
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    },
+    dispose() { SPR.clear(); }
+  };
 }

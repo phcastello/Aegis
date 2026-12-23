@@ -2,120 +2,117 @@
 // Copyright (C) 2026 Pedro Hasson Castello
 // See ADDITIONAL_TERMS.md for the attribution term.
 
-import type { MapModel } from './memoryMapModel';
+// Constellation layout of the approved prototype: groups on an ellipse around the owner's sun, dark space between them,
+// stars of one group relaxed by repulsion and by their own links. Slots beyond eight go on outer rings.
+import { rng } from './memoryMapMath';
 
-export interface MapBounds { x0: number; y0: number; x1: number; y1: number }
-export interface MapLayout {
-  x: Float32Array;
-  y: Float32Array;
-  groupX: Float32Array;
-  groupY: Float32Array;
-  groupR: Float32Array;
-  bounds: MapBounds;
-  dust: { x: number; y: number; r: number } | null;
+export interface LayoutInput {
+  count: number;                       // stars
+  group: number[];                     // per star: group index, -1 for the sun
+  groupSize: number[];                 // stars per group
+  edges: Array<[number, number]>;      // links between stars (any)
+  dust: number;                        // unlinked facts: a faint cloud in a slot of its own
+  aspect: number;                      // width / height
 }
+export interface Slot { cx: number; cy: number; r: number; z: number }
+export interface LayoutResult { x: Float64Array; y: Float64Array; z: Float64Array; slots: Slot[]; dust: Slot | null; dustPoints: Float32Array; bounds: { x0: number; y0: number; x1: number; y1: number } }
 
-// Small deterministic generator: the same data always lays out the same way.
-function seeded(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+const SLOT_Z = [50, -60, 70, -40, 55, -70];
+const DEPTH = 1.0;
 
-export function groupRadius(count: number): number {
-  return 30 * Math.sqrt(Math.max(count, 3)) + 18;
-}
-
-// Ring for a few constellations, a golden-angle spiral for many. Both keep a gap around the owner.
-export function groupCenters(radii: number[]): { x: number[]; y: number[] } {
-  const n = radii.length;
-  const max = radii.reduce((m, r) => Math.max(m, r), 0);
-  const xs: number[] = [], ys: number[] = [];
-  if (n <= 6) {
-    const ring = max * 1.72 + 40;
-    radii.forEach((_, i) => {
-      const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
-      xs.push(Math.cos(angle) * ring); ys.push(Math.sin(angle) * ring);
-    });
-  } else {
-    const gap = max * 2 + 40;
-    radii.forEach((_, i) => {
-      const angle = i * 2.39996323;
-      const dist = gap * Math.sqrt(i + 1);
-      xs.push(Math.cos(angle) * dist); ys.push(Math.sin(angle) * dist);
-    });
-  }
-  return { x: xs, y: ys };
-}
-
-// Members of one constellation repel each other and pull along their links, inside a disc.
-function settleGroup(model: MapModel, members: number[], cx: number, cy: number, radius: number, x: Float32Array, y: Float32Array, rand: () => number): void {
-  const n = members.length;
-  const local = new Map(members.map((star, i) => [star, i]));
-  const vx = new Float32Array(n), vy = new Float32Array(n);
-  for (const star of members) {
-    const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * radius * 0.8;
-    x[star] = cx + Math.cos(a) * d; y[star] = cy + Math.sin(a) * d;
-  }
-  const springs: number[] = [];
-  for (const link of model.links) {
-    const ia = local.get(link.a), ib = local.get(link.b);
-    if (ia !== undefined && ib !== undefined) springs.push(ia, ib);
-  }
-  const px = new Float32Array(n), py = new Float32Array(n);
-  members.forEach((star, i) => { px[i] = x[star]; py[i] = y[star]; });
-  const iterations = Math.min(220, Math.max(40, Math.round(4e6 / (n * n + 1))));
-  for (let it = 0, al = 1; it < iterations; it++, al *= 0.988) {
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const dx = px[i] - px[j], dy = py[i] - py[j], d2 = dx * dx + dy * dy + 60, d = Math.sqrt(d2);
-        const f = (2600 * al) / d2, fx = (dx / d) * f, fy = (dy / d) * f;
-        vx[i] += fx; vy[i] += fy; vx[j] -= fx; vy[j] -= fy;
+export function layoutConstellations(input: LayoutInput): LayoutResult {
+  const { count, group, groupSize, edges, dust, aspect: asp } = input;
+  const R = rng(5);
+  const slots: Slot[] = groupSize.map(c => ({ r: (asp < 1 ? 38 : 27) * Math.sqrt(Math.max(c, 3)) + 18, cx: 0, cy: 0, z: 0 }));
+  const dustSlot: Slot | null = dust > 0 ? { r: 15 * Math.sqrt(Math.max(dust, 6)) + 34, cx: 0, cy: 0, z: 0 } : null;
+  const all = dustSlot ? [...slots, dustSlot] : slots;
+  const radii = all.map(s => s.r).sort((p, q) => q - p), maxr = ((radii[0] ?? 0) + (radii[1] ?? radii[0] ?? 0)) / 2; // two big neighbours set the ring; one big group among small ones must not push them away
+  const R0b = maxr * (asp < 1 ? 1.5 : 1.72) + 40;
+  // tall screens: stretch the ring upwards and downwards (the width is what limits the zoom)
+  const rx0 = asp < 1 ? R0b * .8 : R0b * Math.pow(asp, .85), ry0 = asp < 1 ? R0b / Math.pow(asp, 1.1) : R0b;
+  if (all.length <= 8) {
+    let placed = 0, ring = 1;
+    while (placed < all.length) {
+      const here = Math.min(all.length - placed, 8 * ring), off = ring % 2 ? 0 : Math.PI / here;
+      for (let i = 0; i < here; i++) {
+        const s = all[placed + i], a = -Math.PI / 2 + off + i * 2 * Math.PI / here;
+        s.cx = Math.cos(a) * rx0 * ring; s.cy = Math.sin(a) * ry0 * ring; s.z = SLOT_Z[(placed + i) % SLOT_Z.length] * DEPTH;
       }
+      placed += here; ring++;
     }
-    for (let s = 0; s < springs.length; s += 2) {
-      const a = springs[s], b = springs[s + 1];
-      const dx = px[b] - px[a], dy = py[b] - py[a], d = Math.sqrt(dx * dx + dy * dy) + 0.01;
-      const f = (d - 60) * 0.02 * al;
-      vx[a] += (dx / d) * f; vy[a] += (dy / d) * f; vx[b] -= (dx / d) * f; vy[b] -= (dy / d) * f;
+  } else packSlots(all, asp);
+  const x = new Float64Array(count), y = new Float64Array(count), z = new Float64Array(count);
+  const vx = new Float64Array(count), vy = new Float64Array(count);
+  const members: number[] = [];
+  for (let i = 0; i < count; i++) {
+    if (group[i] < 0) continue;
+    const G = slots[group[i]], a = R() * 6.283, d = Math.sqrt(R()) * G.r * .8;
+    x[i] = G.cx + Math.cos(a) * d; y[i] = G.cy + Math.sin(a) * d; members.push(i);
+  }
+  const rest = (asp < 1 ? 110 : 60);
+  const E = edges.filter(([a, b]) => group[a] >= 0 && group[a] === group[b]);
+  const big = members.length > 300;
+  const iterations = big ? 90 : members.length > 150 ? 180 : 320;
+  const repel = asp < 1 ? 5200 : 2600;
+  for (let it = 0, al = 1; it < iterations; it++, al *= Math.pow(.988, 320 / iterations)) {
+    for (let i = 0; i < members.length; i++) {
+      const a = members[i];
+      for (let j = i + 1; j < members.length; j++) {
+        const b = members[j], same = group[a] === group[b];
+        if (!same && big) continue; // far apart by construction
+        const dx = x[a] - x[b], dy = y[a] - y[b], d2 = dx * dx + dy * dy + 60, d = Math.sqrt(d2), f = (same ? repel : 1800) * al / d2;
+        const fx = dx / d * f, fy = dy / d * f; vx[a] += fx; vy[a] += fy; vx[b] -= fx; vy[b] -= fy;
+      }
+      const dx = x[a], dy = y[a], d2 = dx * dx + dy * dy + 60, d = Math.sqrt(d2), f = 2600 * al / d2; vx[a] += dx / d * f; vy[a] += dy / d * f;
     }
-    for (let i = 0; i < n; i++) {
-      vx[i] += (cx - px[i]) * 0.006; vy[i] += (cy - py[i]) * 0.006;
-      vx[i] *= 0.62; vy[i] *= 0.62; px[i] += vx[i]; py[i] += vy[i];
-      const ox = px[i] - cx, oy = py[i] - cy, od = Math.hypot(ox, oy), lim = radius * 1.12;
-      if (od > lim) { px[i] = cx + (ox / od) * lim; py[i] = cy + (oy / od) * lim; }
+    for (const [a, b] of E) {
+      const dx = x[b] - x[a], dy = y[b] - y[a], d = Math.sqrt(dx * dx + dy * dy) + .01, f = (d - rest * Math.max(1, slots[group[a]].r / 120)) * .02 * al;
+      vx[a] += dx / d * f; vy[a] += dy / d * f; vx[b] -= dx / d * f; vy[b] -= dy / d * f;
+    }
+    for (const n of members) {
+      const G = slots[group[n]]; vx[n] += (G.cx - x[n]) * .006; vy[n] += (G.cy - y[n]) * .006;
+      vx[n] *= .62; vy[n] *= .62; x[n] += vx[n]; y[n] += vy[n];
+      const ox = x[n] - G.cx, oy = y[n] - G.cy, od = Math.hypot(ox, oy), lim = G.r * 1.12;
+      if (od > lim) { x[n] = G.cx + ox / od * lim; y[n] = G.cy + oy / od * lim; }
     }
   }
-  members.forEach((star, i) => { x[star] = px[i]; y[star] = py[i]; });
+  const zj = rng(11);
+  for (let i = 0; i < count; i++) z[i] = group[i] < 0 ? 0 : slots[group[i]].z + (zj() - .5) * 70;
+  // dust: two scales of clustering, so the cloud has some grain
+  const dustPoints = new Float32Array(dust * 2);
+  if (dustSlot) {
+    const D = rng(17), knots = Array.from({ length: 5 }, () => [D() * 6.283, Math.sqrt(D()) * dustSlot.r * .55]);
+    for (let i = 0; i < dust; i++) {
+      const k = knots[i % knots.length], a = D() * 6.283, d = Math.sqrt(D()) * dustSlot.r * (i % 3 ? .42 : .85);
+      let px = Math.cos(k[0]) * k[1] + Math.cos(a) * d, py = Math.sin(k[0]) * k[1] + Math.sin(a) * d;
+      const l = Math.hypot(px, py); if (l > dustSlot.r) { px *= dustSlot.r / l; py *= dustSlot.r / l; }
+      dustPoints[i * 2] = dustSlot.cx + px; dustPoints[i * 2 + 1] = dustSlot.cy + py;
+    }
+  }
+  const bounds = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+  for (const s of all) { bounds.x0 = Math.min(bounds.x0, s.cx - s.r); bounds.x1 = Math.max(bounds.x1, s.cx + s.r); bounds.y0 = Math.min(bounds.y0, s.cy - s.r); bounds.y1 = Math.max(bounds.y1, s.cy + s.r); }
+  if (!all.length) { bounds.x0 = bounds.y0 = -60; bounds.x1 = bounds.y1 = 60; }
+  bounds.x0 -= 40; bounds.y0 -= 40; bounds.x1 += 40; bounds.y1 += 40;
+  return { x, y, z, slots, dust: dustSlot, dustPoints, bounds };
 }
 
-export function layoutMap(model: MapModel, seed = 5): MapLayout {
-  const rand = seeded(seed);
-  const count = model.stars.length;
-  const x = new Float32Array(count), y = new Float32Array(count);
-  const radii = model.groups.map(group => groupRadius(group.members.length));
-  const centers = groupCenters(radii);
-  model.groups.forEach((group, g) => settleGroup(model, group.members, centers.x[g], centers.y[g], radii[g], x, y, rand));
-  if (model.owner >= 0) { x[model.owner] = 0; y[model.owner] = 0; }
-  const groupX = Float32Array.from(centers.x), groupY = Float32Array.from(centers.y), groupR = Float32Array.from(radii);
-  let bounds: MapBounds = { x0: -200, y0: -200, x1: 200, y1: 200 };
-  if (radii.length || model.owner >= 0) {
-    bounds = { x0: -40, y0: -40, x1: 40, y1: 40 };
-    radii.forEach((r, g) => {
-      bounds.x0 = Math.min(bounds.x0, centers.x[g] - r); bounds.x1 = Math.max(bounds.x1, centers.x[g] + r);
-      bounds.y0 = Math.min(bounds.y0, centers.y[g] - r); bounds.y1 = Math.max(bounds.y1, centers.y[g] + r);
-    });
+// Many groups: biggest first, each on the first free spot of a spiral around the sun (round packing with dark gaps), then the whole
+// is stretched towards the screen shape so that it fills it. A ring of rings would send the outer groups far away.
+function packSlots(all: Slot[], asp: number) {
+  const order = all.map((_, i) => i).sort((p, q) => all[q].r - all[p].r);
+  const placed: Slot[] = [{ cx: 0, cy: 0, r: 70, z: 0 }]; // the sun keeps its place
+  const gap = 46;
+  for (const i of order) {
+    const s = all[i];
+    for (let k = 0; k < 40000; k++) {
+      const d = 5 * Math.sqrt(k), a = k * 2.399963;
+      s.cx = Math.cos(a) * d; s.cy = Math.sin(a) * d;
+      if (placed.every(o => Math.hypot(o.cx - s.cx, o.cy - s.cy) >= o.r + s.r + gap)) break;
+    }
+    s.z = SLOT_Z[i % SLOT_Z.length] * DEPTH; placed.push(s);
   }
-  let dust: MapLayout['dust'] = null;
-  if (model.unlinked.length) {
-    const r = Math.min(110, 46 + 4 * Math.sqrt(model.unlinked.length));
-    // Bottom-left, outside the constellations; the bounds grow to hold it.
-    dust = { x: bounds.x0 + r, y: bounds.y1 + r * 0.9, r };
-    bounds = { x0: Math.min(bounds.x0, dust.x - r), y0: bounds.y0, x1: bounds.x1, y1: dust.y + r };
-  }
-  return { x, y, groupX, groupY, groupR, bounds, dust };
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const s of all) { x0 = Math.min(x0, s.cx - s.r); x1 = Math.max(x1, s.cx + s.r); y0 = Math.min(y0, s.cy - s.r); y1 = Math.max(y1, s.cy + s.r); }
+  const w = x1 - x0, h = y1 - y0, kx = Math.max(1, asp * h / w), ky = Math.max(1, w / (asp * h));
+  for (const s of all) { s.cx *= kx; s.cy *= ky; }
 }

@@ -3,539 +3,336 @@
      See ADDITIONAL_TERMS.md for the attribution term. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { getMemoryMap } from '../services/memoryMapApi';
-import { buildMapModel, factsAt, linkEnded, linkVisible, monthOf, searchStars, starVisible, type MapModel, type MapStar } from '../services/memoryMapModel';
-import { layoutMap, type MapLayout } from '../services/memoryMapLayout';
-import { MemoryMapEngine, type Insets } from '../services/memoryMapEngine';
-import { kindLook, kindName, linkChipText, normalizeKind } from '../services/memoryMapLabels';
-import { densityCurve, monthAt, monthLabel, positionOf, timelineSpan, timelineSummary } from '../services/memoryMapTimeline';
+import { buildMapModel } from '../services/memoryMapModel';
+import { buildScene } from '../services/memoryMapScene';
+import { createMemoryMapEngine, type MapEngine } from '../services/memoryMapEngine';
 import { navigationLayer } from '../services/navigation';
-import type { MemoryMapFact } from '../types/memoryMap';
 
 const emit = defineEmits<{ close: [] }>();
 
-const KIND_ORDER = ['pessoa', 'animal', 'projeto', 'lugar', 'coisa', 'evento'];
-const glCanvas = ref<HTMLCanvasElement | null>(null);
-const labelCanvas = ref<HTMLCanvasElement | null>(null);
 const root = ref<HTMLElement | null>(null);
 const status = ref<'loading' | 'ready' | 'empty' | 'error'>('loading');
-const model = shallowRef<MapModel | null>(null);
-const layout = shallowRef<MapLayout | null>(null);
-const engine = shallowRef<MemoryMapEngine | null>(null);
-const truncated = ref(false);
-const month = ref(0);
-const selected = ref<number | null>(null);
-const moved = ref(0);
-const listOpen = ref(false);
-const timelineOpen = ref(false);
-const searchOpen = ref(false);
-const query = ref('');
-const desktop = ref(typeof matchMedia === 'function' ? matchMedia('(min-width: 760px)').matches : false);
 const errorMessage = ref('');
+const truncated = ref(false);
+const engine = shallowRef<MapEngine | null>(null);
 let controller: AbortController | null = null;
-let resizeObserver: ResizeObserver | null = null;
 let releaseBack: (() => void) | null = null;
+let releaseIsolation: (() => void) | null = null;
 let openerFocus: HTMLElement | null = null;
-const desktopQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 760px)') : null;
-const onDesktopChange = (event: MediaQueryListEvent) => { desktop.value = event.matches; };
 
-const span = computed(() => (model.value ? timelineSpan(model.value) : 0));
-const position = computed({
-  get: () => (model.value ? positionOf(model.value, month.value) : 0),
-  set: (value: number) => { if (model.value) month.value = monthAt(model.value, value); }
-});
-const atToday = computed(() => !!model.value && month.value >= model.value.monthMax);
-const monthText = computed(() => (atToday.value ? `Hoje · ${monthLabel(month.value)}` : monthLabel(month.value)));
-const density = computed(() => (model.value ? densityCurve(model.value) : []));
-const summary = computed(() => (model.value ? timelineSummary(model.value, month.value) : { stars: 0, links: 0, ended: 0 }));
-const results = computed(() => (model.value && query.value.trim() ? searchStars(model.value, query.value, month.value) : []));
-const selectedStar = computed<MapStar | null>(() => (model.value && selected.value !== null ? model.value.stars[selected.value] : null));
-const sheetOpen = computed(() => selectedStar.value !== null);
-
-const sheetFacts = computed(() => {
-  const star = selectedStar.value;
-  if (!star || !model.value) return [] as Array<{ year: number; items: MemoryMapFact[] }>;
-  const byYear = new Map<number, MemoryMapFact[]>();
-  for (const fact of factsAt(star, month.value)) {
-    const year = new Date(fact.createdAt).getUTCFullYear();
-    byYear.set(year, [...(byYear.get(year) ?? []), fact]);
+// The map is a modal dialog: everything around it is inert (not read, not reachable) while it is open.
+function isolateBackground(): () => void {
+  const touched: HTMLElement[] = [];
+  let node: HTMLElement | null = root.value;
+  while (node && node !== document.body && node.parentElement) {
+    const parent: HTMLElement = node.parentElement;
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling !== node && sibling instanceof HTMLElement && !sibling.hasAttribute('inert')) { sibling.setAttribute('inert', ''); touched.push(sibling); }
+    }
+    node = parent;
   }
-  return [...byYear].sort((p, q) => q[0] - p[0]).map(([year, items]) => ({ year, items }));
-});
-
-const sheetRelations = computed(() => {
-  const m = model.value, star = selectedStar.value;
-  if (!m || !star) return [] as Array<{ index: number; name: string; chip: string; kind: string | null; ended: boolean; soft: boolean }>;
-  return m.links
-    .filter(link => (link.a === star.index || link.b === star.index) && linkVisible(link, m, month.value))
-    .map(link => {
-      const other = m.stars[link.a === star.index ? link.b : link.a];
-      return {
-        index: other.index, name: other.name, kind: other.kind,
-        chip: linkChipText(link, m.factTextById, star.id),
-        ended: linkEnded(link, month.value, m.monthMax),
-        soft: link.certainty === 'tentative'
-      };
-    });
-});
-
-const sheetMentions = computed(() => (selectedStar.value?.mentions ?? []).filter(fact => (monthOf(fact.createdAt) ?? 0) <= month.value));
-const linkCounts = computed(() => {
-  const counts = new Map<number, number>();
-  const m = model.value;
-  if (!m) return counts;
-  for (const link of m.links) {
-    if (!linkVisible(link, m, month.value)) continue;
-    counts.set(link.a, (counts.get(link.a) ?? 0) + 1);
-    counts.set(link.b, (counts.get(link.b) ?? 0) + 1);
-  }
-  return counts;
-});
-
-const listSections = computed(() => {
-  const m = model.value;
-  if (!m) return [] as Array<{ key: string; title: string; items: Array<{ index: number; name: string; facts: number; links: number }> }>;
-  const buckets = new Map<string, MapStar[]>();
-  for (const star of m.stars) {
-    if (star.isOwner || !starVisible(star, month.value)) continue;
-    const key = normalizeKind(star.kind) ?? '';
-    buckets.set(key, [...(buckets.get(key) ?? []), star]);
-  }
-  const keys = [...buckets.keys()].sort((p, q) => {
-    const rp = KIND_ORDER.indexOf(p), rq = KIND_ORDER.indexOf(q);
-    return (rp < 0 ? 99 : rp) - (rq < 0 ? 99 : rq) || p.localeCompare(q);
-  });
-  return keys.map(key => {
-    const stars = buckets.get(key) ?? [];
-    return {
-      key,
-      title: kindName(key || null, true) ?? 'Outros',
-      items: stars
-        .map(star => ({
-          index: star.index, name: star.name,
-          facts: factsAt(star, month.value).length,
-          links: linkCounts.value.get(star.index) ?? 0
-        }))
-        .sort((p, q) => q.facts - p.facts || p.name.localeCompare(q.name, 'pt'))
-    };
-  });
-});
-
-const unlinkedVisible = computed(() => (model.value ? model.value.unlinked.filter(fact => (monthOf(fact.createdAt) ?? 0) <= month.value) : []));
-const phoneSheetHeight = computed(() => Math.round(Math.max(300, window.innerHeight * 0.46)));
-
-const insets = computed<Insets>(() => {
-  const top = 56;
-  if (desktop.value) return { top, right: sheetOpen.value ? 390 : 0, bottom: 88, wideMargin: true };
-  return { top, right: 0, bottom: sheetOpen.value ? phoneSheetHeight.value + 6 : timelineOpen.value ? 190 : 88, wideMargin: false };
-});
-
-watch(insets, value => engine.value?.setInsets(value));
-watch(month, value => engine.value?.setMonth(value));
-watch(listOpen, open => engine.value?.setPaused(open));
-
-function onSelect(index: number | null): void { selected.value = index; }
-function onMoved(count: number): void { moved.value = count; }
-function onUnlinked(): void { listOpen.value = true; }
-
-function focusStar(index: number): void {
-  engine.value?.focusStar(index);
-  listOpen.value = false;
-  searchOpen.value = false;
-  query.value = '';
-}
-
-function openSearch(): void { searchOpen.value = true; void nextTick(() => document.querySelector<HTMLInputElement>('.mm-search input')?.focus()); }
-function closeSearch(): void { searchOpen.value = false; query.value = ''; }
-
-// One layer at a time: list, search, sheet, timeline; the view closes last. Shared by Escape and Android back.
-function stepBack(): boolean {
-  if (listOpen.value) { listOpen.value = false; return true; }
-  if (searchOpen.value) { closeSearch(); return true; }
-  if (selected.value !== null) { engine.value?.clearFocus(); return true; }
-  if (timelineOpen.value) { timelineOpen.value = false; month.value = model.value?.monthMax ?? 0; return true; }
-  return false;
+  return () => { for (const element of touched) element.removeAttribute('inert'); };
 }
 
 function closeView(): void { emit('close'); }
-
-// Test seam: only in the development server, so the browser test can read the engine state.
-function exposeForTests(): void {
-  if (!import.meta.env.DEV) return;
-  (window as unknown as { __aegisMemoryMap?: unknown }).__aegisMemoryMap = { engine: () => engine.value, model: () => model.value };
-}
-
+// One layer at a time: list, search, sheet, timeline; the view closes last. Shared by Escape and Android back.
+function stepBack(): void { if (!engine.value?.back()) closeView(); }
 function onKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    if (!stepBack()) closeView();
-    return;
-  }
-  if (listOpen.value || searchOpen.value || (event.target instanceof HTMLElement && event.target.closest('input, textarea'))) return;
-  const e = engine.value;
-  if (!e) return;
-  const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-  if (arrows[event.key]) { event.preventDefault(); e.moveFocus(...arrows[event.key]); return; }
-  if (event.key === '+' || event.key === '=') e.zoomBy(1.2);
-  if (event.key === '-') e.zoomBy(1 / 1.2);
-  if (event.key === 'f' || event.key === 'Home') e.fitAll();
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  stepBack();
 }
-
-function reorganize(): void { engine.value?.reorganize(); }
-
-function goToday(): void { if (model.value) month.value = model.value.monthMax; }
-
-function colourOf(index: number): string { return starLook(model.value!.stars[index]).hue; }
-function iconOf(index: number): string { return starLook(model.value!.stars[index]).icon; }
 
 async function load(): Promise<void> {
   controller?.abort();
   controller = new AbortController();
   status.value = 'loading';
   errorMessage.value = '';
+  engine.value?.dispose(); engine.value = null;
   try {
     const data = await getMemoryMap(controller.signal);
-    const built = buildMapModel(data);
-    truncated.value = built.truncated;
-    model.value = built;
-    if (!built.stars.length && !built.unlinked.length) { status.value = 'empty'; return; }
-    layout.value = layoutMap(built);
-    month.value = built.monthMax;
-    await nextTick();
+    const model = buildMapModel(data);
+    truncated.value = model.truncated;
+    if (!model.stars.length && !model.unlinked.length) { status.value = 'empty'; return; }
+    const scene = buildScene(model);
     status.value = 'ready';
-    await nextTick();
-    mountEngine();
+    await Promise.resolve();
+    if (!root.value) return;
+    engine.value = createMemoryMapEngine(root.value, scene);
+    root.value.querySelector<HTMLElement>('#txt')?.focus({ preventScroll: true });
   } catch (error) {
     if ((error as Error).name === 'AbortError') return;
-    errorMessage.value = 'Não foi possível abrir o mapa. Verifique a conexão e tente de novo.';
+    errorMessage.value = engine.value ? 'Este aparelho não consegue desenhar o mapa.' : 'Não foi possível abrir o mapa. Verifique a conexão e tente de novo.';
     status.value = 'error';
   }
-}
-
-function mountEngine(): void {
-  const m = model.value, l = layout.value, gl = glCanvas.value, text = labelCanvas.value;
-  if (!m || !l || !gl || !text) return;
-  try {
-    const created = MemoryMapEngine.create(gl, text, m, l, { onSelect, onUnlinked, onMoved });
-    engine.value = created;
-    created.setInsets(insets.value);
-    fit();
-    created.setMonth(month.value);
-    created.kick(1600);
-  } catch {
-    errorMessage.value = 'Este aparelho não consegue desenhar o mapa.';
-    status.value = 'error';
-  }
-}
-
-function fit(): void {
-  const el = root.value;
-  if (!el || !engine.value) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  engine.value.resize(el.clientWidth, el.clientHeight, dpr);
-}
-
-function disposeEngine(): void {
-  engine.value?.dispose();
-  engine.value = null;
 }
 
 onMounted(() => {
   openerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  labelCanvas.value?.focus({ preventScroll: true });
-  releaseBack = navigationLayer(() => { if (!stepBack()) closeView(); });
-  desktopQuery?.addEventListener('change', onDesktopChange);
-  window.addEventListener('keydown', onKey);
-  exposeForTests();
-  if (root.value && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => { if (engine.value) fit(); });
-    resizeObserver.observe(root.value);
-  }
+  releaseIsolation = isolateBackground();
+  releaseBack = navigationLayer(stepBack);
   void load();
 });
 
 onBeforeUnmount(() => {
   controller?.abort();
-  resizeObserver?.disconnect();
-  desktopQuery?.removeEventListener('change', onDesktopChange);
-  window.removeEventListener('keydown', onKey);
-  if (import.meta.env.DEV) delete (window as unknown as { __aegisMemoryMap?: unknown }).__aegisMemoryMap;
-  disposeEngine();
+  engine.value?.dispose(); engine.value = null;
   releaseBack?.();
-  openerFocus?.focus?.({ preventScroll: true });
-  model.value = null; layout.value = null;
+  releaseIsolation?.();
+  if (openerFocus?.isConnected) openerFocus.focus({ preventScroll: true });
 });
-
-function starLook(star: MapStar): { hue: string; icon: string } {
-  const look = star.isOwner ? kindLook('pessoa') : kindLook(star.kind);
-  return { hue: look.hue, icon: look.icon };
-}
-
-function sheetKind(star: MapStar): string {
-  return star.isOwner ? 'Pessoa · você' : (kindName(star.kind) ?? 'Memória');
-}
-
-function factWho(fact: MemoryMapFact): string {
-  return fact.saidBy ? `${fact.saidBy} contou` : 'você registrou';
-}
-
-function formatMonth(iso: string): string {
-  const time = Date.parse(iso);
-  return Number.isNaN(time) ? '' : monthLabel(new Date(time).getUTCFullYear() * 12 + new Date(time).getUTCMonth());
-}
 </script>
 
 <template>
-  <div ref="root" class="mm-root" role="dialog" aria-modal="true" aria-label="Mapa da memória" :data-state="status" :data-renderer="engine?.mode"
-  >
-    <canvas ref="glCanvas" class="mm-picture" aria-hidden="true"></canvas>
-    <canvas
-      ref="labelCanvas"
-      class="mm-text"
-      tabindex="0"
-      role="img"
-      aria-label="Mapa da memória: cada estrela é uma pessoa, lugar, projeto, coisa ou evento. Use a busca e a lista para encontrar uma estrela."
-    ></canvas>
+  <div ref="root" class="mm-root" role="dialog" aria-modal="true" aria-label="Mapa da memória" :data-state="status" :data-renderer="engine?.mode" @keydown="onKey">
+    <canvas id="gl" aria-hidden="true"></canvas>
+    <canvas id="txt" class="mm-text" tabindex="0" role="img" aria-label="Mapa da memória: um céu de estrelas, cada estrela é uma memória sobre uma pessoa, lugar, projeto, coisa ou evento. Use os botões de busca e de lista para navegar por texto."></canvas>
+    <div id="probe" aria-hidden="true"></div>
 
-    <header class="mm-top">
-      <p class="mm-whisper" aria-hidden="true">Mapa da memória</p>
-      <p v-if="truncated && status === 'ready'" class="mm-truncated">Mostrando as memórias mais recentes.</p>
-      <span class="mm-top-actions">
-        <button v-if="moved > 0 && !selected && status === 'ready'" type="button" class="mm-reset" @click="reorganize">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4.5v4.2h4.2" /></svg>Reorganizar
-        </button>
-        <button type="button" class="mm-icon mm-close" aria-label="Fechar mapa" @click="closeView">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-        </button>
-      </span>
-    </header>
+    <div id="whisper" aria-hidden="true">Mapa da memória</div>
+    <p v-if="truncated && status === 'ready'" class="mm-truncated">Mostrando as memórias mais recentes.</p>
+    <div id="hint" aria-hidden="true">Arraste uma estrela para movê-la · arraste o céu para navegar</div>
+    <button type="button" class="mm-close" aria-label="Fechar mapa" @click="closeView"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
 
-    <div v-if="status === 'loading'" class="mm-state" role="status">
-      <span class="mm-wait" aria-hidden="true"></span>
-      <p>Abrindo o mapa…</p>
-    </div>
-    <div v-else-if="status === 'empty'" class="mm-state" role="status">
-      <p>Ainda não há nada no mapa</p>
-    </div>
-    <div v-else-if="status === 'error'" class="mm-state" role="alert">
-      <p>{{ errorMessage }}</p>
-      <button type="button" class="mm-text-button" @click="load">Tentar novamente</button>
-    </div>
+    <button id="more" type="button"><span></span></button>
+    <button id="reset" type="button" aria-label="Reorganizar: devolver as estrelas ao lugar original"><span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4.5v4.2h4.2" /></svg>Reorganizar</span></button>
 
-    <section v-if="timelineOpen && status === 'ready'" class="mm-timeline" aria-label="Linha do tempo do mapa">
-      <div class="mm-tl-top">
-        <span class="mm-tl-label" aria-live="polite">{{ monthText }}</span>
-        <button v-if="!atToday" type="button" class="mm-pill-button" @click="goToday">Voltar a hoje</button>
+    <section id="tl" aria-label="Linha do tempo do mapa">
+      <div class="tl-top"><span id="tlLbl" aria-live="polite">Hoje</span><button id="tlNow" type="button">Voltar a hoje</button></div>
+      <div class="dens" aria-hidden="true">
+        <svg class="lo" viewBox="0 0 100 30" preserveAspectRatio="none"><path id="dLo" fill="rgba(157,180,245,.14)" stroke="rgba(157,180,245,.3)" stroke-width=".5" vector-effect="non-scaling-stroke" /></svg>
+        <svg id="dHiW" class="hi" viewBox="0 0 100 30" preserveAspectRatio="none"><defs><linearGradient id="mm-dg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#cfdcff" stop-opacity=".75" /><stop offset="1" stop-color="#9db4f5" stop-opacity=".12" /></linearGradient></defs><path id="dHi" fill="url(#mm-dg)" stroke="#dbe5ff" stroke-width="1" vector-effect="non-scaling-stroke" /></svg>
       </div>
-      <svg class="mm-density" viewBox="0 0 96 30" preserveAspectRatio="none" aria-hidden="true">
-        <path :d="`M0,30 ${density.map((v, i) => `L${i},${(29 - 26 * v).toFixed(2)}`).join(' ')} L96,30 Z`" />
-      </svg>
-      <input v-model.number="position" class="mm-range" type="range" min="0" :max="span" step="1" aria-label="Mês do mapa" />
-      <p class="mm-tl-info">{{ summary.stars }} estrelas · {{ summary.links }} ligações<template v-if="summary.ended"> · {{ summary.ended }} terminadas</template></p>
+      <input id="tlr" type="range" min="0" max="95" step="1" value="95" aria-label="Mês do mapa">
+      <p id="tlInfo">&nbsp;</p>
     </section>
 
-    <div v-if="searchOpen && status === 'ready'" class="mm-results" role="listbox" aria-label="Resultados da busca">
-      <button v-for="hit in results" :key="hit.index" type="button" role="option" @click="focusStar(hit.index)">
-        <span class="mm-dot" :style="{ color: starLook(hit).hue }" aria-hidden="true"><svg viewBox="0 0 24 24"><path :d="starLook(hit).icon" /></svg></span>
-        <span class="mm-result-name">{{ hit.name }}</span>
-        <span class="mm-result-meta">{{ kindName(hit.kind) ?? 'Memória' }}</span>
-      </button>
-      <p v-if="query.trim() && !results.length" class="mm-none">Nenhuma estrela com esse nome. Tente outro pedaço do nome.</p>
-    </div>
+    <div id="res" role="listbox" aria-label="Resultados da busca" hidden></div>
 
-    <nav v-if="status === 'ready'" class="mm-pill" aria-label="Ações do mapa">
-      <template v-if="!searchOpen">
-        <button type="button" class="mm-pill-icon" aria-label="Buscar" title="Buscar" @click="openSearch">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
-        </button>
-        <button type="button" class="mm-pill-icon" :aria-pressed="timelineOpen" aria-label="Linha do tempo" title="Linha do tempo" @click="timelineOpen = !timelineOpen">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3.2 2" /></svg>
-        </button>
-        <button type="button" class="mm-pill-icon" aria-label="Lista de memórias" title="Lista" @click="listOpen = true">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.8 6.5h.1M4.8 12h.1M4.8 17.5h.1" /></svg>
-        </button>
-      </template>
-      <div v-else class="mm-search">
-        <input v-model="query" type="search" placeholder="Buscar pessoa, lugar, projeto…" aria-label="Buscar na memória" autocomplete="off" enterkeyhint="go" />
-        <button type="button" class="mm-pill-icon" aria-label="Fechar busca" @click="closeSearch">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-        </button>
+    <nav id="pill" aria-label="Ações do mapa">
+      <button id="bSearch" class="pb" type="button" aria-label="Buscar" title="Buscar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg></button>
+      <button id="bTl" class="pb" type="button" aria-label="Linha do tempo" aria-pressed="false" aria-controls="tl" title="Linha do tempo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3.2 2" /></svg></button>
+      <button id="bList" class="pb" type="button" aria-label="Lista de memórias" aria-controls="list" title="Lista"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11" /><circle cx="4.8" cy="6.5" r=".6" /><circle cx="4.8" cy="12" r=".6" /><circle cx="4.8" cy="17.5" r=".6" /></svg></button>
+      <div class="sbox">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color:var(--quiet)"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+        <input id="q" type="search" role="combobox" aria-expanded="false" aria-controls="res" aria-autocomplete="list" placeholder="Buscar pessoa, lugar, projeto…" aria-label="Buscar na memória" autocomplete="off" enterkeyhint="go">
+        <button id="qx" class="pb qx" type="button" aria-label="Fechar busca"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
     </nav>
 
-    <aside v-if="sheetOpen && selectedStar && status === 'ready'" class="mm-sheet" :class="{ 'mm-sheet--wide': desktop }" aria-label="Detalhes da memória" :style="{ height: desktop ? undefined : `${phoneSheetHeight}px`, '--kc': starLook(selectedStar).hue }">
-      <div class="mm-sheet-head">
-        <span class="mm-glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path :d="starLook(selectedStar).icon" /></svg></span>
-        <div class="mm-sheet-title">
-          <p class="mm-kind">{{ sheetKind(selectedStar) }}</p>
-          <h2>{{ selectedStar.name }}</h2>
-          <p class="mm-meta">{{ factsAt(selectedStar, month).length }} {{ factsAt(selectedStar, month).length === 1 ? 'fato' : 'fatos' }} · {{ sheetRelations.length }} {{ sheetRelations.length === 1 ? 'ligação' : 'ligações' }}</p>
-        </div>
-        <button type="button" class="mm-icon" aria-label="Fechar detalhes" @click="engine?.clearFocus()">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-        </button>
-      </div>
-      <div class="mm-sheet-body">
-        <template v-for="group in sheetFacts" :key="group.year">
-          <h3>{{ group.year }} <b>{{ group.items.length }}</b></h3>
-          <ul>
-            <li v-for="fact in group.items" :key="fact.id" class="mm-fact" :class="{ 'mm-fact--soft': fact.certainty === 'tentative' }">
-              <p>{{ fact.text }}</p>
-              <small>{{ factWho(fact) }} · {{ formatMonth(fact.createdAt) }}<template v-if="fact.certainty === 'tentative'"> · <span class="mm-warm">ainda sem confirmação</span></template></small>
-            </li>
-          </ul>
-        </template>
-        <p v-if="!sheetFacts.length" class="mm-quiet">Ainda não há fatos registrados neste período.</p>
-
-        <h3>Ligações <b>{{ sheetRelations.length }}</b></h3>
-        <ul v-if="sheetRelations.length">
-          <li v-for="rel in sheetRelations" :key="`${rel.index}-${rel.chip}`">
-            <button type="button" class="mm-rel" @click="focusStar(rel.index)">
-              <span class="mm-dot" :style="{ color: colourOf(rel.index) }" aria-hidden="true"><svg viewBox="0 0 24 24"><path :d="iconOf(rel.index)" /></svg></span>
-              <span class="mm-rel-text"><strong>{{ rel.name }}</strong><span>{{ rel.chip }}</span></span>
-              <span class="mm-tag" :class="{ 'mm-tag--soft': rel.soft, 'mm-tag--ended': rel.ended }">{{ rel.ended ? 'terminou' : rel.soft ? 'incerto' : 'certo' }}</span>
-            </button>
-          </li>
-        </ul>
-        <p v-else class="mm-quiet">Nenhuma ligação neste período.</p>
-
-        <template v-if="sheetMentions.length">
-          <h3>Também citam {{ selectedStar.name }} <b>{{ sheetMentions.length }}</b></h3>
-          <ul>
-            <li v-for="fact in sheetMentions" :key="fact.id" class="mm-fact"><p>{{ fact.text }}</p><small>{{ factWho(fact) }} · {{ formatMonth(fact.createdAt) }}</small></li>
-          </ul>
-        </template>
-      </div>
+    <aside id="sheet" aria-label="Detalhes da memória">
+      <div id="gz" class="grabzone"><div class="grab" aria-hidden="true"><span></span></div><div id="shead"></div></div>
+      <div id="sbody"></div>
     </aside>
 
-    <section v-if="listOpen && status === 'ready'" class="mm-list" role="dialog" aria-modal="true" aria-label="Lista de memórias">
-      <div class="mm-list-head">
-        <h2>Memórias<small>{{ (model?.stars.length ?? 0) - 1 }} estrelas{{ atToday ? '' : ` em ${monthLabel(month)}` }}</small></h2>
-        <button type="button" class="mm-icon" aria-label="Fechar lista" @click="listOpen = false">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-        </button>
-      </div>
-      <template v-for="section in listSections" :key="section.key || 'outros'">
-        <h3>{{ section.title }}</h3>
-        <ul>
-          <li v-for="item in section.items" :key="item.index">
-            <button type="button" class="mm-list-item" @click="focusStar(item.index)">
-              <span class="mm-list-name">{{ item.name }}</span>
-              <span class="mm-list-meta">{{ item.facts }} {{ item.facts === 1 ? 'fato' : 'fatos' }} · {{ item.links }} {{ item.links === 1 ? 'ligação' : 'ligações' }}</span>
-            </button>
-          </li>
-        </ul>
-      </template>
-      <template v-if="unlinkedVisible.length">
-        <h3>Sem ligação <b>{{ unlinkedVisible.length }}</b></h3>
-        <ul>
-          <li v-for="fact in unlinkedVisible" :key="fact.id" class="mm-fact mm-fact--plain"><p>{{ fact.text }}</p><small>{{ factWho(fact) }} · {{ formatMonth(fact.createdAt) }}</small></li>
-        </ul>
-      </template>
-      <div class="mm-legend">
-        <p><span class="mm-line" aria-hidden="true"></span>ligação certa</p>
-        <p><span class="mm-line mm-line--dotted" aria-hidden="true"></span>incerta: ainda não confirmada</p>
-        <p><span class="mm-line mm-line--cold" aria-hidden="true"></span>terminou</p>
+    <section id="list" role="dialog" aria-modal="true" aria-label="Lista de memórias" hidden>
+      <div class="list-head"><h2>Memórias<small id="listSub"></small></h2><button id="listClose" class="xb" type="button" aria-label="Fechar lista"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
+      <div id="listBody"></div>
+      <div class="lg">
+        <div class="row"><span class="ln"></span>ligação certa</div>
+        <div class="row"><span class="ln unsure"></span>incerta: ainda não confirmada</div>
+        <div class="row"><span class="ln ended"></span>terminou (fica fria e quase apagada)</div>
+        <p>Cada estrela é uma memória: quanto mais fatos, mais ela brilha. Cada tipo tem uma cor e um desenho pequeno ao lado do nome. A poeira de fundo são fatos que ainda não têm ligação com nada.</p>
       </div>
     </section>
+
+    <div id="live" class="sr" role="status" aria-live="polite"></div>
+
+    <div v-if="status === 'loading'" class="mm-state" role="status"><span class="mm-wait" aria-hidden="true"></span><p>Abrindo o mapa…</p></div>
+    <div v-else-if="status === 'empty'" class="mm-state" role="status"><p>Ainda não há nada no mapa</p></div>
+    <div v-else-if="status === 'error'" class="mm-state" role="alert"><p>{{ errorMessage }}</p><button type="button" class="mm-retry" @click="load">Tentar novamente</button></div>
   </div>
 </template>
 
-<style scoped>
-.mm-root { position: fixed; inset: 0; z-index: 90; background: #0a1020; color: #e9eefb; font-family: "Noto Sans", "Segoe UI", system-ui, sans-serif; overflow: hidden; touch-action: none; overscroll-behavior: none; }
-.mm-picture, .mm-text { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.mm-text { touch-action: none; outline: none; cursor: grab; }
-.mm-text:focus-visible { outline: 2px solid rgba(157, 180, 245, 0.7); outline-offset: -6px; border-radius: 22px; }
-button, input { font: inherit; color: inherit; }
-button { cursor: pointer; border: 0; background: none; padding: 0; touch-action: manipulation; }
-button:focus-visible, input:focus-visible { outline: 2px solid #9db4f5; outline-offset: 2px; border-radius: 14px; }
-svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.mm-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: calc(env(safe-area-inset-top) + 10px) 12px 0 18px; pointer-events: none; z-index: 5; }
-.mm-top > * { pointer-events: auto; }
-.mm-whisper { margin: 0; font-size: 11px; letter-spacing: 0.24em; text-transform: uppercase; color: #c4d1fa; opacity: 0.62; }
-.mm-truncated { margin: 0; font-size: 12px; color: #aab6cf; }
-.mm-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #aab6cf; background: rgba(157, 180, 245, 0.08); }
-.mm-icon:hover { color: #fff; background: rgba(157, 180, 245, 0.16); }
-.mm-top-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.mm-reset { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 9px; border-radius: 15px; background: rgba(14, 21, 38, 0.5); border: 1px solid rgba(184, 200, 236, 0.16); font-size: 12.5px; color: #aab6cf; }
-.mm-reset svg { width: 15px; height: 15px; }
-.mm-state { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: #aab6cf; font-size: 14px; text-align: center; padding: 24px; }
-.mm-state p { margin: 0; }
-.mm-wait { width: 6px; height: 6px; border-radius: 50%; background: #dccaa0; box-shadow: 0 0 14px 4px rgba(157, 180, 245, 0.45); animation: mm-breathe 2.4s ease-in-out infinite; }
-@keyframes mm-breathe { 50% { opacity: 0.25; transform: scale(0.7); } }
-.mm-text-button { height: 40px; padding: 0 18px; border-radius: 20px; border: 1px solid rgba(184, 200, 236, 0.3); color: #c4d1fa; }
-.mm-pill { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 30px; background: rgba(16, 24, 42, 0.62); border: 1px solid rgba(184, 200, 236, 0.16); backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3); z-index: 30; }
-.mm-pill-icon { width: 48px; height: 44px; border-radius: 24px; display: grid; place-items: center; color: #aab6cf; }
-.mm-pill-icon[aria-pressed="true"] { background: rgba(157, 180, 245, 0.2); color: #fff; }
-.mm-pill-button { height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid rgba(184, 200, 236, 0.3); font-size: 12.5px; color: #c4d1fa; }
-.mm-search { display: flex; align-items: center; gap: 4px; width: min(86vw, 420px); padding-left: 8px; }
-.mm-search input { flex: 1; min-width: 0; height: 44px; border: 0; background: transparent; font-size: 16px; color: #e9eefb; outline: none; }
-.mm-search input::placeholder { color: #7f8da9; }
-.mm-results { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(14px + 66px + env(safe-area-inset-bottom)); width: min(92vw, 420px); max-height: 44vh; overflow: auto; padding: 6px; border-radius: 20px; background: rgba(14, 21, 38, 0.86); border: 1px solid rgba(184, 200, 236, 0.16); z-index: 29; }
-.mm-results button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 12px; border-radius: 14px; text-align: left; }
-.mm-results button:hover, .mm-results button:focus-visible { background: rgba(157, 180, 245, 0.12); }
-.mm-result-name { font-size: 15px; }
-.mm-result-meta { margin-left: auto; font-size: 12.5px; color: #7f8da9; white-space: nowrap; }
-.mm-none { margin: 0; padding: 16px 12px; text-align: center; color: #7f8da9; font-size: 14px; }
-.mm-dot { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle, rgba(157, 180, 245, 0.22), transparent 72%); }
-.mm-dot svg { width: 17px; height: 17px; }
-.mm-timeline { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(14px + 66px + env(safe-area-inset-bottom)); width: min(92vw, 520px); padding: 12px 16px 8px; border-radius: 22px; background: rgba(16, 24, 42, 0.72); border: 1px solid rgba(184, 200, 236, 0.16); backdrop-filter: blur(16px); z-index: 28; }
-.mm-tl-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.mm-tl-label { font-size: 22px; font-weight: 600; }
-.mm-density { display: block; width: 100%; height: 34px; margin-top: 6px; }
-.mm-density path { fill: rgba(157, 180, 245, 0.2); stroke: rgba(157, 180, 245, 0.4); stroke-width: 0.5; vector-effect: non-scaling-stroke; }
-.mm-range { display: block; width: 100%; height: 36px; margin: -2px 0 0; background: transparent; -webkit-appearance: none; appearance: none; touch-action: pan-y; }
-.mm-range::-webkit-slider-runnable-track { height: 2px; border-radius: 2px; background: linear-gradient(90deg, #9db4f5, rgba(157, 180, 245, 0.25)); }
-.mm-range::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -10px; border-radius: 50%; background: radial-gradient(circle, #fff 0 30%, #cdd9ff 36%, rgba(157, 180, 245, 0.35) 62%, transparent 70%); box-shadow: 0 0 14px 2px rgba(157, 180, 245, 0.55); }
-.mm-tl-info { margin: 0 0 2px; font-size: 12.5px; color: #7f8da9; text-align: center; }
-.mm-sheet { position: absolute; z-index: 40; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; border-radius: 26px 26px 0 0; background: linear-gradient(180deg, rgba(20, 29, 50, 0.92), rgba(12, 18, 34, 0.96) 40%); border-top: 1px solid rgba(184, 200, 236, 0.3); overflow: hidden; }
-.mm-sheet--wide { top: 0; left: auto; width: 390px; border-radius: 0; border-top: 0; border-left: 1px solid rgba(184, 200, 236, 0.3); }
-.mm-sheet-head { position: relative; display: flex; align-items: center; gap: 14px; padding: 16px 14px 14px 20px; }
-.mm-glyph { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; color: var(--kc); background: radial-gradient(circle, color-mix(in srgb, var(--kc) 38%, transparent), transparent 70%); }
-.mm-glyph svg { width: 24px; height: 24px; }
-.mm-sheet-title { flex: 1; min-width: 0; }
-.mm-kind { margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: color-mix(in srgb, var(--kc) 70%, #fff); }
-.mm-sheet h2 { margin: 1px 0; font-size: 22px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
-.mm-meta { margin: 0; font-size: 12.5px; color: #aab6cf; }
-.mm-sheet-body { flex: 1; min-height: 0; overflow: auto; padding: 0 20px calc(20px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
-.mm-sheet-body h3 { display: flex; align-items: center; gap: 10px; margin: 20px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: #7f8da9; }
-.mm-sheet-body h3 b { color: #9db4f5; }
-.mm-sheet-body ul, .mm-list ul { list-style: none; margin: 0; padding: 0; }
-.mm-fact { padding: 9px 0 9px 14px; border-left: 1px solid rgba(184, 200, 236, 0.16); margin-left: 3px; }
-.mm-fact p { margin: 0; font-size: 15px; line-height: 1.42; }
-.mm-fact small { display: block; margin-top: 2px; font-size: 12.5px; color: #aab6cf; }
-.mm-fact--soft p { font-style: italic; }
-.mm-warm { color: #dccaa0; font-style: italic; }
-.mm-quiet { margin: 8px 0 0; font-size: 14px; color: #7f8da9; }
-.mm-rel { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; text-align: left; padding: 8px 6px; border-radius: 14px; }
-.mm-rel:hover, .mm-rel:focus-visible { background: rgba(157, 180, 245, 0.09); }
-.mm-rel-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.mm-rel-text strong { font-size: 15px; font-weight: 600; }
-.mm-rel-text span:last-child { font-size: 12.5px; color: #aab6cf; }
-.mm-tag { flex: none; font-size: 11px; color: #aab6cf; border: 1px solid rgba(184, 200, 236, 0.16); border-radius: 99px; padding: 2px 9px; }
-.mm-tag--soft { color: #dccaa0; border-style: dashed; }
-.mm-tag--ended { opacity: 0.7; }
-.mm-list { position: absolute; inset: 0; z-index: 50; overflow: auto; background: radial-gradient(120% 70% at 50% 0, #17213c 0, #0a1020 62%); padding: calc(env(safe-area-inset-top) + 8px) 18px calc(30px + env(safe-area-inset-bottom)); }
-.mm-list-head { position: sticky; top: -8px; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; background: #0d1426; }
-.mm-list-head h2 { margin: 0; font-size: 22px; font-weight: 600; }
-.mm-list-head small { display: block; font-size: 12.5px; font-weight: 400; color: #7f8da9; margin-top: 2px; }
-.mm-list h3 { display: flex; align-items: center; gap: 8px; margin: 22px 0 6px; font-size: 11px; letter-spacing: 0.16em; color: #c4d1fa; text-transform: uppercase; }
-.mm-list h3 b { color: #9db4f5; }
-.mm-list-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; text-align: left; padding: 6px; border-radius: 14px; }
-.mm-list-item:hover, .mm-list-item:focus-visible { background: rgba(157, 180, 245, 0.09); }
-.mm-list-name { flex: 1; min-width: 0; font-size: 15px; }
-.mm-list-meta { font-size: 12.5px; color: #7f8da9; text-align: right; white-space: nowrap; }
-.mm-list .mm-fact { margin-left: 0; }
-.mm-legend { margin: 26px 0 0; padding: 14px 16px; font-size: 12.5px; color: #aab6cf; border: 1px solid rgba(184, 200, 236, 0.16); border-radius: 18px; background: rgba(16, 24, 42, 0.5); }
-.mm-legend p { display: flex; align-items: center; gap: 10px; margin: 8px 0 0; }
-.mm-line { display: inline-block; width: 34px; border-top: 1.5px solid #c8d4f2; }
-.mm-line--dotted { border-top-style: dotted; border-top-width: 2px; }
-.mm-line--cold { border-top-color: #6f86b8; opacity: 0.6; }
-@media (min-width: 760px) {
-  .mm-list { padding-left: max(18px, calc(50% - 380px)); padding-right: max(18px, calc(50% - 380px)); }
+<style>
+.mm-root{
+  --canvas:#0a1020; --ink:#e9eefb; --muted:#aab6cf; --quiet:#7f8da9; --accent:#9db4f5; --accent-strong:#c4d1fa;
+  --glass:rgba(16,24,42,.62); --glass-strong:rgba(14,21,38,.86); --edge:rgba(184,200,236,.16); --edge2:rgba(184,200,236,.3);
+  --warm:#dccaa0; --pillb:14px; --ease:cubic-bezier(.22,.7,.18,1);
+  --kc:#b9a8ff;
 }
-@media (prefers-reduced-motion: reduce) {
-  .mm-wait { animation: none; }
+.mm-root,.mm-root *{box-sizing:border-box}
+.mm-root{position:fixed;inset:0;z-index:90;margin:0;height:100%;background:var(--canvas);color:var(--ink);font-family:"Noto Sans",Inter,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+.mm-root canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.mm-root #gl{z-index:0}
+.mm-root #txt{z-index:1;touch-action:none;outline:none;cursor:grab}
+.mm-root.kb #txt:focus-visible{outline:2px solid rgba(157,180,245,.7);outline-offset:-6px;border-radius:22px;box-shadow:none}
+.mm-root button,.mm-root input{font:inherit;color:inherit}
+.mm-root button{cursor:pointer;border:0;background:none;padding:0;touch-action:manipulation}
+.mm-root button:focus-visible,.mm-root input:focus-visible,.mm-root [tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:14px;box-shadow:0 0 0 5px rgba(157,180,245,.16);transition:outline-offset .18s var(--ease),box-shadow .25s}
+.mm-root .pb:focus-visible,.mm-root .xb:focus-visible{border-radius:24px}
+.mm-root [hidden]{display:none!important}
+.mm-root .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mm-root svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.mm-root #whisper{position:fixed;z-index:3;top:calc(env(safe-area-inset-top) + 14px);left:18px;font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:var(--accent-strong);opacity:.62;pointer-events:none;transition:opacity 1.2s ease 5s}
+.mm-root.calm #whisper{opacity:0}
+.mm-root #hint{position:fixed;z-index:4;left:50%;transform:translateX(-50%);bottom:calc(var(--pillb) + 66px + env(safe-area-inset-bottom));max-width:86vw;text-align:center;font-size:14px;color:var(--muted);padding:10px 16px;border-radius:18px;background:rgba(10,16,32,.62);border:1px solid var(--edge);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);pointer-events:none;opacity:0;transition:opacity .7s ease}
+.mm-root #hint.on{opacity:.9}
+.mm-root #pill{position:fixed;z-index:30;left:50%;bottom:calc(var(--pillb) + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:4px;border-radius:30px;background:var(--glass);border:1px solid var(--edge);backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);box-shadow:0 8px 30px rgba(2,5,14,.55),inset 0 1px 0 rgba(255,255,255,.05);transition:opacity .3s var(--ease),transform .4s var(--ease),bottom .4s var(--ease),width .4s var(--ease)}
+.mm-root.sheet-mid #pill,.mm-root.sheet-full #pill{opacity:0;pointer-events:none;transform:translateX(-50%) translateY(20px)}
+.mm-root .pb{width:48px;height:44px;border-radius:24px;display:grid;place-items:center;color:var(--muted);transition:background .25s,color .25s}
+.mm-root .pb:hover{background:rgba(157,180,245,.1);color:var(--ink)}
+.mm-root .pb[aria-pressed="true"]{background:rgba(157,180,245,.2);color:#fff}
+.mm-root .sbox{display:none;align-items:center;gap:4px;width:min(86vw,420px);padding-left:8px}
+.mm-root #pill.searching .pb:not(.qx){display:none}
+.mm-root #pill.searching .sbox{display:flex}
+.mm-root #q{flex:1;min-width:0;height:44px;border:0;background:transparent;font-size:16px;color:var(--ink);outline:none}
+.mm-root #q:focus-visible{outline:none;box-shadow:none}
+.mm-root #pill:focus-within{border-color:var(--edge2)}
+.mm-root #q::placeholder{color:var(--quiet)}
+.mm-root #q::-webkit-search-cancel-button{display:none}
+.mm-root #res{position:fixed;z-index:29;left:50%;transform:translateX(-50%);bottom:calc(var(--pillb) + 66px + env(safe-area-inset-bottom));width:min(92vw,420px);max-height:44vh;overflow:auto;padding:6px;border-radius:20px;background:var(--glass-strong);border:1px solid var(--edge);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:0 10px 40px rgba(2,5,14,.6)}
+.mm-root #res button{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:6px 12px;border-radius:14px;text-align:left}
+.mm-root #res button:hover,.mm-root #res button:focus-visible,.mm-root #res button.sel{background:rgba(157,180,245,.12)}
+.mm-root #res .none{display:flex;flex-direction:column;align-items:center;gap:6px;padding:18px 12px 16px;color:var(--quiet);font-size:14px;text-align:center}
+.mm-root #res .none svg{width:34px;height:34px;opacity:.7;color:var(--accent)}
+.mm-root #res .none b{font-weight:500;color:var(--muted)}
+.mm-root #res .none small{font-size:12.5px}
+.mm-root .kdot{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:var(--kc);background:radial-gradient(circle,color-mix(in srgb,var(--kc) 32%,transparent),transparent 72%)}
+.mm-root .kdot svg.ic{width:17px;height:17px}
+.mm-root .rmeta{margin-left:auto;font-size:12.5px;color:var(--quiet);white-space:nowrap;padding-left:8px}
+.mm-root .rname{font-size:15px}
+.mm-root #tl{position:fixed;z-index:28;left:50%;transform:translateX(-50%) translateY(14px);bottom:calc(var(--pillb) + 66px + env(safe-area-inset-bottom));width:min(92vw,520px);padding:12px 16px 8px;border-radius:22px;background:var(--glass);border:1px solid var(--edge);backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);box-shadow:0 10px 36px rgba(2,5,14,.55);opacity:0;pointer-events:none;transition:opacity .3s var(--ease),transform .45s var(--ease)}
+.mm-root #tl.on{opacity:1;pointer-events:auto;transform:translateX(-50%)}
+.mm-root.sheet-mid #tl,.mm-root.sheet-full #tl{opacity:0;pointer-events:none}
+.mm-root .tl-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.mm-root #tlLbl{font-size:22px;font-weight:600;letter-spacing:.01em}
+.mm-root #tl.past #tlLbl{color:#f3dfae}
+.mm-root #tlNow{height:34px;padding:0 14px;border-radius:17px;border:1px solid var(--edge2);font-size:12.5px;color:var(--accent-strong);opacity:0;pointer-events:none;transition:opacity .25s}
+.mm-root #tl.past #tlNow{opacity:1;pointer-events:auto}
+.mm-root .dens{position:relative;height:34px;margin:6px 0 0}
+.mm-root .dens svg{position:absolute;inset:0;width:100%;height:100%}
+.mm-root .dens .hi{clip-path:inset(0 0 0 0)}
+.mm-root #tlr{position:relative;display:block;width:100%;height:36px;margin:-2px 0 0;background:transparent;-webkit-appearance:none;appearance:none;touch-action:pan-y}
+.mm-root #tlr::-webkit-slider-runnable-track{height:2px;border-radius:2px;background:linear-gradient(90deg,var(--accent),rgba(157,180,245,.25))}
+.mm-root #tlr::-moz-range-track{height:2px;border-radius:2px;background:rgba(157,180,245,.35)}
+.mm-root #tlr::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-10px;border-radius:50%;background:radial-gradient(circle,#fff 0 30%,#cdd9ff 36%,rgba(157,180,245,.35) 62%,transparent 70%);border:0;box-shadow:0 0 14px 2px rgba(157,180,245,.55)}
+.mm-root #tlr::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle,#fff 0 30%,#cdd9ff 36%,rgba(157,180,245,.35) 62%,transparent 70%);border:0}
+.mm-root #tlInfo{margin:0 0 2px;font-size:12.5px;color:var(--quiet);text-align:center}
+.mm-root #sheet{position:fixed;z-index:40;left:0;right:0;bottom:0;height:0;max-height:100%;display:flex;flex-direction:column;border-radius:26px 26px 0 0;background:linear-gradient(180deg,rgba(20,29,50,.9),rgba(12,18,34,.95) 40%);border-top:1px solid var(--edge2);box-shadow:0 -14px 50px rgba(2,5,14,.55);backdrop-filter:blur(22px) saturate(1.25);-webkit-backdrop-filter:blur(22px) saturate(1.25);visibility:hidden;transition:height .5s cubic-bezier(.2,.9,.25,1.04),visibility .42s,transform .42s var(--ease);overflow:hidden}
+.mm-root #sheet.on{visibility:visible}
+.mm-root #sheet.drag{transition:none}
+.mm-root .grabzone{flex:none;touch-action:none;cursor:grab;position:relative}
+.mm-root .grab{display:flex;justify-content:center;padding:9px 0 3px}
+.mm-root .grab span{width:40px;height:4px;border-radius:3px;background:rgba(190,205,240,.38)}
+.mm-root .shead{position:relative;display:flex;align-items:center;gap:14px;padding:6px 14px 14px 20px}
+.mm-root .shead::before{content:"";position:absolute;left:-30px;top:-50px;width:300px;height:170px;background:radial-gradient(closest-side,color-mix(in srgb,var(--kc) 40%,transparent),color-mix(in srgb,var(--kc) 10%,transparent) 55%,transparent);pointer-events:none}
+.mm-root .sglyph{position:relative;flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;color:var(--kc);background:radial-gradient(circle,color-mix(in srgb,var(--kc) 38%,transparent),transparent 70%)}
+.mm-root .sglyph svg.ic{width:24px;height:24px}
+.mm-root .shead .tx{position:relative;flex:1;min-width:0}
+.mm-root .kind{margin:0;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:color-mix(in srgb,var(--kc) 70%,#fff)}
+.mm-root #sheet h2{margin:1px 0 1px;font-size:22px;font-weight:600;line-height:1.2;text-shadow:0 0 24px color-mix(in srgb,var(--kc) 55%,transparent)}
+.mm-root .meta{margin:0;font-size:12.5px;color:var(--muted)}
+.mm-root .xb{position:relative;flex:none;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--muted);background:rgba(157,180,245,.08)}
+.mm-root .xb:hover{color:#fff;background:rgba(157,180,245,.16)}
+.mm-root #sbody{flex:1;min-height:0;overflow:auto;padding:0 20px calc(20px + env(safe-area-inset-bottom));overscroll-behavior:contain}
+.mm-root #sheet.peek #sbody{overflow:hidden}
+.mm-root #sbody h3{display:flex;align-items:center;gap:10px;margin:20px 0 4px;font-size:11px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--quiet)}
+.mm-root #sbody h3::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--edge),transparent)}
+.mm-root #sbody h3 b{font-weight:600;color:var(--accent);letter-spacing:.06em}
+.mm-root #sbody ul{list-style:none;margin:0;padding:0}
+.mm-root .fact{padding:9px 0 9px 14px;border-left:1px solid var(--edge);margin-left:3px;position:relative}
+.mm-root .fact::before{content:"";position:absolute;left:-3px;top:17px;width:5px;height:5px;border-radius:50%;background:var(--kc);opacity:.8}
+.mm-root .fact.soft::before{background:transparent;border:1px solid var(--warm)}
+.mm-root .fact p{margin:0;font-size:15px;line-height:1.42}
+.mm-root .fact small{display:block;margin-top:2px;font-size:12.5px;color:var(--muted)}
+.mm-root .fact .soft{color:var(--warm);font-style:italic}
+.mm-root .rel{display:flex;align-items:center;gap:12px;width:100%;min-height:58px;text-align:left;padding:8px 6px;border-radius:14px}
+.mm-root .rel:hover,.mm-root .rel:focus-visible{background:rgba(157,180,245,.09)}
+.mm-root .rel .rl{flex:1;min-width:0;display:flex;flex-direction:column}
+.mm-root .rel strong{font-size:15px;font-weight:600}
+.mm-root .rel .rs{font-size:12.5px;color:var(--muted)}
+.mm-root .rel .tag{flex:none;font-size:11px;color:var(--muted);border:1px solid var(--edge);border-radius:99px;padding:2px 9px;white-space:nowrap}
+.mm-root .rel .tag.soft{color:var(--warm);border-style:dashed;border-color:rgba(220,202,160,.4)}
+.mm-root .rel .tag.ended{opacity:.7}
+.mm-root .meta2{margin:8px 0 0;font-size:14px;color:var(--quiet)}
+.mm-root #more{position:fixed;z-index:6;min-width:44px;height:44px;padding:0 6px;background:none;opacity:0;transform:translateY(10px);visibility:hidden;pointer-events:none;transition:opacity .35s var(--ease) .35s,transform .45s var(--ease) .35s,visibility 0s .8s}
+.mm-root #more span{display:flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:16px;background:rgba(14,21,38,.72);border:1px solid var(--edge2);font-size:12.5px;font-weight:600;color:var(--accent-strong);backdrop-filter:blur(8px)}
+.mm-root #more:hover span{background:rgba(157,180,245,.18)}
+.mm-root #more.on{opacity:1;transform:none;visibility:visible;pointer-events:auto;transition:opacity .4s var(--ease) .55s,transform .5s var(--ease) .55s,visibility 0s}
+.mm-root #list{position:fixed;inset:0;z-index:50;overflow:auto;transform:scale(1.015);background:radial-gradient(120% 70% at 50% 0,#17213c 0,#0a1020 62%);padding:calc(env(safe-area-inset-top) + 8px) 18px calc(30px + env(safe-area-inset-bottom));opacity:0;transition:opacity .28s var(--ease),transform .4s var(--ease)}
+.mm-root #list.on{opacity:1;transform:none}
+.mm-root .list-head{position:sticky;top:-8px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 10px;background:linear-gradient(#0d1426 70%,rgba(13,20,38,0))}
+.mm-root .list-head h2{margin:0;font-size:22px;font-weight:600}
+.mm-root .list-head small{display:block;font-size:12.5px;font-weight:400;color:var(--quiet);margin-top:2px}
+.mm-root #list h3{display:flex;align-items:center;gap:8px;margin:22px 0 6px;font-size:11px;letter-spacing:.16em;color:var(--accent-strong);text-transform:uppercase}
+.mm-root #list h3::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--edge),transparent)}
+.mm-root #list ul{list-style:none;margin:0;padding:0}
+.mm-root #list li button{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;text-align:left;padding:6px 6px;border-radius:14px}
+.mm-root #list li button:hover,.mm-root #list li button:focus-visible{background:rgba(157,180,245,.09)}
+.mm-root .li-name{font-size:15px;flex:1;min-width:0}
+.mm-root .li-meta{font-size:12.5px;color:var(--quiet);text-align:right;white-space:nowrap}
+.mm-root .lg{margin:26px 0 0;padding:14px 16px;font-size:12.5px;color:var(--muted);border:1px solid var(--edge);border-radius:18px;background:rgba(16,24,42,.5)}
+.mm-root .lg p{margin:8px 0 0;line-height:1.45}
+.mm-root .lg .row{display:flex;align-items:center;gap:10px;margin-top:8px}
+.mm-root .ln{display:inline-block;width:34px;height:0;border-top:1.5px solid #c8d4f2}
+.mm-root .ln.unsure{border-top:2px dotted #c8d4f2;opacity:.8}
+.mm-root .ln.rep{opacity:.5}
+.mm-root .ln.ended{border-top-color:#6f86b8;opacity:.5}
+.mm-root .ln.plan{border-top-style:dashed;border-top-color:#f3dfae}
+.mm-root .leg-stars{display:flex;gap:14px;align-items:center;margin-top:8px}
+.mm-root .leg-stars i{display:block;border-radius:50%;background:radial-gradient(circle,#fff 0 18%,#b9a8ff 34%,rgba(185,168,255,.15) 62%,transparent 70%)}
+@media (min-width:760px){
+.mm-root #sheet{top:0;left:auto;right:0;bottom:0;width:390px;height:auto!important;border-radius:0;border-top:0;border-left:1px solid var(--edge2);transform:translateX(105%);transition:transform .42s var(--ease),visibility .42s}
+.mm-root #sheet.on{transform:none}
+.mm-root .grab{display:none}
+.mm-root .shead{padding-top:max(22px,env(safe-area-inset-top))}
+.mm-root.sheet-open #pill,.mm-root.sheet-open #tl,.mm-root.sheet-open #hint,.mm-root.sheet-open #res{left:calc((100vw - 390px)/2)}
+.mm-root.sheet-mid #pill,.mm-root.sheet-full #pill{opacity:1;pointer-events:auto;transform:translateX(-50%)}
+.mm-root.sheet-mid #tl,.mm-root.sheet-full #tl{opacity:0}
+.mm-root.sheet-mid #tl.on,.mm-root.sheet-full #tl.on{opacity:1;pointer-events:auto}
+.mm-root.sheet-open #reset{opacity:.9;right:462px;pointer-events:auto}
+.mm-root #list{padding-left:max(18px,calc(50% - 380px));padding-right:max(18px,calc(50% - 380px))}
 }
+@media (prefers-reduced-motion:reduce){
+.mm-root,.mm-root *{transition-duration:.01ms!important;transition-delay:0s!important}
+}
+.mm-root button{transition:transform .35s var(--ease),background .25s,color .25s,opacity .25s}
+.mm-root button:active{transform:scale(.94);transition-duration:.07s,.1s,.1s,.1s}
+.mm-root .pb:active{background:rgba(157,180,245,.28);color:#fff}
+.mm-root .rel:active,.mm-root #res button:active,.mm-root #list li button:active{transform:scale(.985);background:rgba(157,180,245,.18)}
+.mm-root #tlNow:active{background:rgba(157,180,245,.2)}
+.mm-root #more:active{transform:scale(.94)}
+.mm-root #more:active span{background:rgba(157,180,245,.3)}
+.mm-root #tlr::-webkit-slider-thumb{transition:transform .25s var(--ease),box-shadow .25s}
+.mm-root #tlr:active::-webkit-slider-thumb{transform:scale(1.3);box-shadow:0 0 22px 5px rgba(157,180,245,.7)}
+.mm-root #tlLbl{display:inline-block}
+.mm-root #tlLbl.tick{animation:mm-tick .28s var(--ease)}
+@keyframes mm-tick{from{opacity:.45;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes mm-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes mm-fadein{from{opacity:0}to{opacity:1}}
+@keyframes mm-pillin{from{opacity:0;transform:translateX(-50%) translateY(16px)}to{opacity:1;transform:translateX(-50%)}}
+.mm-root #sbody.anim h3,.mm-root #sbody.anim li,.mm-root #sbody.anim .meta2{animation:mm-rise .42s var(--ease) both;animation-delay:calc(.12s + var(--i,0)*34ms)}
+.mm-root #sheet.anim .shead{animation:mm-fadein .35s var(--ease) both}
+.mm-root #list.on li,.mm-root #list.on .lg{animation:mm-rise .45s var(--ease) both;animation-delay:calc(.08s + var(--i,0)*24ms)}
+.mm-root #list.on h3{animation:mm-fadein .5s ease both;animation-delay:calc(.06s + var(--i,0)*24ms)}
+.mm-root #res.in button,.mm-root #res.in .none{animation:mm-rise .3s var(--ease) both;animation-delay:calc(var(--i,0)*40ms)}
+.mm-root #res.in{animation:mm-rise .3s var(--ease)}
+.mm-root .sbox{animation:mm-fadein .3s ease .08s both}
+.mm-root #pill{animation:mm-pillin .8s var(--ease) 1.5s backwards}
+.mm-root #reset{position:fixed;z-index:6;top:calc(env(safe-area-inset-top) + 6px);right:66px;height:44px;padding:0 4px;background:none;opacity:0;transform:translateY(-8px);visibility:hidden;pointer-events:none;transition:opacity .4s var(--ease),transform .5s var(--ease),visibility 0s .5s}
+.mm-root #reset span{display:flex;align-items:center;gap:6px;height:30px;padding:0 12px 0 9px;border-radius:15px;background:rgba(14,21,38,.5);border:1px solid var(--edge);font-size:12.5px;color:var(--muted);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.mm-root #reset svg.ic{width:15px;height:15px}
+.mm-root #reset.on{opacity:.9;transform:none;visibility:visible;pointer-events:auto;transition:opacity .4s var(--ease),transform .5s var(--ease),visibility 0s}
+.mm-root.sheet-open #reset{opacity:0;pointer-events:none}
+
+.mm-root #probe{position:absolute;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mm-root .mm-close{position:fixed;z-index:35;top:calc(env(safe-area-inset-top) + 6px);right:10px;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--muted);background:rgba(157,180,245,.08)}
+.mm-root .mm-close:hover{color:#fff;background:rgba(157,180,245,.16)}
+.mm-root.sheet-open .mm-close{opacity:0;pointer-events:none}
+.mm-root .mm-truncated{position:fixed;z-index:3;top:calc(env(safe-area-inset-top) + 30px);left:18px;margin:0;font-size:12px;color:var(--muted);pointer-events:none}
+.mm-root .mm-state{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--muted);font-size:14px;text-align:center;padding:24px;background:var(--canvas)}
+.mm-root .mm-state p{margin:0}
+.mm-root .mm-wait{width:6px;height:6px;border-radius:50%;background:var(--warm);box-shadow:0 0 14px 4px rgba(157,180,245,.45);animation:mm-breathe 2.4s ease-in-out infinite}
+@keyframes mm-breathe{50%{opacity:.25;transform:scale(.7)}}
+.mm-root .mm-retry{height:40px;padding:0 18px;border-radius:20px;border:1px solid var(--edge2);color:var(--accent-strong)}
+.mm-root:not([data-state="ready"]) :is(#gl,#txt,#pill,#tl,#sheet,#list,#more,#reset,#hint,#res,#whisper){display:none}
+.mm-root #list li .fact.plain,.mm-root #list .fact{border-left:1px solid var(--edge);margin-left:3px;padding:9px 0 9px 14px;position:relative;list-style:none}
+.mm-root #list .fact p{margin:0;font-size:15px;line-height:1.42}
+.mm-root #list .fact small{display:block;margin-top:2px;font-size:12.5px;color:var(--muted)}
+.mm-root #list .fact::before{content:"";position:absolute;left:-3px;top:17px;width:5px;height:5px;border-radius:50%;background:#8fa0c4;opacity:.8}
+.mm-root #list ul{list-style:none;margin:0;padding:0}
+.mm-root #list h3 b{font-weight:600;color:var(--accent);letter-spacing:.06em}
 </style>
