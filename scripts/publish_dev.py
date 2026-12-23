@@ -774,7 +774,9 @@ class PrivateHost:
             config["services"][service].setdefault("labels", {})[REVISION] = plan["sha"]
         if "backend" in self.images:
             config, env_updates = apply_reviewed_env_updates(config)
-            config, token_update = apply_owner_github_token(config, self.deploy_root / ".env")
+            # The Compose project directory is an old publication's folder. The owner keeps .env in the main checkout.
+            checkout = Path(self.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()).parent
+            config, token_update = apply_owner_github_token(config, checkout / ".env")
             env_updates += token_update
             if env_updates:
                 save(self.op / "env-updates.json", env_updates)

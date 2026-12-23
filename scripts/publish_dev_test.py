@@ -377,12 +377,12 @@ class PublicationTests(unittest.TestCase):
         def run(images):
             with tempfile.TemporaryDirectory() as tmp:
                 host = object.__new__(dev.PrivateHost)
-                host.op, host.project, host.deploy_root = Path(tmp), "p", Path(tmp)
+                host.op, host.project, host.deploy_root = Path(tmp), "p", Path(tmp) / "old-publication"
                 host.images = images
                 (Path(tmp) / ".env").write_text("AEGIS_GITHUB_TOKEN=fake-token\n")
                 host.config = {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": "7000", "K": "v"}},
                                             "aegis-pwa": {}}}
-                host.run = lambda *a, **k: ""
+                host.run = lambda args, *a, **k: tmp + "/.git\n" if args[0] == "git" else ""
                 host.deploy({"sha": "a" * 40, "pending": []})
                 candidate = json.loads((host.op / "deployment.compose.private.json").read_text())
                 report = host.op / "env-updates.json"
