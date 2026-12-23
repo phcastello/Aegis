@@ -299,4 +299,28 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
             select evidence.RelationId).Distinct().ToListAsync(ct);
         return withEvidence.Except(withValid).ToHashSet();
     }
+
+    // Five set-based reads, no per-node queries. Caps are applied by MemoryMapService.
+    public async Task<MemoryMapSource> LoadMapSourceAsync(CancellationToken ct)
+    {
+        var entities = await db.MemoryEntities.AsNoTracking().Where(e => e.RetiredAt == null).ToListAsync(ct);
+        var aliases = await db.MemoryEntityAliases.AsNoTracking()
+            .Where(a => db.MemoryEntities.Any(e => e.Id == a.EntityId && e.RetiredAt == null)).ToListAsync(ct);
+        var relations = await db.MemoryRelations.AsNoTracking()
+            .Where(r => r.Status == MemoryStatus.Active &&
+                db.MemoryEntities.Any(e => e.Id == r.SubjectEntityId && e.RetiredAt == null) &&
+                db.MemoryEntities.Any(e => e.Id == r.ObjectEntityId && e.RetiredAt == null) &&
+                db.MemoryRelationEvidences.Any(v => v.RelationId == r.Id &&
+                    db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active)))
+            .OrderByDescending(r => r.CreatedAt).ThenBy(r => r.Id)
+            .Take(MemoryMapService.MaxLinks + 1).ToListAsync(ct);
+        var relationIds = relations.Select(r => r.Id).ToArray();
+        var evidence = await db.MemoryRelationEvidences.AsNoTracking()
+            .Where(v => relationIds.Contains(v.RelationId) &&
+                db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active)).ToListAsync(ct);
+        var memories = await db.MemoryRecords.AsNoTracking().Where(m => m.Status == MemoryStatus.Active)
+            .OrderByDescending(m => m.CreatedAt).ThenBy(m => m.Id)
+            .Take(MemoryMapService.MaxFacts + 1).ToListAsync(ct);
+        return new(entities, aliases, relations, evidence, memories);
+    }
 }

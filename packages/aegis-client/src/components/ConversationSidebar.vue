@@ -33,6 +33,7 @@ const emit = defineEmits<{
   requestDeleteConversation: [conversation: ConversationSummary];
   loadMore: [];
   retryHistory: [];
+  openMemoryMap: [];
 }>();
 
 const loadMoreSentinel = ref<HTMLElement | null>(null);
@@ -130,6 +131,18 @@ onBeforeUnmount(() => {
       <span>Nova conversa</span>
       <svg viewBox="0 0 20 20" aria-hidden="true">
         <path d="M10 4v12M4 10h12" />
+      </svg>
+    </button>
+
+    <button
+      type="button"
+      class="new-conversation-button memory-map-button"
+      :disabled="disabled"
+      @click="emit('openMemoryMap')"
+    >
+      <span>Mapa da memória</span>
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="5" cy="6" r="1.5" /><circle cx="14" cy="5" r="1.5" /><circle cx="10" cy="14" r="1.5" /><path d="M6.3 6.8 8.9 12.4M12.8 6.2 10.9 12.6M6.5 5.4 12.6 5" />
       </svg>
     </button>
 
