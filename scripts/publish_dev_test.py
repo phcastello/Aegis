@@ -356,12 +356,30 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(dev.apply_reviewed_env_updates(config("claude-sonnet-5-6", "low")),
                          (config("claude-sonnet-5-6", "low"), []))
 
+    def test_owner_github_token_is_copied_once_and_never_recorded(self):
+        def config(**env):
+            return {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m", **env}}}}
+        with tempfile.TemporaryDirectory() as temp:
+            env_file = Path(temp) / ".env"
+            self.assertEqual(dev.apply_owner_github_token(config(), env_file), (config(), []))
+            env_file.write_text("AEGIS_GITHUB_TOKEN=\n")
+            self.assertEqual(dev.apply_owner_github_token(config(), env_file), (config(), []))
+            env_file.write_text("OTHER=x\nAEGIS_GITHUB_TOKEN='fake-token'\n")
+            for before in (config(), config(AEGIS_GITHUB_TOKEN="")):
+                updated, applied = dev.apply_owner_github_token(before, env_file)
+                self.assertEqual(updated, config(AEGIS_GITHUB_TOKEN="fake-token"))
+                self.assertNotIn("fake-token", json.dumps(applied))
+                self.assertEqual([item["key"] for item in applied], ["AEGIS_GITHUB_TOKEN"])
+            running = config(AEGIS_GITHUB_TOKEN="already-running")
+            self.assertEqual(dev.apply_owner_github_token(running, env_file), (running, []))
+
     def test_deploy_applies_the_reviewed_update_to_the_candidate_only_when_backend_is_deployed(self):
         def run(images):
             with tempfile.TemporaryDirectory() as tmp:
                 host = object.__new__(dev.PrivateHost)
                 host.op, host.project, host.deploy_root = Path(tmp), "p", Path(tmp)
                 host.images = images
+                (Path(tmp) / ".env").write_text("AEGIS_GITHUB_TOKEN=fake-token\n")
                 host.config = {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": "7000", "K": "v"}},
                                             "aegis-pwa": {}}}
                 host.run = lambda *a, **k: ""
@@ -371,9 +389,10 @@ class PublicationTests(unittest.TestCase):
                 return (candidate["services"]["aegis-api"]["environment"], host.config["services"]["aegis-api"]["environment"],
                         json.loads(report.read_text()) if report.exists() else None)
         env, original, report = run({"backend": "img"})
-        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v"})
+        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v", "AEGIS_GITHUB_TOKEN": "fake-token"})
         self.assertEqual(original["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
-        self.assertEqual(report, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"}])
+        self.assertEqual(report, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"},
+                                  {"key": "AEGIS_GITHUB_TOKEN", "old": "unset", "new": "set from .env"}])
         env, _, report = run({"pwa": "img"})
         self.assertEqual(env["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
         self.assertIsNone(report)

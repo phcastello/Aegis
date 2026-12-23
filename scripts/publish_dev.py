@@ -271,6 +271,21 @@ def apply_reviewed_env_updates(config):
     return updated, applied
 
 
+def apply_owner_github_token(config, env_file):
+    """Copy the owner's GitHub token from the server's .env when the API has none. The evidence never holds the value."""
+    updated = json.loads(json.dumps(config))
+    env = updated["services"]["aegis-api"].setdefault("environment", {})
+    if env.get("AEGIS_GITHUB_TOKEN") or not env_file.is_file():
+        return updated, []
+    lines = [line.partition("=")[2].strip().strip("\"'") for line in env_file.read_text(encoding="utf-8").splitlines()
+             if line.startswith("AEGIS_GITHUB_TOKEN=")]
+    if not lines or not lines[-1]:
+        return updated, []
+    # Compose interpolates the candidate file again, so a literal dollar sign needs escaping.
+    env["AEGIS_GITHUB_TOKEN"] = lines[-1].replace("$", "$$")
+    return updated, [{"key": "AEGIS_GITHUB_TOKEN", "old": "unset", "new": "set from .env"}]
+
+
 def migration_policy(source, pending):
     for migration in pending:
         path = source / "backend/src/Aegis.Infrastructure/Migrations" / (migration + ".cs")
@@ -759,6 +774,8 @@ class PrivateHost:
             config["services"][service].setdefault("labels", {})[REVISION] = plan["sha"]
         if "backend" in self.images:
             config, env_updates = apply_reviewed_env_updates(config)
+            config, token_update = apply_owner_github_token(config, self.deploy_root / ".env")
+            env_updates += token_update
             if env_updates:
                 save(self.op / "env-updates.json", env_updates)
         candidate = self.op / "deployment.compose.private.json"
