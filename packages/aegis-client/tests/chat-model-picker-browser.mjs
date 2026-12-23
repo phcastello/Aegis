@@ -50,7 +50,8 @@ const catalog = {
 const settingsFor = (model, reasoningEffort, revision, saved = true) => ({ model, reasoningEffort, saved, revision, ...catalog });
 
 async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: 860 }, isMobile: width < 600, hasTouch: width < 600 });
+  const control = { getStatus };
+  const page = await browser.newPage({ viewport: { width, height: width < 600 ? 915 : 800 }, isMobile: width < 600, hasTouch: width < 600 });
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { localStorage.setItem('aegis.voice.autoSpeak', 'false'); });
   const puts = [];
@@ -60,11 +61,11 @@ async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-    if (path === '/api/nodes/settings/chat-model' && request.method() === 'GET') {
-      if (getStatus !== 200) return json({ error: 'Falha ao carregar.' }, getStatus);
+    if (path === '/api/chat/model-settings' && request.method() === 'GET') {
+      if (control.getStatus !== 200) return json({ error: 'Falha ao carregar.' }, control.getStatus);
       return json(settingsFor(current.model, current.reasoningEffort, revision, false));
     }
-    if (path === '/api/nodes/settings/chat-model' && request.method() === 'PUT') {
+    if (path === '/api/chat/model-settings' && request.method() === 'PUT') {
       const body = request.postDataJSON();
       puts.push(body);
       if (saveMode === 'error') return json({ error: 'Modelo não disponível.' }, 400);
@@ -82,7 +83,7 @@ async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
   // Another device or the custom-instructions panel moves the revision after the picker has mounted.
   const external = { change() { revision = 'r9'; current = { model: 'claude-sonnet-5-6', reasoningEffort: 'low' }; } };
   await page.goto(`${origin}/__model-picker`);
-  return { page, puts, external };
+  return { page, puts, external, control };
 }
 
 const trigger = page => page.locator('.chat-model-picker__trigger');
@@ -93,15 +94,20 @@ try {
     const { page, puts } = await openPage(width);
     await page.waitForSelector('.chat-model-picker__trigger');
     await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
-    equal((await trigger(page).textContent()).trim(), 'Opus 5.6 · Alto', `${width}: loaded summary`);
+    equal((await trigger(page).textContent()).trim(), 'Opus 5.6', `${width}: loaded model name`);
+    equal(await trigger(page).getAttribute('aria-label'), 'Modelo: Opus 5.6, raciocínio Alto', `${width}: accessible name has model and effort`);
+    ok(await page.locator('.composer-field .chat-model-picker').count() === 1, `${width}: picker sits in the composer field`);
+    ok(await page.locator('.chat-voice-controls .chat-model-picker').count() === 0, `${width}: picker is not in the header`);
     equal(await trigger(page).getAttribute('aria-expanded'), 'false', `${width}: closed by default`);
-    await page.screenshot({ path: `${screenshots}/header-closed-${width}.png`, clip: { x: 0, y: 0, width, height: 120 } });
 
     await trigger(page).click();
     await panel(page).waitFor();
     equal(await trigger(page).getAttribute('aria-expanded'), 'true', `${width}: opens`);
     ok(await page.locator('.chat-model-picker__panel input[value="claude-opus-5-6"]').isChecked(), `${width}: current model checked`);
     ok(await page.locator('.chat-model-picker__panel input[value="high"]').isChecked(), `${width}: current effort checked`);
+    await page.waitForFunction(() => document.querySelector('.chat-model-picker__panel')?.getBoundingClientRect().bottom <= document.querySelector('.chat-model-picker__trigger').getBoundingClientRect().top);
+    const box = await panel(page).boundingBox();
+    ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= (width < 600 ? 915 : 800), `${width}: panel fully inside the viewport`);
     await page.screenshot({ path: `${screenshots}/picker-open-${width}.png` });
 
     await page.getByLabel('Sonnet 5.6').check();
@@ -109,7 +115,7 @@ try {
     await page.getByRole('button', { name: 'Salvar' }).click();
     await panel(page).waitFor({ state: 'detached' });
     equal(JSON.stringify(puts), JSON.stringify([{ model: 'claude-sonnet-5-6', reasoningEffort: 'max', revision: 'r1' }]), `${width}: saves choice with revision`);
-    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6 · Máximo', `${width}: summary follows saved value`);
+    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6', `${width}: label follows saved model`);
     equal(await page.evaluate(() => document.activeElement?.classList.contains('chat-model-picker__trigger')), true, `${width}: focus returns to trigger`);
     await page.close();
   }
@@ -138,7 +144,7 @@ try {
     await page.getByRole('button', { name: 'Salvar' }).click();
     await panel(page).waitFor({ state: 'detached' });
     equal(JSON.stringify(puts), JSON.stringify([{ model: 'claude-sonnet-5-6', reasoningEffort: 'max', revision: 'r9' }]), 'reopen: saves with the reloaded revision');
-    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6 · Máximo', 'reopen: summary follows saved value');
+    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6', 'reopen: label follows saved model');
     await page.close();
   }
 
@@ -172,9 +178,16 @@ try {
 
   // Load failure: the trigger says so and clicking it does not open an empty panel.
   {
-    const { page } = await openPage(412, { getStatus: 500 });
-    await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('indisponível'));
-    equal((await trigger(page).textContent()).trim(), 'Modelo indisponível', 'load failure: label');
+    const { page, control } = await openPage(412, { getStatus: 500 });
+    await page.waitForSelector('.chat-model-picker__trigger--error');
+    equal((await trigger(page).textContent()).trim(), 'Modelo', 'load failure: short label keeps the bar intact');
+    ok((await trigger(page).getAttribute('aria-label')).includes('indisponível'), 'load failure: accessible name says unavailable');
+    // Tapping the failed trigger retries; once the server answers, the panel opens with the saved choice.
+    control.getStatus = 200;
+    await trigger(page).click();
+    await panel(page).waitFor();
+    ok(await page.locator('.chat-model-picker__panel input[value="claude-opus-5-6"]').isChecked(), 'retry: saved model shown after retry');
+    equal(await page.locator('.chat-model-picker__trigger--error').count(), 0, 'retry: error style cleared');
     await page.close();
   }
 
