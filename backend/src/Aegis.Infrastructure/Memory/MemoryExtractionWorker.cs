@@ -25,12 +25,18 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
         try
         {
             var source = await jobs.ReadSourceAsync(claim, ct);
-            if (source is null || MemorySecretGuard.ContainsSecret(source.Target))
+            if (source is null)
             {
                 await jobs.CompleteAsync(claim, new(0, 0, 0, 0, 0, 0, 0), clock.GetUtcNow(), ct);
                 metrics.MemoryExtractionJobsCompleted.Add(1);
                 return true;
             }
+            // A secret never reaches the extraction model, neither in this message nor in the recent ones.
+            source = source with
+            {
+                Target = MemorySecretGuard.Redact(source.Target),
+                Recent = source.Recent.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray()
+            };
             var ingestion = scope.ServiceProvider.GetRequiredService<MemoryAutomaticIngestionService>();
             var input = await ingestion.BuildInputAsync(source, ct);
             // Claim has already committed. No PostgreSQL transaction remains open during model I/O.
