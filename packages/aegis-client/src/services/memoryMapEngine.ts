@@ -45,7 +45,7 @@ interface LinkBody { link: MapLink; bend: number; visible: number; v: number; em
 interface Neighbour { index: number; link: number; ring: number }
 interface Flight { x0: number; y0: number; l0: number; x1: number; y1: number; l1: number; t: number; dur: number }
 
-const MIN_S = 0.15, MAX_S = 5, FOCUS_S = 1;
+const MIN_S = 0.09, MAX_S = 5, FOCUS_S = 1;
 const DUST_COUNT = 60;
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -98,7 +98,8 @@ export class MemoryMapEngine {
   private raf = 0;
   private lastFrame = 0;
   private activeUntil = 0;
-  private lastInput = 0;
+  private lastInput = performance.now();
+  private touched = false;
   private time = 0;
   private paused = false;
   private lost = false;
@@ -179,12 +180,21 @@ export class MemoryMapEngine {
     if (this.labelCanvas.width !== cw || this.labelCanvas.height !== ch) { this.labelCanvas.width = cw; this.labelCanvas.height = ch; }
     this.renderer.resize(this.W, this.H, this.DPR);
     this.computeRegion();
+    // Until the owner touches the map, every size change frames the whole sky again (first open, rotation).
+    if (!this.touched && this.focus < 0) {
+      const fit = this.fitCamera();
+      this.camX = fit.x; this.camY = fit.y; this.camS = fit.s; this.flight = null;
+    }
     this.kick();
   }
 
   setInsets(insets: Insets): void {
     this.insets = insets;
     this.computeRegion();
+    if (!this.touched && this.focus < 0) {
+      const fit = this.fitCamera();
+      this.camX = fit.x; this.camY = fit.y; this.camS = fit.s; this.flight = null;
+    }
     this.kick();
   }
 
@@ -334,7 +344,7 @@ export class MemoryMapEngine {
     const bw = x1 - x0 + 50, bh = y1 - y0 + 50;
     const width = this.region.x1 - this.region.x0 - (this.insets.wideMargin ? 40 : 96);
     const height = this.region.y1 - this.region.y0 - 10;
-    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: clamp(Math.min(width / bw, height / bh) * 0.97, 0.2, 1.8) };
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: clamp(Math.min(width / bw, height / bh) * 0.97, MIN_S, 1.8) };
   }
 
   // ---- data-dependent state -------------------------------------------------
@@ -413,7 +423,7 @@ export class MemoryMapEngine {
     this.on(c, 'contextmenu', ((e: Event) => e.preventDefault()) as EventListener);
     this.on(c, 'wheel', ((e: WheelEvent) => {
       e.preventDefault();
-      this.flight = null; this.vx = this.vy = 0; this.lastInput = performance.now();
+      this.flight = null; this.vx = this.vy = 0; this.lastInput = performance.now(); this.touched = true;
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       this.zoomAt(e.offsetX, e.offsetY, this.camS * Math.exp(-dy * 0.0015));
       this.kick(1500);
@@ -453,7 +463,7 @@ export class MemoryMapEngine {
   private pointerDown(e: PointerEvent): void {
     try { this.labelCanvas.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() });
-    this.lastInput = performance.now();
+    this.lastInput = performance.now(); this.touched = true;
     this.flight = null;
     this.vx = this.vy = 0;
     if (this.pointers.size === 1) {
@@ -505,9 +515,12 @@ export class MemoryMapEngine {
   }
 
   private pointerUp(e: PointerEvent, cancel: boolean): void {
+    const last = this.pointers.get(e.pointerId);
     if (!this.pointers.delete(e.pointerId)) return;
     if (this.pointers.size === 0) {
       const g = this.gesture;
+      // A finger that rested before lifting must not fling the map.
+      if (g?.mode === 'pan' && last && performance.now() - last.t > 90) this.vx = this.vy = 0;
       this.endDrag();
       if (g && g.mode === 'tap' && !cancel && g.moved < 8 && performance.now() - g.down < 500) {
         const now = performance.now();
@@ -866,7 +879,7 @@ export class MemoryMapEngine {
 
   private rank(body: Body): number {
     const star = this.model.stars[body.index];
-    return (star.isOwner ? 1e6 : 0) + factsAt(star, this.month).length * 10 + body.bright;
+    return (body.dragging ? 1e7 : 0) + (star.isOwner ? 1e6 : 0) + factsAt(star, this.month).length * 10 + body.bright;
   }
 
   private drawGroupCaptions(board: LabelBoard, measure: (t: string, f: string) => number): void {
@@ -889,13 +902,17 @@ export class MemoryMapEngine {
   private drawDustLabel(board: LabelBoard, measure: (t: string, f: string) => number): void {
     const dust = this.layout.dust;
     if (!dust) return;
-    const x = this.toScreenX(dust.x), y = this.toScreenY(dust.y) + dust.r * this.camS + 14;
+    const x = this.toScreenX(dust.x), cy = this.toScreenY(dust.y), reach = dust.r * this.camS + 14;
     const text = `Sem ligação · ${this.model.unlinked.length}`;
     const w = measure(text, CHIP_FONT) + 14;
-    const box = { x0: x - w / 2, y0: y - 12, x1: x + w / 2, y1: y + 6 };
-    if (!board.free(box)) return;
-    board.add(box);
-    this.drawChip(x - w / 2, y - 12, text, measure);
+    // Below the dust, else above it, so the count is never lost at the edge of the sky.
+    for (const y of [cy + reach, cy - reach - 2]) {
+      const box = { x0: x - w / 2, y0: y - 12, x1: x + w / 2, y1: y + 6 };
+      if (!board.free(box)) continue;
+      board.add(box);
+      this.drawChip(x - w / 2, y - 12, text, measure);
+      return;
+    }
   }
 
   private drawIcon(kind: string | null, owner: boolean, x: number, y: number, colour: string): void {

@@ -224,7 +224,7 @@ async function runMapSuite(platform, viewport) {
 
   // resize and rotation: the picture and the text layers follow the viewport
   await page.setViewportSize({ width: viewport.height, height: viewport.width });
-  await pause(400);
+  await page.waitForFunction(() => { const r = document.querySelector('.mm-root').getBoundingClientRect(); const t = document.querySelector('.mm-text'); return t.width === Math.round(r.width) && t.height === Math.round(r.height); }, null, { timeout: 10000 });
   const sizes = await page.evaluate(() => {
     const root = document.querySelector('.mm-root').getBoundingClientRect();
     const text = document.querySelector('.mm-text');
@@ -283,6 +283,13 @@ async function runStateSuite() {
     const state = await snapshot(page);
     assert.equal(overlapsAny(state.labels), null, `no overlapping labels with ${count} memories`);
     assert.ok(state.dust, 'dust cluster is drawn');
+    // the first view frames the whole sky: every star is on screen
+    await page.waitForFunction(() => { const api = window.__aegisMemoryMap; return api.model().stars.every(s => api.engine().screenOf(s.index)); }, null, { timeout: 30000 });
+    const outside = await page.evaluate(() => {
+      const api = window.__aegisMemoryMap;
+      return api.model().stars.filter(s => { const p = api.engine().screenOf(s.index); return !p || p.x < 0 || p.y < 0 || p.x > innerWidth || p.y > innerHeight; }).map(s => { const p = api.engine().screenOf(s.index); return `${s.index}:${p ? Math.round(p.x) + ',' + Math.round(p.y) : 'hidden'}`; });
+    });
+    assert.deepEqual(outside, [], `all ${count} memories are on screen when the map opens`);
     await page.screenshot({ path: join(shots, `desktop-${count}.png`) });
     await closeMap(page);
   }
