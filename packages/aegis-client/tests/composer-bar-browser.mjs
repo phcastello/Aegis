@@ -52,6 +52,7 @@ try {
       const path = new URL(route.request().url()).pathname;
       const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       if (path === '/api/health') return json({ status: 'ok' });
+      if (path === '/api/chat/model-settings') return json({ model: 'claude-opus-5-6', reasoningEffort: 'high', saved: false, revision: 'r1', models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], efforts: [{ id: 'high', label: 'Alto' }] });
       if (path === '/api/chat/conversations') return json({ items: [], hasMore: false });
       if (path === '/api/chat/proactive-activity') return json([]);
       if (path === '/api/voice/status') return json({ enabled: false, available: false });
@@ -73,6 +74,18 @@ try {
     ok(single.height <= 46, `${name}: empty composer is one line high (${single.height}px)`);
     equal(single.stacked, false, `${name}: empty composer uses the single row`);
     equal(await input.evaluate(el => el.scrollHeight <= el.clientHeight + 1), true, `${name}: empty placeholder does not wrap`);
+    // One row: "+", model picker, text, mic and send are all visible, in order, and do not overlap.
+    const parts = ['.attachment-picker', '.chat-model-picker__trigger', 'textarea', '.record-button', '.send-button'];
+    const geometry = () => page.locator('.composer-field').evaluate((el, selectors) => selectors.map(selector => {
+      const r = el.querySelector(selector).getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, width: r.width };
+    }), parts);
+    await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
+    const row = await geometry();
+    ok(row.every(r => r.width > 0), `${name}: +, model, text, mic and send are visible`);
+    ok(Math.max(...row.map(r => r.top)) - Math.min(...row.map(r => r.top)) < 3, `${name}: one-line layout keeps one row`);
+    ok(row.slice(1).every((r, i) => r.left >= row[i].right - 0.5), `${name}: one-line controls do not overlap`);
+    ok(row[2].width >= 80, `${name}: text keeps usable width beside the model (${Math.round(row[2].width)}px)`);
 
     await input.fill('Oi, tudo bem?');
     await page.waitForTimeout(50);
@@ -108,6 +121,11 @@ try {
     ok(layout.row.every(top => top > layout.textTop + 5), `${name}: stacked controls sit below the text`);
     ok(layout.row[0] === layout.row[1] && layout.row[1] === layout.row[2], `${name}: stacked controls share one row`);
     ok(layout.sendRight <= layout.fieldRight, `${name}: send button stays inside the field`);
+    // Stacked: "+" and the model share the bottom row on the left, mic and send follow them.
+    const bottom = await geometry();
+    ok(Math.abs(bottom[0].top - bottom[1].top) < 3 && bottom[1].top > bottom[2].top + 5, `${name}: stacked "+" and model sit on the bottom row under the text`);
+    ok(bottom[0].right <= bottom[1].left + 0.5 && bottom[1].right <= bottom[3].left + 0.5, `${name}: stacked "+", model, then mic on the left-to-right row`);
+    ok(Math.abs(bottom[3].top - bottom[1].top) < 3 && Math.abs(bottom[4].top - bottom[1].top) < 3, `${name}: stacked mic and send share the model row`);
 
     // Two lines then back to one line: the layout returns without oscillating.
     await input.fill('ab\ncd');

@@ -364,9 +364,9 @@ export function getProactiveMessages(id: string, after: number, signal?: AbortSi
 export function markProactiveRead(id: string, sequence: number): Promise<void> { return requestJson(`/api/chat/conversations/${encodeURIComponent(id)}/proactive-read`, { method: 'POST', body: JSON.stringify({ sequence }) }); }
 
 export function getChatModelSettings(signal?: AbortSignal): Promise<ChatModelSettings> {
-  return requestJson<ChatModelSettings>('/api/nodes/settings/chat-model', { cache: 'no-store', signal });
+  return requestJson<ChatModelSettings>('/api/chat/model-settings', { cache: 'no-store', signal });
 }
 
 export function saveChatModelSettings(input: { model: string; reasoningEffort: string; revision: string }): Promise<ChatModelSaveResult> {
-  return requestJson<ChatModelSaveResult>('/api/nodes/settings/chat-model', { method: 'PUT', body: JSON.stringify(input) });
+  return requestJson<ChatModelSaveResult>('/api/chat/model-settings', { method: 'PUT', body: JSON.stringify(input) });
 }

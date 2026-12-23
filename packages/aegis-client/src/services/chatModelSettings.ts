@@ -4,7 +4,7 @@
 
 export interface ChatModelOption { id: string; label: string }
 
-// Mirrors GET/PUT /api/nodes/settings/chat-model. The catalog comes from the server.
+// Mirrors GET/PUT /api/chat/model-settings. The catalog comes from the server.
 export interface ChatModelSettings {
   model: string;
   reasoningEffort: string;
@@ -19,8 +19,14 @@ export interface ChatModelSaveResult {
   settings: ChatModelSettings;
 }
 
+export function chatModelName(settings: ChatModelSettings): string {
+  return settings.models.find(option => option.id === settings.model)?.label ?? settings.model;
+}
+
+export function chatModelEffort(settings: ChatModelSettings): string {
+  return settings.efforts.find(option => option.id === settings.reasoningEffort)?.label ?? settings.reasoningEffort;
+}
+
 export function chatModelSummary(settings: ChatModelSettings): string {
-  const model = settings.models.find(option => option.id === settings.model)?.label ?? settings.model;
-  const effort = settings.efforts.find(option => option.id === settings.reasoningEffort)?.label ?? settings.reasoningEffort;
-  return `${model} · ${effort}`;
+  return `${chatModelName(settings)} · ${chatModelEffort(settings)}`;
 }
