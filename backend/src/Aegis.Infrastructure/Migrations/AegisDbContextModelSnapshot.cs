@@ -706,6 +706,64 @@ namespace Aegis.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryClaimLink", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Effect")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid>("SourceClaimId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TargetClaimId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceClaimId");
+
+                    b.HasIndex("TargetClaimId");
+
+                    b.ToTable("memory_claim_links", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_memory_claim_link_effect", "\"Effect\" IN ('Refines','Satisfies','PartlyRealizes','Postpones','Approaches','Realizes','RealizesOtherWay','Replaces','Abandons','Contradicts')");
+
+                            t.HasCheckConstraint("CK_memory_claim_link_self", "\"SourceClaimId\" <> \"TargetClaimId\"");
+                        });
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryContextExclusion", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("MessageId");
+
+                    b.ToTable("memory_context_exclusions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_memory_context_exclusion_reason", "length(btrim(\"Reason\")) > 0");
+                        });
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.MemoryEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -724,6 +782,15 @@ namespace Aegis.Infrastructure.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<bool>("IsOwner")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("MergedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("MergedIntoId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("NormalizedName")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -740,10 +807,18 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("IsOwner")
+                        .IsUnique()
+                        .HasFilter("\"IsOwner\"");
+
+                    b.HasIndex("MergedIntoId");
+
                     b.HasIndex("NormalizedName", "EntityType");
 
                     b.ToTable("memory_entities", null, t =>
                         {
+                            t.HasCheckConstraint("CK_memory_entity_merge", "\"MergedIntoId\" IS NULL OR \"MergedIntoId\" <> \"Id\"");
+
                             t.HasCheckConstraint("CK_memory_entity_name", "length(btrim(\"CanonicalName\")) > 0 AND length(btrim(\"NormalizedName\")) > 0");
 
                             t.HasCheckConstraint("CK_memory_entity_revision", "\"Revision\" >= 1");
@@ -920,7 +995,69 @@ namespace Aegis.Infrastructure.Migrations
 
                             t.HasCheckConstraint("CK_memory_extraction_counts", "\"CandidatesCount\" >= 0 AND \"CreatedCount\" >= 0 AND \"ReinforcedCount\" >= 0 AND \"CorrectedCount\" >= 0 AND \"TransitionedCount\" >= 0 AND \"GraphMutationsCount\" >= 0 AND \"SkippedCount\" >= 0");
 
-                            t.HasCheckConstraint("CK_memory_extraction_status", "\"Status\" IN ('Pending','Processing','Completed','Failed','Suppressed')");
+                            t.HasCheckConstraint("CK_memory_extraction_status", "\"Status\" IN ('Pending','Processing','Completed','Failed','Suppressed','Held')");
+                        });
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryParticipant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClaimId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("EntityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Link")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Mention")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NormalizedMention")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Quote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid?>("SupportMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClaimId");
+
+                    b.HasIndex("EntityId");
+
+                    b.HasIndex("NormalizedMention")
+                        .HasFilter("\"Link\" = 'Pending'");
+
+                    b.ToTable("memory_participants", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_memory_participant_link", "\"Link\" IN ('Resolved','Probable','Pending')");
+
+                            t.HasCheckConstraint("CK_memory_participant_resolved", "\"Link\" <> 'Resolved' OR \"EntityId\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_memory_participant_role", "length(btrim(\"Role\")) > 0");
                         });
                 });
 
@@ -1013,6 +1150,29 @@ namespace Aegis.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("AttributedEntityId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AttributedText")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Basis")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Certainty")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("ClaimIdentityHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Condition")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .HasMaxLength(2000)
@@ -1026,8 +1186,22 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ForgetReason")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<DateTimeOffset?>("ForgottenAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LineageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Mode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<int>("Revision")
                         .HasColumnType("integer");
@@ -1043,6 +1217,18 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<Guid?>("SupersededById")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("SupersessionKind")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("TimePrecision")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("TimeText")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1054,24 +1240,40 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ClaimIdentityHash")
+                        .HasFilter("\"Status\" = 'Active'");
+
                     b.HasIndex("ContentHash")
                         .HasFilter("\"Status\" = 'Active'");
 
+                    b.HasIndex("LineageId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_memory_records_LineageId_Active")
+                        .HasFilter("\"Status\" = 'Active'");
+
                     b.HasIndex("SupersededById");
+
+                    b.HasIndex("LineageId", "Status");
 
                     b.HasIndex("Status", "CreatedAt");
 
                     b.ToTable("memory_records", null, t =>
                         {
-                            t.HasCheckConstraint("CK_memory_content", "length(btrim(\"Content\")) > 0");
+                            t.HasCheckConstraint("CK_memory_claim_enums", "(\"Mode\" IS NULL OR \"Mode\" IN ('Actual','Intended')) AND (\"Certainty\" IS NULL OR \"Certainty\" IN ('Firm','Tentative')) AND (\"Basis\" IS NULL OR \"Basis\" IN ('Stated','Impression','Reported')) AND (\"TimePrecision\" IS NULL OR \"TimePrecision\" IN ('Exact','Approximate','Unknown'))");
 
-                            t.HasCheckConstraint("CK_memory_lifecycle", "(\"Status\" = 'Active' AND \"SupersededAt\" IS NULL AND \"SupersededById\" IS NULL AND \"ForgottenAt\" IS NULL) OR (\"Status\" = 'Superseded' AND \"SupersededAt\" IS NOT NULL AND \"SupersededById\" IS NOT NULL AND \"ForgottenAt\" IS NULL) OR (\"Status\" = 'Forgotten' AND \"ForgottenAt\" IS NOT NULL AND \"SupersededAt\" IS NULL AND \"SupersededById\" IS NULL)");
+                            t.HasCheckConstraint("CK_memory_content", "length(btrim(\"Content\")) > 0 OR \"ForgottenAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_memory_forget_reason", "\"ForgetReason\" IS NULL OR \"ForgetReason\" IN ('OwnerRequest')");
+
+                            t.HasCheckConstraint("CK_memory_lifecycle", "(\"Status\" = 'Active' AND \"SupersededAt\" IS NULL AND \"SupersededById\" IS NULL AND \"ForgottenAt\" IS NULL) OR (\"Status\" = 'Superseded' AND \"SupersededAt\" IS NOT NULL AND \"SupersededById\" IS NOT NULL) OR (\"Status\" = 'Forgotten' AND \"ForgottenAt\" IS NOT NULL AND \"SupersededAt\" IS NULL AND \"SupersededById\" IS NULL)");
 
                             t.HasCheckConstraint("CK_memory_revision", "\"Revision\" >= 1");
 
                             t.HasCheckConstraint("CK_memory_status", "\"Status\" IN ('Active','Superseded','Forgotten')");
 
                             t.HasCheckConstraint("CK_memory_supersession", "\"SupersededById\" IS NULL OR \"SupersededById\" <> \"Id\"");
+
+                            t.HasCheckConstraint("CK_memory_supersession_kind", "\"SupersessionKind\" IS NULL OR (\"SupersessionKind\" IN ('Correction','Revision') AND \"Status\" = 'Superseded')");
 
                             t.HasCheckConstraint("CK_memory_validity", "\"ValidFrom\" IS NULL OR \"ValidUntil\" IS NULL OR \"ValidUntil\" > \"ValidFrom\"");
                         });
@@ -1164,6 +1366,49 @@ namespace Aegis.Infrastructure.Migrations
                     b.HasIndex("MemoryId");
 
                     b.ToTable("memory_relation_evidence", (string)null);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryRestriction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid[]>("EntityIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("LimitAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId");
+
+                    b.HasIndex("Kind");
+
+                    b.ToTable("memory_restrictions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_memory_restriction_entities", "cardinality(\"EntityIds\") > 0");
+
+                            t.HasCheckConstraint("CK_memory_restriction_kind", "\"Kind\" IN ('DoNotLearn','DoNotMention','ConversationOnly','ForgetLimit')");
+
+                            t.HasCheckConstraint("CK_memory_restriction_limit", "\"Kind\" <> 'ForgetLimit' OR \"LimitAt\" IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.MessageFeedback", b =>
@@ -1474,6 +1719,14 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ChatModel")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ChatReasoningEffort")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("CustomInstructions")
                         .IsRequired()
                         .HasMaxLength(2000)
@@ -1482,14 +1735,6 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<Guid>("Revision")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
-
-                    b.Property<string>("ChatModel")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("ChatReasoningEffort")
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
 
                     b.HasKey("Id");
 
@@ -2836,6 +3081,38 @@ namespace Aegis.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryClaimLink", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.MemoryRecord", null)
+                        .WithMany()
+                        .HasForeignKey("SourceClaimId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aegis.Domain.Entities.MemoryRecord", null)
+                        .WithMany()
+                        .HasForeignKey("TargetClaimId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryContextExclusion", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.ChatMessage", null)
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryEntity", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.MemoryEntity", null)
+                        .WithMany()
+                        .HasForeignKey("MergedIntoId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.MemoryEntityAlias", b =>
                 {
                     b.HasOne("Aegis.Domain.Entities.MemoryEntity", null)
@@ -2875,6 +3152,20 @@ namespace Aegis.Infrastructure.Migrations
                         .WithMany()
                         .HasForeignKey("UserMessageId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryParticipant", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.MemoryRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ClaimId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Aegis.Domain.Entities.MemoryEntity", null)
+                        .WithMany()
+                        .HasForeignKey("EntityId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.MemoryRecord", b =>
@@ -2918,6 +3209,14 @@ namespace Aegis.Infrastructure.Migrations
                         .HasForeignKey("RelationId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.MemoryRestriction", b =>
+                {
+                    b.HasOne("Aegis.Domain.Entities.Conversation", null)
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.MessageFeedback", b =>
