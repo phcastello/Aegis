@@ -361,6 +361,39 @@ public sealed class BackgroundResearchTests
         }
     }
 
+    [Fact]
+    public async Task PythonRefusalBeforeAScriptCompletesWithTheRefusalText()
+    {
+        var runner = new ScriptRunner();
+        await using var services = Services(new RefusalModel(), new ConversationChanges(), runner, webEnabled: false);
+        var sessionId = Guid.NewGuid();
+        Guid conversationId;
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<ResearchJobStore>();
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var conversation = new Conversation(Conversation.DefaultTitle);
+            var origin = conversation.AddMessage(ChatRoles.User, "Gere um inteiro aleatório entre -10 e 42, inclusive.");
+            db.Conversations.Add(conversation);
+            db.ChatMessages.Add(origin);
+            await db.SaveChangesAsync();
+            store.Stage(origin, "Use o intervalo inteiro indicado.", sessionId, isPython: true);
+            await db.SaveChangesAsync();
+            conversationId = origin.ConversationId;
+        }
+
+        Assert.True(await Worker(services).ProcessNextAsync(CancellationToken.None));
+        Assert.Equal(0, runner.Runs);
+
+        await using var finalScope = services.CreateAsyncScope();
+        var finalStore = finalScope.ServiceProvider.GetRequiredService<ResearchJobStore>();
+        var dbAfter = finalScope.ServiceProvider.GetRequiredService<AegisDbContext>();
+        var final = Assert.Single(await finalStore.ListAsync(conversationId, CancellationToken.None));
+        Assert.Equal(ResearchJob.Completed, final.State);
+        Assert.Equal(RefusalModel.Text,
+            (await dbAfter.ChatMessages.SingleAsync(message => message.Id == final.ResultMessageId)).Content);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -614,6 +647,23 @@ public sealed class BackgroundResearchTests
             var audit = new LlmRequestAuditData("fake", "research", true, 1, "{}", 200, null, null, null);
             yield return new(null, true, [], document.RootElement.EnumerateArray().Select(item => item.Clone()).ToArray(),
                 Provider: "fake", Model: "research", AuditData: audit);
+        }
+    }
+
+    private sealed class RefusalModel : IAegisModelClient
+    {
+        public const string Text = "Não vou ajudar com isso.";
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            Assert.True(request.Request.AnswerRefusals);
+            yield return new(null, true, [], [], Provider: "fake", Model: "refuser",
+                AuditData: new LlmRequestAuditData("fake", "refuser", true, 1, "{}", 200, "{}", null, null),
+                Refusal: new ModelRefusal("cyber", Text));
         }
     }
 

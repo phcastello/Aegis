@@ -20,4 +20,8 @@ public sealed record ModelToolStreamChunk(
     LlmRequestAuditData? AuditData = null,
     string? FinalSpeechSegment = null,
     ToolStatus? ToolStatus = null,
-    IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null);
+    IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
+    ModelRefusal? Refusal = null);
+
+/// <summary>A safety refusal of the provider. <see cref="Reply"/> is what the owner reads and hears in its place.</summary>
+public sealed record ModelRefusal(string? Category, string Reply);

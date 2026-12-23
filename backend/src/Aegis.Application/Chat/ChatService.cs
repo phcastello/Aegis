@@ -971,7 +971,7 @@ public sealed class ChatService(
             Model: choice?.Model,
             ReasoningEffort: choice?.ReasoningEffort,
             Voice: request.IsHandsFree)
-        { StableInputCount = promptResult.StableInputCount };
+        { StableInputCount = promptResult.StableInputCount, AnswerRefusals = true };
     }
 
     private static string? CreatePreview(string? content)

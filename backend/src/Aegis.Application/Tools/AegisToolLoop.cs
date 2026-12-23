@@ -391,7 +391,7 @@ public sealed class AegisToolLoop(
                     CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget), VoiceContinuation: segmentDecision);
                 yield break;
             }
-            if (finalSegments.Count > 0) throw new InvalidOperationException("Incomplete terminal speech response.");
+            if (completed.Refusal is null && finalSegments.Count > 0) throw new InvalidOperationException("Incomplete terminal speech response.");
             if (handsFree && !webSearchRequested && HandsFreeReply.TryRead(completed.ToolCalls, out var speech, out var continuation))
             {
                 if (!await AcceptAsync())
@@ -416,6 +416,29 @@ public sealed class AegisToolLoop(
                 TurnLatencyProfile.Mark("chat.voice_ignored");
                 yield return new ModelStreamChunk(null, true, Ignored: true);
                 yield break;
+            }
+            // A refusal is the turn's final text. It takes the path normal text takes in this mode and is never a tool call.
+            if (completed.Refusal is { } refusal)
+            {
+                var reply = refusal.Reply;
+                if (direct)
+                {
+                    foreach (var unit in SplitSpeech(SpokenReply.Strip(reply)))
+                    {
+                        Spoke(unit);
+                        yield return new ModelStreamChunk(null, false, FinalSpeechSegment: unit);
+                    }
+                }
+                else if (handsFree)
+                {
+                    bufferedVoice!.Append((bufferedVoice.Length > 0 ? "\n\n" : "") + reply);
+                }
+                else
+                {
+                    var text = (emittedText.Length > 0 ? "\n\n" : "") + reply;
+                    emittedText.Append(text);
+                    yield return new ModelStreamChunk(text, IsDone: false);
+                }
             }
             inputItems.AddRange(completed.OutputItems);
             auditInputItems.AddRange(completed.OutputItems.Select(RedactPrivateCall));
@@ -456,7 +479,8 @@ public sealed class AegisToolLoop(
                     completed.Purpose, WebResearchMetadata.Merge(completed.MetadataJson, responses.SelectMany(item => item.OutputItems).Concat(context.PageReads),
                         emittedText.ToString().Trim(), true),
                     CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget),
-                    VoiceContinuation: !handsFree ? null : direct && SpokenReply.Continues(bufferedVoice!.ToString()) ? "continue" : HandsFreeReply.Close);
+                    VoiceContinuation: !handsFree ? null : direct && SpokenReply.Continues(bufferedVoice!.ToString()) ? "continue" : HandsFreeReply.Close,
+                    Refused: completed.Refusal is not null);
                 yield break;
             }
 

@@ -21,4 +21,7 @@ public sealed record ModelRequest(
     /// <summary>How many leading input items the next turn of the same conversation sends again unchanged.
     /// The items after them belong to this turn only. Null when the caller makes no such promise.</summary>
     public int? StableInputCount { get; init; }
+
+    /// <summary>Owner-facing turn or owner's background research: a provider refusal is answered by another model. Other callers leave it false.</summary>
+    public bool AnswerRefusals { get; init; }
 }
