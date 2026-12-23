@@ -1186,14 +1186,15 @@ button:disabled {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-/* Two or more lines: the text takes the full width; "+" stays left and mic/send go right, below it. */
+/* Two or more lines: the text takes the full width; "+" and the model stay left, mic/send go right, below it. */
 .composer-field--stacked {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) 42px 42px;
-  grid-template-areas: "text text text text" "attach . mic send";
+  grid-template-columns: 42px auto minmax(0, 1fr) 42px 42px;
+  grid-template-areas: "text text text text text" "attach model . mic send";
 }
 .composer .composer-field--stacked > textarea { grid-area: text; padding-left: 9px; }
 .composer-field--stacked > .attachment-picker { grid-area: attach; }
+.composer-field--stacked > .chat-model-picker { grid-area: model; }
 .composer-field--stacked > .record-button { grid-area: mic; }
 .composer-field--stacked > .send-button { grid-area: send; }
 
@@ -2103,11 +2104,14 @@ button:disabled {
 .conversation-menu-trigger svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
 .conversation-actions__menu { position: fixed; right: auto; z-index: 90; width: min(290px, calc(100vw - 32px)); }
 
-.chat-model-picker { position: relative; }
-.chat-model-picker__trigger { min-height: 44px; max-width: 176px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 0.875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-.chat-model-picker__trigger:hover, .chat-model-picker__trigger[aria-expanded="true"] { color: var(--text); background: var(--surface-soft); }
+.chat-model-picker { position: relative; flex: 0 0 auto; }
+.chat-model-picker__trigger { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 150px; height: 42px; min-height: 42px; padding: 0 8px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 0.875rem; cursor: pointer; }
+.chat-model-picker__trigger:hover, .chat-model-picker__trigger[aria-expanded="true"] { color: var(--text); background: rgba(145, 169, 238, 0.08); }
+.chat-model-picker__trigger--error { color: var(--warn); }
+.chat-model-picker__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-model-picker__trigger svg { flex: 0 0 auto; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .chat-model-picker__trigger:disabled { opacity: 0.6; cursor: default; }
-.chat-model-picker__panel { position: fixed; z-index: 90; width: min(320px, calc(100vw - 16px)); display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-soft); box-shadow: 0 8px 24px rgba(3, 7, 14, 0.2); color: var(--text); }
+.chat-model-picker__panel { position: fixed; z-index: 90; width: min(320px, calc(100vw - 16px)); overflow-y: auto; display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-soft); box-shadow: 0 8px 24px rgba(3, 7, 14, 0.2); color: var(--text); }
 .chat-model-picker__group { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .chat-model-picker__group legend { padding: 0; margin-bottom: 2px; color: var(--muted); font-size: 0.8125rem; }
 .chat-model-picker__option { display: flex; align-items: center; gap: 10px; min-height: 36px; cursor: pointer; }

@@ -80,8 +80,7 @@ try {
     await page.waitForFunction(() => !!window.fixture);
     equal(healthCalls, 1, 'initial health probe starts once');
     equal(await page.locator('.server-indicator').count(), 0, 'checking has no visible indicator');
-    equal(await page.locator('.chat-voice-controls .chat-model-picker').count(), 1, 'empty healthy/checking chat shows the model picker');
-    equal(await page.locator('.chat-voice-controls .conversation-menu-trigger').count(), 0, 'empty healthy/checking chat has no conversation menu');
+    equal(await page.locator('.chat-voice-controls').count(), 0, 'empty healthy/checking chat has no floating right control');
     await page.evaluate(() => { for (let i = 0; i < 10; i++) window.dispatchEvent(new Event('online')); });
     await page.waitForTimeout(50);
     equal(healthCalls, 1, 'simultaneous recovery events share the pending health probe');
