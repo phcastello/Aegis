@@ -125,7 +125,8 @@ acima da barra. O botão diz o modelo e o raciocínio para leitores de tela.
   também falhar, não vier ou demorar mais de 30 s (8 s na conversa de voz), a Aegis mostra uma mensagem
   fixa com a categoria. O texto já mostrado fica, e a recusa aparece logo depois
   como um novo parágrafo. Na conversa de voz, a recusa é falada pelo mesmo caminho
-  da resposta normal. As tarefas de fundo recebem a mesma resposta.
+  da resposta normal. Pesquisas e trabalhos em
+  segundo plano pedidos na conversa recebem a mesma resposta; os avisos automáticos, não.
 
 ## Referências
 
