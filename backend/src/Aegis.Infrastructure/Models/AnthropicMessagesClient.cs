@@ -22,8 +22,8 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
 {
     private const string Provider = AiProviderOptions.Anthropic;
     private const int MaxContinuations = 4;
-    // Same budget as the memory extraction: the owner waits for the refusal reply, but never indefinitely.
-    private static readonly TimeSpan RefusalReplyTimeout = TimeSpan.FromSeconds(30);
+    // Text keeps the memory extraction's budget; voice waits less, since the owner is listening to silence.
+    internal static TimeSpan RefusalReplyTimeoutFor(bool voice) => TimeSpan.FromSeconds(voice ? 8 : 30);
     private static readonly JsonSerializerOptions WithoutNulls = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private const string RefusalRules =
         "Você recebe um pedido do proprietário que foi recusado pelo modelo que o recebeu; você diz essa recusa no lugar dele. " +
@@ -186,9 +186,9 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 var audit = new LlmRequestAuditData(Provider, responseModel, true, timer.ElapsedMilliseconds, safeRequest,
                     status, JsonSerializer.Serialize(new { stop_reason = stop, stop_category = refusalCategory, usage = usage.Summary }, WithoutNulls), null, null);
                 var result = AnthropicMessage.Parse(response, audit, metadata, prefix);
-                // Only owner-facing turns get the refusal in words; background work keeps the partial answer it always had.
+                // Only owner-facing turns and owner's research get the refusal in words; other background work keeps the partial answer.
                 var refusal = stop == "refusal" && request.Request.AnswerRefusals
-                    ? await AnswerRefusalAsync(request, response, result.Content, refusalCategory, refusalExplanation, token)
+                    ? await AnswerRefusalAsync(request, model, response, result.Content, refusalCategory, refusalExplanation, usage, token)
                     : null;
                 yield return new ModelToolStreamChunk(stream ? null : Joined(result.Content, refusal?.Reply), true, result.ToolCalls,
                     result.OutputItems, result.ResponseId, result.Provider, result.Model, result.Purpose, result.MetadataJson, audit,
@@ -199,11 +199,14 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
     }
 
     // One tool-free call. Its request is the original text, the category and the explanation the API gave, and what was already shown.
-    private async Task<ModelRefusal> AnswerRefusalAsync(ModelToolRequest request, JsonElement response, string shown,
-        string? category, string? explanation, CancellationToken ct)
+    private async Task<ModelRefusal> AnswerRefusalAsync(ModelToolRequest request, string requested, JsonElement response, string shown,
+        string? category, string? explanation, UsageTotals usage, CancellationToken ct)
     {
         var voice = options.Value.VoiceModel;
-        var model = AnthropicMessage.String(response, "model") == voice ? options.Value.ChatModel : voice;
+        // A dated or aliased name of the voice model is the voice model too: never ask the refusing model again.
+        bool IsVoice(string name) => name == voice || name.StartsWith(voice + "-", StringComparison.Ordinal);
+        var refusing = AnthropicMessage.String(response, "model") ?? requested;
+        var model = IsVoice(refusing) || IsVoice(requested) ? options.Value.ChatModel : voice;
         var input = $"Pedido do proprietário:\n<pedido>\n{request.Request.Input}\n</pedido>\n" +
             $"Categoria informada pela API: {category ?? "nenhuma"}\nExplicação informada pela API: {explanation ?? "nenhuma"}\n" +
             $"Texto já mostrado antes da recusa: {(shown.Length > 0 ? shown : "nenhum")}";
@@ -213,8 +216,8 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(RefusalReplyTimeout);
-            reply = await SendRefusalReplyAsync(ask, deadline.Token);
+            deadline.CancelAfter(RefusalReplyTimeoutFor(request.Request.Voice));
+            reply = await SendRefusalReplyAsync(ask, usage, deadline.Token);
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {
@@ -224,7 +227,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         return new ModelRefusal(category, reply ?? RefusalLastResort(category));
     }
 
-    private async Task<string?> SendRefusalReplyAsync(ModelToolRequest ask, CancellationToken ct)
+    private async Task<string?> SendRefusalReplyAsync(ModelToolRequest ask, UsageTotals usage, CancellationToken ct)
     {
         var payload = JsonSerializer.Serialize(AnthropicPayload.Create(ask, options.Value, stream: false));
         using var message = CreateRequest(payload, options.Value.ApiKey!);
@@ -232,6 +235,8 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         response.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
+        // Counted like every other Claude call; the audit row was already written, so it keeps the first call's usage only.
+        usage.Add(root, metrics);
         if (AnthropicMessage.String(root, "stop_reason") != "end_turn") return null;
         var text = string.Concat(root.GetProperty("content").EnumerateArray()
             .Where(block => AnthropicMessage.String(block, "type") == "text")

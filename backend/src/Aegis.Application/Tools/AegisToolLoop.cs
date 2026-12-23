@@ -479,7 +479,8 @@ public sealed class AegisToolLoop(
                     completed.Purpose, WebResearchMetadata.Merge(completed.MetadataJson, responses.SelectMany(item => item.OutputItems).Concat(context.PageReads),
                         emittedText.ToString().Trim(), true),
                     CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget),
-                    VoiceContinuation: !handsFree ? null : direct && SpokenReply.Continues(bufferedVoice!.ToString()) ? "continue" : HandsFreeReply.Close);
+                    VoiceContinuation: !handsFree ? null : direct && SpokenReply.Continues(bufferedVoice!.ToString()) ? "continue" : HandsFreeReply.Close,
+                    Refused: completed.Refusal is not null);
                 yield break;
             }
 

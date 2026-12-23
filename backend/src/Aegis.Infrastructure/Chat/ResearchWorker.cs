@@ -121,7 +121,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
                 if (!chunk.IsDone) continue;
 
                 if (string.IsNullOrWhiteSpace(chunk.Model) || chunk.AuditData is null ||
-                    string.IsNullOrWhiteSpace(content.ToString()) || job.IsPython && !progress.HasSuccessfulScript)
+                    string.IsNullOrWhiteSpace(content.ToString()) || job.IsPython && !progress.HasSuccessfulScript && !chunk.Refused)
                     break;
 
                 await store.CompleteAsync(job, new ResearchJobResult(content.ToString(), chunk.Model,

@@ -21,4 +21,5 @@ public sealed record ModelStreamChunk(
     IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
     string? DelegatedResearchBrief = null,
     bool DelegatePython = false,
-    bool DelegateVideo = false);
+    bool DelegateVideo = false,
+    bool Refused = false);

@@ -166,6 +166,96 @@ public sealed class RefusalReplyClientTests
         Assert.Equal(1, handler.Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARefusalThatCutsAToolInputOffIsStillAnsweredAndNoToolRuns(bool closeBlock)
+    {
+        var handler = new Handler((i, _) => i == 0
+            ? Raw(CutToolStream(closeBlock, "refusal"))
+            : Message(false, "end_turn", null, "claude-sonnet-5-6", new { type = "text", text = Reply }));
+        using var metrics = new AegisMetrics();
+        using var http = handler.Client();
+        var chunks = new List<ModelToolStreamChunk>();
+        await foreach (var chunk in Claude(http, metrics).RespondWithToolsStreamAsync(Owner)) chunks.Add(chunk);
+
+        Assert.Equal(2, handler.Count);
+        Assert.Empty(chunks[^1].ToolCalls);
+        Assert.Equal(Reply, chunks[^1].Refusal!.Reply);
+        Assert.Equal("Antes.", string.Concat(chunks.Where(chunk => !chunk.IsDone).Select(chunk => chunk.Content)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MalformedToolInputStillFailsWhenTheMessageIsNotARefusal(bool closeBlock)
+    {
+        var handler = new Handler((_, _) => Raw(CutToolStream(closeBlock, "tool_use")));
+        using var metrics = new AegisMetrics();
+        using var http = handler.Client();
+        await Assert.ThrowsAsync<LlmRequestException>(async () =>
+        {
+            await foreach (var chunk in Claude(http, metrics).RespondWithToolsStreamAsync(Owner)) { }
+        });
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Theory]
+    [InlineData("claude-sonnet-5-6-20261001", "claude-opus-5-6")]
+    [InlineData("claude-sonnet-5-6", "claude-sonnet-5-6-20261001")]
+    public async Task ADatedOrAliasedVoiceModelIsNeverAskedAgain(string refusing, string requested)
+    {
+        var handler = new Handler((i, _) => i == 0
+            ? Message(false, "refusal", "cyber", refusing)
+            : Message(false, "end_turn", null, "claude-opus-5-6", new { type = "text", text = Reply }));
+        using var metrics = new AegisMetrics();
+        using var http = handler.Client();
+        var request = new ModelToolRequest(new ModelRequest("sys", "pedido original") { AnswerRefusals = true, Model = requested }, []);
+        var (answer, _) = await Once(Claude(http, metrics), request);
+
+        Assert.Equal(Reply, answer);
+        Assert.Equal("claude-opus-5-6", handler.Bodies[1].GetProperty("model").GetString());
+    }
+
+    [Fact]
+    public void TheRefusalReplyWaitIsShorterForVoiceThanForText()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(8), AnthropicMessagesClient.RefusalReplyTimeoutFor(true));
+        Assert.Equal(TimeSpan.FromSeconds(30), AnthropicMessagesClient.RefusalReplyTimeoutFor(false));
+    }
+
+    [Fact]
+    public async Task AnOpenBlockStillFailsWhenTheMessageIsNotARefusal()
+    {
+        var handler = new Handler((_, _) => Raw(CutToolStream(false, "tool_use", "{}")));
+        using var metrics = new AegisMetrics();
+        using var http = handler.Client();
+        await Assert.ThrowsAsync<LlmRequestException>(async () =>
+        {
+            await foreach (var chunk in Claude(http, metrics).RespondWithToolsStreamAsync(Owner)) { }
+        });
+    }
+
+    // Text, then a tool whose input is cut off inside an unterminated JSON string; the block stop is optional.
+    private static string CutToolStream(bool closeBlock, string stop, string partial = "{\"code\":\"import so")
+    {
+        var data = new StringBuilder();
+        void Frame(object item) => data.Append("data: ").Append(JsonSerializer.Serialize(item)).Append("\n\n");
+        Frame(new { type = "message_start", message = new { id = "msg_1", role = "assistant", model = "claude-opus-5-6", usage = new { input_tokens = 4, output_tokens = 1 } } });
+        Frame(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
+        Frame(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = "Antes." } });
+        Frame(new { type = "content_block_stop", index = 0 });
+        Frame(new { type = "content_block_start", index = 1, content_block = new { type = "tool_use", id = "u1", name = "echo", input = new { } } });
+        Frame(new { type = "content_block_delta", index = 1, delta = new { type = "input_json_delta", partial_json = partial } });
+        if (closeBlock) Frame(new { type = "content_block_stop", index = 1 });
+        Frame(new { type = "message_delta", delta = new { stop_reason = stop }, usage = new { output_tokens = 2 } });
+        Frame(new { type = "message_stop" });
+        return data.ToString();
+    }
+
+    private static HttpResponseMessage Raw(string sse) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+
     private static readonly ModelToolRequest Owner = new(new ModelRequest("sys", "pedido original") { AnswerRefusals = true },
         [new ModelToolDefinition("echo", "Eco", JsonSerializer.SerializeToElement(new { type = "object" }))]);
 

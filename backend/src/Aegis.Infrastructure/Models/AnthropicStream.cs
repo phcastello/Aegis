@@ -30,6 +30,7 @@ internal sealed class AnthropicStream(ModelToolRequest request)
     private bool firstText;
     private bool firstArguments;
     private readonly TextJoint joint = new();
+    private bool malformedInput;
 
     internal JsonElement? Completed { get; private set; }
     internal JsonElement? WebObservation { get; private set; }
@@ -139,21 +140,13 @@ internal sealed class AnthropicStream(ModelToolRequest request)
 
             case "content_block_stop":
                 if (block is null || evt.GetProperty("index").GetInt32() != content.Count) throw Invalid();
-                if (kind is "text" or "thinking")
-                    block[kind] = (block[kind]?.GetValue<string>() ?? "") + fragments.ToString();
-                else if (kind is "tool_use" or "server_tool_use" && fragments.Length > 0)
-                {
-                    try { block["input"] = JsonNode.Parse(fragments.ToString()) as JsonObject ?? throw Invalid(); }
-                    catch (JsonException) { throw Invalid(); }
-                }
-                content.Add(block);
-                fragments.Clear();
-                block = null;
-                speech = null;
+                CloseBlock();
                 break;
 
             case "message_delta":
-                if (block is not null) throw Invalid();
+                // A refusal can end the message while a block is still open: the block is closed with what arrived.
+                if (block is not null && String(evt.GetProperty("delta"), "stop_reason") != "refusal") throw Invalid();
+                if (block is not null) CloseBlock();
                 foreach (var field in evt.GetProperty("delta").EnumerateObject())
                     message[field.Name] = JsonNode.Parse(field.Value.GetRawText());
                 if (evt.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
@@ -167,6 +160,8 @@ internal sealed class AnthropicStream(ModelToolRequest request)
 
             case "message_stop":
                 if (block is not null || message["stop_reason"] is null) throw Invalid();
+                // Malformed tool input is fatal unless a refusal cut it off: a refused message drops its tool calls.
+                if (malformedInput && message["stop_reason"]!.GetValue<string>() != "refusal") throw Invalid();
                 Completed = JsonSerializer.SerializeToElement(message);
                 if (trackWeb)
                     foreach (var entry in Project(Completed.Value).GetProperty("output").EnumerateArray())
@@ -174,6 +169,25 @@ internal sealed class AnthropicStream(ModelToolRequest request)
                 break;
         }
         return chunks;
+    }
+
+    private void CloseBlock()
+    {
+        if (kind is "text" or "thinking")
+            block![kind] = (block[kind]?.GetValue<string>() ?? "") + fragments.ToString();
+        else if (kind is "tool_use" or "server_tool_use" && fragments.Length > 0)
+        {
+            JsonObject? input = null;
+            try { input = JsonNode.Parse(fragments.ToString()) as JsonObject; }
+            catch (JsonException) { }
+            // Kept as an empty object so the block stays well formed; message_stop decides whether that is fatal.
+            if (input is null) malformedInput = true;
+            block!["input"] = input ?? new JsonObject();
+        }
+        content.Add(block!);
+        fragments.Clear();
+        block = null;
+        speech = null;
     }
 
     private void CollectSources(JsonElement item, List<ModelToolStreamChunk> chunks)
