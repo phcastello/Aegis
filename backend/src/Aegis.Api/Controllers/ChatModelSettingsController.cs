@@ -13,6 +13,7 @@ namespace Aegis.Api.Controllers;
 [ApiController]
 [Route("api/chat/model-settings")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+[RequestSizeLimit(16384)]
 public sealed class ChatModelSettingsController(IChatModelSettings chatModels, IOptions<AnthropicOptions> anthropic) : ControllerBase
 {
     public sealed record ChatModelRequest(string? Model, string? ReasoningEffort, Guid Revision);
