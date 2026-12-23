@@ -86,7 +86,7 @@ exemplo **Opus 5.6 ⌄**. Toque nele (ou clique, no computador) para escolher
 outro modelo e outro nível de raciocínio e depois em **Salvar**. O painel abre
 acima da barra. O botão diz o modelo e o raciocínio para leitores de tela.
 
-- **Modelos:** Opus 5.6, Sonnet 5.6 e Haiku 5.5.
+- **Modelos:** Opus 5.6, Sonnet 5.6, Fable 5.2 e Haiku 5.5. O Fable 5.2 é o mais capaz e custa o dobro do Opus 5.6 por token.
 - **Raciocínio:** Baixo, Médio, Alto, Muito alto e Máximo. Quanto mais alto, mais
   tempo a resposta costuma levar e mais raciocínio o modelo faz antes de responder.
 - **Padrão:** Opus 5.6 com raciocínio Alto. Vale enquanto você não salvar outra escolha.
