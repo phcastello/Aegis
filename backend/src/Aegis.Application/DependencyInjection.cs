@@ -43,6 +43,7 @@ public static class DependencyInjection
         services.AddScoped<MemoryEntityResolver>();
         services.AddScoped<MemoryGraphQuery>();
         services.AddScoped<MemoryHybridRetriever>();
+        services.AddScoped<MemoryMapService>();
         services.AddScoped<MemoryAutomaticIngestionService>();
         services.AddScoped<IAegisTool, MemoryRememberTool>();
         services.AddScoped<IAegisTool, MemorySearchTool>();
