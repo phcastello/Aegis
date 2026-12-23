@@ -122,10 +122,10 @@ acima da barra. O botão diz o modelo e o raciocínio para leitores de tela.
   raciocínio Baixo, que recebe seu pedido e a categoria da recusa e diz, na
   primeira pessoa, o que não vai fazer e por quê. Se o modelo que recusou já for o
   Sonnet 5.6, quem responde é o Opus 5.6 com raciocínio Baixo. Se essa resposta
-  também falhar, não vier ou demorar mais de 30 s, a Aegis mostra uma mensagem
+  também falhar, não vier ou demorar mais de 30 s (8 s na conversa de voz), a Aegis mostra uma mensagem
   fixa com a categoria. O texto já mostrado fica, e a recusa aparece logo depois
   como um novo parágrafo. Na conversa de voz, a recusa é falada pelo mesmo caminho
-  da resposta normal. As tarefas de fundo não recebem essa resposta.
+  da resposta normal. As tarefas de fundo recebem a mesma resposta.
 
 ## Referências
 
