@@ -3,7 +3,7 @@
      See ADDITIONAL_TERMS.md for the attribution term. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
 import { observeGoogleConnection } from '../services/googleConnection';
 import AegisMark from '../components/AegisMark.vue';
 import RuriMascot from '../components/RuriMascot.vue';
@@ -1388,6 +1388,14 @@ function setSidebarOpen(open: boolean): void {
   });
 }
 
+// The map is loaded when first opened, so the chat bundle does not grow with it.
+const MemoryMapView = defineAsyncComponent(() => import('../components/MemoryMapView.vue'));
+const isMemoryMapOpen = ref(false);
+function openMemoryMap(): void {
+  closeSidebarDrawer();
+  isMemoryMapOpen.value = true;
+}
+
 function closeSidebarDrawer(): void {
   if (sidebarDrawerQuery.matches) isSidebarOpen.value = false;
 }
@@ -2312,7 +2320,9 @@ onBeforeUnmount(() => {
         @request-delete-conversation="requestDeleteConversation"
         @load-more="loadConversationHistory(false)"
         @retry-history="loadConversationHistory(true)"
+        @open-memory-map="openMemoryMap"
       ><template #global-navigation><slot name="global-navigation" /></template></ConversationSidebar>
+      <MemoryMapView v-if="isMemoryMapOpen" @close="isMemoryMapOpen = false" />
 
       <section class="chat-panel" aria-label="Conversa com a Aegis" @dragover="dragFiles" @drop="dragFiles">
       <header class="chat-header">
