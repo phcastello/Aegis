@@ -23,6 +23,7 @@ public static class ChatModelCatalog
     [
         new("claude-opus-5-6", "Opus 5.6"),
         new("claude-sonnet-5-6", "Sonnet 5.6"),
+        new("claude-fable-5-2", "Fable 5.2"),
         new("claude-haiku-5-5", "Haiku 5.5")
     ];
 
