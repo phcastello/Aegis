@@ -1,6 +1,6 @@
 # Rework da memória: plano revisado e proposta de avaliação
 
-Status: proposta para decisão do proprietário, em 23/12/2026. Nenhum código, banco ou publicação mudou.
+Status: aprovada em 23/12/2026, com os alinhamentos já incorporados. O contrato técnico está em [Memória por afirmações](../v0.10.0/memoria.md).
 Base: build `14e42ec4`. Todos os nomes e histórias deste documento são inventados.
 
 O objetivo é continuidade. Uma história contada em pedaços hoje precisa ser entendida meses depois, em outra conversa, por texto ou voz, sem que o proprietário administre a memória. A Aegis precisa lembrar o que importa, perceber o que mudou e admitir o que não sabe.
@@ -262,7 +262,8 @@ Do fim da fala ao primeiro áudio inteligível no aparelho, por gravação exter
 |---|---|---|
 | Desenvolvimento | 24 histórias prontas | Ajustar |
 | Regressão | Casos antigos e tudo que já falhou | Não piorar |
-| Reservado | 36 histórias escritas por quem não ajusta o sistema | Só nas comparações das etapas. Caso aberto vira regressão e é substituído |
+| Reservado | Escrito por quem não ajusta o sistema, no tamanho que o orçamento permitir | Só nas comparações das etapas. Caso aberto vira regressão e é substituído |
+| Aceite | Parte do reservado, nunca usada em decisões intermediárias | Só na etapa 8 |
 
 Pelo menos um terço troca o nome do proprietário, o assunto ou a ordem dos fatos. O gabarito diz o que pode ser concluído, o que precisa ser recuperado e o que seria erro. Nenhum caso exige uma frase exata.
 
@@ -277,11 +278,15 @@ Pelo menos um terço troca o nome do proprietário, o assunto ou a ordem dos fat
 5. Registrar o resultado de cada etapa e classificar a perda: interpretação, validação, projeção, busca, contexto ou resposta.
 6. Corrigir às cegas com um modelo e conferir à mão todos os erros graves e uma amostra dos acertos.
 
-**Como ler:** se só o contexto correto funciona, o problema está antes da resposta. Se nem ele funciona, está na montagem do contexto ou na resposta. Se a memória desligada acerta, a pergunta não mede memória e sai do conjunto.
+**Como ler:** se só o contexto correto funciona, o problema está antes da resposta. Se nem ele funciona, está na montagem do contexto ou na resposta. Se a memória desligada acerta, a pergunta fica: ela mostra se a memória piora uma resposta que já era boa. Cada cenário é classificado antes de rodar (memória indispensável, complementar, irrelevante, enganosa ou evidência insuficiente), e o resultado conta separadamente quando a memória melhora, mantém ou prejudica.
+
+**Contrafactuais:** a mesma história com um só dado trocado e a mesma pergunta. A resposta precisa acompanhar a evidência de cada versão, inclusive quando ela não basta.
+
+**Modelo e modalidade:** um subconjunto usa o mesmo modelo, esforço e texto nas duas modalidades, para separar a memória da capacidade do modelo e do caminho de voz.
 
 **Junto:** as perguntas com o modelo de busca real, os turnos da issue #23 e a linha de base de voz V0.
 
-**Custo:** a autorização pedida agora é só para a primeira parte: as 24 histórias prontas, 2 repetições, cerca de US$ 10, com parada em US$ 12. A conta supõe 45 perguntas, 3 condições e 2 modelos, mais a correção, com os preços do Opus 5.5 e do Sonnet 5.5, que devem valer para os 5.6. O resto do conjunto recebe orçamento próprio, com o gasto real da primeira parte.
+**Custo:** US$ 2 no total para chamadas pagas do rework, somando modelos, avaliadores e embeddings. Vêm primeiro os testes sem custo. Depois, uma amostra pequena de histórias completas, com o gasto medido antes de seguir. A correção é por código quando o resultado é objetivo.
 
 ### 6.3. Métricas e metas provisórias
 
@@ -299,7 +304,7 @@ Pelo menos um terço troca o nome do proprietário, o assunto ou a ordem dos fat
 | Assunto pessoal em pergunta sem relação | A medir | 0 nos casos reservados |
 | Fim da fala ao primeiro áudio | A medir | Limite de piora definido depois de V0 e antes de escolher |
 
-Em cada ligação se avaliam as duas pontas, a direção, o sentido, a autoria e a validade. São contados à parte: uniões indevidas, duplicações, erros de período, hipótese tratada como fato, falsa confirmação de gravação, esclarecimento evitável e as vezes em que a Aegis acertou ao dizer que não sabia. As metas valem no conjunto reservado. As 24 histórias servem para ajustar. As metas são fixadas com a linha de base completa e antes de otimizar, e a média não esconde erro grave.
+Em cada ligação se avaliam as duas pontas, a direção, o sentido, a autoria e a validade. São contados à parte: uniões indevidas, duplicações, erros de período, hipótese tratada como fato, falsa confirmação de gravação, esclarecimento evitável e as vezes em que a Aegis acertou ao dizer que não sabia. Ligações e fatos são contados como esperados, propostos, aceitos, persistidos, integralmente corretos (identidade, direção, sentido, autoria e tempo) e indevidos. Os 9 e 10 de 21 são persistidos, não integralmente corretos. As metas valem no conjunto reservado. As 24 histórias servem para ajustar. As metas são fixadas com a linha de base completa e antes de otimizar, e a média não esconde erro grave.
 
 **Impedem a entrega quando reproduzidos:** mistura de pessoas ou de contextos, conteúdo esquecido que reaparece, ação externa indevida, aprendizado de fala descartada, hipótese tratada como fato e confirmação de gravação que não ocorreu. Zero erros em uma amostra pequena não prova risco zero, e o tamanho da amostra acompanha cada número.
 
@@ -308,7 +313,7 @@ Em cada ligação se avaliam as duas pontas, a direção, o sentido, a autoria e
 | Etapa | Entrega que dá para conferir | Depende de autorização |
 |---|---|---|
 | 0. Contrato | Este plano, com as decisões da seção 9 | Aprovação do plano |
-| 1. Linha de base | Primeiro experimento completo, issue #23 e voz V0 | Custo das chamadas |
+| 1. Linha de base | Primeiro experimento completo, issue #23 e voz V0 | Só acima de US$ 2 |
 | 2. Conhecimento | Estrutura nova ao lado da atual, com ida e volta em banco descartável | Não |
 | 3. Aprendizado | Comparação separada: modelo novo, instruções novas e os dois juntos | Custo, se passar do previsto |
 | 4. Busca | Comparação com a etapa 1 e decisão sobre a consulta no grafo | Não |
@@ -343,7 +348,7 @@ Memórias esquecidas não entram na reconstrução.
 | Exatidão no tempo e simplicidade | Versões em PostgreSQL 16, sem trocar de banco. As tabelas temporais nativas são de versões mais novas |
 | Neo4j em um volume pequeno | Mantido até a comparação da etapa 4. Se não houver ganho, a remoção vira proposta separada |
 
-**Dependem de autorização:** o custo do primeiro experimento, a cópia real para o ensaio, cada envio externo de memórias reais, reprocessar conversas inteiras, áudios ou anexos (decisão à parte), a troca do banco ativo e a publicação.
+**Dependem de autorização:** gasto acima de US$ 2, a cópia real para o ensaio, cada envio externo de memórias reais, reprocessar conversas inteiras, áudios ou anexos (decisão à parte), a troca do banco ativo e a publicação.
 
 ## 10. Referências
 

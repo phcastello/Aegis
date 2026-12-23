@@ -12,6 +12,7 @@ dos aplicativos nativos.
 - [Operação privada](operacao-privada.md): Compose, migrations, backup e recuperação.
 - [Configurações reorganizadas (v0.10.0)](v0.10.0/configuracoes.md): seções, grupos, lugares das funções e verificação.
 - [Latência da voz de ponta a ponta (v0.10.0)](v0.10.0/latencia-ponta-a-ponta.md): onde o tempo vai, o que dá para cortar para a resposta começar em até 3 s e as decisões pendentes.
+- [Memória por afirmações (v0.10.0)](v0.10.0/memoria.md): dados, aprendizado, busca, voz, esquecimento e volta.
 - [Implementação v0.7.2 para revisão](v0.7.2-implementation.md): UX, ativação geográfica, mensagens proativas e validação pendente.
 - [Manutenção pós-v0.7.1](manutencao-pos-v0.7.1.md): checkpoints, resultados e pendências.
 - [Captura de áudio](audio-maintenance-validation.md), [Web Push legado](web-push-legado.md)
