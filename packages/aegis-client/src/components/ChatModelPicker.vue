@@ -3,9 +3,9 @@
      See ADDITIONAL_TERMS.md for the attribution term. -->
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { getChatModelSettings, saveChatModelSettings } from '../services/aegisApi';
-import { chatModelSummary, type ChatModelSettings } from '../services/chatModelSettings';
+import { chatModelEffort, chatModelName, type ChatModelSettings } from '../services/chatModelSettings';
 import { dismissKeyboard, navigationLayer } from '../services/navigation';
 
 const root = ref<HTMLElement | null>(null);
@@ -18,8 +18,13 @@ const saving = ref(false);
 const saveError = ref<string | null>(null);
 const draftModel = ref('');
 const draftEffort = ref('');
-const position = ref({ top: '0px', right: '8px' });
+const position = ref({ bottom: '0px', left: '8px', maxHeight: '100vh' });
 let release: (() => void) | undefined;
+const ariaLabel = computed(() => !settings.value
+  ? (loadError.value ? 'Modelo indisponível. Tocar para tentar de novo' : 'Carregando modelo')
+  : `Modelo: ${chatModelName(settings.value)}, raciocínio ${chatModelEffort(settings.value)}`);
+// The composer sizes its own layout from this trigger's width, so it is told whenever the label changes.
+const emit = defineEmits<{ layout: [] }>();
 
 async function load() {
   try {
@@ -28,6 +33,7 @@ async function load() {
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : 'Não foi possível carregar o modelo.';
   }
+  emit('layout');
 }
 
 async function toggle() {
@@ -42,8 +48,13 @@ async function toggle() {
   open.value = true;
   release = navigationLayer(() => close());
   await nextTick();
+  // The trigger sits at the bottom of the screen: open above it, inside the viewport, scrolling if taller.
   const bounds = trigger.value?.getBoundingClientRect();
-  if (bounds) position.value = { top: `${bounds.bottom + 6}px`, right: `${Math.max(8, window.innerWidth - bounds.right)}px` };
+  if (bounds) position.value = {
+    bottom: `${window.innerHeight - bounds.top + 6}px`,
+    left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - Math.min(320, window.innerWidth - 16) - 8))}px`,
+    maxHeight: `${Math.max(120, bounds.top - 14)}px`,
+  };
   panel.value?.querySelector<HTMLInputElement>('input:checked')?.focus({ preventScroll: true });
 }
 
@@ -94,13 +105,15 @@ onBeforeUnmount(() => { release?.(); document.removeEventListener('pointerdown',
       class="chat-model-picker__trigger"
       aria-haspopup="dialog"
       :aria-expanded="open"
-      :aria-label="settings ? `Modelo e raciocínio: ${chatModelSummary(settings)}` : 'Modelo e raciocínio'"
+      :class="{ 'chat-model-picker__trigger--error': loadError && !settings }"
+      :aria-label="ariaLabel"
+      :title="ariaLabel"
       @click.stop="toggle"
       @keydown="keydown"
       @focusout="focusout"
     >
-      <span v-if="settings">{{ chatModelSummary(settings) }}</span>
-      <span v-else>{{ loadError ? 'Modelo indisponível' : 'Carregando modelo…' }}</span>
+      <span class="chat-model-picker__label">{{ settings ? chatModelName(settings) : 'Modelo' }}</span>
+      <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m3 4.5 3 3 3-3" /></svg>
     </button>
     <Teleport to="body">
       <form v-if="open && settings" ref="panel" class="chat-model-picker__panel" role="dialog" aria-label="Modelo e raciocínio" :style="position" @submit.prevent="save" @keydown="keydown" @focusout="focusout">

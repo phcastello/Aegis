@@ -16,7 +16,9 @@ using Aegis.Application.Turns;
 using Aegis.Application.Voice;
 using Aegis.Infrastructure.Models;
 using Aegis.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -86,27 +88,40 @@ public sealed class ChatModelChoiceTests
         await using var db = new AegisDbContext(database);
         await db.Database.EnsureCreatedAsync();
         var settings = new OwnerChatModelStore(db, Options.Create(new AnthropicOptions()));
-        var controller = new OwnerInstructionsController(new OwnerInstructionsStore(db), settings, Options.Create(new AnthropicOptions()));
+        var controller = new ChatModelSettingsController(settings, Options.Create(new AnthropicOptions()));
         var revision = (await settings.ReadAsync(default)).Revision;
 
-        Assert.IsType<BadRequestObjectResult>((await controller.PutChatModel(new("gpt-6.1-terra", "low", revision), default)).Result);
-        Assert.IsType<BadRequestObjectResult>((await controller.PutChatModel(new("claude-opus-5-6", "none", revision), default)).Result);
-        Assert.IsType<BadRequestObjectResult>((await controller.PutChatModel(new(null, "low", revision), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Put(new("gpt-6.1-terra", "low", revision), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Put(new("claude-opus-5-6", "none", revision), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Put(new(null, "low", revision), default)).Result);
 
-        var applied = Saved(await controller.PutChatModel(new("claude-opus-5-6", "high", revision), default));
+        var applied = Saved(await controller.Put(new("claude-opus-5-6", "high", revision), default));
         Assert.True(applied.Applied);
         Assert.Equal("claude-opus-5-6", applied.Settings.Model);
-        var fresh = await controller.GetChatModel(default);
+        var fresh = await controller.Get(default);
         Assert.Equal("high", fresh.ReasoningEffort);
         Assert.True(fresh.Saved);
 
-        var stale = Saved(await controller.PutChatModel(new("claude-haiku-5-5", "low", revision), default));
+        var stale = Saved(await controller.Put(new("claude-haiku-5-5", "low", revision), default));
         Assert.False(stale.Applied);
         Assert.Equal("claude-opus-5-6", stale.Settings.Model);
     }
 
-    private static OwnerInstructionsController.ChatModelSaveResult Saved(ActionResult<OwnerInstructionsController.ChatModelSaveResult> result) =>
-        Assert.IsType<OkObjectResult>(result.Result).Value as OwnerInstructionsController.ChatModelSaveResult ?? throw new InvalidOperationException();
+    [Fact]
+    public void ChatModelSettingsHaveTheChatAuthorityNotTheNodeManagementPolicy()
+    {
+        // The shared client sends plain requests (no node credential), so the chat model routes must carry no policy.
+        Assert.Equal("api/chat/model-settings", typeof(ChatModelSettingsController).GetCustomAttribute<RouteAttribute>()?.Template);
+        Assert.Empty(AuthorizeAttributes(typeof(ChatModelSettingsController)));
+        Assert.Empty(AuthorizeAttributes(typeof(ChatController)));
+        Assert.DoesNotContain(typeof(OwnerInstructionsController).GetMethods(), m => m.GetCustomAttributes<HttpMethodAttribute>().Any(a => a.Template?.Contains("chat-model") == true));
+    }
+
+    private static IEnumerable<AuthorizeAttribute> AuthorizeAttributes(Type type) =>
+        type.GetCustomAttributes<AuthorizeAttribute>(true).Concat(type.GetMethods().SelectMany(m => m.GetCustomAttributes<AuthorizeAttribute>(true)));
+
+    private static ChatModelSettingsController.ChatModelSaveResult Saved(ActionResult<ChatModelSettingsController.ChatModelSaveResult> result) =>
+        Assert.IsType<OkObjectResult>(result.Result).Value as ChatModelSettingsController.ChatModelSaveResult ?? throw new InvalidOperationException();
 
     private sealed class CaptureLoop : IAegisToolLoop
     {

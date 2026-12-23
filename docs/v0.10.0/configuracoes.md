@@ -81,17 +81,18 @@ Os nomes das seções são os mesmos de antes. O título de cada tela é o nome 
 
 ## Modelo do chat
 
-No cabeçalho da conversa, o botão mostra o modelo e o raciocínio em uso, por
-exemplo **Opus 5.6 · Alto**. Toque nele (ou clique, no computador) para escolher
-outro modelo e outro nível de raciocínio e depois em **Salvar**.
+Na barra de mensagem, ao lado do **+**, o botão mostra o modelo em uso, por
+exemplo **Opus 5.6 ⌄**. Toque nele (ou clique, no computador) para escolher
+outro modelo e outro nível de raciocínio e depois em **Salvar**. O painel abre
+acima da barra. O botão diz o modelo e o raciocínio para leitores de tela.
 
 - **Modelos:** Opus 5.6, Sonnet 5.6 e Haiku 5.5.
 - **Raciocínio:** Baixo, Médio, Alto, Muito alto e Máximo. Quanto mais alto, mais
   tempo a resposta costuma levar e mais raciocínio o modelo faz antes de responder.
 - **Padrão:** Opus 5.6 com raciocínio Alto. Vale enquanto você não salvar outra escolha.
-- **Onde fica:** a escolha é salva no servidor, então o celular e o computador
-  usam a mesma. Ela vale só para as conversas de texto e para as pesquisas
-  iniciadas a partir delas.
+- **Onde fica:** a escolha é salva no servidor (`GET` e `PUT /api/chat/model-settings`),
+  então o celular e o computador usam a mesma. Ela vale só para as conversas de
+  texto e para as pesquisas iniciadas a partir delas.
 - **Conversa de voz (modo mãos livres):** usa sempre o Sonnet 5.6 com raciocínio
   Baixo. Assim a resposta falada começa rápido. Esse modelo de voz é configurado
   no servidor (`AEGIS_ANTHROPIC_VOICE_MODEL` e `AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT`)
