@@ -40,6 +40,7 @@ public sealed class RefusalReplyClientTests
 
         Assert.Equal(2, handler.Count);
         var second = handler.Bodies[1];
+        Assert.True(handler.Bodies[0].TryGetProperty("tools", out _));
         Assert.False(second.TryGetProperty("tools", out _));
         Assert.Equal("claude-sonnet-5-6", second.GetProperty("model").GetString());
         Assert.Equal("low", second.GetProperty("output_config").GetProperty("effort").GetString());
@@ -165,7 +166,8 @@ public sealed class RefusalReplyClientTests
         Assert.Equal(1, handler.Count);
     }
 
-    private static readonly ModelToolRequest Owner = new(new ModelRequest("sys", "pedido original") { AnswerRefusals = true }, []);
+    private static readonly ModelToolRequest Owner = new(new ModelRequest("sys", "pedido original") { AnswerRefusals = true },
+        [new ModelToolDefinition("echo", "Eco", JsonSerializer.SerializeToElement(new { type = "object" }))]);
 
     private static async Task<(string? Answer, LlmRequestAuditData Audit)> Stream(AnthropicMessagesClient client, ModelToolRequest request)
     {
