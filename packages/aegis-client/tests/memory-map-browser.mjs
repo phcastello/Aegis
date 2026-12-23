@@ -294,6 +294,40 @@ async function runStateSuite() {
     await closeMap(page);
   }
 
+  // cleanup: opening and closing 20 times leaves no listener on window, document or media queries, and the heap does not grow
+  mapBody = memoryData({ count: 150, unlinked: 3 });
+  await page.evaluate(() => {
+    const tracked = t => t === window || t === document || t instanceof MediaQueryList;
+    const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+    const items = [];
+    EventTarget.prototype.addEventListener = function (type, l, o) { if (tracked(this) && l) items.push({ t: this, type, l, c: typeof o === 'object' ? !!o?.capture : !!o }); return add.call(this, type, l, o); };
+    EventTarget.prototype.removeEventListener = function (type, l, o) {
+      const c = typeof o === 'object' ? !!o?.capture : !!o;
+      const i = items.findIndex(x => x.t === this && x.type === type && x.l === l && x.c === c);
+      if (i >= 0) items.splice(i, 1);
+      return remove.call(this, type, l, o);
+    };
+    window.__liveListeners = () => items.length;
+  });
+  const cdp = await context.newCDPSession(page);
+  const heap = async () => { await cdp.send('HeapProfiler.collectGarbage'); const { metrics } = await cdp.send('Performance.getMetrics'); return metrics.find(m => m.name === 'JSHeapUsedSize').value; };
+  await cdp.send('Performance.enable');
+  const cycle = async () => {
+    await page.locator('.memory-map-button').click();
+    await page.locator('.mm-root[data-state="ready"]').waitFor({ timeout: 30000 });
+    await pause(250);
+    await closeMap(page);
+  };
+  for (let i = 0; i < 3; i++) await cycle();
+  const listenersBefore = await page.evaluate(() => window.__liveListeners());
+  const heapBefore = await heap();
+  for (let i = 0; i < 20; i++) await cycle();
+  const listenersAfter = await page.evaluate(() => window.__liveListeners());
+  const heapAfter = await heap();
+  assert.equal(listenersAfter, listenersBefore, 'no listener is left on window, document or media queries after 20 openings');
+  assert.ok(heapAfter - heapBefore < 4 * 1024 * 1024, `heap after 20 openings grew ${Math.round((heapAfter - heapBefore) / 1024)} KiB`);
+  console.log(`cleanup: listeners ${listenersBefore} -> ${listenersAfter}, heap ${Math.round(heapBefore / 1024)} -> ${Math.round(heapAfter / 1024)} KiB`);
+
   // reduced motion: nothing drifts
   const reduced = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   const reducedPage = await newPage(reduced, 'windows');
