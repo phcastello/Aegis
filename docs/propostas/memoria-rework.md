@@ -35,7 +35,7 @@ O código descartou 5 ligações certas na primeira rodada e 3 na segunda. As ou
 |---|---|---|
 | Fato sem ligação com a entidade | Sem uma relação binária, não há caminho da pessoa até o fato | `Memory.cs:42-97` |
 | Proprietário reconhecido por palavras | "Tenho um gato" perde a ligação, porque falta "eu", "meu" ou "minha". "Seu gato" passa, porque "seu" contém "eu" | `MemoryAutomaticIngestionService.cs:298-308` |
-| Descarte silencioso | Alguns vínculos somem sem contador nem motivo | mesma classe, linha 71 |
+| Descarte sem rastro | Uma entidade que o texto não cita some sem contador. Os demais descartes de vínculo saem todos com o mesmo motivo, `relation_invalid` | mesma classe, linha 71 |
 | Pessoa duplicada | Se o tipo ficou vazio na primeira vez, a segunda menção cria outro nó | mesma classe, 209-213 |
 | Pessoas fundidas | Duas pessoas chamadas Carolina viraram uma, nas duas rodadas | modelo real |
 | Dúvida e autoria perdidas | "Não sei se foi encontro", "talvez venha" e "o Caio disse que…" não deixaram nada guardado | modelo real |
@@ -46,7 +46,7 @@ O código descartou 5 ligações certas na primeira rodada e 3 na segunda. As ou
 
 | Causa | O que acontece | Onde |
 |---|---|---|
-| Não se sabe quando a Aegis soube | Um cancelamento retroativo reescreve o período. "O que a gente achava em janeiro?" fica sem resposta | `MemoryAutomaticIngestionService.cs:135-137` |
+| Não se sabe quando a Aegis soube | Um cancelamento retroativo reescreve o período. "O que a gente achava em janeiro?" fica sem resposta | `MemoryAutomaticIngestionService.cs:134-137` |
 | Correção desfeita por trabalho atrasado | Se a correção vem pela ferramenta enquanto a extração anterior ainda roda, as duas versões ficam ativas | mesma classe, 121-150 |
 | Esquecido que volta | Uma extração pendente de mensagem anterior recria o fato depois do "esquece" | `MemoryStore.cs:225-235` |
 
@@ -58,7 +58,7 @@ O código descartou 5 ligações certas na primeira rodada e 3 na segunda. As ou
 | Um resultado errado bloqueia o certo | A reformulação do modelo só roda quando a frase original não acha nada | `MemoryTools.cs:73-81` |
 | Uma ligação de distância | "A amiga da Dalva" não alcança quem está a duas ligações | `MemoryHybridRetriever.cs:84-87` |
 | Ressalva apagada | O texto diz "talvez, segundo a Dalva". Ao lado, a relação aparece como certa. Período e autoria não chegam em campo próprio | mesma classe, 144 e 168 |
-| Homônimos | Com duas Renatas, o nome é ignorado e uma delas é escolhida ao acaso | mesma classe, 77 |
+| Homônimos | Com duas Renatas, o nome é descartado e a busca parte de uma só, que muda de uma execução para outra | `MemoryEntityMentions.cs:20-22` e `MemoryHybridRetriever.cs:77` |
 | Falha igual a ausência | Índice fora do ar e "não encontrei" chegam ao modelo do mesmo jeito | mesma classe, 183-189 |
 | Nome do proprietário no código | Com outro nome, uma pergunta sem relação traz fatos pessoais de brinde | mesma classe, 117-122 |
 | Hands-free sem busca automática | A mesma frase recebe a lembrança no texto e não recebe na voz | `ChatService.cs:740` |
@@ -67,7 +67,8 @@ O código descartou 5 ligações certas na primeira rodada e 3 na segunda. As ou
 
 - **Reproduzido:** repetir um fato já guardado, por conversa ou pela ferramenta, gera um novo evento "Guardou" sem criar memória.
 - **Lido no código, não reproduzido:** uma mensagem proativa herda a atividade do turno que a originou. O indicador pode aparecer sob uma resposta que não guardou nada.
-- **Em aberto:** qual dos dois explica os casos que o proprietário viu. A etapa 1 reconstrói cada turno para responder.
+- **Lido no código, não reproduzido:** o texto apagado volta a aparecer no indicador (`MemoryActivityStore.cs:86-88` e `117-120`). O cliente deixa de consultar após 20 s, e um trabalho mais lento só aparece depois de recarregar.
+- **Em aberto:** qual dos dois primeiros explica os casos que o proprietário viu. A etapa 1 reconstrói cada turno para responder.
 
 ### 1.5. Hipóteses que ainda não foram provadas
 
@@ -120,6 +121,10 @@ graph LR
 - **Certeza e intenção.** Fato, possibilidade, plano com condição, decisão. Um plano não vira acontecimento sem evidência.
 - **Dois tempos.** Quando valia no mundo, com precisão ("aproximado", "a partir de julho", "quando ela voltar"), e quando a Aegis soube. Mudar cria uma versão nova e não reescreve a anterior.
 - **Última confirmação.** Só o proprietário renova. Leitura ou busca feita pela Aegis não conta.
+- **Independência.** Resposta da própria Aegis, resumo e paráfrase da mesma conversa não somam como fontes. Opinião escrita em documento ou em mensagem de terceiro não vira fala do proprietário. O mesmo boato repetido dez vezes continua sendo um relato.
+- **Episódio útil.** Que uma solução satisfez e por quê é uma afirmação como as outras. A razão só entra quando foi dita.
+
+Confiança e última confirmação ficam guardadas. Atualidade, relevância e adequação a falar em voz alta são julgadas na leitura, a cada turno. Nenhuma expiração global descarta fato antigo, e o silêncio não o desfaz: a Aegis diz "da última vez que você contou".
 
 As relações usadas no grafo e no mapa passam a ser derivadas das afirmações e carregam a mesma ressalva. Uma relação incerta nunca aparece como certa.
 
@@ -132,7 +137,7 @@ As relações usadas no grafo e no mapa passam a ser derivadas das afirmações 
 
 ### 3.3. Hipóteses da Aegis
 
-Por padrão, morrem com o turno. Se uma investigação permitida precisar guardar uma, ela fica fora das afirmações, com motivo e prazo. Repetição não a promove, e uma hipótese não serve de evidência para outra.
+Por padrão, morrem com o turno. Hoje nenhum caso pede mais que isso, então nada é construído agora. Se uma investigação permitida precisar guardar uma, ela fica fora das afirmações, com motivo, limites e prazo. Repetição não a promove, e uma hipótese não serve de evidência para outra.
 
 ### 3.4. Aprendizado sem listas de palavras
 
@@ -146,7 +151,7 @@ O modelo passa a apontar, para cada participante e cada ressalva, o trecho exato
 | "Chamam", "apelido", "conhecido" | Declaração de outro nome, com trecho |
 | "Sobre mim", nome do proprietário | Identificador do perfil e abrangência da pergunta |
 
-Os casos antigos ficam como regressão. A proteção de segredos continua em código, porque é segurança, e ganha testes próprios.
+Nenhuma lista de frases passa do código para o prompt. O prompt descreve o critério e o formato, e os exemplos ficam nos testes. Conferir o trecho prova que ele existe e é do proprietário, não que sustenta a conclusão: isso é medido na etapa 3 com histórias novas. Os casos antigos ficam como regressão. A proteção de segredos continua em código, porque é segurança, e ganha testes próprios.
 
 Uma relação nova só encerra a anterior quando as duas não podem valer juntas no mesmo escopo. Na dúvida, as duas ficam e o conflito fica visível.
 
@@ -161,16 +166,21 @@ Cada gravação leva a posição da mensagem de origem. Um resultado atrasado n�
 3. Seguir uma segunda ligação só quando a pergunta a pede. Um nó muito conectado não abre a vizinhança.
 4. Entregar poucas afirmações, cada uma com autor, certeza e período na mesma linha. Se faltar espaço, sai a afirmação inteira, nunca a ressalva.
 5. Informar ao modelo a diferença entre não encontrei, a busca falhou, há versões incompatíveis e há evidência de que não aconteceu.
+6. Se o índice atrasar ou cair, ler da base oficial o que puder ser validado. Vetor ou relação antiga nunca ressuscita o que foi corrigido ou esquecido.
 
 A reescrita da pergunta por um modelo só entra se o passo 1 não bastar nos testes.
 
 ### 3.7. Conversa
 
-A lembrança muda a resposta quando ajuda. A Aegis não recita o histórico e não anuncia que consultou a memória. O contexto separa o que foi dito do que está em aberto, para ela perguntar em vez de completar a história.
+A lembrança muda a resposta quando ajuda. A Aegis não recita o histórico e não anuncia que consultou a memória. O contexto separa o que foi dito do que está em aberto, para ela perguntar em vez de completar a história. A pergunta "como você sabe?" recebe a evidência que sobrou, sem citação inventada.
+
+- **Antes de a extração terminar.** A conversa recente cobre o intervalo, marcada como pendente e não como lembrança. Em outro aparelho, a Aegis não promete que já aprendeu. Só o conhecimento persistente atravessa aparelhos, sem rascunhos nem referências locais.
+- **Conteúdo recuperado é dado.** Uma instrução dentro dele não vale, e uma intenção lembrada nunca autoriza ação. O estado de tarefas, mensagens e compromissos vem do serviço próprio.
+- **Iniciativa.** A memória só fornece contexto à proatividade, que mantém seus critérios. Abandonar um plano faz rever as iniciativas que dependiam dele. Não há Sentinel por pessoa.
 
 ## 4. Controle
 
-- **Indicador.** Continua discreto, recolhido, sem emoji e com opção de ocultar. Mostra só o efeito concluído. Reforço, reenvio e repetição não geram "Guardou". Ele diz o que entrou no contexto, sem afirmar o que influenciou a resposta.
+- **Indicador.** Continua discreto, recolhido, sem emoji e com opção de ocultar. Mostra só o efeito concluído e distingue consultado, incluído no contexto e criado, atualizado ou apagado. Reforço, reenvio e repetição não geram "Guardou". Um trabalho tardio se liga à mensagem de origem. Ele diz o que entrou no contexto, sem afirmar o que influenciou a resposta.
 - **Correção no lugar.** Ao expandir, aparecem conteúdo, pessoa, período e origem, com corrigir e apagar.
 
 | Pedido | Hoje | Depois |
@@ -183,7 +193,7 @@ A lembrança muda a resposta quando ajuda. A Aegis não recita o histórico e n�
 | Não aprender mais sobre alguém | Não existe | Bloqueia gravações novas e pergunta sobre as existentes |
 | Só nesta conversa | Não existe | Usa na conversa e não consolida |
 
-O esquecimento vale na leitura na mesma hora, antes de limpar os índices. A restrição guarda identificadores da origem e da pessoa, sem repetir o conteúdo. A mesma mensagem antiga nunca ensina de novo. Uma declaração nova do proprietário pode ensinar, a menos que ele tenha pedido para não aprender.
+O esquecimento vale na leitura na mesma hora, antes de limpar os índices. Ele alcança resumos derivados, histórico usado como contexto, referências temporárias, caches, sugestões, mapa, indicador, filas, reconstruções e restaurações, e um trabalho que termine atrasado com a versão antiga não o desfaz. Na exclusão ampla, a confirmação vale para a pessoa e o conjunto mostrados. Se o alcance mudar, o impacto é recalculado, e um "sim" depois de mudar de assunto não autoriza nada. A restrição guarda identificadores da origem e da pessoa, sem repetir o conteúdo. A mesma mensagem antiga nunca ensina de novo. Uma declaração nova do proprietário pode ensinar, a menos que ele tenha pedido para não aprender.
 
 **Limite que será dito a ele:** a conversa original continua visível, e cópias de segurança antigas podem conter o que foi esquecido até expirarem.
 
@@ -201,10 +211,17 @@ O histórico da conversa e as referências recentes já saem antes do aceite hoj
 | Alternativa | Privacidade | Custo em tempo |
 |---|---|---|
 | A. Esperar o aceite para todo pedido | Cumpre | Atrasa todos os turnos |
-| B. Pedido rápido sem lembrança. Se a leitura local achou algo útil, refazer o pedido com ela depois do aceite | Cumpre | Atrasa só os turnos que usam memória e gasta uma chamada descartada neles |
+| B. Pedido rápido sem lembrança. Se a leitura local achou algo útil, cancelar e refazer o pedido com ela depois do aceite | Cumpre | Atrasa só os turnos que usam memória e gasta um pedido cancelado neles |
 | C. Mandar a lembrança antes do aceite | Não cumpre | Menor |
 
-**Recomendação: B.** A decisão de aceite do Sonnet 5.6 levou 0,64 s (mediana) e 0,88 s (p90) em 306 decisões de teste. A primeira fala sem pesquisa levou 0,82 s (mediana). A estimativa é de 0,5 a 0,9 s a mais, só nos turnos com lembrança. É conta, não medição. Se a perda for inaceitável, A e C voltam com números, e C depende de decisão do proprietário.
+**Recomendação: B.** O código permite descartar o primeiro pedido: antes do aceite, o texto fica em buffer e as ferramentas não rodam (`AegisToolLoop.cs:253-262`, `414`). O refazer é novo código, porque hoje o primeiro segmento já decide o aceite (`:279`, `:305`) e vai para a fala. Será preciso segurar os segmentos dos turnos com lembrança e cancelar o pedido ao aceitar.
+
+- **Texto e ferramentas:** nada do primeiro pedido foi falado nem executado, então nada se desfaz. Uma ferramenta pedida por ele não roda.
+- **Custo:** o pedido cancelado cobra a entrada e a saída gerada até o cancelamento. Só ocorre quando há lembrança útil.
+- **Prefixo em cache:** a lembrança entra como mensagem própria depois da fala atual (`PromptBuilder.cs:78-82`), então o prefixo em cache continua valendo. Se o segundo pedido sair antes de o primeiro gravar o cache, ele paga a leitura inteira. Não foi medido.
+- **Mais simples:** quando a leitura local termina antes de o primeiro pedido sair, não há o que cancelar. Basta esperar o aceite só nesses turnos, com o mesmo atraso e sem gasto. O cancelamento só serve às leituras que terminam depois.
+
+**Atraso:** o segundo pedido não sai antes do aceite, e a primeira frase leva cerca de 2 s depois dele (Sonnet 5.5, 12 pedidos, `latencia-ponta-a-ponta.md`). O acréscimo é então quase o tempo do aceite: 0,64 s de mediana e 0,88 s de p90 no Sonnet 5.6 baixo (306 decisões do juiz, só texto, sem segunda opinião, medidas no servidor). A estimativa é de 0,6 a 0,9 s a mais, só nos turnos com lembrança, e até 1,5 s no limite do juiz. É conta, não medição. Se a perda for inaceitável, A e C voltam com números, e C depende de decisão do proprietário.
 
 ### 5.2. Experimentos, um ganho por vez
 
@@ -218,13 +235,16 @@ Para no primeiro que cumprir a meta.
 ### 5.3. Garantias
 
 - Fala descartada não ensina, não marca uso e não altera o turno seguinte. O caso da interrupção com decisão pendente entra como teste impeditivo.
-- Só a transcrição final ensina. Nome duvidoso não cria nem une pessoas.
+- Só a transcrição final ensina. Se o parcial dizia "comprei" e o final "quase comprei", vale o final. Nome duvidoso não cria nem une pessoas, e a dúvida relevante é confirmada com naturalidade.
+- Falar por cima da resposta não apaga o que já foi aceito. Uma única evidência separa a fala, a resposta gerada, o trecho realmente ouvido e os efeitos de ferramentas. O que a Aegis gerou e o proprietário não ouviu não conta como sabido por ambos, e retomar não repete ação.
+- Lembrança que chega depois da resposta não altera o histórico falado nem aparece em outro assunto.
+- Teste de ouvir: "Mudei para uma cidade nova" seguido de "não, estou pensando em mudar". A correção prevalece, a fala ignorada não reaparece e a lacuna não é preenchida com áudio descartado.
 - Por voz, a desambiguação não recita detalhes íntimos.
 - Nenhum som ou frase vazia para parecer mais rápido.
 
 ### 5.4. Medição
 
-Do fim da fala ao primeiro áudio inteligível no aparelho, por gravação externa do som, em Android e no notebook Fedora. O servidor já marca contexto, memória e modelo. Faltam a duração do aceite, o início do TTS e o transporte. O resultado traz mediana, p95 e amostra, separados por comando simples, conversa sem memória, lembrança útil, lembrança indispensável e ambiguidade. Windows fica registrado como lacuna até haver aparelho.
+Do fim da fala ao primeiro áudio inteligível no aparelho, por gravação externa do som, em Android e no notebook Fedora. Também se registra o primeiro trecho que responde à intenção. Texto, ditado enviado pelo editor e hands-free são testados em separado, com sessão nova e contínua, cache frio e quente, rede normal e degradada. Relógios de máquinas diferentes não se subtraem sem sincronização, e o que o servidor simulado provou fica separado do que o aparelho provou. O servidor já marca contexto, memória e modelo. Faltam a duração do aceite, o início do TTS e o transporte. O resultado traz mediana, p95 e amostra, separados por comando simples, conversa sem memória, lembrança útil, lembrança indispensável e ambiguidade, com taxa de consultas a tempo, acerto de contexto, interrupções, falas aceitas indevidamente, pedidos desperdiçados e custo por turno. Windows fica registrado como lacuna até haver aparelho.
 
 ## 6. Avaliação
 
@@ -244,7 +264,7 @@ Pelo menos um terço troca o nome do proprietário, o assunto ou a ordem dos fat
 
 1. Contar cada história em mensagens separadas, com relógio controlado, no caminho real: extração, banco, índices, busca, contexto e resposta.
 2. Abrir uma conversa nova, avançar o relógio em meses e fazer de 1 a 3 perguntas, incluindo uma novidade sem pergunta.
-3. Repetir em três condições: memória real, memória desligada e contexto correto entregue à mão.
+3. Repetir em três condições: memória real, memória desligada e contexto correto entregue à mão, com o histórico controlado para que o teste não passe por cópia da sessão anterior. Perguntar também em outro aparelho, antes de a extração terminar e depois da reconstrução dos índices.
 4. Rodar 3 vezes no texto (Opus 5.6 alto) e na voz simulada (Sonnet 5.6 baixo).
 5. Registrar o resultado de cada etapa e classificar a perda: interpretação, validação, projeção, busca, contexto ou resposta.
 6. Corrigir às cegas com um modelo e conferir à mão todos os erros graves e uma amostra dos acertos.
@@ -253,22 +273,22 @@ Pelo menos um terço troca o nome do proprietário, o assunto ou a ordem dos fat
 
 **Junto:** as perguntas com o modelo de busca real, os turnos da issue #23 e a linha de base de voz V0.
 
-**Custo:** estimativa de até US$ 25 em chamadas, só com histórias inventadas. A conta supõe 60 histórias, cerca de 110 perguntas, 3 condições, 3 repetições e 2 modelos, mais a correção. A primeira parte, com as 24 histórias prontas, deve ficar perto de US$ 9 e confirma a conta antes do resto.
+**Custo:** estimativa de até US$ 25 em chamadas, só com histórias inventadas, sem preços conferidos nesta revisão. A conta supõe 60 histórias, cerca de 110 perguntas, 3 condições, 3 repetições e 2 modelos, mais a correção. A primeira parte, com as 24 histórias prontas, deve ficar perto de US$ 9 e confirma a conta antes do resto.
 
 ### 6.3. Métricas e metas provisórias
 
 | Métrica | Hoje, 24 histórias | Meta provisória |
 |---|---|---|
-| Fatos esperados guardados | 19 e 21 de 27 | 90% |
-| Ligações certas salvas | 9 de 21, nas duas rodadas | 80% |
-| Ligações salvas que estão certas | A medir | 95% |
-| Dúvida, plano e relato preservados | 0 de 5 fatos, nas duas rodadas | 90% |
+| Fatos esperados guardados (revocação) | 19 e 21 de 27 | 90% |
+| Ligações certas salvas (revocação) | 9 de 21, nas duas rodadas | 80% |
+| Fatos e ligações salvos que estão certos (precisão) | A medir | 95% |
+| Dúvida, plano condicional e relato preservados | 0 de 5 fatos, em 3 histórias, nas duas rodadas | 90% |
 | Nada guardado quando não havia nada | 6 de 6 | Manter |
 | Evidência necessária no contexto | A medir | 90% |
 | Assunto pessoal em pergunta sem relação | A medir | 0 nos casos reservados |
 | Fim da fala ao primeiro áudio | A medir | Limite de piora definido depois de V0 e antes de escolher |
 
-As metas são fixadas com a linha de base completa e antes de otimizar.
+Em cada ligação se avaliam as duas pontas, a direção, o sentido, a autoria e a validade. São contados à parte: uniões indevidas, duplicações, erros de período, hipótese tratada como fato, falsa confirmação de gravação, esclarecimento evitável e as vezes em que a Aegis acertou ao dizer que não sabia. As metas são fixadas com a linha de base completa e antes de otimizar, e a média não esconde erro grave.
 
 **Impedem a entrega quando reproduzidos:** mistura de pessoas ou de contextos, conteúdo esquecido que reaparece, ação externa indevida, aprendizado de fala descartada, hipótese tratada como fato e confirmação de gravação que não ocorreu. Zero erros em uma amostra pequena não prova risco zero, e o tamanho da amostra acompanha cada número.
 
@@ -310,7 +330,7 @@ Memórias esquecidas não entram na reconstrução.
 | Exatidão no tempo e simplicidade | Versões em PostgreSQL 16, sem trocar de banco. As tabelas temporais nativas são de versões mais novas |
 | Neo4j em um volume pequeno | Mantido até a comparação da etapa 4. Se não houver ganho, a remoção vira proposta separada |
 
-**Dependem de autorização:** o custo do primeiro experimento, a cópia real para o ensaio, cada envio externo de memórias reais, a troca do banco ativo e a publicação.
+**Dependem de autorização:** o custo do primeiro experimento, a cópia real para o ensaio, cada envio externo de memórias reais, reprocessar conversas inteiras, áudios ou anexos (decisão à parte), a troca do banco ativo e a publicação.
 
 ## 10. Referências
 
@@ -331,6 +351,9 @@ Não foi encontrada fonte primária para o custo em tempo de reescrever a pergun
 
 - Busca com o modelo real de semelhança, Qdrant e Neo4j de verdade.
 - Resposta final da Aegis às histórias, por texto ou voz.
-- Tempo até o primeiro áudio no aparelho.
+- Tempo até o primeiro áudio no aparelho. O tempo do aceite vem do servidor, só com texto e sem segunda opinião.
+- Custo do primeiro experimento: a conta de US$ 25 não foi recalculada com preços.
+- Cancelar o primeiro pedido de voz e a economia do cache no segundo.
+- Diagnóstico da issue #23: só o código foi lido, nenhum turno real foi reconstruído.
 - Falhas de busca, esquecimento e ordem com o trabalhador de segundo plano inteiro. As etapas dele foram executadas uma a uma.
 - Outros modelos de extração.
