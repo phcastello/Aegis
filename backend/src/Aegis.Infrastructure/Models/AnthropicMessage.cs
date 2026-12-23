@@ -17,6 +17,8 @@ internal static class AnthropicMessage
         var stopReason = String(response, "stop_reason");
         if (stopReason is "max_tokens" or "model_context_window_exceeded")
             throw new InvalidOperationException("Incomplete Claude message.");
+        // A refused message keeps its text and drops its tool calls: they are never run and never replayed.
+        var refused = stopReason == "refusal";
 
         var content = Content(response);
         var text = new System.Text.StringBuilder();
@@ -41,17 +43,26 @@ internal static class AnthropicMessage
                     break;
             }
         }
-        if (stopReason is not null && (stopReason == "tool_use") != (calls.Count > 0))
+        if (refused) calls.Clear();
+        else if (stopReason is not null && (stopReason == "tool_use") != (calls.Count > 0))
             throw Invalid();
 
         var items = Project(response).GetProperty("output").EnumerateArray().ToList();
+        if (refused) items.RemoveAll(item => String(item, "type") == "function_call");
         var answer = text.ToString().Trim();
         metadataJson = WebResearchMetadata.Merge(metadataJson, items, answer, calls.Count == 0);
         // Only this envelope is replayable. Never send projections back alongside it.
-        items.Insert(0, JsonSerializer.SerializeToElement(new { type = "anthropic_message", role = "assistant", content, prefix }));
+        object replay = refused ? content.EnumerateArray().Where(block => String(block, "type") != "tool_use").ToList() : content;
+        items.Insert(0, JsonSerializer.SerializeToElement(new { type = "anthropic_message", role = "assistant", content = replay, prefix }));
         return new ModelToolResponse(answer, "anthropic", String(response, "model") ?? audit.Model,
             ModelPurpose.Chat, calls, items, String(response, "id"), metadataJson, audit);
     }
+
+    /// <summary>The safety category and the explanation the API gives for a refusal; both are null when absent.</summary>
+    internal static (string? Category, string? Explanation) RefusalDetails(JsonElement response) =>
+        response.TryGetProperty("stop_details", out var details) && details.ValueKind == JsonValueKind.Object
+            ? (String(details, "category"), String(details, "explanation"))
+            : (null, null);
 
     internal static JsonElement Project(JsonElement response)
     {

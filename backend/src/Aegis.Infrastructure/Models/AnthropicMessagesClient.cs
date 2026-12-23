@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
@@ -21,6 +22,17 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
 {
     private const string Provider = AiProviderOptions.Anthropic;
     private const int MaxContinuations = 4;
+    // Same budget as the memory extraction: the owner waits for the refusal reply, but never indefinitely.
+    private static readonly TimeSpan RefusalReplyTimeout = TimeSpan.FromSeconds(30);
+    private static readonly JsonSerializerOptions WithoutNulls = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private const string RefusalRules =
+        "Você recebe um pedido do proprietário que foi recusado pelo modelo que o recebeu; você diz essa recusa no lugar dele. " +
+        "Nesta resposta você não tem ferramentas. Fale na primeira pessoa, como se você tivesse recebido o pedido e o recusado, " +
+        "com a personalidade habitual da Aegis, no idioma do proprietário. " +
+        "Use uma ou duas frases curtas, com o motivo em palavras do dia a dia, usando somente a categoria e a explicação informadas. " +
+        "Não tente responder ao pedido, não ofereça formas de contorná-lo e não invente outro motivo. " +
+        "Se houve texto mostrado antes, não o repita: diga só a recusa. Não mencione provedores, sistemas de segurança nem nomes de modelos. " +
+        "Responda só com o texto da recusa, sem marcações.";
 
     internal static HttpRequestMessage CreateRequest(string json, string apiKey)
     {
@@ -164,6 +176,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 }
 
                 var responseModel = AnthropicMessage.String(response, "model") ?? model;
+                var (refusalCategory, refusalExplanation) = AnthropicMessage.RefusalDetails(response);
                 var metadata = JsonSerializer.Serialize(new
                 {
                     provider = Provider, purpose = request.Request.Purpose.ToString(), requestMetadata = request.Request.Metadata,
@@ -171,14 +184,68 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                     usage = usage.Summary
                 });
                 var audit = new LlmRequestAuditData(Provider, responseModel, true, timer.ElapsedMilliseconds, safeRequest,
-                    status, JsonSerializer.Serialize(new { stop_reason = stop, usage = usage.Summary }), null, null);
+                    status, JsonSerializer.Serialize(new { stop_reason = stop, stop_category = refusalCategory, usage = usage.Summary }, WithoutNulls), null, null);
                 var result = AnthropicMessage.Parse(response, audit, metadata, prefix);
-                yield return new ModelToolStreamChunk(stream ? null : result.Content, true, result.ToolCalls,
-                    result.OutputItems, result.ResponseId, result.Provider, result.Model, result.Purpose, result.MetadataJson, audit);
+                // Only owner-facing turns get the refusal in words; background work keeps the partial answer it always had.
+                var refusal = stop == "refusal" && request.Request.AnswerRefusals
+                    ? await AnswerRefusalAsync(request, response, result.Content, refusalCategory, refusalExplanation, token)
+                    : null;
+                yield return new ModelToolStreamChunk(stream ? null : Joined(result.Content, refusal?.Reply), true, result.ToolCalls,
+                    result.OutputItems, result.ResponseId, result.Provider, result.Model, result.Purpose, result.MetadataJson, audit,
+                    Refusal: stream ? refusal : null);
                 yield break;
             }
         }
     }
+
+    // One tool-free call. Its request is the original text, the category and the explanation the API gave, and what was already shown.
+    private async Task<ModelRefusal> AnswerRefusalAsync(ModelToolRequest request, JsonElement response, string shown,
+        string? category, string? explanation, CancellationToken ct)
+    {
+        var voice = options.Value.VoiceModel;
+        var model = AnthropicMessage.String(response, "model") == voice ? options.Value.ChatModel : voice;
+        var input = $"Pedido do proprietário:\n<pedido>\n{request.Request.Input}\n</pedido>\n" +
+            $"Categoria informada pela API: {category ?? "nenhuma"}\nExplicação informada pela API: {explanation ?? "nenhuma"}\n" +
+            $"Texto já mostrado antes da recusa: {(shown.Length > 0 ? shown : "nenhum")}";
+        var ask = new ModelToolRequest(new ModelRequest($"{request.Request.Instructions}\n\n{RefusalRules}", input,
+            Model: model, ReasoningEffort: "low"), []);
+        string? reply = null;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(RefusalReplyTimeout);
+            reply = await SendRefusalReplyAsync(ask, deadline.Token);
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            // Only the type is logged: never the request or the refusal text.
+            logger?.LogWarning("Refusal reply unavailable: {Error}", error.GetType().Name);
+        }
+        return new ModelRefusal(category, reply ?? RefusalLastResort(category));
+    }
+
+    private async Task<string?> SendRefusalReplyAsync(ModelToolRequest ask, CancellationToken ct)
+    {
+        var payload = JsonSerializer.Serialize(AnthropicPayload.Create(ask, options.Value, stream: false));
+        using var message = CreateRequest(payload, options.Value.ApiKey!);
+        using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        var root = doc.RootElement;
+        if (AnthropicMessage.String(root, "stop_reason") != "end_turn") return null;
+        var text = string.Concat(root.GetProperty("content").EnumerateArray()
+            .Where(block => AnthropicMessage.String(block, "type") == "text")
+            .Select(block => AnthropicMessage.String(block, "text")));
+        return text.Trim() is { Length: > 0 } reply ? reply : null;
+    }
+
+    // The only text the owner sees when the second model refuses too, or fails, or answers nothing.
+    private static string RefusalLastResort(string? category) =>
+        $"Não consigo atender a este pedido. Recusa de segurança{(category is { Length: > 0 } name ? $" (categoria: {name})" : "")}. " +
+        "Se quiser, reformule ou peça outra coisa.";
+
+    private static string? Joined(string? shown, string? reply) =>
+        reply is null ? shown : string.IsNullOrEmpty(shown) ? reply : shown + "\n\n" + reply;
 
     private sealed class UsageTotals
     {
