@@ -129,3 +129,14 @@ test('nothing forgotten or superseded is in the model: only what the server sent
 test('truncation flag is kept for the view', () => {
   assert.equal(model.buildMapModel(memoryData({ truncated: true })).truncated, true);
 });
+
+test('a node that only appears in a link is still a star, so its link is kept', () => {
+  const data = memoryData({ count: 4 });
+  data.nodes.push({ id: 'bare', name: 'Sem fatos', aliases: [], kind: 'PLACE', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [], mentions: [] });
+  data.nodes.push({ id: 'lonely', name: 'Sozinho', aliases: [], kind: 'PLACE', isOwner: false, createdAt: '2020-01-01T00:00:00Z', facts: [], mentions: [] });
+  data.links = [link('x', 'n0', 'bare')];
+  const built = model.buildMapModel(data);
+  assert.ok(built.indexById.has('bare'), 'linked node kept');
+  assert.equal(built.links.length, 1);
+  assert.ok(!built.indexById.has('lonely'), 'a node with nothing at all stays out');
+});

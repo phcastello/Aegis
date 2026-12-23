@@ -177,13 +177,15 @@ async function runMapSuite(platform, viewport) {
   await pause(1500);
   assert.equal(await page.evaluate(() => window.__mapa.state().focus), target.id, 'the tapped star has the focus');
   for (const text of await page.locator('#sheet .rs').allInnerTexts()) assert.ok(!/[A-Z]{2,}_[A-Z]/.test(text) && !/_/.test(text), `no code in "${text}"`);
-  assert.equal(await page.locator('#sheet .tag').filter({ hasText: /^certo$/ }).count() >= 0, true);
+  assert.equal(await page.locator('#sheet .tag').filter({ hasText: /^certo$/ }).count(), 0, 'no "certo" tag when certainty is unknown');
   assert.equal(overlapsAny(await labels(page)), null, 'no overlapping labels when focused');
   await page.screenshot({ path: join(shots, `${platform}-focus.png`) });
   const rel = page.locator('#sheet .rel').first();
   if (await rel.count()) { await rel.click(); await pause(1200); }
   await page.locator('#sheet [data-act="close"]').click();
   await page.waitForFunction(() => window.__mapa.state().focus === null);
+  await page.evaluate(() => window.__mapa.settle(3000));
+  assert.deepEqual(await page.evaluate(() => window.__mapa.nodes().filter(n => n.a < 0.99).map(n => n.id)), [], 'no star stays dimmed after the focus closes');
 
   // the list opens as a dialog, shows Sem ligação, closes with its button and gives the focus back
   await page.locator('#bList').click();

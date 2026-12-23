@@ -70,7 +70,7 @@ export function realisticData() {
   const links = []; const seen = new Set();
   const add = (a, b, i) => { const k = a + '|' + b; if (a === b || seen.has(k)) return; seen.add(k); const p = pick(preds); links.push({ id: `l${i}`, from: a, to: b, label: p, ended: R() < .1, validFrom: null, validUntil: null, createdAt: iso('2023-05', 3), certainty: null, facts: p === 'REMINDER_ABOUT' ? [`n${(i % 40)}f0`] : [] }); };
   let li = 0;
-  for (let i = 0; i < 17; i++) add('dona', `n${Math.floor(R() * 47)}`, li++);
+  for (let i = 0; i < 17; i++) add('dona', `n${Math.floor(R() * 46)}`, li++);
   const chain = [[1, 2], [2, 3], [3, 4], [10, 11], [11, 12], [12, 13], [13, 10], [20, 21], [21, 22], [30, 31], [35, 36]];
   for (const [a, b] of chain) add(`n${a}`, `n${b}`, li++);
   const hasFact = new Set(links.flatMap(l => l.facts));

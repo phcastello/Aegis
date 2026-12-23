@@ -114,9 +114,11 @@ export function buildMapModel(data: MemoryMapData): MapModel {
   const ownerId = owners[0]?.id ?? null;
   const factTextById = new Map<string, string>();
   const nodes: MemoryMapNode[] = [];
+  const linked = new Set(data.links.flatMap(link => [link.from, link.to]));
   for (const node of data.nodes) {
     for (const fact of [...node.facts, ...node.mentions]) factTextById.set(fact.id, fact.text);
-    if (node.facts.length || node.mentions.length || node.isOwner) nodes.push(node);
+    // a node that only appears in a link is still a star: dropping it would drop the link too
+    if (node.facts.length || node.mentions.length || node.isOwner || linked.has(node.id)) nodes.push(node);
   }
   for (const fact of data.unlinked) factTextById.set(fact.id, fact.text);
   const indexById = new Map<string, number>();

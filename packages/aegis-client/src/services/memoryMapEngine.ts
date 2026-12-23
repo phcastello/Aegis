@@ -44,7 +44,7 @@ interface Glide { d: number; f: { x: number; y: number; z: number; l: number }; 
 interface Pair { o: Star; l: Thread; sc: number; all: number; rel: number }
 interface Item { o: Star; l: Thread; e: Pair; ang: number; ox: number; oy: number; blk: Block; bx: number; by: number; ra: boolean }
 interface Block { o: Star; l: Thread | null; lines: string[]; nw: number; lh: number; font: string; big: boolean; chip: string | null; cw: number; w: number; h: number; cap?: string; capw?: number; dashed?: boolean; ended?: boolean; veil?: boolean; bx?: number; by?: number; ra?: boolean }
-interface GroupCap { a: number; x: number; y: number; ok: number; nm: string; w: number }
+interface GroupCap { a: number; x: number; y: number; ok: number; nm: string; w: number; ci?: number }
 interface Prev { x: number; y: number; z: number; s: number }
 interface LastFocus { f: Star; items: Item[]; fb: Block; lt: number }
 type Box4 = [number, number, number, number];
@@ -823,9 +823,12 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     // each keeps its own fade and glides instead of popping
     tx.font = F_CAP; tx.letterSpacing = '1.6px'; const w = tx.measureText(name).width; tx.letterSpacing = '0px';
     let b: Box4 | null = null, px = 0, py = 0;
-    for (const [qx, qy] of cs) {
-      const c: Box4 = [qx - w / 2 - 3, qy - 8, qx + w / 2 + 3, qy + 5];
-      if (free(c[0], c[1], c[2], c[3], -1)) { b = c; px = qx; py = qy; break; }
+    // the spot used last frame is tried first: with many groups the first free spot flickered between neighbours
+    const keep = gs.ok && gs.ci !== undefined && gs.ci < cs.length ? gs.ci : -1;
+    for (let k = -1; k < cs.length && !b; k++) {
+      const i = k < 0 ? keep : k; if (i < 0 || (k >= 0 && i === keep)) continue;
+      const [qx, qy] = cs[i], c: Box4 = [qx - w / 2 - 3, qy - 8, qx + w / 2 + 3, qy + 5];
+      if (free(c[0], c[1], c[2], c[3], -1)) { b = c; px = qx; py = qy; gs.ci = i; }
     }
     if (b) { reg(b[0], b[1], b[2], b[3]); gs.nm = name; gs.w = w; if (!gs.ok) { gs.x = px; gs.y = py; gs.ok = 1; } else { gs.x += (px - gs.x) * LABK; gs.y += (py - gs.y) * LABK; } gs.a += (1 - gs.a) * PAK; }
     return !!b && alpha > 0;
