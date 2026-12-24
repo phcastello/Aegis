@@ -237,7 +237,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         return x.Identity switch
         {
             "known" when known is not null => new(x.Key, x.Role, mention, quote, support, false, known, null, MemoryParticipantLink.Resolved),
-            "new" when !string.IsNullOrWhiteSpace(name) => new(x.Key, x.Role, mention, quote, support, false, null,
+            "new" when name is { } n && n.Any(char.IsLetterOrDigit) => new(x.Key, x.Role, mention, quote, support, false, null,
                 new MemoryEntity(MemoryText.Clean(name, 200), x.Kind, now), MemoryParticipantLink.Resolved),
             "unsure" when known is not null => new(x.Key, x.Role, mention, quote, support, false, known, null, MemoryParticipantLink.Probable),
             _ => new(x.Key, x.Role, mention, quote, support, false, null, null, MemoryParticipantLink.Pending),
@@ -319,8 +319,19 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         // One id per distinct new person: earlier claims of this message first, then the first one named here.
         var newIds = plan.Participants.Select(x => x.NewEntity).OfType<MemoryEntity>().GroupBy(NewKey)
             .ToDictionary(g => g.Key, g => known.GetValueOrDefault(g.Key, g.First().Id));
+        // A "new" person whose name an entity already carries is not duplicated: one match is a probable link, several are left pending.
+        var taken = new Dictionary<string, Guid?>(StringComparer.Ordinal);
+        foreach (var entity in plan.Participants.Select(x => x.NewEntity).OfType<MemoryEntity>().DistinctBy(NewKey))
+        {
+            if (known.ContainsKey(NewKey(entity))) continue;
+            var holders = (await s.FindCanonicalEntitiesAsync(entity.NormalizedName, ct)).Concat(await s.FindAliasedEntitiesAsync(entity.NormalizedName, ct))
+                .Where(e => !e.IsOwner && e.MergedIntoId is null && e.RetiredAt is null).Select(e => e.Id).Distinct().ToArray();
+            if (holders.Length > 0) taken[NewKey(entity)] = holders.Length == 1 ? holders[0] : null;
+        }
         var bound = plan.Participants.Select(x => x.Owner
                 ? new Bound(x, owner?.Id, owner is null ? MemoryParticipantLink.Pending : MemoryParticipantLink.Resolved)
+                : x.NewEntity is not null && taken.TryGetValue(NewKey(x.NewEntity), out var holder)
+                    ? new Bound(x, holder, holder is null ? MemoryParticipantLink.Pending : MemoryParticipantLink.Probable)
                 : x.NewEntity is not null
                     ? new Bound(x, newIds[NewKey(x.NewEntity)], MemoryParticipantLink.Resolved)
                     : new Bound(x, x.EntityId, x.EntityId is null ? MemoryParticipantLink.Pending : x.Link))
@@ -336,7 +347,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         if (!await claims.MayLearnFromSourceAsync(existingIds.Concat(sameName).ToArray(), source.ObservedAt, ct)) return new Outcome("skip", "restricted");
         var newEntities = new List<(string, Guid)>();
         foreach (var entity in bound.Select(x => x.Participant.NewEntity).OfType<MemoryEntity>()
-                     .Where(x => !known.ContainsKey(NewKey(x))).DistinctBy(NewKey))
+                     .Where(x => !known.ContainsKey(NewKey(x)) && !taken.ContainsKey(NewKey(x))).DistinctBy(NewKey))
         {
             newEntities.Add((NewKey(entity), entity.Id));
             s.Add(entity);
@@ -402,6 +413,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         {
             var target = await s.FindRecordAsync(targetId, ct);
             if (target is null || target.Status != MemoryStatus.Active || target.Id == claim.Id) { extra.Add("stale_target"); continue; }
+            // Only something that happened, said without doubt, realizes a plan: a new plan or a guess leaves it open and unlinked.
+            if (effect is MemoryClaimEffect.Realizes or MemoryClaimEffect.RealizesOtherWay && (plan.Mode != MemoryMode.Actual || plan.Certainty != MemoryCertainty.Firm))
+            { extra.Add("effect_unsupported"); continue; }
             await claims.AddEffectAsync(claim.Id, targetId, effect, now, ct);
             // A closing effect ends an intention as a new version, whether its start is past or still ahead.
             if (!Closes(effect) || target.Mode != MemoryMode.Intended) continue;
@@ -446,7 +460,8 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         bound.Select(x => new MemoryParticipant(claimId, x.EntityId, x.Participant.Role, x.Participant.Mention, x.Participant.Quote,
             x.Participant.SupportMessageId, x.Link, now)).ToArray();
 
-    private static string NewKey(MemoryEntity e) => e.NormalizedName + "|" + e.EntityType;
+    // The kind is free text from the model: one name in one message is one entity, whatever kind it was given.
+    private static string NewKey(MemoryEntity e) => e.NormalizedName;
     private sealed record Bound(PlanParticipant Participant, Guid? EntityId, MemoryParticipantLink Link);
 
     private sealed record Plan(string Operation, string Text, MemoryMode Mode, MemoryCertainty Certainty, MemoryBasis Basis,
