@@ -24,6 +24,8 @@ public sealed class MemoryRegressionTests
     [InlineData("agenda event confirmation", "confirmação, adiamento ou cancelamento de compromisso da agenda")]
     [InlineData("operational command", "pergunta, pedido ou ordem")]
     [InlineData("visual instruction for one task", "instrução de formato, estilo ou aparência para uma tarefa só")]
+    [InlineData("reminder request as plan", "só diz que ele pediu, perguntou, quer ser avisado")]
+    [InlineData("fact inside a request", "guarde essa revelação e deixe o pedido de fora")]
     [InlineData("one fact split in pieces", "é uma afirmação só: não o parta")]
     [InlineData("duplicate entity", "use known ou unsure, nunca new")]
     [InlineData("entity without meaning", "Pronome, papel genérico ou símbolo solto não é entidade")]
