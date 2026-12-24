@@ -48,6 +48,14 @@ public sealed class OwnerParticipationTests
     [InlineData("Luís e Marina começaram a tocar violino")]
     [InlineData("Luís era amigo de Marina")]
     [InlineData("Luís não gosta de café")]
+    [InlineData("Em junho de 2026 Luís planejava visitar Marina")]
+    [InlineData("Entre agosto e setembro de 2024, Luís queria tocar com Marina")]
+    [InlineData("Em maio de 2026, ao planejar a viagem, Luís contou que pretendia dormir na casa de Marina")]
+    [InlineData("Luís disse detestar o violino de Marina")]
+    [InlineData("Luís relatou ter pago o violino de Marina")]
+    [InlineData("Luís contou que ele e seu parceiro venceram Marina")]
+    [InlineData("Luís contou que jogava com a irmã dela e com seu primo")]
+    [InlineData("Em janeiro de 2026 Luís se descreveu como alguém que admirava Marina")]
     public void OwnerDoingSomethingIsSubject(string text)
     {
         Assert.Equal(new OwnerDecision(OwnerLink.Linked, "sujeito"), Decide(text, others: 1));
@@ -83,4 +91,13 @@ public sealed class OwnerParticipationTests
     {
         Assert.Equal(OwnerLink.Linked, Decide("Luis prefere chá").Link);
     }
+
+    [Theory]
+    [InlineData("Marina convidou Luís para o ensaio")]
+    [InlineData("Em março de 2025, a professora Marina convidou Luís para um projeto")]
+    [InlineData("Em junho, a gata caiu. Luís relatou que ela já aceitava carinho")]
+    [InlineData("Luís descreveu o violino de Marina")]
+    [InlineData("Luís contou que depois de um mês Marina voltou")]
+    public void UnclearSubjectStaysUndetermined(string text) =>
+        Assert.Equal(OwnerLink.Undetermined, Decide(text, others: 1).Link);
 }

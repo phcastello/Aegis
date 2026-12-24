@@ -42,7 +42,15 @@ public static class OwnerParticipation
 
     // A leading frame ("Em março de 2025, ...") before the subject.
     private static readonly HashSet<string> FrameStarts = new(StringComparer.Ordinal)
-        { "em", "no", "na", "nos", "nas", "desde", "durante", "ate", "ao", "aos", "por" };
+        { "em", "no", "na", "nos", "nas", "desde", "durante", "ate", "ao", "aos", "por", "entre", "apos", "antes", "depois", "para", "segundo", "naquele", "naquela" };
+    // Words that may fill a frame written without a comma ("Em junho de 2026 <owner> ...").
+    private static readonly HashSet<string> TimeWords = new(StringComparer.Ordinal)
+    {
+        "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+        "de", "do", "da", "e", "a", "o", "ano", "mes", "fim", "final", "comeco", "inicio", "meados", "virada",
+    };
+    private static readonly HashSet<string> Links = new(StringComparer.Ordinal)
+        { "em", "no", "na", "nos", "nas", "durante", "depois", "antes", "quando", "ao", "por", "para", "com", "se", "desde", "ate", "entre" };
 
     private static readonly HashSet<string> Determiners = new(StringComparer.Ordinal)
     {
@@ -77,34 +85,46 @@ public static class OwnerParticipation
         // "<owner> e X ...": the owner takes part with someone else.
         if (Fold(words[at]) == "e") return new(OwnerLink.Linked, Subject);
         while (at + 1 < words.Count && SmallAdverbs.Contains(Fold(words[at]))) at++;
+        // "<owner> se descreveu como ...": he speaks of himself.
+        if (Fold(words[at]) == "se" && at + 1 < words.Count) return new(OwnerLink.Linked, Subject);
         var verb = words[at];
         if (Auxiliaries.Contains(Fold(verb)) && at + 1 < words.Count && Telling.Contains(Fold(words[at + 1]))) { at++; verb = words[at]; }
         if (!Telling.Contains(Fold(verb)))
             return IsOpenWord(verb) ? new(OwnerLink.Linked, Subject) : new(OwnerLink.Undetermined, null);
 
         var that = at + 1;
+        while (that + 1 < words.Count && SmallAdverbs.Contains(Fold(words[that]))) that++;
+        // "disse detestar", "relatou ter gastado": the infinitive has the same subject.
+        if (that < words.Count && IsOpenWord(words[that]) && Fold(words[that]) is { Length: > 2 } after && (after.EndsWith('r') || after is "te-lo" or "te-la"))
+            return new(OwnerLink.Linked, Subject);
         if (that + 1 >= words.Count || Fold(words[that]) != "que") return new(OwnerLink.Undetermined, null);
         var rest = words.Skip(that + 1).ToList();
 
         var restText = " " + Fold(string.Join(' ', rest)) + " ";
-        if (OtherPersonMarkers.Any(m => restText.Contains(m, StringComparison.Ordinal))) return new(OwnerLink.Undetermined, null);
 
         var first = Fold(rest[0]);
         if (first == "ele" || (first == "os" && rest.Count > 1 && Fold(rest[1]) == "dois")) return new(OwnerLink.Linked, Subject);
+        while (rest.Count > 1 && SmallAdverbs.Contains(first)) { rest.RemoveAt(0); first = Fold(rest[0]); }
+        // A verb straight after "que" ("contou que jogava") has him as subject, whoever else the rest names.
+        if (IsOpenWord(rest[0]) && !Links.Contains(first)) return new(OwnerLink.Linked, Subject);
+        if (OtherPersonMarkers.Any(m => restText.Contains(m, StringComparison.Ordinal))) return new(OwnerLink.Undetermined, null);
+        if (Links.Contains(first)) return new(OwnerLink.Undetermined, null);
         // Another subject: a determiner or a capitalised name, read from the original casing.
         if (Determiners.Contains(first) || char.IsUpper(rest[0][0])) return new(OwnerLink.NotLinked, null);
         return new(OwnerLink.Linked, Subject); // a verb straight after "que", e.g. "contou que jogava"
     }
 
-    // Drops "Em março de 2025," when it comes before the subject and does not name the owner.
+    // Drops what comes before the subject in the first sentence ("Em março de 2025, ao planejar a viagem, ") when it cannot hold another subject.
     private static string StripFrame(string text, string ownerName)
     {
-        var comma = text.IndexOf(',');
-        if (comma <= 0) return text;
-        var head = Words(text[..comma]);
-        if (head.Count == 0 || !FrameStarts.Contains(Fold(head[0])) || Fold(text[..comma]).Contains(Fold(ownerName), StringComparison.Ordinal))
-            return text;
-        return text[(comma + 1)..];
+        var at = text.IndexOf(ownerName, StringComparison.OrdinalIgnoreCase);
+        if (at <= 0) return text;
+        var head = text[..at];
+        if (head.Contains(". ", StringComparison.Ordinal)) return text;
+        var words = Words(head).Select(Fold).ToList();
+        if (words.Count == 0 || !FrameStarts.Contains(words[0])) return text;
+        var closed = head.TrimEnd().EndsWith(',') || words.Skip(1).All(w => TimeWords.Contains(w) || w.All(char.IsDigit));
+        return closed ? text[at..] : text;
     }
 
     private static bool IsOpenWord(string word) =>
