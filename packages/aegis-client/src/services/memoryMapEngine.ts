@@ -4,9 +4,9 @@
 
 // The engine of the approved prototype (2026-12-23), moved into the client with the least change that TypeScript, Vue and real data need.
 // Names, constants and formulas are the prototype's; the sections keep its order. Data comes in through the scene, DOM through the root.
-import { clamp, rng } from './memoryMapMath';
+import { clamp, hashSeed, rng } from './memoryMapMath';
 import { KIND_LOOKS, NEUTRAL_LOOK, OWNER_LOOK } from './memoryMapLabels';
-import type { Scene, SceneGroup, SceneLink, SceneNode } from './memoryMapScene';
+import type { Scene, SceneExtra, SceneFact, SceneGroup, SceneLink, SceneNode } from './memoryMapScene';
 import type { Star, Thread, Rgb } from './memoryMapEngineTypes';
 import { createGlRenderer, type FrameBuffers, type Renderer } from './memoryMapGl';
 import { createFallbackRenderer } from './memoryMapCanvas';
@@ -14,7 +14,7 @@ import { layoutConstellations } from './memoryMapLayout';
 import { listHtml, resultsHtml, sheetBodyHtml, sheetHeadHtml, type FactLine, type ListData, type ResultItem, type SheetData } from './memoryMapHtml';
 import { TINTS } from './memoryMapShaders';
 
-export interface EngineOptions { reducedMotion?: boolean; dpr?: number; onFocus?: (id: string | null) => void; onModal?: (list: boolean) => void }
+export interface EngineOptions { loadEntity?: (id: string) => Promise<SceneExtra | null>; reducedMotion?: boolean; dpr?: number; onFocus?: (id: string | null) => void; onModal?: (list: boolean) => void }
 export interface MapEngine {
   readonly mode: 'webgl' | 'canvas2d';
   dispose(): void;
@@ -69,9 +69,9 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   const LOOK = buildLooks();
 
   /* ---------- build model ---------- */
-  const R0 = rng(7);
-  const mkStar = (r: SceneNode, ix: number): Star => ({
-    ix, id: r.id, n: r.n, al: r.al, k: r.k, kindName: r.kindName, g: r.g, s: r.s, F: r.F, M: r.M,
+  // each star draws its own phases from its id: a new star does not change the drift of the others
+  const mkStar = (r: SceneNode, ix: number): Star => ((R0 = rng(hashSeed('s:' + r.id))) => ({
+    ix, id: r.id, n: r.n, al: r.al, k: r.k, kindName: r.kindName, g: r.g, s: r.s, F: r.F, M: r.M, hid: false, gs: r.gs, tf: r.tf, tl: r.tl,
     x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0, dx: 0, dy: 0, dz: 0, ph: R0() * 6.283, zj: (R0() - .5),
     v: 0, vT: 0, a: 1, aT: 1, bn: 0, bnT: 0, fl: 0, lab: 0, labT: 0, hv: 0,
     sx: 0, sy: 0, sc: 1, cr: 2, cnt: 0, rk: 99, lead: false, lp: 0, nw: 0,
@@ -81,11 +81,11 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     lrx: 0, lry: 0, lok: 0, pa: 0, lstr: '', lfont: '', lw: 0,
     LP: [R0() * 6.28, R0() * 6.28, R0() * 6.28, R0() * 6.28, R0() * 6.28, R0() * 6.28, R0(), R0()],
     sun: r.sun, vx: 0, vy: 0, tc: '', ic: '', nk: 0, ln: '', sl: '', sw: 0, keepIn: false
-  });
+  }))();
   const NODES: Star[] = scene.nodes.map(mkStar);
   const BY: Record<string, Star> = {}; NODES.forEach(n => { BY[n.id] = n; });
   // without an owner there is no sun to draw: a phantom that is never visible keeps the formulas of the prototype whole
-  const SUN: Star = NODES[scene.sun] ?? mkStar({ id: '', n: '', al: [], k: 'voce', kind: null, kindName: null, g: -1, s: 1e9, F: [], M: [], sun: true }, -1);
+  const SUN: Star = NODES[scene.sun] ?? mkStar({ id: '', n: '', al: [], k: 'voce', kind: null, kindName: null, g: -1, s: 1e9, F: [], M: [], sun: true, gs: [], tf: 0, tl: 0 }, -1);
   SUN.sun = true;
   const pairSeen: Record<string, number> = {};
   const LINKS: Thread[] = scene.links.map((r: SceneLink, ix) => {
@@ -94,7 +94,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     const k = pairSeen[key] || 0; pairSeen[key] = k + 1;
     return {
       a, b, r: r.r, sentence: r.sentence, t: r.t, s: r.s, e: r.e, ended: r.ended, id: r.id || String(ix),
-      bend: (k % 2 ? -1 : 1) * (0.1 + 0.09 * (k >> 1)) * ((a.ix + b.ix) % 2 ? 1 : -1), bz: ((a.ix * 7 + b.ix * 3) % 5 - 2) / 10, ph: R0(),
+      bend: (k % 2 ? -1 : 1) * (0.1 + 0.09 * (k >> 1)) * ((hashSeed(a.id) ^ hashSeed(b.id)) & 1 ? 1 : -1), bz: ((hashSeed(a.id) % 5 + hashSeed(b.id) % 3) % 5 - 2) / 10, ph: rng(hashSeed('l:' + (r.id || ix)))(),
       v: 0, vT: 0, em: 1, emT: 1, en: 0, enT: 0, fl: 0, tw: 0, tn: 0, tv: 0, len0: 0, dl: 0,
       kind: r.t === 'i' ? 1 : 0, col: [0, 0, 0], hit: false
     };
@@ -104,27 +104,44 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   const isEnded = (l: Thread, m: number) => m >= MAXM ? l.ended : (l.e !== null && m >= l.e);
   const GROUPS: SceneGroup[] = scene.groups;
   const GN = GROUPS.length;
+  // Stars of a group, the ones with most facts first (then by id): only the first SHOWN are drawn until the group is expanded.
+  const SHOWN = scene.serverGroups ? 24 : Infinity;   // without server groups every star is drawn, as before
   const GROUPN: Star[][] = GROUPS.map(() => []); NODES.forEach(n => { if (n.g >= 0) GROUPN[n.g].push(n); });
+  for (const arr of GROUPN) arr.sort((p, q) => q.tf - p.tf || (p.id < q.id ? -1 : 1));
+  const EXPANDED = new Set<number>();
+  const HIDN = new Int32Array(GN);   // stars of the group that are not drawn and already exist at the chosen month
+  GROUPN.forEach(arr => arr.forEach((n, i) => { n.hid = i >= SHOWN; }));
   const GROUP = (g: number) => (g >= 0 && GROUPS[g] ? GROUPS[g].caption : '');
   const FAMILY = (g: number) => (g >= 0 && GROUPS[g] && !GROUPS[g].community ? GROUPS[g].caption : '');
   const GCOL: number[][] = GROUPS.map(g => g.col);
+  const GKEY = new Map(scene.all.map((r, i) => [r.key, i]));
+  // captions and sky tints: the groups with a caption, featured first, then the biggest; the sky has TINTS tints and the dust one more when there is room
+  const CAPG = GROUPS.map((g, i) => ({ i, c: g.count, f: g.featured })).filter((_, i) => GROUPS[i].cap).sort((p, q) => Number(q.f) - Number(p.f) || q.c - p.c || p.i - q.i).map(e => e.i);
+  const TG = CAPG.slice(0, TINTS);
   const DUSTN = scene.dust.length;
-  const NTINT = Math.min(TINTS, GN + (DUSTN ? 1 : 0));
+  const NTINT = Math.min(TINTS, TG.length + (DUSTN ? 1 : 0));
   const DUST_COL = [.55, .66, .88];
 
   /* ---------- constellation layout: groups on an ellipse around the sun, dark space between ---------- */
   interface Slot { cx: number; cy: number; r: number; c: number }
   const GINFO: Slot[] = GROUPS.map(g => ({ cx: 0, cy: 0, r: 0, c: g.count }));
+  const drawnCount = (g: number) => GROUPN[g].reduce((c, n) => c + (n.hid ? 0 : 1), 0);
   const GZ: number[] = GROUPS.map(() => 0);
   let DUSTI: Slot = { cx: 0, cy: 0, r: 0, c: DUSTN };
   const DUSTX = new Float32Array(DUSTN), DUSTY = new Float32Array(DUSTN), DUSTV = new Float32Array(DUSTN), DUSTVT = new Float32Array(DUSTN);
   const DUSTM = scene.dust.map(f => f.i);
   let layoutAsp = 0;
   let BND = { x0: -500, y0: -500, x1: 500, y1: 500 };
-  function buildLayout(asp: number) {
-    layoutAsp = asp; resetOffsets();
+  let layoutMs = 0;
+  function buildLayout(asp: number, keepOffsets = false) {
+    const started = performance.now();
+    layoutAsp = asp; if (!keepOffsets) resetOffsets();
     const edges: Array<[number, number]> = LINKS.map(l => [l.a.ix, l.b.ix]);
-    const res = layoutConstellations({ count: MAXN, group: NODES.map(n => n.g), groupSize: GROUPS.map(g => g.count), edges, dust: DUSTN, aspect: asp });
+    GROUPS.forEach((_, g) => { GINFO[g].c = drawnCount(g); });
+    const res = layoutConstellations({
+      count: MAXN, group: NODES.map(n => n.g), groupSize: GINFO.map(g => g.c), edges, dust: DUSTN, aspect: asp,
+      seed: NODES.map(n => hashSeed(n.id + '|' + (n.g >= 0 ? GROUPS[n.g].key : ''))), groupSeed: GROUPS.map(g => hashSeed(g.key)), skip: NODES.map(n => n.hid)
+    });
     D0e = D0 * Math.max(1, Math.max(res.bounds.x1 - res.bounds.x0, res.bounds.y1 - res.bounds.y0) / 2 / 1000);
     NODES.forEach((n, i) => { n.x = res.x[i]; n.y = res.y[i]; n.z = res.z[i]; n.vx = n.vy = 0; });
     SUN.x = SUN.y = SUN.z = 0;
@@ -132,6 +149,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     if (res.dust) DUSTI = { cx: res.dust.cx, cy: res.dust.cy, r: res.dust.r, c: DUSTN };
     for (let i = 0; i < DUSTN; i++) { DUSTX[i] = res.dustPoints[i * 2]; DUSTY[i] = res.dustPoints[i * 2 + 1]; }
     BND = res.bounds;
+    layoutMs = performance.now() - started;
   }
 
   /* ---------- time model ---------- */
@@ -140,7 +158,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   let RANKED: Star[] = NODES.slice();
   function applyTime() {
     for (const n of NODES) {
-      const vt = n.s <= M ? 1 : 0;
+      const vt = n.s <= M && !n.hid ? 1 : 0;
       if (!initTime && vt && !n.vT) n.fl = 1;            // ignites when it appears
       n.vT = vt; n.cnt = countF(n, M);
       n.bnT = vt ? Math.log(1 + n.cnt) / Math.log(15) : 0;
@@ -154,7 +172,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     RANKED = NODES.filter(n => n.vT).sort((p, q) => q.cnt - p.cnt || p.ix - q.ix);
     RANKED.forEach((n, i) => { n.rk = i; n.lead = false; });
     NODES.forEach(n => { if (!n.vT) n.rk = 999; });
-    for (const arr of GROUPN) { let b: Star | null = null; for (const n of arr) if (n.vT && (!b || n.cnt > b.cnt)) b = n; if (b) b.lead = true; }
+    GROUPN.forEach((arr, g) => { let b: Star | null = null, hid = 0; for (const n of arr) { if (n.vT && (!b || n.cnt > b.cnt)) b = n; if (n.hid && n.s <= M) hid++; } HIDN[g] = hid; if (b) b.lead = true; });
     SUN.lead = true;
     initTime = false;
     retarget();
@@ -226,7 +244,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   let renderer: Renderer | null = createGlRenderer(glc, buffers, NBG, () => kick());
   if (!renderer) {
     if (!glc.getContext('2d')) { const c2 = glc.cloneNode() as HTMLCanvasElement; glc.replaceWith(c2); glc = c2; }
-    renderer = createFallbackRenderer(glc, buffers, i => (i < GN ? GCOL[i] : DUST_COL), () => cam);
+    renderer = createFallbackRenderer(glc, buffers, i => (i < TG.length ? GCOL[TG[i]] : DUST_COL), () => cam);
   }
   const MODE = renderer.mode;
 
@@ -472,7 +490,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   /* ---------- draw: build instance data, then submit ---------- */
   const GCX = new Float32Array(Math.max(1, GN)), GCY = new Float32Array(Math.max(1, GN));
   let NSTAR = 0, NLINK = 0;
-  const gsx = new Float32Array(TINTS), gsy = new Float32Array(TINTS), gsw = new Float32Array(TINTS);
+  const gsx = new Float32Array(Math.max(1, GN)), gsy = new Float32Array(Math.max(1, GN)), gsw = new Float32Array(Math.max(1, GN));
   const em0 = (e: number) => e > .3 ? 1 : e / .3;
   let dustCap: { x: number; y: number } | null = null;
   function prepare() {
@@ -559,18 +577,23 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       lc++;
     }
     NLINK = lc;
-    // nebula tint centres (screen space), one per constellation, and one for the dust
-    for (let g = 0; g < NTINT; g++) {
-      const dust = g >= GN; let sx = 0, sy = 0, w = 0, count = 1, rr = 1, col = DUST_COL;
-      if (dust) { proj(DUSTI.cx, DUSTI.cy, 0); sx = PX; sy = PY; w = DUSTN ? Math.min(1, (DUSTV.reduce((p, q) => p + q, 0) / DUSTN) * 1.4) * .55 : 0; rr = DUSTI.r; count = 1; }
-      else {
-        const arr = GROUPN[g]; count = arr.length; rr = GINFO[g].r; col = GCOL[g];
-        for (const n of arr) { if (n.v > .05) { const ww = n.v * (.4 + .6 * n.bn + .1); sx += n.sx * ww; sy += n.sy * ww; w += ww; } }
+    // centres of the captioned constellations (screen space), then the nebula tints: one per tinted constellation and one for the dust
+    for (const g of CAPG) {
+      let sx = 0, sy = 0, w = 0;
+      for (const n of GROUPN[g]) { if (n.v > .05) { const ww = n.v * (.4 + .6 * n.bn + .1); sx += n.sx * ww; sy += n.sy * ww; w += ww; } }
+      if (w > 0) { gsx[g] = sx / w; gsy[g] = sy / w; gsw[g] = Math.min(1, w / (Math.max(1, GINFO[g].c) * .5)); } else gsw[g] = 0;
+    }
+    for (let j = 0; j < NTINT; j++) {
+      const dust = j >= TG.length, g = dust ? -1 : TG[j];
+      if (dust) {
+        proj(DUSTI.cx, DUSTI.cy, 0);
+        UG[j * 4] = PX; UG[j * 4 + 1] = PY; UG[j * 4 + 2] = Math.max(90, DUSTI.r * 1.7 * s * clamp(zf, .9, 1.2));
+        UG[j * 4 + 3] = DUSTN ? Math.min(1, (DUSTV.reduce((p, q) => p + q, 0) / DUSTN) * 1.4) * .55 : 0;
+        UGC[j * 3] = DUST_COL[0]; UGC[j * 3 + 1] = DUST_COL[1]; UGC[j * 3 + 2] = DUST_COL[2];
+      } else {
+        UG[j * 4] = gsx[g]; UG[j * 4 + 1] = gsy[g]; UG[j * 4 + 2] = Math.max(90, GINFO[g].r * 1.7 * s * clamp(zf, .9, 1.2)); UG[j * 4 + 3] = gsw[g];
+        UGC[j * 3] = GCOL[g][0]; UGC[j * 3 + 1] = GCOL[g][1]; UGC[j * 3 + 2] = GCOL[g][2];
       }
-      if (dust) { gsx[g] = sx; gsy[g] = sy; gsw[g] = w; }
-      else if (w > 0) { gsx[g] = sx / w; gsy[g] = sy / w; gsw[g] = Math.min(1, w / (count * .5)); } else gsw[g] = 0;
-      UG[g * 4] = gsx[g]; UG[g * 4 + 1] = gsy[g]; UG[g * 4 + 2] = Math.max(90, rr * 1.7 * s * clamp(zf, .9, 1.2)); UG[g * 4 + 3] = gsw[g];
-      UGC[g * 3] = col[0]; UGC[g * 3 + 1] = col[1]; UGC[g * 3 + 2] = col[2];
     }
     for (let g = NTINT; g < TINTS; g++) UG[g * 4 + 3] = 0;
   }
@@ -799,7 +822,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     BC = 0; RBn = 0; blkId = 0;
     for (let i = 0; i < MAXN; i++) {
       const n = NODES[i], j = i * 4;
-      if (n.v > .4 && n.a > .6) { const r = Math.min(12, Math.max(7, n.cr + 3)); SBX[j] = n.tsx - r; SBX[j + 1] = n.tsy - r; SBX[j + 2] = n.tsx + r; SBX[j + 3] = n.tsy + r; SBV[i] = 1; } else SBV[i] = 0;
+      if (n.v > .4 && n.a > .6) { const r = n === SUN ? 38 : Math.min(12, Math.max(7, n.cr + 3)); SBX[j] = n.tsx - r; SBX[j + 1] = n.tsy - r; SBX[j + 2] = n.tsx + r; SBX[j + 3] = n.tsy + r; SBV[i] = 1; } else SBV[i] = 0;
     }
     // the hint is a box over the map: names keep out of it
     if (hintEl.classList.contains('on')) { const b = hintEl.getBoundingClientRect(), r = root.getBoundingClientRect(); reg(b.left - r.left, b.top - r.top, b.right - r.left, b.bottom - r.top); }
@@ -815,7 +838,6 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     for (const n of NODES) n.labT = (n.vT && ARR >= n.dl + .35 && (n.lead || n.rk < allow || n === hover)) ? 1 : 0;
   }
   // the few biggest constellations carry a caption; more would be noise
-  const CAPG = GROUPS.map((g, i) => ({ i, c: g.count })).sort((p, q) => q.c - p.c || p.i - q.i).slice(0, TINTS).map(e => e.i);
   const GCAP: GroupCap[] = GROUPS.map(() => ({ a: 0, x: 0, y: 0, ok: 0, nm: '', w: 0 }));
   const DCAP: GroupCap = { a: 0, x: 0, y: 0, ok: 0, nm: '', w: 0 };
   let dustBox: Box4 | null = null;
@@ -828,7 +850,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     for (let k = -1; k < cs.length && !b; k++) {
       const i = k < 0 ? keep : k; if (i < 0 || (k >= 0 && i === keep)) continue;
       const [qx, qy] = cs[i], c: Box4 = [qx - w / 2 - 3, qy - 8, qx + w / 2 + 3, qy + 5];
-      if (free(c[0], c[1], c[2], c[3], -1)) { b = c; px = qx; py = qy; gs.ci = i; }
+      if (free(c[0], c[1], c[2], c[3], -1, 2)) { b = c; px = qx; py = qy; gs.ci = i; }
     }
     if (b) { reg(b[0], b[1], b[2], b[3]); gs.nm = name; gs.w = w; if (!gs.ok) { gs.x = px; gs.y = py; gs.ok = 1; } else { gs.x += (px - gs.x) * LABK; gs.y += (py - gs.y) * LABK; } gs.a += (1 - gs.a) * PAK; }
     return !!b && alpha > 0;
@@ -841,6 +863,12 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       return true;
     } else if (gs.a <= .03) gs.ok = 0;
     return false;
+  }
+  // a caption that can be tapped: it takes the camera to its group and, when stars are held back (+N), draws them
+  function capAt(px: number, py: number): number {
+    if (focusN) return -1;
+    for (const g of CAPG) { const gs = GCAP[g]; if (gs.a > .3 && gs.nm && Math.abs(px - gs.x) < gs.w / 2 + 10 && Math.abs(py - gs.y) < 14) return g; }
+    return -1;
   }
   function drawFullText() {
     const s = cam.s;
@@ -858,7 +886,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       let want = s < 1.6 && gsw[g] >= .5;
       if (want) {
         let ux = gsx[g] - CX, uy = gsy[g] - CY; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
-        const nm = GROUP(g).toUpperCase(); tx.font = F_CAP; tx.letterSpacing = '1.6px'; const w = tx.measureText(nm).width; tx.letterSpacing = '0px';
+        const nm = (GROUP(g) + (HIDN[g] > 0 ? ' · +' + HIDN[g] : '')).toUpperCase(); tx.font = F_CAP; tx.letterSpacing = '1.6px'; const w = tx.measureText(nm).width; tx.letterSpacing = '0px';
         const d = gi.r * s * .98 + 14, dd = Math.min(d, Math.max(36, gi.r * s * .55));
         const lo = RG.x0 + w / 2 + 8, hi = RG.x1 - w / 2 - 8;
         const Cs = [[gsx[g] + ux * d * .8, gsy[g] + uy * d], [gsx[g], gsy[g] - d], [gsx[g], gsy[g] + d], [clamp(gsx[g] + ux * d * .8, lo, hi), gsy[g] + uy * d], [clamp(gsx[g], lo, hi), gsy[g] - d], [clamp(gsx[g], lo, hi), gsy[g] + d],
@@ -966,8 +994,33 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     root.style.setProperty('--pillb', (sheetOpen && state === 'peek' && !d) ? (sheetH + 12) + 'px' : '14px');
     kick();
   }
+  // Stars beyond the first SHOWN of a group wait out of sight; focusing one, opening its group or tapping +N draws them all.
+  function expandGroup(g: number) {
+    if (g < 0 || EXPANDED.has(g)) return;
+    EXPANDED.add(g);
+    const fresh = GROUPN[g].filter(n => n.hid);
+    for (const n of fresh) n.hid = false;
+    if (layoutAsp) buildLayout(layoutAsp, true);
+    for (const n of fresh) { n.dx = n.cx = n.tx = n.x; n.dy = n.cy = n.ty = n.y; n.dz = n.tz = n.z; }
+    applyTime();
+    if (fresh.length) announce(GROUPS[g].caption + ': ' + fresh.length + ' estrelas a mais.');
+  }
+  // Flies to a group of the map, drawing all its stars; a group with no place of its own (its stars sit in their families) opens in the list.
+  function openGroup(g: number) {
+    if (focusN || sheetOpen) clearFocus(true);
+    expandGroup(g);
+    const G = GINFO[g], bw = G.r * 2 * 1.08 + 60;
+    const s = clamp(Math.min((RG.x1 - RG.x0 - (desk() ? 40 : 96)) / bw, (RG.y1 - RG.y0 - 10) / bw) * .97, MIN_S, 1.8);
+    flyTo(G.cx, G.cy, GZ[g], s, 700); kick(2500);
+  }
+  function openGroupRef(ref: number) {
+    const r = scene.all[ref]; if (!r) return;
+    if (r.g >= 0) openGroup(r.g); else openList('lg-' + ref);
+  }
   function focus(n: Star | undefined) {
-    if (!n || !n.vT) return;
+    if (!n || n.s > M) return;
+    if (n.hid) expandGroup(n.g);
+    if (!n.vT) return;
     if (!focusN) prevCam = { x: cam.x, y: cam.y, z: cam.z, s: cam.s };
     if (focusN && focusN !== n) snapFocus();
     if (focusN !== n) { stopGlides(); for (const m of NODES) { m.qx = m.qy = m.qvx = m.qvy = 0; } focT = 0; }
@@ -1005,31 +1058,49 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   }
 
   /* ---------- sheet content ---------- */
-  const who = (f: { w: string | null; i: number }) => (f.w ? f.w + ' contou · ' : '') + mLabel(f.i);
-  const line = (f: { t: string; w: string | null; i: number; u: boolean }): FactLine => ({ t: f.t, who: who(f), u: f.u });
+  // told: from the first time it was told when the server says so; an older server only has the last time
+  const who = (f: SceneFact) => (f.told ? (f.w ? f.w + ' contou em ' : 'Contado em ') + mLabel(f.i) + (f.l !== null ? ' · confirmado em ' + mLabel(f.l) : '') : (f.w ? f.w + ' contou · ' : '') + mLabel(f.i));
+  const line = (f: SceneFact): FactLine => ({ t: f.t, who: who(f), u: f.u, happened: f.h, ended: f.x });
+  const seen = (l: Thread) => l.s <= M && l.a.s <= M && l.b.s <= M;   // exists at the chosen month, drawn or not
   function relTag(l: Thread) {
     const p: string[] = []; if (l.t === 'i') p.push('incerto');
     if (isEnded(l, M)) p.push(l.e !== null && M >= l.e ? 'terminou em ' + mLabel(l.e) : 'terminou');
     return p.join(' · ') || (l.t === 'f' ? 'certo' : '');
   }
   const yearOf = (i: number) => Math.floor((i + MES0) / 12);
+  const EXTRA = new Map<Star, SceneExtra>();
+  async function loadRest(n: Star) {
+    if (!options.loadEntity || EXTRA.has(n)) return;
+    const more = await options.loadEntity(n.id).catch(() => null);
+    if (dead || !more) { if (!dead) announce('Não foi possível carregar o resto agora.'); return; }
+    EXTRA.set(n, more); n.F = more.F; n.M = more.M; n.tf = Math.max(n.tf, n.F.length);
+    applyTime(); if (focusN === n) renderSheet(n);
+  }
   function renderSheet(n: Star, anim?: boolean) {
     const facts = n.F.filter(f => f.i <= M);
     const order = new Map<Star, number>(); FN.list.forEach((e, i) => order.set(e.o, i));
     const rels: Array<[Thread, Star]> = [];
-    for (const l of LINKS) { if (!l.vT) continue; if (l.a === n) rels.push([l, l.b]); else if (l.b === n) rels.push([l, l.a]); }
+    for (const l of LINKS) { if (!seen(l)) continue; if (l.a === n) rels.push([l, l.b]); else if (l.b === n) rels.push([l, l.a]); }
     rels.sort((p, q) => (order.get(p[1]) ?? 999) - (order.get(q[1]) ?? 999));
+    const drawnIds = new Set(rels.map(([l]) => l.id));
+    const more = (EXTRA.get(n)?.rels ?? []).filter(r => !drawnIds.has(r.id) && BY[r.other] && BY[r.other].s <= M);
     const kk = n === SUN ? 'voce' : n.k;
     sheetEl.style.setProperty('--kc', n.kc);
     const byY = new Map<number, typeof facts>(); for (const f of facts) { const y = yearOf(f.i); byY.set(y, [...(byY.get(y) ?? []), f]); }
     const d: SheetData = {
       name: n.n, tag: kindLine(n), glyph: LOOK[kk].ic, facts: facts.length, links: rels.length, monthNote: M < MAXM ? ' · em ' + mLabel(M) : '',
       years: [...byY].sort((a, b) => b[0] - a[0]).map(([year, arr]) => ({ year, items: arr.sort((a, b) => b.i - a.i).map(line) })),
-      rels: rels.map(([l, o]) => ({
+      rels: [...rels.map(([l, o]) => ({
         id: o.id, name: o.n, kc: o.kc, glyph: LOOK[o === SUN ? 'voce' : o.k].ic,
         sentence: l.sentence ?? (l.a === n ? n.n + ' ' + l.r + ' ' + o.n : o.n + ' ' + l.r + ' ' + n.n), tag: relTag(l), soft: l.t === 'i', ended: isEnded(l, M)
-      })),
-      mentions: n.M.filter(f => f.i <= M).sort((a, b) => b.i - a.i).map(line)
+      })), ...more.map(r => ({
+        id: r.other, name: BY[r.other].n, kc: BY[r.other].kc, glyph: LOOK[BY[r.other] === SUN ? 'voce' : BY[r.other].k].ic,
+        sentence: r.sentence ?? n.n + ' ' + r.phrase + ' ' + BY[r.other].n, tag: r.ended ? 'terminou' : r.soft ? 'incerto' : '', soft: r.soft, ended: r.ended
+      }))],
+      mentions: n.M.filter(f => f.i <= M).sort((a, b) => b.i - a.i).map(line),
+      also: n.gs.filter(i => i !== (n.g >= 0 ? GROUPS[n.g].ref : -1) && scene.all[i] && !scene.all[i].family).map(i => ({ key: scene.all[i].key, label: scene.all[i].caption })),
+      totalNote: (n.tf > n.F.length || (n.tl > rels.length + more.length)) && !EXTRA.has(n) ? 'O mapa trouxe só ' + (n.tf > n.F.length ? n.F.length + ' de ' + n.tf + ' fatos' : rels.length + ' de ' + n.tl + ' ligações') + ' desta estrela.' : '',
+      canLoad: !!options.loadEntity && !EXTRA.has(n)
     };
     sheadEl.innerHTML = sheetHeadHtml(d);
     sbodyEl.innerHTML = sheetBodyHtml(d);
@@ -1039,9 +1110,11 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   }
   on(sheetEl, 'click', (e: MouseEvent) => {
     const t = e.target as HTMLElement;
+    const chip = t.closest<HTMLElement>('[data-group]'); if (chip) { openGroupRef(GKEY.get(chip.dataset.group as string) ?? -1); return; }
     const rel = t.closest<HTMLElement>('[data-id]'); if (rel) { focus(BY[rel.dataset.id as string]); return; }
     const act = t.closest<HTMLElement>('[data-act]'); if (!act) return;
     if (act.dataset.act === 'close') clearFocus();
+    else if (act.dataset.act === 'load' && focusN) void loadRest(focusN);
   });
   // bottom sheet: drag the handle or the header between three heights
   let sdrag: { y: number; h: number; t: number; ly: number; lt: number; v: number; cur?: number } | null = null;
@@ -1081,7 +1154,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     const past = M < MAXM;
     const lt = past ? mLabel(M) : 'Hoje · ' + mLabel(MAXM); if (tlLbl.textContent !== lt) { tlLbl.textContent = lt; tlLbl.classList.remove('tick'); void tlLbl.offsetWidth; tlLbl.classList.add('tick'); } tlEl.classList.toggle('past', past);
     dHiW.style.clipPath = 'inset(0 ' + ((1 - M / MAXM) * 100).toFixed(2) + '% 0 0)';
-    let nn = 0, ll = 0, ended = 0; for (const n of NODES) if (n.vT) nn++; for (const l of LINKS) if (l.vT) { ll++; if (isEnded(l, M)) ended++; }
+    let nn = 0, ll = 0, ended = 0; for (const n of NODES) if (n.s <= M) nn++; for (const l of LINKS) if (seen(l)) { ll++; if (isEnded(l, M)) ended++; }
     tlInfo.textContent = nn + (nn === 1 ? ' estrela · ' : ' estrelas · ') + ll + (ll === 1 ? ' ligação' : ' ligações') + (ended ? ' · ' + ended + (ended === 1 ? ' terminada' : ' terminadas') : '');
     if (focusN && !focusN.vT) { clearFocus(); } else if (focusN) { renderSheet(focusN); }
     if (!listEl.hidden) buildList();
@@ -1098,16 +1171,27 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   on(bTl, 'click', () => { setTl(!tlOpen); });
 
   /* ---------- list ---------- */
+  const PT = new Intl.Collator('pt');
   const LIST_ORDER = ['pessoa', 'animal', 'organizacao', 'projeto', 'lugar', 'coisa', 'evento', 'neutro'];
+  const factsAndLinks = (n: Star, counts: Map<Star, number>) => { const nr = counts.get(n) ?? 0; return n.cnt + (n.cnt === 1 ? ' fato' : ' fatos') + ' · ' + nr + (nr === 1 ? ' ligação' : ' ligações'); };
   function buildList() {
     const sections: ListData['sections'] = []; let total = 0;
-    const counts = new Map<Star, number>(); for (const l of LINKS) if (l.vT) { counts.set(l.a, (counts.get(l.a) ?? 0) + 1); counts.set(l.b, (counts.get(l.b) ?? 0) + 1); }
-    for (const k of LIST_ORDER) {
-      const items = NODES.filter(n => n.k === k && n.vT && n !== SUN).sort((a, b) => b.cnt - a.cnt || a.n.localeCompare(b.n, 'pt'));
+    const counts = new Map<Star, number>(); for (const l of LINKS) if (seen(l)) { counts.set(l.a, (counts.get(l.a) ?? 0) + 1); counts.set(l.b, (counts.get(l.b) ?? 0) + 1); }
+    if (scene.serverGroups) {
+      // one section per group (a star is listed in each of its groups); stars with no group of the server come under their family. Totals count each star once.
+      const listed = new Set<Star>();
+      const row = (n: Star) => ({ id: n.id, name: n.n, kc: n.kc, glyph: LOOK[n.k].ic, meta: factsAndLinks(n, counts), group: '' });
+      const order = (a: Star, b: Star) => b.cnt - a.cnt || PT.compare(a.n, b.n);
+      const members = (ix: number, skipListed: boolean) => scene.all[ix].members.map(i => NODES[i]).filter(n => n && n.s <= M && n !== SUN && !(skipListed && listed.has(n))).sort(order);
+      scene.all.forEach((ref, ix) => { if (ref.family) return; const items = members(ix, false); if (!items.length) return; items.forEach(n => listed.add(n)); sections.push({ id: 'lg-' + ix, title: ref.caption, items: items.map(row) }); });
+      scene.all.forEach((ref, ix) => { if (!ref.family) return; const items = members(ix, true); if (!items.length) return; items.forEach(n => listed.add(n)); sections.push({ id: 'lg-' + ix, title: ref.caption, items: items.map(row) }); });
+      total = listed.size;
+    } else for (const k of LIST_ORDER) {
+      const items = NODES.filter(n => n.k === k && n.s <= M && n !== SUN).sort((a, b) => b.cnt - a.cnt || PT.compare(a.n, b.n));
       if (!items.length) continue; total += items.length;
       sections.push({
         title: k === 'neutro' ? 'Outros' : LOOK[k].plural,
-        items: items.map(n => { const nr = counts.get(n) ?? 0; return { id: n.id, name: n.n, kc: n.kc, glyph: LOOK[k].ic, meta: n.cnt + (n.cnt === 1 ? ' fato' : ' fatos') + ' · ' + nr + (nr === 1 ? ' ligação' : ' ligações'), group: GROUP(n.g) }; })
+        items: items.map(n => ({ id: n.id, name: n.n, kc: n.kc, glyph: LOOK[k].ic, meta: factsAndLinks(n, counts), group: GROUP(n.g) }))
       });
     }
     if (SUN.vT) total++;
@@ -1116,7 +1200,8 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     $('#listSub').textContent = total + (total === 1 ? ' estrela' : ' estrelas') + (M < MAXM ? ' em ' + mLabel(M) : '') + (unlinked.length ? ' · ' + unlinked.length + ' sem ligação' : '');
   }
   let listT: ReturnType<typeof setTimeout> | 0 = 0;
-  const stagger = (r: HTMLElement, sel: string) => { r.querySelectorAll<HTMLElement>(sel).forEach((el, i) => el.style.setProperty('--i', String(Math.min(i, 16)))); };
+  // only what is on screen when it opens animates (the first rows): a list of a thousand rows must not start a thousand animations
+  const stagger = (r: HTMLElement, sel: string) => { r.querySelectorAll<HTMLElement>(sel).forEach((el, i) => { if (i <= 24) { el.style.setProperty('--i', String(Math.min(i, 16))); el.classList.add('st'); } else el.classList.remove('st'); }); };
   // while the list is open it is the only thing reachable: the rest of the map is inert, for the screen reader and the keyboard
   function setModal(on_: boolean) {
     for (const el of Array.from(root.children) as HTMLElement[]) { if (el === listEl || el.classList.contains('sr')) continue; el.toggleAttribute('inert', on_ || (el === tlEl && !tlOpen)); }
@@ -1137,14 +1222,21 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
 
   /* ---------- search ---------- */
   let resSel = 0, inT: ReturnType<typeof setTimeout> | 0 = 0, morphT: ReturnType<typeof setTimeout> | 0 = 0;
+  const GROUP_ICON = 'M7 8.5a2.5 2.5 0 1 0 0 .01M17 6.5a2.5 2.5 0 1 0 0 .01M13 16.5a2.5 2.5 0 1 0 0 .01M9 9l2.8 5.4M14.8 7.8l-1.2 6.6';
   const NAMES_N = scene.nodes.map(n => ({ n: norm(n.n), a: n.al.map(norm) }));
   function showResults() {
     const t = norm(qEl.value.trim());
     if (!t) { resEl.hidden = true; resEl.innerHTML = ''; resEl.classList.remove('in'); return; }
     const wasHidden = resEl.hidden;
-    const hits = NODES.filter(n => n.vT && (NAMES_N[n.ix].n.includes(t) || NAMES_N[n.ix].a.some(a => a.includes(t)))).sort((a, b) => (NAMES_N[a.ix].n.startsWith(t) ? 0 : 1) - (NAMES_N[b.ix].n.startsWith(t) ? 0 : 1) || b.cnt - a.cnt || a.ix - b.ix).slice(0, 6);
+    const hits = NODES.filter(n => n.s <= M && (NAMES_N[n.ix].n.includes(t) || NAMES_N[n.ix].a.some(a => a.includes(t)))).sort((a, b) => (NAMES_N[a.ix].n.startsWith(t) ? 0 : 1) - (NAMES_N[b.ix].n.startsWith(t) ? 0 : 1) || b.cnt - a.cnt || a.ix - b.ix).slice(0, 6);
     resSel = 0;
-    const items: ResultItem[] = hits.map(h => ({ id: h.id, name: h.n, kc: h.kc, glyph: LOOK[h === SUN ? 'voce' : h.k].ic, meta: (h.kindName ?? 'Memória') + (GROUP(h.g) ? ' · ' + GROUP(h.g) : '') }));
+    // groups are found by name too, the featured ones first, so a group that is not drawn can still be opened
+    const gh = scene.all.map((r, i) => ({ r, i })).filter(e => norm(e.r.caption).includes(t) && e.r.members.some(i => NODES[i] && NODES[i].s <= M))
+      .sort((p, q) => Number(q.r.featured) - Number(p.r.featured) || q.r.members.length - p.r.members.length || p.i - q.i).slice(0, 3);
+    const items: ResultItem[] = [
+      ...gh.map(({ r }) => ({ id: '', group: r.key, name: r.caption, kc: '#9db4f5', glyph: GROUP_ICON, meta: 'Grupo · ' + r.members.filter(i => NODES[i] && NODES[i].s <= M).length + ' estrelas' })),
+      ...hits.map(h => ({ id: h.id, name: h.n, kc: h.kc, glyph: LOOK[h === SUN ? 'voce' : h.k].ic, meta: (h.kindName ?? 'Memória') + (GROUP(h.g) ? ' · ' + GROUP(h.g) : '') }))
+    ];
     resEl.innerHTML = resultsHtml(items, M < MAXM); resEl.hidden = false;
     if (wasHidden) { resEl.classList.add('in'); stagger(resEl, 'button,.none'); if (inT) clearTimeout(inT); inT = setTimeout(() => resEl.classList.remove('in'), 600); }
     qEl.setAttribute('aria-expanded', 'true');
@@ -1163,13 +1255,17 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   on(qEl, 'input', showResults);
   const pick = (i: number, bs: HTMLElement[]) => { bs.forEach((b, k) => { b.classList.toggle('sel', k === i); b.setAttribute('aria-selected', String(k === i)); }); if (bs[i]) qEl.setAttribute('aria-activedescendant', bs[i].id); };
   on(qEl, 'keydown', (e: KeyboardEvent) => {
-    const bs = Array.from(resEl.querySelectorAll<HTMLElement>('[data-id]'));
+    const bs = Array.from(resEl.querySelectorAll<HTMLElement>('[data-id],[data-group]'));
     bs.forEach((b, k) => { b.id = 'mm-hit-' + k; });
     if (e.key === 'Enter') { const b = bs[resSel] || bs[0]; if (b) b.click(); e.preventDefault(); }
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (bs.length) { resSel = (resSel + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length; pick(resSel, bs); } e.preventDefault(); }
     else if (e.key === 'Escape') { closeSearch(); e.stopPropagation(); }
   });
-  on(resEl, 'click', (e: MouseEvent) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-id]'); if (!b) return; const n = BY[b.dataset.id as string]; closeSearch(); focus(n); });
+  on(resEl, 'click', (e: MouseEvent) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-id],[data-group]'); if (!b) return;
+    if (b.dataset.group) { const ref = GKEY.get(b.dataset.group) ?? -1; closeSearch(); openGroupRef(ref); return; }
+    const n = BY[b.dataset.id as string]; closeSearch(); focus(n);
+  });
   on($('#more'), 'click', () => { snapFocus(); focT = 0; for (const m of NODES) { m.qx = m.qy = m.qvx = m.qvy = 0; m.act = m.hm ? m.act : 0; } FN.start += FN.N; retarget(); kick(2000); announce('Mais ligações de ' + (focusN ? focusN.n : '')); });
 
   /* ---------- pointer: pan, pinch (+twist tilts), tap, wheel ---------- */
@@ -1239,7 +1335,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       if (gest && gest.mode === 'tap' && !cancel && gest.moved < 8 && performance.now() - gest.down < 500) {
         const now = performance.now(); acted = true;
         if (lastTap && now - lastTap.t < 330 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) { lastTap = null; fitAll(); }
-        else { lastTap = { t: now, x: e.clientX, y: e.clientY }; if (gest.node) focus(gest.node); else if (dustAt(e.clientX, e.clientY)) openList('listUnlinked'); else if (focusN) clearFocus(); }
+        else { lastTap = { t: now, x: e.clientX, y: e.clientY }; if (gest.node) focus(gest.node); else if (capAt(e.clientX, e.clientY) >= 0) openGroup(capAt(e.clientX, e.clientY)); else if (dustAt(e.clientX, e.clientY)) openList('listUnlinked'); else if (focusN) clearFocus(); }
       }
       // a long press while the camera flew to a star would leave the picture off centre: finish the flight
       if (!acted && gest && gest.mode === 'tap' && gest.back && focusN) flyTo(focusN.x + focusN.ox, focusN.y + focusN.oy, focusN.z, FS, 500);
@@ -1295,7 +1391,9 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
 
   /* ---------- frame loop ---------- */
   let dprMax = Math.min(devicePixelRatio || 1, 2), dprLock = options.dpr ?? 0, slow = 0, fast = 0, accN = 0, accT = 0;
+  let drawn = false;
   function render() {
+    if (!drawn) { drawn = true; performance.mark('mm-first-draw'); }
     prepare();
     const dim = focusN ? .7 : 1;
     const parx = cam.x * cam.s * .5 + (tilx + uYaw + swing) * 420, pary = cam.y * cam.s * .5 + (tily + uPit) * 420;
@@ -1406,7 +1504,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       state: () => ({ focus: focusN && focusN.id, items: FN.items.map(i => i.o.id), more: FN.more, total: FN.total, N: FN.N, M, W, H, DPR, RG, cam: { ...cam }, sheetH, bg: NBG }),
       perf: PERF, cam, step: (n: number, dt?: number) => { for (let i = 0; i < n; i++) update(dt || 1 / 60); render(); }, pos: (id: string) => { const n = BY[id]; return { sx: n.sx, sy: n.sy, fdx: n.fdx, fdy: n.fdy, dx: n.dx, dy: n.dy, ox: n.ox, oy: n.oy, px: n.px, py: n.py, pk: n.pk }; },
       updOnly: (n: number) => { for (let i = 0; i < n; i++) update(1 / 60); }, prepOnly: (n: number) => { for (let i = 0; i < n; i++) prepare(); }, textOnly: (n: number) => { for (let i = 0; i < n; i++) drawText(); },
-      hold: (v: boolean) => { HOLD = v; if (!v) { lastT = 0; kick(); } }, arr: () => ARR, T: () => T, page: () => { $('#more').click(); },
+      hold: (v: boolean) => { HOLD = v; if (!v) { lastT = 0; kick(); } }, arr: () => ARR, T: () => T, page: () => { $('#more').click(); }, layoutMs: () => layoutMs, groups: () => scene.all.map((r, i) => ({ i, key: r.key, caption: r.caption, g: r.g, n: r.members.length, featured: r.featured, hid: r.g >= 0 ? HIDN[r.g] : 0 })), expand: (g: number) => expandGroup(g), openGroup: (ref: number) => openGroupRef(ref), hidden: () => NODES.filter(n => n.hid).length, caps: () => CAPG.map(g => ({ g, nm: GCAP[g].nm, a: GCAP[g].a, x: GCAP[g].x, y: GCAP[g].y, w: GCAP[g].w })),
       dpr: (v: number) => { dprLock = v; resize(); }, links: () => LINKS.length, count: () => NODES.length, render: () => { update(0.0001); render(); }, tilt: (y: number, p: number) => { uYaw = uYawT = y; uPit = uPitT = p; },
       dust: () => ({ n: DUSTN, cap: DCAP.nm, a: DCAP.a }), lost: () => { const g = glc.getContext('webgl2'); g?.getExtension('WEBGL_lose_context')?.loseContext(); },
       cpuRun: (frames: number) => { const t: number[][] = []; lastT = 0; for (let i = 0; i < frames; i++) { const c = performance.now(); update(1 / 60); prepare(); const a = performance.now(); (renderer as Renderer).draw({ W, H, DPR, T, RM, dim: 1, parx: 0, pary: 0, nStar: NSTAR, nLink: NLINK }); const b = performance.now(); drawText(); const d = performance.now(); t.push([a - c, b - a, d - b]); } return t; }
