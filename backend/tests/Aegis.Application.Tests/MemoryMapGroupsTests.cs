@@ -179,7 +179,7 @@ public sealed class MemoryMapGroupsTests
 
         var result = w.Run();
 
-        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= MemoryMapGroups.MaxEntityGroups);
+        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= 8);
         Assert.All(result.Groups, g => Assert.All(g.Members, m => Assert.Contains(m, ids)));
     }
 
@@ -202,6 +202,15 @@ public sealed class MemoryMapGroupsTests
         Assert.Equal(family.Order(), familyGroup.Members.Order());
         Assert.DoesNotContain(result.Groups, g => g.Key == "b:friends");
         Assert.Equal("b:family", result.PrimaryKey[family[0]]);
+    }
+
+    [Fact]
+    public void A_bond_of_half_weight_does_not_count_toward_a_bond_group()
+    {
+        var w = new World();
+        foreach (var i in Enumerable.Range(0, 4)) w.Bonds.Add(new(w.Owner, w.Add($"Possivel {i}"), "SIBLING_OF", Now.AddDays(-5), true, 0.5));
+
+        Assert.DoesNotContain(w.Run().Groups, g => g.Kind == "bond");
     }
 
     // Story: an ended bond leaves the group, and the person stays as a node (checked at service level too).
@@ -576,7 +585,7 @@ public sealed class MemoryMapGroupsTests
         sw.Stop();
         var json = JsonSerializer.Serialize(result.Groups);
         ScaleReport.Line($"[MEMGROUPS-SCALE] builder claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} groups={result.Groups.Count} groupsJsonBytes={json.Length}");
-        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= MemoryMapGroups.MaxEntityGroups);
-        Assert.True(result.Groups.Count(g => g.Kind == "type") <= MemoryMapGroups.MaxTypeGroups);
+        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= 8);
+        Assert.True(result.Groups.Count(g => g.Kind == "type") <= 6);
     }
 }

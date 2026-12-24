@@ -186,9 +186,10 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
         }
 
         var groupClaims = claimNodes.Select(c => new MemoryMapGroups.Claim(c.Memory.Id, c.Memory.ClaimIdentityHash ?? c.Memory.Id.ToString("N"),
-            Told(c.Memory), IsCurrent(c.Memory.ValidFrom, c.Memory.ValidUntil, now), c.People)).ToArray();
+            Told(c.Memory), IsCurrent(c.Memory.ValidFrom, c.Memory.ValidUntil, now), c.People, Weight(c.Memory))).ToArray();
         var groupBonds = links.Select(l => new MemoryMapGroups.Bond(l.From, l.To, l.Relation.Predicate, l.Relation.CreatedAt,
-            IsCurrent(l.Relation.ValidFrom, l.Relation.ValidUntil, now))).ToArray();
+            IsCurrent(l.Relation.ValidFrom, l.Relation.ValidUntil, now),
+            (evidence.GetValueOrDefault(l.Relation.Id) ?? []).Select(id => Weight(memoryById[id])).DefaultIfEmpty(1.0).Max())).ToArray();
         var groupEntities = nodes.Select(n => new MemoryMapGroups.Entity(n.Id, n.Name, n.Kind)).ToArray();
         // Without an owner there are no entity, theme or bond groups: only type groups remain, and the rest sits in the families.
         var groups = MemoryMapGroups.Build(hasOwner ? groupClaims : Array.Empty<MemoryMapGroups.Claim>(),
@@ -199,6 +200,10 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
         var unlinked = memories.Where(m => !shown.Contains(m.Id)).Select(m => ToFact(m, now)).ToArray();
         return new(now, truncated, nodes, mapLinks, unlinked, groups.Groups, hasOwner);
     }
+
+    // 1 for what is real, firm and stated; 0.5 for plans, doubts, impressions and hearsay (same test as the drawn lines).
+    private static double Weight(MemoryRecord m) =>
+        m.Mode is null or MemoryMode.Actual && m.Certainty is null or MemoryCertainty.Firm && m.Basis is null or MemoryBasis.Stated ? 1.0 : 0.5;
 
     private static DateTimeOffset Told(MemoryRecord memory) => memory.LastConfirmedAt ?? memory.CreatedAt;
 

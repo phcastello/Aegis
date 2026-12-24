@@ -12,8 +12,6 @@ namespace Aegis.Application.Memory;
 public static class MemoryMapGroups
 {
     public const int MinClaimsForEntityGroups = 30;
-    public const int MaxEntityGroups = 8;
-    public const int MaxTypeGroups = 6;
     public const int MaxGroupsPerEntity = 3;
     public const int MinOwn = 5;
     public const int MinDays = 3;
@@ -102,7 +100,7 @@ public static class MemoryMapGroups
                 .Where(kv => byId.ContainsKey(kv.Key) && ((kv.Value.Eligible && kv.Value.Score >= High) || (rank.ContainsKey(kv.Key) && kv.Value.Score >= Low)))
                 .OrderBy(kv => rank.TryGetValue(kv.Key, out var r) ? r : int.MaxValue)
                 .ThenByDescending(kv => kv.Value.Score).ThenBy(kv => kv.Key)
-                .Select(kv => kv.Key).Take(MaxEntityGroups).ToList();
+                .Select(kv => kv.Key).ToList();
         }
 
         var members = GroupMembers(current, anchors);
@@ -150,8 +148,7 @@ public static class MemoryMapGroups
             .GroupBy(e => TypeKey(e.Type!), StringComparer.Ordinal)
             .Where(g => g.Count() >= MinTypeMembers)
             .Select(g => (Type: g.Key, Members: g.Select(e => e.Id).ToList()))
-            .OrderByDescending(g => g.Members.Count).ThenBy(g => g.Type, StringComparer.Ordinal)
-            .Take(MaxTypeGroups).ToList();
+            .OrderByDescending(g => g.Members.Count).ThenBy(g => g.Type, StringComparer.Ordinal).ToList();
 
         var groups = new List<MemoryMapGroup>();
         var primary = new Dictionary<Guid, string>();

@@ -48,14 +48,35 @@ public sealed class MemoryMapServiceFixesTests
         public MemoryMapResponse Build(string configuredOwner = "") => MemoryMapService.Build(Source(), Now, configuredOwner);
     }
 
+    [Theory]
+    [InlineData(MemoryMode.Actual, true)]
+    [InlineData(MemoryMode.Intended, false)]
+    public void A_planned_bond_claim_makes_no_bond_group(MemoryMode mode, bool grouped)
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Vinculo");
+        owner.MarkOwner(Now);
+        for (var i = 0; i < 4; i++)
+        {
+            var friend = data.Entity($"Colega {i}");
+            var claim = new MemoryRecord($"Colega {i} é amigo do dono.", null, null, Now.AddMinutes(-i),
+                new MemoryClaimAttributes(mode, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+            data.Memories.Add(claim);
+            data.Participate(claim, owner, "dono");
+            data.Participate(claim, friend, "amigo");
+        }
+
+        Assert.Equal(grouped, data.Build().Groups.Any(g => g.Kind == "bond"));
+    }
+
     [Fact]
     public void Owner_is_the_marked_entity_and_the_name_is_only_a_fallback()
     {
         var data = new Data();
         var ana = data.Entity("Ana Souza");
         ana.MarkOwner(Now);
-        var hub = data.Entity("Pedro");
-        var support = data.Memory("Ana é amiga de Pedro.");
+        var hub = data.Entity("Tomas");
+        var support = data.Memory("Ana é amiga de Tomas.");
         data.Link(ana, "FRIEND_OF", hub, support);
 
         var map = data.Build();
@@ -68,21 +89,21 @@ public sealed class MemoryMapServiceFixesTests
     public void Configured_name_is_the_owner_only_when_exactly_one_entity_has_it()
     {
         var data = new Data();
-        var hub = data.Entity("Pedro");
+        var hub = data.Entity("Tomas");
         var other = data.Entity("Lia Matos");
-        var support = data.Memory("Pedro conhece Lia Matos.");
+        var support = data.Memory("Tomas conhece Lia Matos.");
         data.Link(hub, "KNOWS", other, support);
 
         var unset = data.Build();
         Assert.False(unset.HasOwner);
         Assert.DoesNotContain(unset.Nodes, n => n.IsOwner);
 
-        var named = data.Build("Pedro");
+        var named = data.Build("Tomas");
         Assert.True(named.HasOwner);
         Assert.True(named.Nodes.Single(n => n.Id == hub.Id).IsOwner);
 
-        data.Entity("pedro");
-        var ambiguous = data.Build("Pedro");
+        data.Entity("tomas");
+        var ambiguous = data.Build("Tomas");
         Assert.False(ambiguous.HasOwner);
     }
 
