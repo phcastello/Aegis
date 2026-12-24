@@ -28,7 +28,7 @@ public sealed class InitiativeSourceTests
         await source.ReadAsync(null, null, Context(), default);
 
         var call = Assert.Single(researcher.Calls);
-        Assert.Equal(Question, call.Objective);
+        Assert.EndsWith(Question, call.Objective);
         Assert.Empty(call.Recent);
         Assert.DoesNotContain("Beatriz", call.Objective);
     }
@@ -103,6 +103,24 @@ public sealed class InitiativeSourceTests
     }
 
     [Fact]
+    public async Task AFailedResearchIsTriedAgainTomorrowAndKeepsTheOtherQuestion()
+    {
+        var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
+        var two = JsonSerializer.Serialize(new
+        {
+            items = new[] { "Exame de proficiência", "Prazo da matrícula" }.Select(subject =>
+                new { subject, publicQuestion = Question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = 90 })
+        });
+        var batch = await Source(new QueueModel(two, Judge(notify: true, "deadline_near", text)), new FakeResearcher { FailFirst = true })
+            .ReadAsync(null, null, Context(), default);
+
+        Assert.Equal("Prazo da matrícula", Assert.Single(batch.Observations).Subject);
+        using var ledger = JsonDocument.Parse(batch.Cursor!);
+        var failed = ledger.RootElement.EnumerateArray().Single(x => x.GetProperty("reason").GetString() == "research_failed");
+        Assert.Equal(DateOnly.FromDateTime(Now.UtcDateTime).AddDays(1).ToString("yyyy-MM-dd"), failed.GetProperty("next").GetString());
+    }
+
+    [Fact]
     public async Task ALaterLookAtTheSameSubjectIsANewNotice()
     {
         var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
@@ -137,11 +155,13 @@ public sealed class InitiativeSourceTests
     private sealed class FakeResearcher : ISentinelTaskResearcher
     {
         public List<(string Objective, IReadOnlyList<SentinelKnownFact> Recent)> Calls { get; } = [];
+        public bool FailFirst { get; init; }
 
         public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
             CancellationToken ct)
         {
             Calls.Add((objective, recent));
+            if (FailFirst && Calls.Count == 1) throw new SentinelSourceException("sentinel_invalid_task_output");
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
                 [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
             return Task.FromResult(new SentinelTaskRound(Now, [fact], null));
