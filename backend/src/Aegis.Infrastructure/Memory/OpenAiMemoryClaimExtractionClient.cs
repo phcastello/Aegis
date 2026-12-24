@@ -17,7 +17,7 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
     internal const string Policy = """
-        Você mantém a memória de uma assistente pessoal. Da MENSAGEM ATUAL do proprietário (campo current), devolva só o que ajudará em conversas futuras: fatos, acontecimentos, preferências, decisões, planos, razões e relações, sobre ele ou sobre qualquer pessoa, lugar, coisa ou projeto. Muitas mensagens não têm nada: devolva claims vazio. No máximo 8, as mais duradouras primeiro.
+        Você mantém a memória de uma assistente pessoal. Da MENSAGEM ATUAL do proprietário (campo current), devolva só o que ajudará em conversas futuras: fatos, acontecimentos, preferências, decisões, planos, razões e relações, sobre ele ou sobre qualquer pessoa, lugar, coisa ou projeto. Muitas mensagens não têm nada: devolva claims vazio. No máximo 50, as mais duradouras primeiro.
         Não é memória: pergunta, pedido ou ordem; confirmação, adiamento ou cancelamento de compromisso da agenda ou de lembrete (já está lá); instrução de formato, estilo ou aparência para uma tarefa só; brincadeira, encenação ou suposição abstrata; texto citado só para comentar; estado que passa em horas; conhecimento geral. Se um pedido traz também um fato duradouro, guarde só o fato. Pedido repetido não prova hábito.
         Dúvida, plano, impressão e relato de terceiro são memória e ficam marcados como tal (mode, certainty, basis). Não os descarte e não os transforme em fato.
         Cada afirmação diz uma coisa só, em uma frase que se entenda sozinha daqui a um ano: nomes no lugar de pronomes, com a dúvida, a condição e quem disse dentro da frase. Um fato com suas partes (quem, o quê, quando, por quê) é uma afirmação só: não o parta. Data relativa (amanhã, mês que vem, semana passada) nunca fica na frase: escreva a data calculada de observedAt ou, sem como calcular, deixe em time.text.
@@ -33,7 +33,7 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
         Teste final de cada afirmação: ela conta algo da vida dele ou de alguém que ainda valerá daqui a meses? Uma frase que só diz que ele pediu, perguntou, quer ser avisado, cogitou em tom de provocação ou falou algo para a assistente não passa, nem reescrita como fato ou plano; o horário de um lançamento, programa ou prazo que ele quer ver avisado também não. Mas o que ele revela de passagem num pedido ou numa pergunta (quem é alguém para ele, que tem um animal, uma alergia) passa: guarde essa revelação e deixe o pedido de fora.
         """;
     private static readonly JsonElement OutputSchema = JsonSerializer.Deserialize<JsonElement>("""
-        {"type":"object","additionalProperties":false,"required":["claims"],"properties":{"claims":{"type":"array","maxItems":8,"items":{
+        {"type":"object","additionalProperties":false,"required":["claims"],"properties":{"claims":{"type":"array","maxItems":50,"items":{
           "type":"object","additionalProperties":false,
           "required":["text","quote","operation","target","mode","certainty","basis","reportedBy","reportedVia","condition","time","participants","label","effects"],
           "properties":{
@@ -67,7 +67,6 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
         var contextPayload = new
         {
             ownerName = input.OwnerName,
-            current = new { id = input.CurrentMessageId, observedAt = input.ObservedAt, text = input.Current },
             recent = input.Recent.Select(x => new { id = x.MessageId, role = x.Role, text = x.Content }),
             claims = input.Claims.Select(x => new
             {
@@ -79,7 +78,9 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
             entities = input.Entities.Select(x => new
             {
                 @ref = x.Ref, name = x.Entity.CanonicalName, kind = x.Entity.EntityType, isOwner = x.Entity.IsOwner, facts = x.Facts
-            })
+            }),
+            // Last: with the known memories after it, the model imitated them and saved requests as plans.
+            current = new { id = input.CurrentMessageId, observedAt = input.ObservedAt, text = input.Current },
         };
         try
         {

@@ -625,23 +625,23 @@ public sealed class MemoryClaimIngestionTests
         Assert.Equal([recent.Id, claim.Id], ordered.Select(x => x.Id));
     }, null);
 
-    // A provider that ignores the schema bound returns nine claims: the first eight are applied, the ninth is counted.
+    // A provider that ignores the schema bound returns one claim too many: the first ones are applied, the extra one is counted.
     [NodePostgresTests.PostgresFact]
-    public Task NineClaimsKeepTheFirstEightAndCountTheExtraOne() => NodePostgresTests.WithDatabase(async create =>
+    public Task ClaimsOverTheLimitKeepTheFirstOnesAndCountTheExtraOne() => NodePostgresTests.WithDatabase(async create =>
     {
         await using var db = create();
         var (source, message) = await SourceAsync(db, Current);
-        var proposals = Enumerable.Range(1, 9)
+        var proposals = Enumerable.Range(1, MemoryAutomaticOptions.MaxClaims + 1)
             .Select(i => Proposal($"Teodora fez a tarefa número {i} do projeto Farol.", "projeto Farol", message.Id))
             .ToArray();
         var summary = await Ingestion(db).ApplyAsync(source, Input(message, [], []), new(proposals), default);
-        Assert.Equal(8, summary.Created);
+        Assert.Equal(MemoryAutomaticOptions.MaxClaims, summary.Created);
         Assert.Equal(1, summary.Skipped);
         Assert.Equal(1, summary.SkipReasons!["claims_over_limit"]);
         var texts = await db.MemoryRecords.Select(x => x.Content).ToListAsync();
-        Assert.Equal(8, texts.Count);
-        Assert.Contains(texts, t => t.Contains("número 8 "));
-        Assert.DoesNotContain(texts, t => t.Contains("número 9 "));
+        Assert.Equal(MemoryAutomaticOptions.MaxClaims, texts.Count);
+        Assert.Contains(texts, t => t.Contains($"número {MemoryAutomaticOptions.MaxClaims} "));
+        Assert.DoesNotContain(texts, t => t.Contains($"número {MemoryAutomaticOptions.MaxClaims + 1} "));
     }, null);
 
     private static MemoryClaimIngestionService Ingestion(AegisDbContext db)

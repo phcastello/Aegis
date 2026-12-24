@@ -10,7 +10,6 @@ namespace Aegis.Application.Memory;
 public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaimStore claims, MemorySemanticSearch semantic,
     TimeProvider clock, AegisMetrics metrics, MemoryAutomaticOptions options, IMemoryActivityStore? activity = null)
 {
-    private const int MaxClaims = 8;
     private static readonly string[] Operations = ["new", "reinforce", "revise", "correct"];
     private static readonly string[] Identities = ["owner", "known", "new", "unsure"];
 
@@ -58,8 +57,8 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         MemoryClaimExtractionOutput output, CancellationToken ct)
     {
         // Not every provider enforces the bound in the schema: the extra claims are dropped and counted, the first ones stay.
-        var excess = output.Claims.Count - MaxClaims;
-        if (excess > 0) output = output with { Claims = output.Claims.Take(MaxClaims).ToArray() };
+        var excess = output.Claims.Count - MemoryAutomaticOptions.MaxClaims;
+        if (excess > 0) output = output with { Claims = output.Claims.Take(MemoryAutomaticOptions.MaxClaims).ToArray() };
         var counters = new int[7];
         var skipReasons = new Dictionary<string, int>(StringComparer.Ordinal);
         void Skip(string reason, int count = 1)

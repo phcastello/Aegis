@@ -732,10 +732,13 @@ public sealed class MemoryEditTests
         try
         {
             var run = await ApplyAsync(env, Op("rename-entity", ("id", w.Teo.ToString()), ("name", "Teo Prata")));
-            // Another server's id plus a row that was changed behind the ledger: only a person can decide.
+            // Another server's id plus a row that was changed behind the ledger.
             ChangeIdentity(env, run, "1234");
             await using (var db = env.Db())
                 await db.Database.ExecuteSqlRawAsync("UPDATE memory_entities SET \"CanonicalName\" = 'Teo Ouro' WHERE \"Id\" = {0}", w.Teo);
+            // The done marker proves the commit: the change came later. Without it, only a person can decide.
+            Assert.Equal(LedgerState.Confirmed, (await ClassifyAsync(env)).Single().State);
+            File.Delete(LedgerStore.DonePath(env.State, run, 1));
             Assert.Equal(LedgerState.Inconsistent, (await ClassifyAsync(env)).Single().State);
             var (code, output) = await RunAsync(env, "recover");
             Assert.Equal(1, code);

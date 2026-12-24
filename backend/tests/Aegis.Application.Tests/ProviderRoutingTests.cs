@@ -35,6 +35,23 @@ public sealed class ProviderRoutingTests
     }
 
     [Theory]
+    [InlineData("true", 20000, 110)]
+    [InlineData("false", 2000, 30)]
+    public void ClaimExtractionHasRoomForItsLimitWithTheInstalledSettings(string claims, int tokens, int seconds)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:AegisDatabase"] = "Host=unused;Database=unused",
+            ["OPENAI_API_KEY"] = "test", ["AEGIS_MEMORY_CLAIMS_ENABLED"] = claims,
+            ["AEGIS_MEMORY_EXTRACTION_TIMEOUT_SECONDS"] = "30", ["AEGIS_MEMORY_EXTRACTION_MAX_OUTPUT_TOKENS"] = "2000"
+        }).Build();
+        using var services = new ServiceCollection().AddLogging().AddSingleton<AegisMetrics>()
+            .AddInfrastructure(config).BuildServiceProvider();
+        var options = services.GetRequiredService<Aegis.Application.Memory.MemoryAutomaticOptions>();
+        Assert.Equal((tokens, seconds), (options.MaxOutputTokens, options.TimeoutSeconds));
+    }
+
+    [Theory]
     [InlineData(null, null, "openai", null)]
     [InlineData("OpenAI", " ", "openai", null)]
     [InlineData("anthropic", "null", "anthropic", null)]

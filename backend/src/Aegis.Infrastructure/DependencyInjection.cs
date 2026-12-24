@@ -423,6 +423,12 @@ public static class DependencyInjection
         if (automatic.TimeoutSeconds is < 1 or > 90 || automatic.MaxOutputTokens is < 100 or > 8000 ||
             automatic.PollSeconds is < 1 or > 60 || automatic.ReasoningEffort is not ("none" or "low" or "medium" or "high"))
             throw new InvalidOperationException("Invalid MemoryAutomatic configuration.");
+        if (automatic.ClaimsEnabled)
+        {
+            // Installed settings date from the limit of eight claims.
+            automatic.TimeoutSeconds = Math.Max(automatic.TimeoutSeconds, MemoryAutomaticOptions.ClaimTimeoutSeconds);
+            automatic.MaxOutputTokens = Math.Max(automatic.MaxOutputTokens, MemoryAutomaticOptions.ClaimOutputTokens);
+        }
         services.AddSingleton(automatic);
         if (automatic.ClaimsEnabled)
         {

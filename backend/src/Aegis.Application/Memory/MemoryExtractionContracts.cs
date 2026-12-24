@@ -8,6 +8,10 @@ namespace Aegis.Application.Memory;
 
 public sealed class MemoryAutomaticOptions
 {
+    public const int MaxClaims = 50;
+    // Room for MaxClaims: measured about 280 output tokens per claim and 230 tokens per second. A shorter answer is cut and lost whole.
+    public const int ClaimOutputTokens = 20000;
+    public const int ClaimTimeoutSeconds = 110;
     public bool Enabled { get; set; } = true;
     /// <summary>AEGIS_MEMORY_CLAIMS_ENABLED: holds speech whose direction was unavailable until a positive sign.</summary>
     public bool ClaimsEnabled { get; set; }

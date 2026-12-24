@@ -59,6 +59,12 @@ public sealed class MemoryClaimExtractionClientTests
         Assert.Equal("Teodora trabalhou no projeto Farol.", claim.Text);
         Assert.Equal("owner", claim.Participants[0].Identity);
         Assert.Equal(messageId.ToString(), claim.Participants[0].QuoteMessage);
+        // The message closes the input, and the limit is the same in the instructions, the schema and the code.
+        using var sent = JsonDocument.Parse(handler.Body!);
+        using var context = JsonDocument.Parse(sent.RootElement.GetProperty("input")[1].GetProperty("content").GetString()!);
+        Assert.Equal("current", context.RootElement.EnumerateObject().Last().Name);
+        Assert.Contains($"No máximo {MemoryAutomaticOptions.MaxClaims},", OpenAiMemoryClaimExtractionClient.Policy);
+        Assert.Contains($"\"maxItems\":{MemoryAutomaticOptions.MaxClaims}", handler.Body);
     }
 
     private sealed class CaptureHandler(string structuredOutput) : HttpMessageHandler

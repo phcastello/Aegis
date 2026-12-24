@@ -21,7 +21,7 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
     {
         await using var scope = scopes.CreateAsyncScope();
         var jobs = scope.ServiceProvider.GetRequiredService<IMemoryExtractionJobStore>();
-        var claim = await jobs.ClaimAsync(clock.GetUtcNow(), TimeSpan.FromMinutes(2), ct);
+        var claim = await jobs.ClaimAsync(clock.GetUtcNow(), TimeSpan.FromMinutes(5), ct);
         if (claim is null) return false;
         try
         {
