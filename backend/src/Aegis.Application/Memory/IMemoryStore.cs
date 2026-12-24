@@ -21,8 +21,9 @@ public interface IMemoryStore
     Task<IReadOnlySet<Guid>> FindDoNotMentionEntitiesAsync(CancellationToken ct);
     Task<IReadOnlyList<(Guid ClaimId, Guid EntityId)>> FindClaimParticipantEntitiesAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
     Task<IReadOnlySet<Guid>> FindClaimsWithProbableParticipantsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
-    // Intentions (claim ids) that a later claim says were realized: they read as done, not as planned.
-    Task<IReadOnlySet<Guid>> FindRealizedIntentionIdsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    // Effect that ended each intention (by its lineage, whatever version the link points to); an open one is absent.
+    // Postpones is returned only when nothing ended it. Time passing never ends an intention.
+    Task<IReadOnlyDictionary<Guid, MemoryClaimEffect>> FindIntentionOutcomesAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
     Task<IReadOnlySet<Guid>> FindRelationClaimIdsAsync(IReadOnlyList<Guid> entityIds, CancellationToken ct) =>
         Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
     Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct);

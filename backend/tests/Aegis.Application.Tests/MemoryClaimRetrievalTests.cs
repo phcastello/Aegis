@@ -63,6 +63,30 @@ public sealed class MemoryClaimRetrievalTests
         Assert.Contains(found.Items, x => x.Line.Contains("varanda") && x.Line.Contains("planejado"));
     }, null);
 
+    // Story: a plan whose planned period passed is not confirmed by the calendar; a later claim that realizes it ends it.
+    [NodePostgresTests.PostgresFact]
+    public Task APlanWhosePeriodPassedStaysOpenUntilAClaimEndsIt() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var store = new MemoryClaimStore(db);
+        var intended = new MemoryClaimAttributes(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown);
+        var plan = await ClaimAsync(store, "Pretende reformar a varanda", Dec1, [], intended, from: Jan1, until: Feb1);
+        var retriever = Retriever(db);
+        var open = await retriever.SearchAsync(Query("varanda", validAt: Dec20), CancellationToken.None);
+        var line = open.Items.Single(x => x.Id == plan.Id).Line;
+        Assert.Contains("planejado", line);
+        Assert.Contains("a data passou e não há confirmação do que aconteceu", line);
+        Assert.Empty(await store.IntentionOutcomesAsync([plan.Id], CancellationToken.None));
+        var later = await ClaimAsync(store, "Reformou a varanda", Dec20, []);
+        await store.AddEffectAsync(later.Id, plan.Id, MemoryClaimEffect.Realizes, Dec20, CancellationToken.None);
+        // Its planned period ended in February: after a realization it reads in the history, not as current.
+        var history = await retriever.SearchAsync(new MemoryClaimQuery(["varanda"], [], null, null, null, 10, 4000), CancellationToken.None);
+        var realizedLine = history.Items.Single(x => x.Id == plan.Id).Line;
+        Assert.Contains("realizado", realizedLine);
+        Assert.DoesNotContain("planejado", realizedLine);
+        Assert.Equal(MemoryClaimEffect.Realizes, (await store.IntentionOutcomesAsync([plan.Id], CancellationToken.None))[plan.Id]);
+    }, null);
+
     // Story: an outing that is over still answers a question months later, but not a question about another date.
     [NodePostgresTests.PostgresFact]
     public Task APastEventIsStillKnownAndStaysOutOfAnotherDate() => NodePostgresTests.WithDatabase(async create =>
@@ -95,13 +119,17 @@ public sealed class MemoryClaimRetrievalTests
         Assert.Contains(found.Items, x => x.Line.Contains("Baltazar"));
     }, null);
 
-    // Story: a plan that was closed never reads as a current one, although no date was given when it was told.
+    // Story: a plan whose planned day passed without a word about it is not read as done; the passed date is said as such.
     [Fact]
-    public void AClosedPlanWithoutAToldDateShowsItsEnd()
+    public void APlanWhosePassedDateIsNotReadAsDone()
     {
         var vague = new MemoryClaimAttributes(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown);
-        var line = MemoryClaimRetriever.FormatLine(new MemoryRecord("Pretende visitar Lagoa Funda", null, Dec1, Dec1, vague), new Dictionary<Guid, string>());
-        Assert.Contains("até " + Dec1.UtcDateTime.ToString("yyyy-MM-dd"), line);
+        var line = MemoryClaimRetriever.FormatLine(new MemoryRecord("Pretende visitar Lagoa Funda", null, Dec1, Dec1, vague), new Dictionary<Guid, string>(), Dec10);
+        // Precision Unknown: the planned end is only a month and a year, never the day.
+        Assert.Contains("previsto até dezembro de 2026", line);
+        Assert.DoesNotContain("até 2026-12-01", line);
+        Assert.Contains("a data passou e não há confirmação do que aconteceu", line);
+        Assert.DoesNotContain("realizado", line);
     }
 
     // Story: a history of years about one person. The question brings the fact that answers it, however old, before the newest ones.
@@ -152,17 +180,19 @@ public sealed class MemoryClaimRetrievalTests
     }, null);
 
     [Fact]
-    public void RealizedFlagReplacesPlannedAndKeepsTheRecordedEnd()
+    public void RealizedFlagReplacesPlannedWithoutAnUnknownDate()
     {
         var intention = new MemoryClaimAttributes(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown);
         var open = new MemoryRecord("Pretende visitar Lagoa Funda", null, null, Dec1, intention);
         var ended = new MemoryRecord("Pretende visitar Lagoa Funda", null, Dec20, Dec1, intention);
         var names = new Dictionary<Guid, string>();
-        Assert.Contains("planejado", MemoryClaimRetriever.FormatLine(open, names));
-        Assert.Contains("realizado", MemoryClaimRetriever.FormatLine(open, names, realized: true));
-        Assert.DoesNotContain("planejado", MemoryClaimRetriever.FormatLine(open, names, realized: true));
-        Assert.Contains("até " + Dec20.UtcDateTime.ToString("yyyy-MM-dd"), MemoryClaimRetriever.FormatLine(ended, names, realized: true));
-        Assert.DoesNotContain("data do fato desconhecida", MemoryClaimRetriever.FormatLine(ended, names, realized: true));
+        Assert.Contains("planejado", MemoryClaimRetriever.FormatLine(open, names, Dec10));
+        Assert.Contains("realizado", MemoryClaimRetriever.FormatLine(open, names, Dec10, outcome: MemoryClaimEffect.Realizes));
+        Assert.DoesNotContain("planejado", MemoryClaimRetriever.FormatLine(open, names, Dec10, outcome: MemoryClaimEffect.Realizes));
+        // Unknown precision: the realization date is not known, so the planned end is not shown as the day it happened.
+        var realizedLine = MemoryClaimRetriever.FormatLine(ended, names, Dec20, outcome: MemoryClaimEffect.Realizes);
+        Assert.Contains("realizado; data do fato desconhecida", realizedLine);
+        Assert.DoesNotContain("planejado", realizedLine);
     }
 
     // Story: a memory saved before its person was known is reached by "forget everything about"; a longer name is someone else.
@@ -329,9 +359,9 @@ public sealed class MemoryClaimRetrievalTests
 
         var line = Assert.Single(result.Items).Line;
         Assert.Contains("planejado", line);
-        // Approximate time is never printed as an exact start date.
-        Assert.Contains("data aproximada", line);
-        Assert.DoesNotContain("a partir de", line);
+        // Approximate time is never printed as an exact start date: only the month and year.
+        Assert.Contains("previsto a partir de dezembro de 2026", line);
+        Assert.DoesNotContain("2026-12-28", line);
     }, null);
 
     [NodePostgresTests.PostgresFact]

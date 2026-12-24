@@ -71,7 +71,7 @@ public sealed class MemoryClaimVerificationTests
         Assert.Equal(new HashSet<Guid> { hives.Id, future.Id }, result.Items.Select(x => x.Id).ToHashSet());
         Assert.DoesNotContain(result.Items, x => x.Id == ownerClaim.Id);
         Assert.Contains(result.Items, x => x.Line.Contains("relatado por Nara") && x.Line.Contains("incerto"));
-        Assert.Contains(result.Items, x => x.Line.Contains("planejado") && x.Line.Contains("data aproximada"));
+        Assert.Contains(result.Items, x => x.Line.Contains("planejado") && x.Line.Contains("previsto a partir de dezembro de 2026"));
 
         // The explicit target is the only way in.
         var mine = await retriever.SearchAsync(Query("zzz", about: "owner"), CancellationToken.None);

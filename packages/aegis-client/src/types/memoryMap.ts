@@ -19,6 +19,9 @@ export interface MemoryMapFact {
   timeText?: string | null;
   timePrecision?: string | null;
   firstToldAt?: string | null;
+  // mode: "actual" | "intended" | null (older server); when: the ready phrase about the time, from the server
+  mode?: string | null;
+  when?: string | null;
 }
 
 export interface MemoryMapNode {
