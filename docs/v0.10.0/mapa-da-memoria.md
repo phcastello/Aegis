@@ -11,7 +11,8 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
 
 ## Limites
 
-- No máximo 1.000 nós, 3.000 ligações e 5.000 fatos, do mais recente para o mais antigo.
+- Todas as entidades válidas viram nós compactos (sem fatos quando cortados). No máximo 3.000 ligações e 5.000 fatos desenhados, do mais recente para o mais antigo.
+- Grupos, contagens e totais são calculados antes de qualquer corte; o corte afeta só fatos e ligações desenhadas.
 - `truncated` é `true` quando algum limite cortou dados.
 - Memórias esquecidas, substituídas e entidades aposentadas não saem do servidor em nenhum campo.
 - Relações sem memória ativa de apoio não aparecem.
@@ -36,7 +37,7 @@ Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty, ended, t
 `label` é o predicado bruto. O cliente converte os predicados genéricos em palavras. `saidBy` e `certainty` ficam nulos até a reescrita da memória.
 
 `isOwner` vem da marca `IsOwner` da entidade. Sem entidade marcada, vale o nome configurado (`AEGIS_OWNER_NAME`) somente quando exatamente uma entidade o tem (sem distinguir maiúsculas). Sem dono, `hasOwner` é `false`, não há grupos de entidade, tema nem vínculo, e o mapa mostra só os grupos de tipo e as famílias. O nome `Pedro` do padrão de configuração não é mais usado pelo mapa.
-`createdAt` de cada fato é a última vez em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data. A primeira evidência não é passada: a data é a última vez em que o fato foi dito, então uma importação antiga sem `LastConfirmedAt` ainda aparece com a data de criação.
+`createdAt` de cada fato é a última vez em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data. Para os grupos, cada afirmação conta um dia só: o dia da primeira vez em que foi dita (`CreatedAt`), e a repetição não acrescenta dias. Limite: não há tabela de evidências por memória, então a primeira evidência é a criação do registro.
 `ended` é `true` quando `validUntil` já passou. `timeText` e `timePrecision` (`Exact`, `Approximate`, `Unknown`) dizem quando o fato aconteceu, quando a memória os tem.
 Ligações entre a mesma entidade (ou entre duas entidades que se fundiram) não aparecem. Ligações derivadas de memórias usam a mesma data de "última vez dito" dos fatos.
 `groups` e `node.group` são aditivos: apps antigos os ignoram. Ver "Grupos" abaixo.
