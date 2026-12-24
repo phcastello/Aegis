@@ -40,13 +40,34 @@ public sealed class OwnerParticipationTests
     [InlineData("Luís contou que os dois começaram a tocar violino")]
     [InlineData("Luís contou que jogava com Marina")]
     [InlineData("Luís prefere chá")]
+    [InlineData("Luís tinha contado que jogava com Marina")]
+    [InlineData("Luís havia dito que ele e Marina viajaram")]
+    [InlineData("Luís vai contar que os dois se mudaram")]
+    [InlineData("Em março de 2025, Luís prefere chá")]
+    [InlineData("Em março de 2025, Luís contou que ele e Marina viajaram")]
+    [InlineData("Luís e Marina começaram a tocar violino")]
+    [InlineData("Luís era amigo de Marina")]
+    [InlineData("Luís não gosta de café")]
     public void OwnerDoingSomethingIsSubject(string text)
     {
         Assert.Equal(new OwnerDecision(OwnerLink.Linked, "sujeito"), Decide(text, others: 1));
     }
 
     [Theory]
+    [InlineData("Luís tinha contado que Marina toca violino")]
+    [InlineData("Luís havia dito que a Marina viaja")]
+    [InlineData("Luís não contou que Marina viaja")]
+    [InlineData("Luís tem relatado que o vizinho mudou")]
+    [InlineData("Em março de 2025, Luís contou que Marina toca violino")]
+    public void TellingAboutAnotherPersonInCompoundTensesIsNotParticipation(string text)
+    {
+        Assert.Equal(new OwnerDecision(OwnerLink.NotLinked, null), Decide(text));
+    }
+
+    [Theory]
     [InlineData("Marina é mãe de Fernanda, amiga de Luís", 2)]
+    [InlineData("Em março de 2025, Marina conheceu Fernanda", 1)]
+    [InlineData("Luís tinha contado que a amiga dele viajou", 1)]
     [InlineData("Luís contou que o irmão dele toca violino", 1)]
     [InlineData("Luís contou que a amiga dele viajou", 1)]
     [InlineData("Luís contou a história do pai", 1)]

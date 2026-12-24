@@ -23,7 +23,26 @@ public static class OwnerParticipation
         "descreve", "descreveu", "comenta", "comentou", "esclarece", "esclareceu",
         "identifica", "identificou", "menciona", "mencionou", "lembra", "lembrou",
         "afirma", "afirmou", "declara", "declarou", "pergunta", "perguntou",
+        // participles and infinitives, for compound tenses ("tinha contado", "vai dizer")
+        "contado", "dito", "relatado", "explicado", "informado", "descrito", "comentado", "esclarecido", "identificado",
+        "mencionado", "lembrado", "afirmado", "declarado", "perguntado",
+        "contar", "dizer", "relatar", "explicar", "informar", "descrever", "comentar", "esclarecer", "identificar",
+        "mencionar", "lembrar", "afirmar", "declarar", "perguntar",
     };
+
+    // Auxiliaries that carry the tense in front of a participle or infinitive; negation and similar small adverbs are skipped.
+    private static readonly HashSet<string> Auxiliaries = new(StringComparer.Ordinal)
+    {
+        "tinha", "tinham", "tem", "havia", "haviam", "ha", "teria", "tenha", "vinha", "vem", "vai", "foi", "queria", "quer",
+        "costuma", "costumava", "pode", "podia", "deve", "devia", "estava", "esta",
+    };
+
+    private static readonly HashSet<string> SmallAdverbs = new(StringComparer.Ordinal)
+        { "nao", "ja", "tambem", "sempre", "nunca", "ainda", "apenas", "so" };
+
+    // A leading frame ("Em março de 2025, ...") before the subject.
+    private static readonly HashSet<string> FrameStarts = new(StringComparer.Ordinal)
+        { "em", "no", "na", "nos", "nas", "desde", "durante", "ate", "ao", "aos", "por" };
 
     private static readonly HashSet<string> Determiners = new(StringComparer.Ordinal)
     {
@@ -48,17 +67,22 @@ public static class OwnerParticipation
             return new(OwnerLink.Linked, Subject);
 
         // c: the sentence starts with "<owner> <verb>".
-        var words = Words(text);
+        var words = Words(StripFrame(text, ownerName));
         var ownerWords = Words(ownerName);
         if (words.Count <= ownerWords.Count) return new(OwnerLink.Undetermined, null);
         for (var i = 0; i < ownerWords.Count; i++)
             if (Fold(words[i]) != Fold(ownerWords[i])) return new(OwnerLink.Undetermined, null);
 
-        var verb = words[ownerWords.Count];
+        var at = ownerWords.Count;
+        // "<owner> e X ...": the owner takes part with someone else.
+        if (Fold(words[at]) == "e") return new(OwnerLink.Linked, Subject);
+        while (at + 1 < words.Count && SmallAdverbs.Contains(Fold(words[at]))) at++;
+        var verb = words[at];
+        if (Auxiliaries.Contains(Fold(verb)) && at + 1 < words.Count && Telling.Contains(Fold(words[at + 1]))) { at++; verb = words[at]; }
         if (!Telling.Contains(Fold(verb)))
             return IsOpenWord(verb) ? new(OwnerLink.Linked, Subject) : new(OwnerLink.Undetermined, null);
 
-        var that = ownerWords.Count + 1;
+        var that = at + 1;
         if (that + 1 >= words.Count || Fold(words[that]) != "que") return new(OwnerLink.Undetermined, null);
         var rest = words.Skip(that + 1).ToList();
 
@@ -70,6 +94,17 @@ public static class OwnerParticipation
         // Another subject: a determiner or a capitalised name, read from the original casing.
         if (Determiners.Contains(first) || char.IsUpper(rest[0][0])) return new(OwnerLink.NotLinked, null);
         return new(OwnerLink.Linked, Subject); // a verb straight after "que", e.g. "contou que jogava"
+    }
+
+    // Drops "Em março de 2025," when it comes before the subject and does not name the owner.
+    private static string StripFrame(string text, string ownerName)
+    {
+        var comma = text.IndexOf(',');
+        if (comma <= 0) return text;
+        var head = Words(text[..comma]);
+        if (head.Count == 0 || !FrameStarts.Contains(Fold(head[0])) || Fold(text[..comma]).Contains(Fold(ownerName), StringComparison.Ordinal))
+            return text;
+        return text[(comma + 1)..];
     }
 
     private static bool IsOpenWord(string word) =>
