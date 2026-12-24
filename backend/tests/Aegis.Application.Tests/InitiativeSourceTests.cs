@@ -161,7 +161,7 @@ public sealed class InitiativeSourceTests
             CancellationToken ct)
         {
             Calls.Add((objective, recent));
-            if (FailFirst && Calls.Count == 1) throw new SentinelSourceException("sentinel_invalid_task_output");
+            if (FailFirst && Calls.Count <= 2) throw new SentinelSourceException("sentinel_invalid_task_output");
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
                 [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
             return Task.FromResult(new SentinelTaskRound(Now, [fact], null));
