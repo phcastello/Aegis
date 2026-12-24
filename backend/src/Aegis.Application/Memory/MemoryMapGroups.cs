@@ -18,13 +18,16 @@ public static class MemoryMapGroups
     public const int MinDays = 3;
     public const int MinRelationMembers = 4;
     public const int MinTypeMembers = 6;
+    // A claim with more participants than this makes no pairs (3 000 people would be 4.5 million); it still counts as a fact of each.
+    public const int MaxPairParticipants = 12;
     // Score thresholds: tuned with the synthetic sets only (tests), never with one real memory.
     public const double High = 4.0;
     public const double Low = 0.7 * High;
 
     // Told = LastConfirmedAt ?? CreatedAt. Key = claim identity, so repeated evidence of one claim counts once.
-    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants);
-    public sealed record Bond(Guid Subject, Guid Object, string Predicate, DateTimeOffset CreatedAt, bool Current);
+    // Weight: 1 for Actual, Firm or Stated (or legacy), 0.5 for Intended, Tentative, Impression or Reported.
+    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants, double Weight = 1.0);
+    public sealed record Bond(Guid Subject, Guid Object, string Predicate, DateTimeOffset CreatedAt, bool Current, double Weight = 1.0);
     public sealed record Entity(Guid Id, string Name, string? Type);
     public sealed record Result(IReadOnlyList<MemoryMapGroup> Groups, IReadOnlyDictionary<Guid, string> PrimaryKey);
 
@@ -52,7 +55,7 @@ public static class MemoryMapGroups
     {
         // Sorting first makes every sum and tie independent of the order the caller used.
         var claims = claimInput.GroupBy(c => c.Key, StringComparer.Ordinal)
-            .Select(g => g.OrderByDescending(c => c.Told).ThenBy(c => c.Id).First())
+            .Select(g => g.OrderBy(c => c.Told).ThenBy(c => c.Id).First())
             .OrderBy(c => c.Id).ToArray();
         var bonds = bondInput.OrderBy(b => b.Subject).ThenBy(b => b.Object).ThenBy(b => b.Predicate, StringComparer.Ordinal).ToArray();
         var entities = entityInput.Where(e => !owners.Contains(e.Id)).OrderBy(e => e.Id).ToArray();
@@ -188,7 +191,7 @@ public static class MemoryMapGroups
     {
         private readonly Dictionary<Guid, Dictionary<Guid, double>> weight = [];
         private readonly Dictionary<Guid, double> total = [];
-        private readonly List<(Guid[] Others, DateOnly Day)> claims = [];
+        private readonly List<(Guid[] Others, DateOnly Day, double Weight)> claims = [];
         private readonly Dictionary<Guid, List<int>> claimsOf = [];
 
         public int ClaimCount { get; }
@@ -203,17 +206,18 @@ public static class MemoryMapGroups
                 var all = claim.Participants.Select(p => p.Entity).Distinct().ToArray();
                 var others = all.Where(id => !owners.Contains(id)).OrderBy(id => id).ToArray();
                 var index = claims.Count;
-                claims.Add((others, DateOnly.FromDateTime(claim.Told.UtcDateTime)));
+                claims.Add((others, DateOnly.FromDateTime(claim.Told.UtcDateTime), claim.Weight));
                 foreach (var id in others)
                 {
                     if (!claimsOf.TryGetValue(id, out var list)) claimsOf[id] = list = [];
                     list.Add(index);
                 }
-                // A claim is worth 1/(participants - 1) to each pair of its non-owner participants.
+                if (others.Length > MaxPairParticipants) continue;
+                // A claim is worth weight/(participants - 1) to each pair of its non-owner participants.
                 for (var i = 0; i < others.Length; i++)
                     for (var j = i + 1; j < others.Length; j++)
                     {
-                        Add(others[i], others[j], 1.0 / (all.Length - 1));
+                        Add(others[i], others[j], claim.Weight / (all.Length - 1));
                         pairs.Add(Key(others[i], others[j]));
                     }
             }
@@ -244,12 +248,12 @@ public static class MemoryMapGroups
         {
             var satellites = Satellites(id);
             var days = new HashSet<DateOnly>();
-            var own = 0;
+            var own = 0.0;
             foreach (var index in claimsOf[id])
             {
-                var (others, day) = claims[index];
+                var (others, day, weight) = claims[index];
                 if (!others.All(o => o == id || satellites.Contains(o))) continue;
-                own++;
+                own += weight;
                 days.Add(day);
             }
             return new(Math.Sqrt(own * days.Count) + 0.5 * satellites.Count, own >= MinOwn && days.Count >= MinDays);

@@ -39,6 +39,12 @@ public sealed class MemoryMapGroupsTests
             return id;
         }
 
+        public Guid ClaimWeighted(double weight, params Guid[] people)
+        {
+            var id = new Guid(next++, 1, 0, new byte[8]);
+            Claims.Add(new(id, $"claim-{id:N}", Now.AddDays(-Claims.Count - 1), true, people.Select(p => (p, "")).ToArray(), weight));
+            return id;
+        }
         public void Link(Guid a, Guid b, string predicate, DateTimeOffset? createdAt = null) =>
             Bonds.Add(new(a, b, predicate, createdAt ?? Now.AddDays(-400), true));
 
@@ -257,6 +263,32 @@ public sealed class MemoryMapGroupsTests
         for (var i = 0; i < 29; i++) w.Claim(w.Owner, person);
 
         Assert.DoesNotContain(w.Run().Groups, g => g.Kind == "entity");
+    }
+
+    // 15) One claim with 3,000 participants: it makes no pairs, is a fact of each of them, and makes no entity group.
+    [Fact]
+    public void One_claim_with_three_thousand_participants_makes_no_pairs_or_entity_group()
+    {
+        var w = new World();
+        var people = Enumerable.Range(0, 3000).Select(i => w.Add($"Pessoa {i:D4}")).ToArray();
+        w.Claim(people.Prepend(w.Owner).ToArray());
+        var result = w.Run();
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "entity");
+        Assert.Equal(3000, Members(result, "t:PERSON").Count);
+    }
+
+    // Weight: an intended fact counts half, so ten of them are the five needed for an entity group and eight are not.
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(10, true)]
+    public void Intended_claims_count_half_towards_the_entity_threshold(int count, bool expected)
+    {
+        var w = new World();
+        var person = w.Add("Dora Pires");
+        for (var i = 0; i < 30; i++) w.Claim(w.Owner, w.Add($"Planta {i}", "plant"));
+        for (var i = 0; i < count; i++) w.ClaimWeighted(0.5, w.Owner, person);
+        var result = w.Run();
+        Assert.Equal(expected, result.Groups.Any(g => g.Kind == "entity" && g.EntityId == person));
     }
 
     // Scale measurements (synthetic, invented). Printed, not asserted, except that every run finishes with valid groups.
