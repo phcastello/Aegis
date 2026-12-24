@@ -446,6 +446,44 @@ public sealed class MemoryPostgresTests
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
     }
 
+    // Six hundred rows beyond the cap: the statement that was told most recently wins a tie, an import today with an old
+    // source date does not look recent, and ended, tentative and forgotten rows are kept or dropped as their state says.
+    [PostgresFact]
+    public async Task ImportedHistoryRanksByStatementDateAndKeepsStateRules()
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var now = new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero);
+            var told = new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now.AddDays(-200));
+            told.ConfirmedByOwner(now.AddDays(-1));
+            var imported = new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now);
+            imported.ConfirmedByOwner(now.AddDays(-400));
+            var ended = new MemoryRecord("Farol encerrado no projeto antigo.", null, now.AddDays(-5), now.AddDays(-300));
+            var tentative = new MemoryRecord("Farol incerto no projeto da equipe.", null, null, now.AddDays(-100),
+                new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Tentative, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+            var forgotten = new MemoryRecord("Farol esquecido no projeto da equipe.", null, null, now.AddDays(-50));
+            forgotten.Forget(now);
+            db.MemoryRecords.AddRange(told, imported, ended, tentative, forgotten);
+            for (var i = 1; i <= 600; i++)
+                db.MemoryRecords.Add(new MemoryRecord($"Relatório número {i} do projeto da equipe.", null, null, now.AddSeconds(i)));
+            await db.SaveChangesAsync();
+
+            var store = new MemoryStore(db);
+            var top = Assert.Single(await store.SearchAsync("Farol projeto", 1, now, default));
+            Assert.Equal(told.Id, top.Id);
+            var all = (await store.SearchAsync("Farol projeto", 50, now, default)).Select(x => x.Id).ToHashSet();
+            Assert.Contains(tentative.Id, all);
+            Assert.DoesNotContain(ended.Id, all);
+            Assert.DoesNotContain(forgotten.Id, all);
+            Assert.Contains(ended.Id, (await store.SearchHistoricalAsync("Farol projeto", 50, default)).Select(x => x.Id));
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
     [PostgresFact]
     public async Task ConcurrentSemanticClaimsAreAtomicAndIgnoreGraph()
     {
