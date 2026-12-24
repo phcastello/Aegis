@@ -60,7 +60,8 @@ test('the alarm receiver is private and uses a bounded transition lease without 
   const receiver = manifest.match(/<receiver\b[^>]*android:name="\.NodeHandsFreeBatteryAlarmReceiver"[^>]*\/?>/)[0];
   assert.match(receiver, /android:exported="false"/);
   assert.match(receiver, /\/\s*>$/);
-  assert.doesNotMatch(manifest, /android\.permission\.(?:SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)/);
+  // Exact alarms were added for the spoken reminders (docs/v0.10.0/lembretes-falados.md), never for this automation.
+  assert.doesNotMatch(manifest, /android\.permission\.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
   const alarm = android('NodeHandsFreeBatteryAlarm');
   const delivery = alarm.slice(alarm.indexOf('class NodeHandsFreeBatteryAlarmReceiver:'));
   assert.ok(delivery.indexOf('HandsFreeBatteryAlarmIntents.parse(intent) ?: return') < delivery.indexOf('goAsync()'));
