@@ -24,7 +24,7 @@ const ariaLabel = computed(() => !settings.value
   ? (loadError.value ? 'Modelo indisponível. Tocar para tentar de novo' : 'Carregando modelo')
   : `Modelo: ${chatModelName(settings.value)}, raciocínio ${chatModelEffort(settings.value)}`);
 // The composer sizes its own layout from this trigger's width, so it is told whenever the label changes.
-const emit = defineEmits<{ layout: [] }>();
+const emit = defineEmits<{ layout: []; active: [value: boolean] }>();
 
 async function load() {
   try {
@@ -38,10 +38,11 @@ async function load() {
 
 async function toggle() {
   if (open.value) return close();
+  emit('active', true);
   dismissKeyboard();
   // Re-read on every open: the revision also moves when custom instructions are saved elsewhere.
   await load();
-  if (!settings.value) return;
+  if (!settings.value) return emit('active', false);
   draftModel.value = settings.value.model;
   draftEffort.value = settings.value.reasoningEffort;
   saveError.value = null;
@@ -63,6 +64,7 @@ function close(restore = true) {
   release?.();
   release = undefined;
   if (restore) trigger.value?.focus({ preventScroll: true });
+  emit('active', false);
 }
 
 async function save() {
@@ -112,8 +114,7 @@ onBeforeUnmount(() => { release?.(); document.removeEventListener('pointerdown',
       @keydown="keydown"
       @focusout="focusout"
     >
-      <span class="chat-model-picker__label">{{ settings ? chatModelName(settings) : 'Modelo' }}</span>
-      <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m3 4.5 3 3 3-3" /></svg>
+      <span class="chat-model-picker__label">{{ settings ? chatModelName(settings) : 'Modelo' }}<span v-if="settings" class="chat-model-picker__effort">{{ chatModelEffort(settings) }}</span></span>
     </button>
     <Teleport to="body">
       <form v-if="open && settings" ref="panel" class="chat-model-picker__panel" role="dialog" aria-label="Modelo e raciocínio" :style="position" @submit.prevent="save" @keydown="keydown" @focusout="focusout">

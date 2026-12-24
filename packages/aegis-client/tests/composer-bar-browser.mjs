@@ -72,26 +72,73 @@ try {
     }));
     const single = await measure();
     ok(single.height <= 46, `${name}: empty composer is one line high (${single.height}px)`);
-    equal(single.stacked, false, `${name}: empty composer uses the single row`);
+    // At rest a phone shows one row without the model. A computer has no on-screen keyboard and always shows both rows.
+    equal(single.stacked, !mobile, `${name}: resting layout`);
     equal(await input.evaluate(el => el.scrollHeight <= el.clientHeight + 1), true, `${name}: empty placeholder does not wrap`);
-    // One row: "+", model picker, text, mic and send are all visible, in order, and do not overlap.
+    const field = page.locator('.composer-field');
+    const model = page.locator('.chat-model-picker__trigger');
     const parts = ['.attachment-picker', '.chat-model-picker__trigger', 'textarea', '.record-button', '.send-button'];
-    const geometry = () => page.locator('.composer-field').evaluate((el, selectors) => selectors.map(selector => {
+    const geometry = () => field.evaluate((el, selectors) => selectors.map(selector => {
       const r = el.querySelector(selector).getBoundingClientRect();
       return { left: r.left, right: r.right, top: r.top, width: r.width };
     }), parts);
     await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
-    const row = await geometry();
-    ok(row.every(r => r.width > 0), `${name}: +, model, text, mic and send are visible`);
-    ok(Math.max(...row.map(r => r.top)) - Math.min(...row.map(r => r.top)) < 3, `${name}: one-line layout keeps one row`);
-    ok(row.slice(1).every((r, i) => r.left >= row[i].right - 0.5), `${name}: one-line controls do not overlap`);
-    ok(row[2].width >= 80, `${name}: text keeps usable width beside the model (${Math.round(row[2].width)}px)`);
+    // Distance from the bottom edge, frame by frame: buttons must not move while the height does.
+    const record = act => page.evaluate(async () => {
+      const f = document.querySelector('.composer-field'); const frames = [];
+      window.__frames = new Promise(done => {
+        const start = performance.now();
+        const tick = () => {
+          const box = f.getBoundingClientRect(); const at = q => { const r = f.querySelector(q).getBoundingClientRect(); return r.width ? box.bottom - r.bottom : null; };
+          const t = f.querySelector('textarea').getBoundingClientRect();
+          frames.push({ h: box.height, add: at('.attachment-picker'), mic: at('.record-button'), send: at('.send-button'), text: box.bottom - t.top, inside: t.left >= box.left - 1 && t.bottom <= box.bottom + 1 });
+          if (performance.now() - start < 420) requestAnimationFrame(tick); else done(frames);
+        };
+        tick();
+      });
+    }).then(act).then(() => page.evaluate(() => window.__frames));
+    const smooth = (frames, label, up) => {
+      const steps = frames.slice(1).map((f, n) => f.h - frames[n].h);
+      ok(steps.every(d => up ? d >= -0.6 : d <= 0.6), `${name}: ${label} moves in one direction`);
+      ok(new Set(frames.map(f => Math.round(f.h))).size > 3, `${name}: ${label} is animated`);
+      for (const key of ['add', 'mic', 'send']) ok(frames.every(f => Math.abs(f[key] - frames[0][key]) < 1.1), `${name}: ${label} keeps ${key} still`);
+      ok(frames.every(f => f.inside), `${name}: ${label} keeps the text inside the bar`);
+    };
+    if (mobile) {
+      equal(await model.isVisible(), false, `${name}: no model at rest`);
+      const rest = (await geometry()).filter(r => r.width > 0);
+      ok(Math.max(...rest.map(r => r.top)) - Math.min(...rest.map(r => r.top)) < 3, `${name}: resting layout is one row`);
+      smooth(await record(() => input.focus()), 'opening', true);
+      equal((await measure()).stacked, true, `${name}: writing opens the second row`);
+      ok(await model.isVisible(), `${name}: the model comes with the keyboard`);
+      smooth(await record(() => input.evaluate(el => el.blur())), 'closing', false);
+      equal(await model.isVisible(), false, `${name}: the model leaves with the keyboard`);
+      // The back gesture hides the keyboard but keeps the focus.
+      await input.focus();
+      await page.setViewportSize({ width: viewport.width, height: 560 });
+      await page.waitForTimeout(250);
+      ok(await model.isVisible(), `${name}: open while the keyboard is up`);
+      await page.setViewportSize(viewport);
+      await page.waitForTimeout(350);
+      equal(await model.isVisible(), false, `${name}: hiding the keyboard with back closes the row`);
+      // Choosing a model must not close the bar from under the finger.
+      await input.focus();
+      await model.tap();
+      await page.locator('.chat-model-picker__panel').waitFor();
+      ok(await model.isVisible(), `${name}: the row stays while choosing the model`);
+      await page.getByRole('button', { name: 'Cancelar' }).tap();
+      await page.waitForTimeout(350);
+      equal(await model.isVisible(), false, `${name}: the row rests after choosing`);
+      await input.focus();
+    }
+    ok((await model.innerText()).replace(/\s+/g, ' ').includes('Alto'), `${name}: the button shows model and reasoning`);
 
     await input.fill('Oi, tudo bem?');
-    await page.waitForTimeout(50);
+    await page.waitForTimeout(250);
     const short = await measure();
-    equal(short.stacked, false, `${name}: one typed line keeps the single row`);
+    equal(short.stacked, true, `${name}: a draft keeps the two rows`);
     equal(Math.round(short.height), Math.round(single.height), `${name}: one typed line keeps the one-line height`);
+    smooth(await record(() => input.fill(lines(2))), 'second line', true);
 
     // Growth one line at a time up to the cap, then scrolling inside the field.
     let previous = 0;
@@ -134,7 +181,7 @@ try {
     await input.fill('ab');
     await page.waitForTimeout(30);
     const back = await measure();
-    equal(back.stacked, false, `${name}: short text returns to the single row`);
+    equal(back.stacked, true, `${name}: a short draft keeps the two rows`);
     equal(back.height <= 46, true, `${name}: returning to one line restores its height`);
 
     // Clear after a long draft: height and layout reset.
@@ -143,9 +190,28 @@ try {
     await input.fill('');
     await page.waitForTimeout(30);
     const cleared = await measure();
-    equal(cleared.stacked, false, `${name}: cleared draft returns to the single row`);
+    equal(cleared.stacked, true, `${name}: a cleared draft keeps the rows while writing`);
+    if (mobile) {
+      await input.evaluate(el => el.blur());
+      await page.waitForTimeout(300);
+      equal((await measure()).stacked, false, `${name}: an empty bar rests in one row`);
+    }
     equal(cleared.scrollable, false, `${name}: cleared draft drops the scroll state`);
     equal(Math.round(cleared.height), Math.round(single.height), `${name}: cleared draft restores the empty height`);
+    // The hint is never cut, on narrow screens and with large system text.
+    if (mobile) for (const [width, size] of [[412, 16], [360, 16], [320, 16], [320, 24], [280, 28]]) {
+      await page.addStyleTag({ content: `.composer textarea { font-size: ${size}px !important; }` });
+      await page.setViewportSize({ width, height: 700 + width % 7 });
+      await input.focus();
+      await input.evaluate(el => el.blur());
+      await page.waitForTimeout(300);
+      const hint = await input.evaluate(el => {
+        const s = getComputedStyle(el); const pen = document.createElement('canvas').getContext('2d'); pen.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+        return { text: el.placeholder, need: pen.measureText(el.placeholder).width, room: el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight), tall: el.scrollHeight > el.clientHeight + 1 };
+      });
+      ok(hint.need <= hint.room && !hint.tall, `${name}: the hint "${hint.text}" fits at ${width}px and ${size}px text`);
+      if (size === 16) ok(hint.text.length > 0, `${name}: there is a hint at ${width}px`);
+    }
     await context.close();
   }
   equal(errors.length, 0, 'composer renders without page errors');

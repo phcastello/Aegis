@@ -87,19 +87,24 @@ async function openPage(width, { getStatus = 200, saveMode = 'applied' } = {}) {
 }
 
 const trigger = page => page.locator('.chat-model-picker__trigger');
+// On a phone the button exists only while writing.
+const write = page => page.locator('.composer textarea').focus();
 const panel = page => page.locator('.chat-model-picker__panel');
 
 try {
   for (const width of [412, 1280]) {
     const { page, puts } = await openPage(width);
+    await page.locator('.composer textarea').waitFor();
+    await write(page);
     await page.waitForSelector('.chat-model-picker__trigger');
     await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
-    equal((await trigger(page).textContent()).trim(), 'Opus 5.6', `${width}: loaded model name`);
+    ok((await trigger(page).textContent()).startsWith('Opus 5.6'), `${width}: loaded model name`);
     equal(await trigger(page).getAttribute('aria-label'), 'Modelo: Opus 5.6, raciocínio Alto', `${width}: accessible name has model and effort`);
     ok(await page.locator('.composer-field .chat-model-picker').count() === 1, `${width}: picker sits in the composer field`);
     ok(await page.locator('.chat-voice-controls .chat-model-picker').count() === 0, `${width}: picker is not in the header`);
     equal(await trigger(page).getAttribute('aria-expanded'), 'false', `${width}: closed by default`);
 
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     equal(await trigger(page).getAttribute('aria-expanded'), 'true', `${width}: opens`);
@@ -115,14 +120,16 @@ try {
     await page.getByRole('button', { name: 'Salvar' }).click();
     await panel(page).waitFor({ state: 'detached' });
     equal(JSON.stringify(puts), JSON.stringify([{ model: 'claude-sonnet-5-6', reasoningEffort: 'max', revision: 'r1' }]), `${width}: saves choice with revision`);
-    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6', `${width}: label follows saved model`);
-    equal(await page.evaluate(() => document.activeElement?.classList.contains('chat-model-picker__trigger')), true, `${width}: focus returns to trigger`);
+    ok((await trigger(page).textContent()).startsWith('Sonnet 5.6'), `${width}: label follows saved model`);
+    // On a phone the button leaves with the keyboard, so there is nothing to return to.
+    if (width >= 600) equal(await page.evaluate(() => document.activeElement?.classList.contains('chat-model-picker__trigger')), true, `${width}: focus returns to trigger`);
     await page.close();
   }
 
   // Escape closes without saving.
   {
     const { page, puts } = await openPage(1280);
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     await page.getByLabel('Haiku 5.5').check();
@@ -137,6 +144,7 @@ try {
     const { page, puts, external } = await openPage(412);
     await page.waitForFunction(() => document.querySelector('.chat-model-picker__trigger')?.textContent?.includes('Opus 5.6'));
     external.change();
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     ok(await page.locator('.chat-model-picker__panel input[value="claude-sonnet-5-6"]').isChecked(), 'reopen: server model shown');
@@ -144,13 +152,14 @@ try {
     await page.getByRole('button', { name: 'Salvar' }).click();
     await panel(page).waitFor({ state: 'detached' });
     equal(JSON.stringify(puts), JSON.stringify([{ model: 'claude-sonnet-5-6', reasoningEffort: 'max', revision: 'r9' }]), 'reopen: saves with the reloaded revision');
-    equal((await trigger(page).textContent()).trim(), 'Sonnet 5.6', 'reopen: label follows saved model');
+    ok((await trigger(page).textContent()).startsWith('Sonnet 5.6'), 'reopen: label follows saved model');
     await page.close();
   }
 
   // Stale revision: the panel stays open with a message and shows the server's value, ready to save again.
   {
     const { page, puts } = await openPage(412, { saveMode: 'stale' });
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     await page.getByLabel('Médio').check();
@@ -166,6 +175,7 @@ try {
   // Server error keeps the panel open and shows the server message.
   {
     const { page } = await openPage(412, { saveMode: 'error' });
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     await page.getByRole('button', { name: 'Salvar' }).click();
@@ -179,11 +189,14 @@ try {
   // Load failure: the trigger says so and clicking it does not open an empty panel.
   {
     const { page, control } = await openPage(412, { getStatus: 500 });
+    await page.locator('.composer textarea').waitFor();
+    await write(page);
     await page.waitForSelector('.chat-model-picker__trigger--error');
     equal((await trigger(page).textContent()).trim(), 'Modelo', 'load failure: short label keeps the bar intact');
     ok((await trigger(page).getAttribute('aria-label')).includes('indisponível'), 'load failure: accessible name says unavailable');
     // Tapping the failed trigger retries; once the server answers, the panel opens with the saved choice.
     control.getStatus = 200;
+    await write(page);
     await trigger(page).click();
     await panel(page).waitFor();
     ok(await page.locator('.chat-model-picker__panel input[value="claude-opus-5-6"]').isChecked(), 'retry: saved model shown after retry');
