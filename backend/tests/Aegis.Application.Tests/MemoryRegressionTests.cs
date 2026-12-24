@@ -50,9 +50,9 @@ public sealed class MemoryRegressionTests
         var attributes = new MemoryClaimAttributes(mode, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, timeText, precision);
         var record = new MemoryRecord("Teodora tem consulta amanhã.", null, null, Now.AddDays(5), attributes);
         record.ConfirmedByOwner(Now);
-        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(record, new Dictionary<Guid, string>()));
+        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(record, new Dictionary<Guid, string>(), Now));
         var unconfirmed = new MemoryRecord("Teodora tem consulta amanhã.", null, null, Now, attributes);
-        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(unconfirmed, new Dictionary<Guid, string>()));
+        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(unconfirmed, new Dictionary<Guid, string>(), Now));
     }
 
     // Case 5: a "new" person whose name an entity already carries is not duplicated, whatever kind the model gave.
@@ -170,9 +170,9 @@ public sealed class MemoryRegressionTests
         Assert.Equal(0, summary.GraphMutations);
         Assert.Empty(await db.MemoryRelations.ToListAsync());
         var reported = await db.MemoryRecords.SingleAsync(x => x.Basis == MemoryBasis.Reported);
-        Assert.Contains("relat", MemoryClaimRetriever.FormatLine(reported, new Dictionary<Guid, string>()));
+        Assert.Contains("relat", MemoryClaimRetriever.FormatLine(reported, new Dictionary<Guid, string>(), Now));
         var impression = await db.MemoryRecords.SingleAsync(x => x.Basis == MemoryBasis.Impression);
-        Assert.Contains("impressão", MemoryClaimRetriever.FormatLine(impression, new Dictionary<Guid, string>()));
+        Assert.Contains("impressão", MemoryClaimRetriever.FormatLine(impression, new Dictionary<Guid, string>(), Now));
     }, null);
 
     // Case 10, through the real path: a claim told today reads "contado em" with the day of the message, not the day it was processed.
@@ -184,7 +184,7 @@ public sealed class MemoryRegressionTests
         await Ingestion(db).ApplyAsync(source, Input(message), new(
             [Claim("Teodora tem consulta amanhã.", "amanhã tenho consulta", message.Id, [Own(message.Id)], mode: "intended")]), default);
         var record = await db.MemoryRecords.AsNoTracking().SingleAsync();
-        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(record, new Dictionary<Guid, string>()));
+        Assert.Contains("contado em 2026-12-20", MemoryClaimRetriever.FormatLine(record, new Dictionary<Guid, string>(), Now));
     }, null);
 
     // 8b: more than 600 entities. The name is found among them, and a homonym added later turns the answer into a conflict.

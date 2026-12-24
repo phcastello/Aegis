@@ -61,13 +61,13 @@ test('a map without an owner still builds: no sun, stars in groups and families'
 test('the three times of a fact are told apart, and an imported history does not look recent', () => {
   const told = fact('f1', 'Plantou o limoeiro.', '2026-12-01T00:00:00Z', { firstToldAt: '2024-02-10T00:00:00Z', timeText: 'no verão de 2019', validFrom: '2019-01-01T00:00:00Z', timePrecision: 'Year' });
   const dates = scene.factDates(told, '2026-12-24T00:00:00Z');
-  assert.equal(dates.h, 'no verão de 2019');
+  assert.equal(dates.h, 'Quando: no verão de 2019');
   assert.equal(dates.x, null);
   const from = scene.factDates(fact('f2', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'day' }), '2026-12-24T00:00:00Z');
-  assert.equal(from.h, 'desde 5 mar 2019');
-  assert.equal(scene.factDates(fact('f2b', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Exact' }), '2026-12-24T00:00:00Z').h, 'desde 5 mar 2019');
-  assert.equal(scene.factDates(fact('f2c', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Approximate' }), '2026-12-24T00:00:00Z').h, 'desde mar 2019 (aproximado)');
-  assert.equal(scene.factDates(fact('f2d', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Unknown' }), '2026-12-24T00:00:00Z').h, 'desde mar 2019');
+  assert.equal(from.h, 'Quando: desde 5 mar 2019');
+  assert.equal(scene.factDates(fact('f2b', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Exact' }), '2026-12-24T00:00:00Z').h, 'Quando: desde 5 mar 2019');
+  assert.equal(scene.factDates(fact('f2c', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Approximate' }), '2026-12-24T00:00:00Z').h, 'Quando: desde mar 2019 (aproximado)');
+  assert.equal(scene.factDates(fact('f2d', 'x', '2026-12-01T00:00:00Z', { validFrom: '2019-03-05T00:00:00Z', timePrecision: 'Unknown' }), '2026-12-24T00:00:00Z').h, 'Quando: desde mar 2019');
   const over = scene.factDates(fact('f3', 'x', '2026-12-01T00:00:00Z', { ended: true, validUntil: '2025-06-20T00:00:00Z' }), '2026-12-24T00:00:00Z');
   assert.equal(over.x, 'terminou em jun 2025');
   assert.equal(scene.factDates(fact('f4', 'x', '2026-12-01T00:00:00Z', { ended: true }), '2026-12-24T00:00:00Z').x, 'já não vale');

@@ -71,7 +71,7 @@ public sealed class MemoryClaimQualificationTests
         var result = await Retriever(db).SearchAsync(Query("Dora"), CancellationToken.None);
 
         var line = Assert.Single(result.Items, x => x.Id == claim.Id).Line;
-        Assert.Contains("data aproximada: no fim do ano", line);
+        Assert.Contains("tempo: no fim do ano", line);
         Assert.DoesNotContain("a partir de", line);
     }, null);
 

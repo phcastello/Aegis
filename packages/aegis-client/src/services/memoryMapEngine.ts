@@ -1063,7 +1063,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
 
   /* ---------- sheet content ---------- */
   // told: from the first time it was told when the server says so; an older server only has the last time
-  const who = (f: SceneFact) => (f.told ? (f.w ? f.w + ' contou em ' : 'Contado em ') + mLabel(f.i) + (f.l !== null ? ' · confirmado em ' + mLabel(f.l) : '') : (f.w ? f.w + ' contou · ' : '') + mLabel(f.i));
+  const who = (f: SceneFact) => (f.told ? (f.w ? f.w + ' contou em ' : 'Contado em ') + mLabel(f.i) + (f.l !== null ? ' · contado de novo em ' + mLabel(f.l) : '') : (f.w ? f.w + ' contou · ' : '') + mLabel(f.i));
   const line = (f: SceneFact): FactLine => ({ t: f.t, who: who(f), u: f.u, happened: f.h, ended: f.x });
   const seen = (l: Thread) => l.s <= M && l.a.s <= M && l.b.s <= M;   // exists at the chosen month, drawn or not
   function relTag(l: Thread) {

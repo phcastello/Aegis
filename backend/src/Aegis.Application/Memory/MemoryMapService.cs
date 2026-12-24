@@ -36,7 +36,7 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
         foreach (var alias in found.Aliases.OrderBy(a => a.Alias, StringComparer.Ordinal).ThenBy(a => a.Id))
             if (Matches(alias.Alias) && roots.TryGetValue(alias.EntityId, out var root) && !entityIds.Contains(root)) entityIds.Add(root);
         var now = clock.GetUtcNow();
-        var facts = found.Memories.Where(m => m.Status == MemoryStatus.Active).Select(m => new MemoryMapSearchFact(ToFact(m, now, null),
+        var facts = found.Memories.Where(m => m.Status == MemoryStatus.Active).Select(m => new MemoryMapSearchFact(ToFact(m, now, null, found.Outcomes),
             found.Participants.Where(p => p.ClaimId == m.Id && p.EntityId is Guid e && roots.ContainsKey(e)).Select(p => roots[p.EntityId!.Value]).Distinct().ToArray())).ToArray();
         return new(entityIds.Take(MaxSearch).ToArray(), facts);
     }
@@ -87,6 +87,7 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
         var factLimit = focus is null ? MaxFacts : int.MaxValue;
         var linkLimit = focus is null ? MaxLinks : int.MaxValue;
         var firstTold = source.FirstTold ?? new Dictionary<Guid, DateTimeOffset>();
+        var outcomes = source.Outcomes;
         // The store already filters; these checks keep forgotten or superseded content out even if it is passed in.
         // Groups and counts read every active memory; only the facts shown are cut at MaxFacts.
         var allMemories = source.Memories.Where(m => m.Status == MemoryStatus.Active)
@@ -242,12 +243,12 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
         foreach (var id in nodeOrder)
         {
             if (focus is not null && id != focus) continue;
-            nodes.Add(BuildNode(entities[id], aliases, ownerIds, factsByNode[id], mentionsByEntity, memoryById, shown, now, firstTold, linkCount[id]));
+            nodes.Add(BuildNode(entities[id], aliases, ownerIds, factsByNode[id], mentionsByEntity, memoryById, shown, now, firstTold, outcomes, linkCount[id]));
         }
         var mentionOnly = mentionsByEntity.Keys.Where(id => !nodeSet.Contains(id) && (focus is null || id == focus))
             .OrderByDescending(id => entities[id].CreatedAt).ToArray();
         foreach (var id in mentionOnly)
-            nodes.Add(BuildNode(entities[id], aliases, ownerIds, new HashSet<Guid>(), mentionsByEntity, memoryById, shown, now, firstTold, 0));
+            nodes.Add(BuildNode(entities[id], aliases, ownerIds, new HashSet<Guid>(), mentionsByEntity, memoryById, shown, now, firstTold, outcomes, 0));
 
         var groupList = new List<MemoryMapGroup>();
         if (focus is null)
@@ -268,7 +269,7 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
             groupList.AddRange(groups.Groups);
         }
 
-        var unlinked = focus is not null ? Array.Empty<MemoryMapFact>() : memories.Where(m => !shown.Contains(m.Id)).Select(m => ToFact(m, now, firstTold)).ToArray();
+        var unlinked = focus is not null ? Array.Empty<MemoryMapFact>() : memories.Where(m => !shown.Contains(m.Id)).Select(m => ToFact(m, now, firstTold, outcomes)).ToArray();
         return new(now, truncated, nodes, mapLinks, unlinked, groupList, hasOwner, allMemories.Length, totalLinks);
     }
 
@@ -290,12 +291,12 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
     private static MemoryMapNode BuildNode(MemoryEntity entity, IReadOnlyDictionary<Guid, string[]> aliases, HashSet<Guid> ownerIds,
         HashSet<Guid> allFactIds, Dictionary<Guid, List<MemoryRecord>> mentionsByEntity,
         Dictionary<Guid, MemoryRecord> memoryById, HashSet<Guid> shown, DateTimeOffset now,
-        IReadOnlyDictionary<Guid, DateTimeOffset>? firstTold, int linkCount)
+        IReadOnlyDictionary<Guid, DateTimeOffset>? firstTold, IReadOnlyDictionary<Guid, MemoryClaimEffect>? outcomes, int linkCount)
     {
         var factIds = allFactIds.Where(memoryById.ContainsKey).ToArray();
-        var facts = factIds.OrderBy(id => Told(memoryById[id])).ThenBy(id => id).Select(id => ToFact(memoryById[id], now, firstTold)).ToArray();
+        var facts = factIds.OrderBy(id => Told(memoryById[id])).ThenBy(id => id).Select(id => ToFact(memoryById[id], now, firstTold, outcomes)).ToArray();
         var mentions = (mentionsByEntity.GetValueOrDefault(entity.Id) ?? new List<MemoryRecord>())
-            .Where(m => !allFactIds.Contains(m.Id)).Select(m => ToFact(m, now, firstTold)).ToArray();
+            .Where(m => !allFactIds.Contains(m.Id)).Select(m => ToFact(m, now, firstTold, outcomes)).ToArray();
         shown.UnionWith(factIds);
         shown.UnionWith(mentions.Select(m => m.Id));
         return new(entity.Id, entity.CanonicalName, aliases.GetValueOrDefault(entity.Id) ?? Array.Empty<string>(), entity.EntityType,
@@ -303,11 +304,17 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock, Mem
     }
 
     // CreatedAt of a fact is when it was last told (LastConfirmedAt, else creation); FirstToldAt is its earliest evidence;
-    // Ended marks what stopped being true.
-    private static MemoryMapFact ToFact(MemoryRecord memory, DateTimeOffset now, IReadOnlyDictionary<Guid, DateTimeOffset>? firstTold) =>
-        new(memory.Id, memory.Content, Told(memory), memory.ValidFrom, memory.ValidUntil, null, null,
-            memory.ValidUntil is { } until && until <= now, memory.TimeText, memory.TimePrecision.ToString(),
-            firstTold is not null && firstTold.TryGetValue(memory.Id, out var first) ? first : null);
+    // Ended marks what stopped being true. A plan is never read as having happened: its planned period is left out of the legacy fields.
+    private static MemoryMapFact ToFact(MemoryRecord memory, DateTimeOffset now, IReadOnlyDictionary<Guid, DateTimeOffset>? firstTold,
+        IReadOnlyDictionary<Guid, MemoryClaimEffect>? outcomes)
+    {
+        var outcome = outcomes is not null && outcomes.TryGetValue(memory.Id, out var effect) ? effect : (MemoryClaimEffect?)null;
+        var planned = memory.Mode == MemoryMode.Intended;
+        return new(memory.Id, memory.Content, Told(memory), planned ? null : memory.ValidFrom, planned ? null : memory.ValidUntil, null, null,
+            MemoryTimePhrase.Ended(memory, now, outcome), planned ? null : memory.TimeText, memory.TimePrecision.ToString(),
+            firstTold is not null && firstTold.TryGetValue(memory.Id, out var first) ? first : null,
+            memory.Mode is null ? null : planned ? "intended" : "actual", MemoryTimePhrase.ForMap(memory, now, outcome));
+    }
 
     // Accent- and case-insensitive words: letters and digits only, so emoji and punctuation separate words.
     private static string[] Words(string text)

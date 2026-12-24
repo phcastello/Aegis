@@ -56,6 +56,8 @@ Migration única, só com acréscimos. Registros antigos ficam com os campos nov
 
 Encerrar um período não edita a linha. A versão antiga recebe `SupersededAt` e `Revision`, e uma nova, da mesma linhagem, traz o fim. "O que se sabia em janeiro" lê as linhas conhecidas naquela data. "O que valia em janeiro, com o que sei hoje" lê as linhas ativas.
 
+A passagem do tempo nunca confirma nada. Uma `Intended` só está encerrada quando existe `MemoryClaimLink` com efeito que encerra (`Realizes`, `RealizesOtherWay`, `Replaces`, `Abandons`) apontando para qualquer versão da mesma linhagem (`LineageId ?? Id`). `ValidFrom`/`ValidUntil` de uma `Intended` sem esse vínculo são o período previsto.
+
 ### 2.2. Unir e separar pessoas
 
 Unir aponta `MergedIntoId`, e a leitura segue o ponteiro. Nada muda de dono, então separar é limpar o ponteiro. Vínculos criados depois da união voltam a `Probable` na separação.
@@ -132,6 +134,8 @@ Exemplo: "quero convidar quando ela voltar" e depois "ela me convidou para sába
 
 O código só aplica efeito sobre afirmação oferecida ao modelo e só encerra uma `Intended`.
 
+Plano aberto cujo período previsto passou aparece como "a data passou e não há confirmação do que aconteceu". Continua na busca e em `OpenIntentionsAsync`. `FindIntentionOutcomesAsync` devolve o efeito que encerrou cada intenção, por linhagem: o mais recente vence, e `Postpones` só conta quando nada encerrou.
+
 ## 6. Busca
 
 1. **Foco**, por código: entidades citadas na frase e, se faltar, nas falas recentes. Limite de palavra, sem tamanho mínimo.
@@ -142,6 +146,8 @@ O código só aplica efeito sobre afirmação oferecida ao modelo e só encerra 
 6. **Situação**: encontrado, não encontrado, falhou ou em conflito. O modelo recebe a diferença.
 
 `memory_search` consulta a frase do proprietário e a reformulação do modelo e junta os resultados.
+
+**Frase do tempo.** `MemoryTimePhrase` é a única fonte da frase de tempo: a linha que vai ao modelo (busca, recuperação automática, contexto observado) e a frase do mapa. Data prevista que passou não prova que aconteceu; o cabeçalho diz isso.
 
 **Ordem das linhas.** Com um histórico longo, as afirmações mais recentes de alguém não são as que respondem à pergunta. Todas as afirmações da entidade em foco são comparadas com as palavras da pergunta, sem o nome dela, e as palavras raras pesam mais. Vêm primeiro as que respondem, depois as que a semântica achou, as que sustentam uma relação ativa ("quem é") e, por fim, as demais por data. A semântica roda no chat quando as afirmações com palavras em comum são menos que o limite. Uma única palavra em comum só conta quando aparece em poucas afirmações.
 

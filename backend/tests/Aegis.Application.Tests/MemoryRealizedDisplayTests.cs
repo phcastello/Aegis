@@ -19,7 +19,7 @@ public sealed class MemoryRealizedDisplayTests
     [Fact]
     public void RealizedIntentionReadsAsDoneWithUnknownDate()
     {
-        var line = MemoryClaimRetriever.FormatLine(Intention(), new Dictionary<Guid, string>(), realized: true);
+        var line = MemoryClaimRetriever.FormatLine(Intention(), new Dictionary<Guid, string>(), Now, outcome: MemoryClaimEffect.Realizes);
 
         Assert.Contains("realizado", line);
         Assert.Contains("data do fato desconhecida", line);
@@ -29,7 +29,7 @@ public sealed class MemoryRealizedDisplayTests
     [Fact]
     public void UnrealizedIntentionStillReadsAsPlanned()
     {
-        var line = MemoryClaimRetriever.FormatLine(Intention(), new Dictionary<Guid, string>(), realized: false);
+        var line = MemoryClaimRetriever.FormatLine(Intention(), new Dictionary<Guid, string>(), Now);
 
         Assert.Contains("planejado", line);
         Assert.DoesNotContain("realizado", line);

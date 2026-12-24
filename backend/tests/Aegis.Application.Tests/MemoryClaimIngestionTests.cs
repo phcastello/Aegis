@@ -615,7 +615,7 @@ public sealed class MemoryClaimIngestionTests
         db.ChangeTracker.Clear();
         var claim = await db.MemoryRecords.SingleAsync();
         Assert.Equal(told, claim.LastConfirmedAt);
-        Assert.Contains("contado em " + told.UtcDateTime.ToString("yyyy-MM-dd"), MemoryClaimRetriever.FormatLine(claim, new Dictionary<Guid, string>()));
+        Assert.Contains("contado em " + told.UtcDateTime.ToString("yyyy-MM-dd"), MemoryClaimRetriever.FormatLine(claim, new Dictionary<Guid, string>(), Now));
 
         var owner = await db.MemoryEntities.SingleAsync(x => x.IsOwner);
         var claims = new MemoryClaimStore(db);

@@ -20,7 +20,7 @@ export interface SheetData {
   canLoad: boolean;                                // the rest can be asked of the server
 }
 
-const factLi = (f: FactLine) => `<li class="fact${f.u ? ' soft' : ''}${f.ended ? ' past' : ''}"><p>${esc(f.t)}</p>${f.happened ? `<small class="when">Aconteceu: ${esc(f.happened)}</small>` : ''}<small>${esc(f.who)}${f.u ? ' · <span class="soft">ainda sem confirmação</span>' : ''}</small>${f.ended ? `<small class="over">${esc(f.ended[0].toUpperCase() + f.ended.slice(1))}</small>` : ''}</li>`;
+const factLi = (f: FactLine) => `<li class="fact${f.u ? ' soft' : ''}${f.ended ? ' past' : ''}"><p>${esc(f.t)}</p>${f.happened ? `<small class="when">${esc(f.happened)}</small>` : ''}<small>${esc(f.who)}${f.u ? ' · <span class="soft">ainda sem confirmação</span>' : ''}</small>${f.ended ? `<small class="over">${esc(f.ended[0].toUpperCase() + f.ended.slice(1))}</small>` : ''}</li>`;
 
 export function sheetHeadHtml(d: SheetData): string {
   return `<div class="shead"><span class="sglyph">${icon(d.glyph)}</span><div class="tx"><p class="kind">${esc(d.tag)}</p><h2 id="shName">${esc(d.name)}</h2><p class="meta">${plural(d.facts, 'fato', 'fatos')} · ${plural(d.links, 'ligação', 'ligações')}${esc(d.monthNote)}</p></div><button class="xb" type="button" data-act="close" aria-label="Fechar detalhes">${CLOSE}</button></div>`;

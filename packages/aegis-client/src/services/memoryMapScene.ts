@@ -48,10 +48,11 @@ export function dateWords(iso: string | null | undefined, precision?: string | n
   return p.startsWith('approx') ? `${month} ${year} (aproximado)` : `${month} ${year}`;
 }
 
-// The three times of a fact, told apart: when it happened (timeText or validFrom), when it was told, when it stopped being true.
+// The three times of a fact, told apart: when (the server's phrase, else timeText or validFrom, never "Aconteceu" for a plan), when it was told, when it stopped being true.
 export function factDates(fact: MemoryMapFact, generatedAt: string): { h: string | null; x: string | null } {
   const from = dateWords(fact.validFrom, fact.timePrecision);
-  const h = fact.timeText?.trim() || (from ? `desde ${from}` : null);
+  const text = fact.timeText?.trim();
+  const h = fact.when?.trim() || (text ? `Quando: ${text}` : from ? `Quando: desde ${from}` : null);
   const until = fact.validUntil ? Date.parse(fact.validUntil) : NaN;
   const now = Date.parse(generatedAt);
   const over = fact.ended === true || (!Number.isNaN(until) && !Number.isNaN(now) && until <= now);
