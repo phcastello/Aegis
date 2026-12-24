@@ -47,7 +47,7 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
         Saída somente em JSON: {"facts":[{"factKey","materialKey","text","sources":[{"publisher","url"}]}],"loginHelp":null}.
         factKey identifica o acontecimento; materialKey descreve o estado verificável. Ambos em minúsculas ASCII, com
         letras, números, hífen e sublinhado.
-        text é em português brasileiro, uma ou duas frases curtas, com o fato novo primeiro, até 400 caracteres, sem links,
+        text é em português brasileiro, uma ou duas frases curtas, com o fato novo primeiro, até 300 caracteres, sem links,
         markdown, parênteses ou colchetes. sources tem de 1 a 4 páginas que você leu, com https.
         """;
 

@@ -66,7 +66,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         Estado passageiro que o próximo evento resolve não vale aviso. Se o que ele faria só cabe daqui a meses, também não: o assunto
         volta na revisão. Uma informação sem prazo nem decisão por trás é curiosidade, não aviso. Em dúvida, fique em silêncio.
         Saída somente em JSON: {"notify":true ou false,"reason":"código em minúsculas com letras e sublinhado","text":"texto ou null"}.
-        Quando notify for true, text é você falando com ele, em primeira pessoa e em português, até 400 caracteres: primeiro o que muda
+        Quando notify for true, text é você falando com ele, em primeira pessoa e em português, em até 300 caracteres e no máximo três frases curtas: primeiro o que muda
         para ele, depois por que você foi atrás disso.
         Atribua cada afirmação a quem a faz. Não inclua links.
         """;
@@ -234,7 +234,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var reason = output.Reason?.Trim() ?? "";
         if (!ReasonCode().IsMatch(reason)) reason = "reason_invalid";
         if (output.Notify is not true) return new(false, reason, null);
-        var text = output.Text?.Trim();
+        var text = output.Text?.ReplaceLineEndings(" ").Trim();
         if (text is not { Length: >= 3 and <= MaximumNoticeLength } || text.Any(char.IsControl)) return new(false, "text_invalid", null);
         return new(true, reason, text);
     }
