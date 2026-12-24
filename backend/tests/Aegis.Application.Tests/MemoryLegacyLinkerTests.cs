@@ -115,7 +115,24 @@ public sealed class MemoryLegacyLinkerTests
     }, null);
 
     [NodePostgresTests.PostgresFact]
-    public Task RerunAddsNothingAndOwnerIsMarkedOnce() => NodePostgresTests.WithDatabase(async create =>
+    public Task RecordWithResolvedParticipantIsNeverGuessedAt() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        await EntityAsync(db, "Lia Ferreira");
+        var marta = await EntityAsync(db, "Marta Quintela");
+        var record = await LegacyAsync(db, "Lia Ferreira mora em Goiânia");
+        db.MemoryParticipants.Add(new MemoryParticipant(record.Id, marta.Id, "sujeito", null, null, null, MemoryParticipantLink.Resolved, Dec1));
+        await db.SaveChangesAsync();
+
+        await Linker(db).RunAsync("", 50, CancellationToken.None);
+
+        var participant = Assert.Single(await db.MemoryParticipants.Where(p => p.ClaimId == record.Id).ToArrayAsync());
+        Assert.Equal(marta.Id, participant.EntityId);
+        Assert.Equal(MemoryParticipantLink.Resolved, participant.Link);
+    }, null);
+
+    [NodePostgresTests.PostgresFact]
+    public Task RerunAddsNothingAndOwnerIsMarkedOnce()=> NodePostgresTests.WithDatabase(async create =>
     {
         await using var db = create();
         var lia = await EntityAsync(db, "Lia Ferreira");

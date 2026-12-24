@@ -50,7 +50,9 @@ public sealed class MemoryLegacyLinker(AegisDbContext db, TimeProvider clock)
             owners = 1;
         }
 
-        var ids = await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active && r.Basis == null)
+        // A record someone already resolved (who is in it was decided) is never guessed at again.
+        var ids = await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active && r.Basis == null
+                && !db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link == MemoryParticipantLink.Resolved))
             .OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Select(r => r.Id).ToArrayAsync(ct);
         var records = 0;
         var participants = 0;
