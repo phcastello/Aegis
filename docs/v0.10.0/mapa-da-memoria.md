@@ -26,7 +26,7 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
 ```
 { generatedAt, truncated,
   nodes:  [{ id, name, aliases[], kind, isOwner, createdAt, facts[], mentions[], group }],
-  groups: [{ key, kind: "entity"|"relation"|"type", entityId?, label, members[] }],
+  groups: [{ key, kind: "entity"|"theme"|"bond"|"type", entityId?, label, featured, members[] }],
   links:  [{ id, from, to, label, ended, validFrom, validUntil, createdAt, certainty, facts[] }],
   unlinked: [Fact] }
 Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty }
@@ -59,27 +59,75 @@ Decisões:
 - Áreas seguras vêm das margens do aparelho (`env(safe-area-inset-*)`), medidas por um elemento de prova.
 
 ## Grupos (servidor)
-
-Código: `backend/src/Aegis.Application/Memory/MemoryMapGroups.cs`, chamado por `MemoryMapService.Build`. Três coisas independentes: identidade (id da entidade), tipo semântico (`EntityType`, sem mudança) e grupos (derivados, podem se sobrepor). Nada é guardado no servidor. A mesma entrada dá os mesmos grupos em qualquer ordem.
+Código: `backend/src/Aegis.Application/Memory/MemoryMapGroups.cs`, chamado por `MemoryMapService.Build`. Três coisas independentes: identidade (id da entidade), tipo semântico (`EntityType`, sem mudança) e grupos (derivados, podem se sobrepor). Nada é guardado no servidor. A mesma entrada dá os mesmos grupos em qualquer ordem (testado com a entrada embaralhada).
 
 Regras:
 - **Dono fora da medição.** O dono é tirado do grafo antes de qualquer medida: um nó ligado a tudo apaga todas as medidas.
-- **Peso.** Entre duas entidades que não são o dono, cada memória de participantes compartilhados vale `1/(participantes − 1)` para cada par. Uma relação soma 1 só quando nenhuma memória compartilhada apoia o par. Repetições da mesma afirmação (mesmo `ClaimIdentityHash`) contam uma vez, e a data usada é a da confirmação mais recente.
-- **Satélite de e:** vizinho cujas ligações estão em pelo menos 50 % do seu peso total com `e`. Ferramenta usada por muitos projetos tem poucos satélites; um animal com as suas coisas tem muitos.
-- **Pontuação de e:** `own` = memórias em que todos os participantes não-dono são `e` ou satélites de `e`; `days` = dias distintos dessas memórias. `score = √(own × days) + 0,5 × satélites`. Elegível com `own ≥ 5` e `days ≥ 3`. Pessoa importante com poucas ligações e muitos episódios entra por `own` e `days`.
-- **Grupo de entidade** (até 8, do maior escore para o menor, empates por id): promovida com `score ≥ High (4,0)`. Membros: a própria entidade, seus satélites e vizinhos com pelo menos 25 % do peso no grupo. Cada entidade fica em no máximo 3 grupos de entidade (os de maior parte do peso). Memória com menos de 30 memórias não tem grupo de entidade.
-- **Grupo de relação** (até 2): pessoas com o mesmo tipo de vínculo atual com o dono, quando são ao menos 4. Vocabulário de parentesco e amizade em português e inglês (`PAI`, `IRMÃO`, `CASADO`, `AMIGO`, `FRIEND_OF` etc.), usado como palavra e não como dado. Legendas "Família" e "Amigos". Vínculo encerrado sai do grupo, mas a pessoa e os fatos ficam. Família tem prioridade sobre amizade.
-- **Grupo de tipo** (até 6): entidades do mesmo `EntityType` quando pelo menos 6 não são âncora de grupo de entidade. Legenda do tipo conhecido (pessoa, lugar, coisa, projeto, evento, animal); tipo desconhecido recebe o nome em maiúsculas e minúsculas, sem inventar plural.
-- **Primeiro grupo de uma entidade** (onde a estrela fica): o próprio grupo se for âncora; senão o grupo de entidade com maior parte do peso entre os grupos de que é membro; senão o de relação; senão o de tipo; senão nenhum (famílias do cliente).
-- **Chaves estáveis:** `e:<id>`, `r:<family|friends>`, `t:<tipo>`.
+- **Peso.** Cada memória vale 1 quando é Actual, Firm ou Stated (ou sem atributos, legado) e 0,5 quando é Intended, Tentative, Impression ou Reported. Entre duas entidades que não são o dono, a memória compartilhada vale `peso/(participantes − 1)` para cada par. Uma relação soma 1 só quando nenhuma memória compartilhada apoia o par. Repetições da mesma afirmação (mesmo `ClaimIdentityHash`) contam uma vez. Memória com mais de 12 participantes não gera pares, mas conta como fato de cada um.
+- **Dia da memória.** Cada memória dá um dia. O builder recebe uma data por memória (`LastConfirmedAt ?? CreatedAt`). A regra "primeiro dia em que foi dita" só vale quando o serviço passar essa data; hoje o serviço passa a data de confirmação. Ver pendências.
+- **Satélite de e:** vizinho cujas ligações estão em pelo menos 50 % do seu peso total com `e`.
+- **Pontuação de e:** `own` = soma dos pesos das memórias em que todos os participantes não-dono são `e` ou satélites; `days` = dias distintos dessas memórias. `score = √(own × days) + 0,5 × satélites`. Elegível com `own ≥ 5` e `days ≥ 3`.
+- **Grupo de entidade** (até 8): promovida com `score ≥ High (4,0)`. Membros: a própria entidade, seus satélites e vizinhos com pelo menos 25 % do peso no grupo. Cada entidade fica em no máximo 3 grupos de entidade. Memória com menos de 30 memórias não tem grupo de entidade.
+- **Tema** (comunidade de tipos diferentes sem dono único). Detecção: Louvain determinístico (nós em ordem de id, passes fixos, resolução 1,0 como modelo nulo da modularidade), seguido da divisão de cada comunidade em suas partes conexas. Transversais (entidades com mais que o dobro da mediana de vizinhos, por exemplo uma língua ou uma ferramenta) ficam fora da partição e entram depois na comunidade onde está a maior parte do peso delas. Critérios para ser tema: pelo menos 5 entidades; pelo menos 2 tipos diferentes; pelo menos 60 % do peso dos membros fica dentro (sem contar o peso nos transversais); fatos de pelo menos 3 dias (memórias com dois ou mais membros, todos dentro da comunidade); nenhum grupo de entidade com 70 % ou mais dos membros; nome confiável. Nome: a entidade com mais peso interno quando toca metade dos membros; senão "A e B" quando as duas cobrem pelo menos 40 %; senão não há tema. Nome com mais de 40 caracteres é cortado com reticências. Sobreposição: entidade com pelo menos 25 % do peso dentro de outro tema também aparece nele (os transversais não contam para isso). Chave: `c:<id do membro mais forte>`.
+- **Grupo de vínculo** (sem limite): pessoas com o mesmo tipo de vínculo atual com o dono, quando são ao menos 4. Um vínculo conta quando é relação com o dono ou uma memória com exatamente duas pessoas, o dono e a outra, de peso 1. Vocabulário pequeno normaliza os tipos (família, amigos, parceiros, trabalho, estudo, vizinhos, cuidado); outro predicado forma seu próprio tipo com as palavras dele. Vínculo encerrado sai do grupo, mas a pessoa e os fatos ficam. Família tem prioridade.
+- **Grupo de tipo** (até 6): entidades do mesmo tipo, sem as âncoras de grupo de entidade, quando são pelo menos 6. Tipos escritos de dois jeitos (`Jogo` e `GAME`) caem no mesmo grupo pela lista de sinônimos do servidor. Tipo desconhecido recebe o nome em maiúsculas e minúsculas.
+- **Grupos em destaque (`featured`).** Doze no total, ordenados pelos fatos atuais que tocam o grupo (memórias com um membro no grupo, sem o dono). Os onze primeiros são os mais fortes; o décimo segundo lugar fica com quem o tinha no checkpoint, salvo se um desafiante vencer por 20 %. Os demais existem, aparecem na lista e na busca, e as estrelas ficam na família até serem abertos.
+- **Primeiro grupo de uma entidade** (onde a estrela fica): o próprio grupo se for âncora; senão o grupo de entidade ou tema com maior parte do peso; senão o de vínculo; senão o de tipo; senão nenhum (famílias do cliente).
+- **Chaves estáveis:** `e:<id>`, `c:<id>`, `b:<vínculo>`, `t:<tipo>`.
 
 Estabilidade sem estado guardado:
-- Checkpoint = dia 1 do mês corrente (UTC). Os escores do checkpoint usam só as memórias contadas antes dele e as relações criadas antes dele. Âncoras promovidas no checkpoint (`score ≥ High`) ficam enquanto o escore atual for `≥ Low (0,7 × High)`. Uma âncora nova precisa de `High` agora.
-- A ordem dos grupos: primeiro a do checkpoint, depois as novas pelo escore atual.
-- Teste: adicionar ou remover uma memória ou uma ligação entre entidades fora de qualquer grupo não muda nenhum outro grupo.
-- Limite: a promoção no checkpoint não é recalculada a partir de checkpoints anteriores (uma única passagem). Uma entidade que foi promovida há dois meses e caiu no mês anterior pode sair sem histerese mais longa. Não testado.
+- Checkpoint = dia 1 do mês corrente (UTC). O mapa roda a mesma análise sobre as memórias ditas antes dele e as relações criadas antes dele. Âncoras e temas promovidos no checkpoint ficam enquanto passam num limiar mais baixo (âncora `≥ Low (0,7 × High)`; tema com 50 % de peso dentro, em vez de 60 %), e um tema novo do mês casa com o antigo quando metade dos membros coincide. O décimo segundo lugar em destaque também tem margem de 20 %.
+- Testado: entidade clara mantém chave e membros com a virada do mês; adicionar fato irrelevante não muda outro grupo; ordem de entrada não muda nada.
+- Limite: a análise do checkpoint é uma só passagem; não há histerese de vários meses. Correções e esquecimentos reescrevem o checkpoint, e a virada do mês pode mudar grupos. É redução de mudanças injustificadas, não garantia.
+- Não testado ainda: entidade isolada que chega, duas comunidades que ganham uma ligação, candidato que disputa o último lugar em destaque, importação antiga, correção e esquecimento de entidade importante, e fim de relação em grupo grande.
 
-Limites de medição (sintéticos, em `MemoryMapGroupsTests`): ver "Medições" abaixo.
+Comparação de métodos de tema (sintéticos com cenas conhecidas, `MemoryMapGroupsTests.Theme_methods_are_compared_on_known_scenes`). Reconhecida = cena com um tema que tem pelo menos 80 % das suas pessoas. Colagem = tema com 3 ou mais pessoas de duas cenas.
+
+| Caso | Método | Temas | Reconhecidas | Colagens |
+| --- | --- | --- | --- | --- |
+| 8 cenas (banda, curso, esporte) | Louvain | 3 | 3/3 | 0 |
+| 8 cenas | Propagação de rótulos | 3 | 3/3 | 0 |
+| 8 cenas | Só entidade e tipo | 0 | 0/3 | 0 |
+| 9 língua em todas | Louvain | 2 | 2/2 | 0 |
+| 9 língua em todas | Propagação de rótulos | 2 | 2/2 | 0 |
+| 9 língua em todas | Só entidade e tipo | 0 | 0/2 | 0 |
+| 10 duas cenas com 2 pessoas em comum | Louvain | 2 | 2/2 | 1 (a 3ª pessoa da segunda cena entra no primeiro tema pela sobreposição) |
+| 10 duas cenas com 2 pessoas em comum | Propagação de rótulos | 1 | 2/2 | 1 (as duas cenas no mesmo tema, 7 + 7) |
+| 10 duas cenas com 2 pessoas em comum | Só entidade e tipo | 0 | 0/2 | 0 |
+| 11 homônimos em cenas diferentes | Louvain | 2 | 2/2 | 0 |
+| 11 homônimos | Propagação de rótulos | 2 | 2/2 | 0 |
+| 11 homônimos | Só entidade e tipo | 0 | 0/2 | 0 |
+| 14 dono em quase todos os fatos | Louvain | 3 | 3/3 | 0 |
+| 14 dono em quase todos os fatos | Propagação de rótulos | 3 | 3/3 | 0 |
+| 14 dono em quase todos os fatos | Só entidade e tipo | 0 | 0/3 | 0 |
+| 7 grafo aleatório (30 pessoas, 300 fatos) | qualquer | 0 | — | 0 |
+| 18 escala (6 cenas de 15 pessoas, 1 800 fatos) | Louvain | 6 | 6/6 | 0 (127 ms) |
+| 18 escala | Propagação de rótulos | 6 | 6/6 | 0 (123 ms) |
+| 18 escala | Só entidade e tipo | 0 | 0/6 | 0 (33 ms) |
+
+Resolução do Louvain (mesmos casos): com 0,5 o caso 10 vira um tema só com as duas cenas (7/7); com 2,0 os casos 10 e 11 perdem todos os temas. A resolução 1,0 é a única testada que mantém as cenas separadas sem perder nenhuma.
+
+Decisão: o Louvain com resolução 1,0 é o método escolhido. A propagação de rótulos é mais simples, mas junta as duas cenas do caso 10. O caso 10 mostra um custo real da sobreposição: a terceira pessoa entra no primeiro tema pela regra de 25 %, o que o critério de colagem desta tabela conta. A regra é a do brief; não foi alterada para esconder o caso.
+
+Medições (sintéticos inventados, mesma execução dos testes, 3 CPUs de teste; números de uma execução):
+| Caso | Tempo do construtor | Tamanho dos grupos |
+| --- | --- | --- |
+| 1 000 memórias, 300 entidades | 68 ms | 12 KB, 2 grupos |
+| 10 000 memórias, 3 000 entidades | 2 211 ms | 118 KB, 4 grupos |
+| 30 000 memórias, 3 000 entidades | 3 603 ms | 117 KB, 2 grupos |
+
+Antes dos temas e do checkpoint completo, o mesmo caso de 10 000 memórias levava cerca de 320 ms. Esse aumento não foi otimizado: o Louvain e a segunda análise (checkpoint) são os suspeitos, e não foram perfilados separadamente. Um pedido com 10 000 memórias custa cerca de 2 s no construtor; isso é um limite a resolver antes de usar a rota com muitas memórias.
+
+Serviço (mesma execução, inclui a montagem da resposta; os limites de nós, ligações e fatos não mudaram):
+| Caso | Tempo | Tamanho |
+| --- | --- | --- |
+| 1 000 memórias, 300 entidades | 88 ms | 750 KB, 300 nós, sem corte |
+| 10 000 memórias, 3 000 entidades | 243 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
+| 30 000 memórias, 3 000 entidades | 285 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
+
+Observe que o serviço mede 243 ms no caso de 10 000 memórias enquanto o construtor mede 2 211 ms: as duas medições não estão no mesmo trecho do pedido, e a diferença não foi explicada nesta etapa. Não há medição de cliente.
+
+Sintéticos com teste (`MemoryMapGroupsTests`, `MemoryMapServiceFixesTests`): 1 jardineiro com 300 plantas (sem grupo de entidade); 2 professora com 40 alunos em 3 turmas; 3 dona de empresa com 12 clientes; 4 desenvolvedor com 25 projetos e 5 ferramentas (ferramenta sem grupo, projetos não colados); 5 pessoa com 30 episódios; 6 50 e 151 evidências repetidas (não formam grupo); 7 grafo aleatório (sem explosão); 8 cenas com tipos diferentes (um tema por cena); 9 entidade universal; 10 comunidades sobrepostas; 11 homônimos; 13 importação em um dia só (sem tema nem grupo de entidade); 14 dono em quase todos os fatos (nas cenas da comparação); 15 uma memória com 3 000 participantes (sem pares, sem grupo de entidade); 16 ordem embaralhada; 17 família de terceiro (não vira família do dono) — não testado; 12 relações encerradas — parcial (vínculo encerrado sai do grupo); 18 escala medida. Uma mutação do limite de dono de grupo de vínculo e uma da regra de pares (vínculo com duas pessoas) fizeram os testes falharem; uma mutação da detecção de transversais fez o caso 9 falhar; o código foi restaurado em cada caso.
 
 Fontes (pesquisa em `artifacts/memimport/pesquisa-mapa.md`; abertas em 2026-12-24):
 - Traag, Waltman, van Eck, "From Louvain to Leiden", https://arxiv.org/abs/1810.08473. Usada como referência do problema de comunidades mal conectadas. Os números de porcentagem vêm do resumo.
@@ -94,27 +142,16 @@ Fontes (pesquisa em `artifacts/memimport/pesquisa-mapa.md`; abertas em 2026-12-2
 - Balog & Kenter (ICTIR 2019), "Personal Knowledge Graphs", https://research.google/pubs/pub48375. Só enquadramento. O PDF não foi lido.
 - Não usadas: Neo4j Bloom (a página não traz evidência), Shneiderman 1996 (não foi aberto).
 
-Sem evidência nas fontes lidas: a estabilidade por checkpoint mensal, a exclusão do dono antes de medir, os grupos de relação por vocabulário e os grupos por tipo. São decisões de projeto, validadas só pelos sintéticos. Não há evidência de que Leiden puro seria melhor nesse tamanho. Leiden como linha de base não foi executado.
+Sem evidência nas fontes lidas: a estabilidade por checkpoint mensal, a exclusão do dono antes de medir, o vocabulário de vínculos, a lista de sinônimos de tipos, a regra de transversais (2× a mediana), os limiares de 60 % e 50 %, a margem de 20 % do destaque, os 40 caracteres do nome e a pontuação por fatos do destaque. São decisões de projeto, validadas só pelos sintéticos. Não há evidência de que Leiden puro seria melhor nesse tamanho. Leiden como linha de base não foi executado.
 
-Medições (sintéticos inventados, Docker de teste, 3 CPUs; números de uma execução):
-
-| Caso | Tempo | Tamanho |
-| --- | --- | --- |
-| Serviço, 1 000 memórias, 300 entidades | 115 ms | 729 KB de JSON, 300 nós |
-| Serviço, 10 000 memórias, 3 000 entidades | 257 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
-| Serviço, 30 000 memórias, 3 000 entidades | 626 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
-| Construtor puro, 1 000 memórias, 300 entidades | 36 ms | grupos 12 KB |
-| Construtor puro, 10 000 memórias, 3 000 entidades | 321 ms | grupos 118 KB |
-| Construtor puro, 30 000 memórias, 3 000 entidades | 1 123 ms | grupos 117 KB |
-
-Os limites de nós, ligações e fatos não foram alterados: a medição não justificou subir nenhum deles.
-
-Sintéticos (`MemoryMapGroupsTests`, `MemoryMapServiceFixesTests`): jardineiro com 300 plantas, professora com 40 alunos em 3 turmas, dona de empresa com 12 clientes, desenvolvedor com 25 projetos e 5 ferramentas, pessoa com 30 episódios, 50 evidências repetidas, grafo aleatório, dono marcado e nome, entidade unida, datas, ordem de entrada, estabilidade. Uma mutação (limite de grupo de relação de 4 para 3) fez o teste de família falhar; o código foi restaurado.
-
-Pendências:
-- Cliente: ler `groups` e `node.group`; "Também em" no painel; lista por grupos; busca por nome de grupo; posição por id. Não feito nesta etapa.
+Pendências deste trecho (o serviço e o cliente não fazem parte desta etapa):
+- O serviço ainda não passa o peso: `MemoryMapService` monta cada `Claim` e cada `Bond` com o peso padrão 1. Logo, a regra de 0,5 para memórias incertas e a regra de certeza dos vínculos não valem no mapa real até o serviço ler a certeza de cada memória e da relação.
+- O serviço passa `LastConfirmedAt ?? CreatedAt`. A regra "primeiro dia em que foi dita" pede a data da primeira evidência, que não é passada.
+- A lista `KIND_WORDS` do cliente (`memoryMapLabels.ts`) serve para aparência (pessoa, animal, lugar, etc.), não para tipos de entidade. A lista de sinônimos de tipo do servidor ainda não é a mesma; não há teste que prove a concordância.
+- Cliente: ler `groups`, `featured`, `node.group`; "Também em" no painel; lista por grupos; busca por nome de grupo. Não feito.
+- Desempenho: 2,2 s no construtor com 10 000 memórias (ver medições). Não otimizado além do índice por pessoa.
 - Correção pelo usuário e desligamento de grupos (sugestão das fontes sobre Google Photos e Apple). Não está no desenho do brief; a decisão é do proprietário.
-- Histerese de vários meses e o uso de `months(e)`: não implementados (o escore não usa meses).
+- Histerese de vários meses: não implementada (a análise do checkpoint é uma só passagem).
 
 ## Referências
 
