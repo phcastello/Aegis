@@ -25,7 +25,7 @@ public interface ISentinelTaskResearcher
 
 // Reuses the chat research path: the tool loop with native web search and read_public_page, and no other tool.
 public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPublicPageReader pages, WebSearchOptions webSearch,
-    AegisMetrics metrics, ILogger<AegisToolLoop> loopLog, TimeProvider clock) : ISentinelTaskResearcher
+    AegisMetrics metrics, ILogger<AegisToolLoop> loopLog, TimeProvider clock, INoticeLessons? lessons = null) : ISentinelTaskResearcher
 {
     private const int MaximumOutputLength = 12_000;
     private const int MaximumTextLength = 400;
@@ -56,12 +56,14 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
     {
         var now = clock.GetUtcNow();
         var loop = new AegisToolLoop(model, new AegisToolRegistry([new PublicPageReadTool(pages)]), loopLog, metrics, webSearch);
+        // Only the lessons of this source reach the research, and never the common memory: the query may go to a public search.
         var brief = JsonSerializer.Serialize(new
         {
             objective, now, maximum,
-            history = recent.OrderByDescending(fact => fact.ObservedAt).Take(40)
+            history = recent.OrderByDescending(fact => fact.ObservedAt).Take(40),
+            noticeLessons = (await ReadLessonsAsync(ct)).Select(x => new { x.Text, x.SourceKind })
         }, Json);
-        var rules = Message("developer", Policy);
+        var rules = Message("developer", Policy + SentinelEvaluator.NoticeContextPolicy);
         var user = Message("user", brief);
         var request = new ModelRequest(Policy, brief, InputItems: [rules, user],
             AuditInputItems: [rules, Message("user", "[sentinel_task_brief_redacted]")]);
@@ -151,6 +153,15 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
         Uri.TryCreate(link, UriKind.Absolute, out uri!) && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
         uri.HostNameType == UriHostNameType.Dns && string.IsNullOrEmpty(uri.UserInfo) && !uri.IsLoopback &&
         !uri.AbsoluteUri.Any(c => c is '<' or '>' or '\r' or '\n');
+
+    // A failure to read the lessons never blocks the research.
+    private async Task<IReadOnlyList<NoticeLesson>> ReadLessonsAsync(CancellationToken ct)
+    {
+        if (lessons is null) return [];
+        try { return (await lessons.ReadAsync(TaskSource.SourceKind, ct)).Where(x => x.SourceKind == TaskSource.SourceKind).ToArray(); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return []; }
+    }
 
     private static JsonElement Message(string role, string content) => JsonSerializer.SerializeToElement(new { role, content });
 

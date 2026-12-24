@@ -720,7 +720,7 @@ public sealed class CalendarChangeSentinelTests
         public int Calls { get; private set; }
 
         public Task<SentinelAssessment> AssessCalendarAsync(SentinelObservation observation, IReadOnlyList<SentinelPrior> history,
-            DateTimeOffset now, CancellationToken ct)
+            DateTimeOffset now, CancellationToken ct, string? sourceKind = null)
         {
             Calls++;
             return Task.FromResult(new SentinelAssessment("notify", "material_change", observation.ThreadKey, observation.Id,
@@ -728,9 +728,9 @@ public sealed class CalendarChangeSentinelTests
         }
 
         public Task<SentinelAssessment> AssessAsync(string objective, SentinelObservation observation,
-            IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct) => throw new NotSupportedException();
+            IReadOnlyList<SentinelPrior> history, DateTimeOffset now, CancellationToken ct, string? sourceKind = null) => throw new NotSupportedException();
 
         public Task<SentinelAssessment> AssessGeneralAsync(SentinelObservation observation, IReadOnlyList<SentinelPrior> history,
-            DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null) => throw new NotSupportedException();
+            DateTimeOffset now, CancellationToken ct, int? waitedMinutes = null, string? sourceKind = null) => throw new NotSupportedException();
     }
 }

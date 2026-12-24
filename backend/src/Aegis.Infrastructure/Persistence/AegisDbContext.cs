@@ -96,6 +96,7 @@ public sealed class AegisDbContext(
     public DbSet<Sentinel> Sentinels => Set<Sentinel>();
     public DbSet<SentinelSourceState> SentinelSourceStates => Set<SentinelSourceState>();
     public DbSet<SentinelDecision> SentinelDecisions => Set<SentinelDecision>();
+    public DbSet<SentinelNoticeLesson> NoticeLessons => Set<SentinelNoticeLesson>();
     public DbSet<MemoryRecord> MemoryRecords => Set<MemoryRecord>();
     public DbSet<OwnerPreferences> OwnerPreferences => Set<OwnerPreferences>();
     public DbSet<MemoryEvidence> MemoryEvidences => Set<MemoryEvidence>();

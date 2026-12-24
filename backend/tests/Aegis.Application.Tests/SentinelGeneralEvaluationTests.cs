@@ -381,18 +381,20 @@ public sealed class SentinelGeneralEvaluationTests
     }
 
     [Fact]
-    public async Task SpecificSentinelKeepsItsExistingContractWithoutPersonalContext()
+    public async Task SpecificSentinelReadsOnlyTheCommonMemoryOfThePersonalContext()
     {
         var model = new TestModel(Alert(null, null));
-        var context = new TestContext(new SentinelContextItem("recent_user_statement", UserStatement));
+        var context = new TestContext(new SentinelContextItem("recent_user_statement", UserStatement),
+            new SentinelContextItem("common_memory", "Memória de teste."));
         var evaluator = new SentinelEvaluator(model, context);
 
         var decision = await evaluator.AssessAsync("Acompanhe os prazos de cálculo.", Mail(), [], Now, default);
 
         Assert.Equal("notify", decision.Outcome);
-        Assert.Equal(0, context.Reads);
+        Assert.Equal(1, context.Reads);
         var input = model.Request!.Request.InputItems![1].GetProperty("content").GetString();
-        Assert.DoesNotContain("personalContext", input);
+        Assert.Contains("common_memory", input);
+        Assert.DoesNotContain("recent_user_statement", input);
     }
 
     [Fact]
@@ -520,10 +522,10 @@ public sealed class SentinelGeneralEvaluationTests
     {
         public int Reads { get; private set; }
         public Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now,
-            CancellationToken ct)
+            CancellationToken ct, bool memoryOnly = false)
         {
             Reads++;
-            return Task.FromResult<IReadOnlyList<SentinelContextItem>>(items);
+            return Task.FromResult<IReadOnlyList<SentinelContextItem>>(memoryOnly ? items.Where(x => x.Source == "common_memory").ToArray() : items);
         }
     }
 
