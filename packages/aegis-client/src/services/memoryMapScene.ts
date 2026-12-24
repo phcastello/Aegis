@@ -15,7 +15,7 @@ export interface SceneNode {
 }
 // t: 'f' firm, 'i' uncertain, 'n' certainty not known. r reads from a to b.
 export interface SceneLink { id: string; a: number; b: number; r: string; sentence: string | null; t: 'f' | 'i' | 'n'; s: number; e: number | null; ended: boolean }
-export interface SceneGroup { key: string; caption: string; community: boolean; col: [number, number, number]; count: number }
+export interface SceneGroup { key: string; caption: string; community: boolean; featured: boolean; col: [number, number, number]; count: number }
 export interface Scene {
   nodes: SceneNode[]; links: SceneLink[]; groups: SceneGroup[]; dust: SceneFact[];
   base: number; maxM: number; sun: number; truncated: boolean;
@@ -31,7 +31,7 @@ export function buildScene(model: MapModel): Scene {
     ({ id: f.id, t: f.text.replace(/\s+/g, ' ').trim(), w: f.saidBy, i: rel(monthOf(f.createdAt)), u: f.certainty === 'tentative' });
   let communities = 0;
   const groups: SceneGroup[] = model.groups.map(group => ({
-    key: group.key, caption: group.caption ?? '', community: group.community, count: group.members.length,
+    key: group.key, caption: group.caption ?? '', community: group.community, featured: group.featured, count: group.members.length,
     col: group.family ? FAMILY_COLOURS[group.family] : COMMUNITY_COLOURS[communities++ % COMMUNITY_COLOURS.length]
   }));
   const nodes: SceneNode[] = model.stars.map(star => {
