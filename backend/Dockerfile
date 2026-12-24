@@ -27,6 +27,7 @@ COPY src/Aegis.Domain/Aegis.Domain.csproj src/Aegis.Domain/
 COPY src/Aegis.Infrastructure/Aegis.Infrastructure.csproj src/Aegis.Infrastructure/
 COPY tests/Aegis.Application.Tests/Aegis.Application.Tests.csproj tests/Aegis.Application.Tests/
 COPY tools/Aegis.NodeAdmin/Aegis.NodeAdmin.csproj tools/Aegis.NodeAdmin/
+COPY tools/Aegis.MemoryAdmin/Aegis.MemoryAdmin.csproj tools/Aegis.MemoryAdmin/
 RUN dotnet restore
 RUN dotnet restore tools/Aegis.NodeAdmin/Aegis.NodeAdmin.csproj
 
