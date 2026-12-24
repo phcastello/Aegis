@@ -12,7 +12,9 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
 ## Limites
 
 - Todas as entidades válidas viram nós compactos (sem fatos quando cortados). No máximo 3.000 ligações e 5.000 fatos desenhados, do mais recente para o mais antigo.
-- Grupos, contagens e totais são calculados antes de qualquer corte; o corte afeta só fatos e ligações desenhadas.
+- Grupos, contagens e totais são calculados antes de qualquer corte; o corte afeta só fatos e ligações desenhadas. O armazenamento lê toda a memória ativa para o mapa (`LoadFullMapSourceAsync`); a leitura com teto de 5.000 fatos e 3.000 ligações continua só para os Sentinels (`LoadMapSourceAsync`).
+- Totais reais: `totalFacts` e `totalLinks` na resposta; `factCount` e `linkCount` em cada nó. O que o corte tirou se carrega por entidade (`GET /api/memory/map/entities/{id}`, até 2.000 fatos e 2.000 ligações, com `truncated`) ou se acha pela busca do servidor (`GET /api/memory/map/search?q=`, até 50 entidades por nome ou apelido e 50 fatos por texto).
+- Uma memória com mais de 12 pessoas além do dono não desenha ligações (3.000 participantes dariam 3.000 linhas, ou 4,5 milhões de pares no grafo); continua sendo fato de cada uma e entra na contagem.
 - `truncated` é `true` quando algum limite cortou dados.
 - Memórias esquecidas, substituídas e entidades aposentadas não saem do servidor em nenhum campo.
 - Relações sem memória ativa de apoio não aparecem.
@@ -31,13 +33,22 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
   groups: [{ key, kind: "entity"|"theme"|"bond"|"type", entityId?, label, featured, members[] }],
   links:  [{ id, from, to, label, ended, validFrom, validUntil, createdAt, certainty, facts[] }],
   unlinked: [Fact], hasOwner }
-Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty, ended, timeText, timePrecision }
+Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty, ended, timeText, timePrecision, firstToldAt }
 ```
+
+Campos aditivos desta etapa: `totalFacts`, `totalLinks` (resposta); `factCount`, `linkCount` (nó); `firstToldAt` (fato). Rotas novas, com o mesmo acesso e `no-store`:
+
+```
+GET /api/memory/map/entities/{id} -> { id, facts[], mentions[], links[], truncated }   (404 se a entidade não existe; um id fundido responde pela entidade final)
+GET /api/memory/map/search?q=     -> { entities: [id], facts: [{ fact, entities: [id] }] }   (q com menos de 2 letras responde vazio)
+```
+
+A busca compara nomes e apelidos sem acento nem maiúsculas; o texto dos fatos é comparado só sem maiúsculas (o PostgreSQL do projeto não tem `unaccent`), então "joao" não acha "João" no texto de um fato, mas acha o nome. A rota de uma entidade lê toda a memória como o mapa e custa o mesmo.
 
 `label` é o predicado bruto. O cliente converte os predicados genéricos em palavras. `saidBy` e `certainty` ficam nulos até a reescrita da memória.
 
 `isOwner` vem da marca `IsOwner` da entidade. Sem entidade marcada, vale o nome configurado (`AEGIS_OWNER_NAME`) somente quando exatamente uma entidade o tem (sem distinguir maiúsculas). Sem dono, `hasOwner` é `false`, não há grupos de entidade, tema nem vínculo, e o mapa mostra só os grupos de tipo e as famílias. O nome `Pedro` do padrão de configuração não é mais usado pelo mapa.
-`createdAt` de cada fato é a última vez em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data. Para os grupos, cada afirmação conta um dia só: o dia da primeira vez em que foi dita (`CreatedAt`), e a repetição não acrescenta dias. Limite: não há tabela de evidências por memória, então a primeira evidência é a criação do registro.
+`createdAt` de cada fato é a última vez em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data. Para os grupos, cada afirmação conta um dia só: o dia da primeira vez em que foi dita, e a repetição não acrescenta dias. Esse dia é o menor `ObservedAt` das evidências da memória (`memory_evidence`), lido numa única consulta agrupada; sem evidência vale `LastConfirmedAt ?? CreatedAt`. Uma história importada de uma vez tem `CreatedAt` igual ao dia da importação, e por isso `CreatedAt` não serve para contar dias: ele só entra no checkpoint mensal (o que o mapa sabia no dia 1). Erro da tentativa anterior, corrigido: o serviço passava `CreatedAt` como primeiro dia, e o conjunto 13 (tudo importado num dia, evidência em dois anos) nunca formaria grupos.
 `ended` é `true` quando `validUntil` já passou. `timeText` e `timePrecision` (`Exact`, `Approximate`, `Unknown`) dizem quando o fato aconteceu, quando a memória os tem.
 Ligações entre a mesma entidade (ou entre duas entidades que se fundiram) não aparecem. Ligações derivadas de memórias usam a mesma data de "última vez dito" dos fatos.
 `groups` e `node.group` são aditivos: apps antigos os ignoram. Ver "Grupos" abaixo.
@@ -106,22 +117,24 @@ Código: `backend/src/Aegis.Application/Memory/MemoryMapGroups.cs`, chamado por 
 Regras:
 - **Dono fora da medição.** O dono é tirado do grafo antes de qualquer medida: um nó ligado a tudo apaga todas as medidas.
 - **Peso.** Cada memória vale 1 quando é Actual, Firm ou Stated (ou sem atributos, legado) e 0,5 quando é Intended, Tentative, Impression ou Reported. Entre duas entidades que não são o dono, a memória compartilhada vale `peso/(participantes − 1)` para cada par. Uma relação soma 1 só quando nenhuma memória compartilhada apoia o par. Repetições da mesma afirmação (mesmo `ClaimIdentityHash`) contam uma vez. Memória com mais de 12 participantes não gera pares, mas conta como fato de cada um.
-- **Dia da memória.** Cada memória dá um dia. O builder recebe uma data por memória (`LastConfirmedAt ?? CreatedAt`). A regra "primeiro dia em que foi dita" só vale quando o serviço passar essa data; hoje o serviço passa a data de confirmação. Ver pendências.
+- **Dia da memória.** Cada memória dá um dia: o da primeira evidência (`Claim.FirstTold`, vindo do serviço), senão a última vez dita. O checkpoint usa outra data, a do registro (`Claim.Created`, o `CreatedAt` da memória).
 - **Satélite de e:** vizinho cujas ligações estão em pelo menos 50 % do seu peso total com `e`.
 - **Pontuação de e:** `own` = soma dos pesos das memórias em que todos os participantes não-dono são `e` ou satélites; `days` = dias distintos dessas memórias. `score = √(own × days) + 0,5 × satélites`. Elegível com `own ≥ 5` e `days ≥ 3`.
-- **Grupo de entidade** (até 8): promovida com `score ≥ High (4,0)`. Membros: a própria entidade, seus satélites e vizinhos com pelo menos 25 % do peso no grupo. Cada entidade fica em no máximo 3 grupos de entidade. Memória com menos de 30 memórias não tem grupo de entidade.
-- **Tema** (comunidade de tipos diferentes sem dono único). Detecção: Louvain determinístico (nós em ordem de id, passes fixos, resolução 1,0 como modelo nulo da modularidade), seguido da divisão de cada comunidade em suas partes conexas. Transversais (entidades com mais que o dobro da mediana de vizinhos, por exemplo uma língua ou uma ferramenta) ficam fora da partição e entram depois na comunidade onde está a maior parte do peso delas. Critérios para ser tema: pelo menos 5 entidades; pelo menos 2 tipos diferentes; pelo menos 60 % do peso dos membros fica dentro (sem contar o peso nos transversais); fatos de pelo menos 3 dias (memórias com dois ou mais membros, todos dentro da comunidade); nenhum grupo de entidade com 70 % ou mais dos membros; nome confiável. Nome: a entidade com mais peso interno quando toca metade dos membros; senão "A e B" quando as duas cobrem pelo menos 40 %; senão não há tema. Nome com mais de 40 caracteres é cortado com reticências. Sobreposição: entidade com pelo menos 25 % do peso dentro de outro tema também aparece nele (os transversais não contam para isso). Chave: `c:<id do membro mais forte>`.
+- **Grupo de entidade** (sem limite de quantidade): promovida com `score ≥ High (4,0)`. Membros: a própria entidade, seus satélites e vizinhos com pelo menos 25 % do peso no grupo. Cada entidade fica em no máximo 3 grupos de entidade. Memória com menos de 30 memórias não tem grupo de entidade.
+- **Tema** (comunidade de tipos diferentes sem dono único). Detecção: Louvain determinístico (nós em ordem de id, passes fixos, resolução 1,0 como modelo nulo da modularidade), seguido da divisão de cada comunidade em suas partes conexas. Transversais (entidades com pelo menos 12 vizinhos e pelo menos o dobro da mediana de vizinhos, contada só entre entidades com 2 ou mais vizinhos, por exemplo uma língua ou uma ferramenta; a versão anterior contava as folhas na mediana e uma professora com 40 alunos transformava todo mundo em transversal, e o piso de 12 impede que apagar uma entidade distante mude o resultado) ficam fora da partição e entram depois na comunidade onde está a maior parte do peso delas. Critérios para ser tema: pelo menos 5 entidades; pelo menos 2 tipos diferentes; pelo menos 60 % do peso dos membros fica dentro (sem contar o peso nos transversais); fatos de pelo menos 3 dias (memórias com dois ou mais membros, todos dentro da comunidade); nenhum grupo de entidade com 70 % ou mais dos membros; nome confiável. Nome: a entidade com mais peso interno quando toca metade dos membros; senão "A e B" quando as duas cobrem pelo menos 40 %; senão não há tema. Nome com mais de 40 caracteres é cortado com reticências. Sobreposição: entidade com pelo menos 25 % do peso dentro de outro tema também aparece nele (os transversais não contam para isso). Chave: `c:<id do membro mais forte>`.
 - **Grupo de vínculo** (sem limite): pessoas com o mesmo tipo de vínculo atual com o dono, quando são ao menos 4. Um vínculo conta quando é relação com o dono ou uma memória com exatamente duas pessoas, o dono e a outra, de peso 1. Vocabulário pequeno normaliza os tipos (família, amigos, parceiros, trabalho, estudo, vizinhos, cuidado); outro predicado forma seu próprio tipo com as palavras dele. Vínculo encerrado sai do grupo, mas a pessoa e os fatos ficam. Família tem prioridade.
-- **Grupo de tipo** (até 6): entidades do mesmo tipo, sem as âncoras de grupo de entidade, quando são pelo menos 6. Tipos escritos de dois jeitos (`Jogo` e `GAME`) caem no mesmo grupo pela lista de sinônimos do servidor. Tipo desconhecido recebe o nome em maiúsculas e minúsculas.
-- **Grupos em destaque (`featured`).** Doze no total, ordenados pelos fatos atuais que tocam o grupo (memórias com um membro no grupo, sem o dono). Os onze primeiros são os mais fortes; o décimo segundo lugar fica com quem o tinha no checkpoint, salvo se um desafiante vencer por 20 %. Os demais existem, aparecem na lista e na busca, e as estrelas ficam na família até serem abertos.
+- **Grupo de tipo** (sem limite): entidades do mesmo tipo, sem as âncoras de grupo de entidade, quando são pelo menos 6. A lista de palavras é uma só para servidor e cliente: `KIND_WORDS` em `memoryMapLabels.ts` (pessoa, animal, projeto, lugar, coisa, evento, organização, com palavras em português e inglês, singular e plural), copiada em `MemoryMapGroups.KindFamilies`. Palavra da lista dá a chave da família (`t:PERSON`, `t:PET`, `t:PROJECT`, `t:PLACE`, `t:THING`, `t:EVENT`, `t:ORGANIZATION`), com a mesma dobra do cliente (sem acento, minúsculas, só letras: `VIDEO_GAME`, `Jogo` e `game` caem em `t:THING`). Tipo desconhecido forma o próprio grupo, com as palavras dele (`t:GARDEN_PLANT`) e a legenda em maiúsculas e minúsculas, sem adivinhar plural. A copia é conferida por teste (`MemoryMapKindWordsTests`), que lê o arquivo do cliente e falha se as listas diferirem. Custo: a família de coisas é grossa (jogo, ferramenta e livro são coisas), como o visual do cliente já era; o backend não pode embutir um arquivo de fora de `backend/`, porque a imagem de produção usa `backend/` como contexto.
+- **Grupos em destaque (`featured`).** Doze no total, ordenados pelos fatos atuais que tocam o grupo (memórias com um membro no grupo, sem o dono; contados numa passada só). Os onze primeiros são os mais fortes; o décimo segundo lugar fica com quem o tinha no checkpoint, salvo se um desafiante vencer por 20 %. Os demais existem, aparecem na lista e na busca, e as estrelas ficam na família até serem abertos.
+
+Por que 12 (decisão de projeto, sem fonte): a névoa do shader tem 12 cores, e no celular só poucas legendas cabem ao mesmo tempo (ver as medições do cliente). Grupos existentes pelo serviço sintético, mesmo gerador de 1 000, 10 000 e 30 000 memórias: cerca de 30, 250 e 1 700 (os do gerador aleatório; um caso real tem bem menos), então 12 destaques são 40 %, 5 % e menos de 1 % dos grupos. A medida que importa é que o céu continue legível com 12 legendas e que todos os grupos sigam alcançáveis pela lista e pela busca; o número não foi comparado com outros valores em tela real.
 - **Primeiro grupo de uma entidade** (onde a estrela fica): o próprio grupo se for âncora; senão o grupo de entidade ou tema com maior parte do peso; senão o de vínculo; senão o de tipo; senão nenhum (famílias do cliente).
 - **Chaves estáveis:** `e:<id>`, `c:<id>`, `b:<vínculo>`, `t:<tipo>`.
 
 Estabilidade sem estado guardado:
 - Checkpoint = dia 1 do mês corrente (UTC). O mapa roda a mesma análise sobre as memórias ditas antes dele e as relações criadas antes dele. Âncoras e temas promovidos no checkpoint ficam enquanto passam num limiar mais baixo (âncora `≥ Low (0,7 × High)`; tema com 50 % de peso dentro, em vez de 60 %), e um tema novo do mês casa com o antigo quando metade dos membros coincide. O décimo segundo lugar em destaque também tem margem de 20 %.
-- Testado: entidade clara mantém chave e membros com a virada do mês; adicionar fato irrelevante não muda outro grupo; ordem de entrada não muda nada.
+- Testado (`MemoryMapGroupsTests`, `MemoryMapStabilityTests`): entidade clara mantém chave e membros com a virada do mês; fato irrelevante e entidade isolada que chegam; duas comunidades que ganham uma ligação (chaves e membros dos temas iguais, os outros grupos iguais e na mesma ordem); entidade promovida no checkpoint que cai abaixo da barra de quem chega (sem checkpoint, o mesmo caso não promove); desafiante do último lugar em destaque (perde com 19 contra 18, ganha com 22, margem de 20 %); importação antiga (evidência de dois anos, registrada hoje); correção que troca uma estudante de turma; esquecimento de uma entidade importante; fim de uma relação de família. Em cada um, os grupos não tocados mantêm chave, membros e ordem. Ordem de entrada não muda nada.
 - Limite: a análise do checkpoint é uma só passagem; não há histerese de vários meses. Correções e esquecimentos reescrevem o checkpoint, e a virada do mês pode mudar grupos. É redução de mudanças injustificadas, não garantia.
-- Não testado ainda: entidade isolada que chega, duas comunidades que ganham uma ligação, candidato que disputa o último lugar em destaque, importação antiga, correção e esquecimento de entidade importante, e fim de relação em grupo grande.
+- Limites achados pelos testes: a mediana de vizinhos é global, então uma mudança grande no resto da memória pode mover o limite dos transversais (o piso de 12 reduz isso); a promoção só olha o mês corrente e o anterior ao checkpoint.
 
 Comparação de métodos de tema (sintéticos com cenas conhecidas, `MemoryMapGroupsTests.Theme_methods_are_compared_on_known_scenes`). Reconhecida = cena com um tema que tem pelo menos 80 % das suas pessoas. Colagem = tema com 3 ou mais pessoas de duas cenas.
 
@@ -151,25 +164,41 @@ Resolução do Louvain (mesmos casos): com 0,5 o caso 10 vira um tema só com as
 
 Decisão: o Louvain com resolução 1,0 é o método escolhido. A propagação de rótulos é mais simples, mas junta as duas cenas do caso 10. O caso 10 mostra um custo real da sobreposição: a terceira pessoa entra no primeiro tema pela regra de 25 %, o que o critério de colagem desta tabela conta. A regra é a do brief; não foi alterada para esconder o caso.
 
-Medições (sintéticos inventados, mesma execução dos testes, 3 CPUs de teste; números de uma execução):
-| Caso | Tempo do construtor | Tamanho dos grupos |
-| --- | --- | --- |
-| 1 000 memórias, 300 entidades | 68 ms | 12 KB, 2 grupos |
-| 10 000 memórias, 3 000 entidades | 2 211 ms | 118 KB, 4 grupos |
-| 30 000 memórias, 3 000 entidades | 3 603 ms | 117 KB, 2 grupos |
+Medições do servidor (conjunto 18, dados inventados: 3 000 entidades, 30 em torno de um dono, ruído aleatório; build de depuração dentro do contêiner de teste com 3 CPUs, com baixa prioridade e PostgreSQL descartável; as execuções oscilam bastante com a carga da máquina, então valem como ordem de grandeza; Release não foi medido).
 
-Antes dos temas e do checkpoint completo, o mesmo caso de 10 000 memórias levava cerca de 320 ms. Esse aumento não foi otimizado: o Louvain e a segunda análise (checkpoint) são os suspeitos, e não foram perfilados separadamente. Um pedido com 10 000 memórias custa cerca de 2 s no construtor; isso é um limite a resolver antes de usar a rota com muitas memórias.
+Construtor puro (`MemoryMapGroupsTests.Scale_of_the_pure_builder_is_measured`, execução isolada, a frio):
 
-Serviço (mesma execução, inclui a montagem da resposta; os limites de nós, ligações e fatos não mudaram):
-| Caso | Tempo | Tamanho |
-| --- | --- | --- |
-| 1 000 memórias, 300 entidades | 88 ms | 750 KB, 300 nós, sem corte |
-| 10 000 memórias, 3 000 entidades | 243 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
-| 30 000 memórias, 3 000 entidades | 285 ms | 2,1 MB, 1 000 nós (limite), `truncated` |
+| Caso | Antes | Depois | Tamanho dos grupos |
+| --- | --- | --- | --- |
+| 1 000 memórias, 300 entidades | 68 ms | 28 ms | 12 KB, 2 grupos |
+| 10 000 memórias, 3 000 entidades | 2 044 a 2 211 ms | 672 ms | 118 KB, 5 grupos |
+| 30 000 memórias, 3 000 entidades | 3 603 a 5 084 ms | 1 967 ms | 117 KB, 2 grupos |
 
-Observe que o serviço mede 243 ms no caso de 10 000 memórias enquanto o construtor mede 2 211 ms: as duas medições não estão no mesmo trecho do pedido, e a diferença não foi explicada nesta etapa. Não há medição de cliente.
+O que custava os 2,2 s (perfil com marcas de tempo por etapa, caso de 10 000 memórias, as duas análises somadas, 3 747 ms no total): 1 669 ms eram o primeiro grupo de cada entidade e os fatos em destaque (cada entidade era comparada com todos os grupos e cada grupo lia todas as memórias: 249 grupos × 10 000 memórias); 673 ms o Louvain (dicionário e ordenação por nó); 311 ms a avaliação dos temas (para cada comunidade, contava a interseção com todos os grupos de entidade); 160 ms a leitura das palavras de vínculo (uma expressão regular por memória). Correções: lista de grupos candidatos por entidade e contagem de fatos de todos os grupos numa passada só; vizinhança em vetores planos no Louvain; contagem de sobreposição por entidade; tipo e palavra de vínculo calculados uma vez por texto distinto; mediana de vizinhos sem as folhas. O resultado dos testes de cenas e de comparação não mudou.
 
-Sintéticos com teste (`MemoryMapGroupsTests`, `MemoryMapServiceFixesTests`): 1 jardineiro com 300 plantas (sem grupo de entidade); 2 professora com 40 alunos em 3 turmas; 3 dona de empresa com 12 clientes; 4 desenvolvedor com 25 projetos e 5 ferramentas (ferramenta sem grupo, projetos não colados); 5 pessoa com 30 episódios; 6 50 e 151 evidências repetidas (não formam grupo); 7 grafo aleatório (sem explosão); 8 cenas com tipos diferentes (um tema por cena); 9 entidade universal; 10 comunidades sobrepostas; 11 homônimos; 13 importação em um dia só (sem tema nem grupo de entidade); 14 dono em quase todos os fatos (nas cenas da comparação); 15 uma memória com 3 000 participantes (sem pares, sem grupo de entidade); 16 ordem embaralhada; 17 família de terceiro (não vira família do dono) — não testado; 12 relações encerradas — parcial (vínculo encerrado sai do grupo); 18 escala medida. Uma mutação do limite de dono de grupo de vínculo e uma da regra de pares (vínculo com duas pessoas) fizeram os testes falharem; uma mutação da detecção de transversais fez o caso 9 falhar; o código foi restaurado em cada caso.
+Serviço completo (`MemoryMapServiceFixesTests.Scale_of_the_map_service_is_measured`, só a montagem em memória, execução isolada):
+
+| Caso | Tempo | JSON cru | Nós / ligações / grupos |
+| --- | --- | --- | --- |
+| 1 000 memórias, 300 entidades | 42 ms | 0,9 MB | 300 / 299 / 29 |
+| 10 000 memórias, 3 000 entidades | 587 ms | 5,5 MB | 2 990 / 2 989 / 249 (`truncated`) |
+| 30 000 memórias, 3 000 entidades | 2 227 ms | 5,8 MB | 3 001 / 3 000 / 1 711 (`truncated`) |
+
+O número antigo do serviço (243 ms com 10 000) media o mapa antigo, com no máximo 1 000 nós e só os fatos cortados; hoje todos os nós seguem e os grupos leem tudo, por isso a medição mudou de natureza.
+
+Pedido completo com PostgreSQL (`MemoryMapPostgresTests.Scale_of_load_groups_and_response_is_measured_on_postgres`: leitura de `LoadFullMapSourceAsync`, montagem com grupos, serialização; segunda rodada, JIT quente; alocação medida pelo coletor; execução isolada):
+
+| Caso | Leitura | Montagem e grupos | Serialização | Total | JSON cru / gzip | Alocado |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 000 / 300 | 352 ms | 48 a 215 ms | 12 ms | 0,4 a 0,6 s | 0,99 MB / 174 KB | 13 MB |
+| 10 000 / 3 000 | 794 ms | 764 ms | 49 ms | 1 607 ms | 5,8 MB / 1,14 MB | 154 MB |
+| 30 000 / 3 000 | 1 324 ms | 2 025 ms | 109 ms | 3 458 ms | 6,1 MB / 1,16 MB | 343 MB |
+
+A meta de menos de 500 ms com 10 000 memórias (leitura, grupos e resposta) NÃO foi atingida neste ambiente: 1,6 s em depuração. A parte dos grupos caiu de 2,2 s para cerca de 0,7 s e a serialização é pequena; o que sobrou é a leitura (cerca de 0,8 s: as consultas somam cerca de 0,25 s no PostgreSQL, dos quais 0,1 a 0,2 s são os participantes, e o resto é a materialização de 25 000 participantes, 10 000 memórias e 10 000 evidências pelo EF) e a segunda análise do checkpoint. Não medido: Release, PostgreSQL de produção. Ideias não feitas, por custo contra benefício: cache em memória por versão dos dados (uma consulta de contagem e data máxima por tabela, invalidada pela hora por causa de `ended` e do checkpoint) e leitura mais magra de participantes. A medição pede o cache quando houver uso repetido; hoje o mapa só roda ao abrir a tela.
+
+Tamanho da resposta: 5,8 MB crus e 1,1 MB comprimidos com 10 000 memórias, porque os 3 000 nós carregam até 5 000 fatos. Com gzip na rota o celular recebe o equivalente a 1 MB.
+
+Sintéticos com teste (`MemoryMapGroupsTests`, `MemoryMapServiceFixesTests`, `MemoryMapStabilityTests`): 1 jardineiro com 300 plantas (sem grupo de entidade); 2 professora com 40 alunos em 3 turmas; 3 dona de empresa com 12 clientes; 4 desenvolvedor com 25 projetos e 5 ferramentas (ferramenta sem grupo, projetos não colados); 5 pessoa com 30 episódios; 6 50 e 151 evidências repetidas (não formam grupo); 7 grafo aleatório (sem explosão); 8 cenas com tipos diferentes (um tema por cena); 9 entidade universal; 10 comunidades sobrepostas; 11 homônimos; 12 relações encerradas (seis de nove encerradas: sem grupo de vínculo, mas as nove pessoas, as nove ligações marcadas e os fatos continuam; com oito vínculos e dois encerrados, o grupo `b:family` tem exatamente os seis atuais); 13 importação em um dia só, com evidência de dois anos (forma tema e grupo de entidade; sem evidência não forma) e, no pure builder, tudo registrado na mesma hora; 14 dono em quase todos os fatos (nas cenas da comparação); 15 uma memória com 3 000 participantes (sem pares, sem grupo de entidade; no serviço, 12 pessoas desenham 12 ligações e 13 desenham nenhuma); 16 ordem embaralhada; 17 família de terceiro (não vira família do dono); 18 escala medida. Mutações executadas e revertidas: dia de contagem passado como `CreatedAt` (falham o conjunto 13 e a data do primeiro dia), limite de 12 participantes tirado do serviço (falha o caso de 13), checkpoint pelo dia dito em vez do registro e margem do último lugar em destaque em 0 (falham os dois testes de estabilidade). Mutações antigas: limite de dono de grupo de vínculo, regra de pares do vínculo e detecção de transversais, cada uma fez um teste falhar.
 
 Fontes (pesquisa em `artifacts/memimport/pesquisa-mapa.md`; abertas em 2026-12-24):
 - Traag, Waltman, van Eck, "From Louvain to Leiden", https://arxiv.org/abs/1810.08473. Usada como referência do problema de comunidades mal conectadas. Os números de porcentagem vêm do resumo.
@@ -186,14 +215,14 @@ Fontes (pesquisa em `artifacts/memimport/pesquisa-mapa.md`; abertas em 2026-12-2
 
 Sem evidência nas fontes lidas: a estabilidade por checkpoint mensal, a exclusão do dono antes de medir, o vocabulário de vínculos, a lista de sinônimos de tipos, a regra de transversais (2× a mediana), os limiares de 60 % e 50 %, a margem de 20 % do destaque, os 40 caracteres do nome e a pontuação por fatos do destaque. São decisões de projeto, validadas só pelos sintéticos. Não há evidência de que Leiden puro seria melhor nesse tamanho. Leiden como linha de base não foi executado.
 
-Feito no serviço nesta etapa: dono (marca, depois nome configurado único, senão `hasOwner = false`), fusões (cadeias, alvo ausente, ciclos, auto-ligações), data e fim dos fatos (`ended`, `timeText`, `timePrecision`), e a data da ligação de memórias igual à dos fatos. Testes: `MemoryMapServiceFixesTests` (dono configurado e ambíguo, alvo ausente com ciclo, auto-ligação) e a suíte filtrada `MemoryMap`: 62 aprovados, 0 falhas. Ainda não feito no serviço: limites (todas as entidades como nós compactos, cortes só de fatos e ligações, totais reais e busca no servidor), endpoint sob demanda de uma entidade, e medições de servidor desta etapa (a suíte não foi medida de novo). Mutação dos testes novos (reverter a regra e ver a falha) não foi executada.
+Feito no serviço: dono (marca, depois nome configurado único, senão `hasOwner = false`), fusões (cadeias, alvo ausente, ciclos, auto-ligações), datas do fato (`ended`, `timeText`, `timePrecision`, `firstToldAt`), peso das memórias e dos vínculos pela certeza, primeiro dia pela evidência, leitura completa com cortes só no que se desenha, totais reais, rota de uma entidade, busca no servidor, limite de 12 participantes também nas ligações do serviço, lista de palavras de tipo igual à do cliente e testada. Testes: filtro `MemoryMap|Initiative|Sentinel`, 366 aprovados, 0 falhas, 0 ignorados (inclui PostgreSQL descartável).
 
-Pendências deste trecho (o cliente não faz parte desta etapa):
-- O serviço ainda não passa o peso: `MemoryMapService` monta cada `Claim` e cada `Bond` com o peso padrão 1. Logo, a regra de 0,5 para memórias incertas e a regra de certeza dos vínculos não valem no mapa real até o serviço ler a certeza de cada memória e da relação.
-- O serviço passa `LastConfirmedAt ?? CreatedAt`. A regra "primeiro dia em que foi dita" pede a data da primeira evidência, que não é passada.
-- A lista `KIND_WORDS` do cliente (`memoryMapLabels.ts`) serve para aparência (pessoa, animal, lugar, etc.), não para tipos de entidade. A lista de sinônimos de tipo do servidor ainda não é a mesma; não há teste que prove a concordância.
-- Cliente: ler `groups`, `featured`, `node.group`; "Também em" no painel; lista por grupos; busca por nome de grupo. Não feito.
-- Desempenho: 2,2 s no construtor com 10 000 memórias (ver medições). Não otimizado além do índice por pessoa.
+Pendências:
+- Meta de desempenho: não atingida (1,6 s com 10 000 memórias em depuração; ver as medições). Release e PostgreSQL de produção não medidos. Cache por versão não feito.
+- Os nomes `IsPersonalHub` e similares não estão mais no caminho do mapa. Usos do nome fora do mapa, achados e não tocados: `MemoryHybridRetriever.PersonalHubName` ("Pedro"), que é o padrão de `AEGIS_OWNER_NAME` em `Aegis.Infrastructure/DependencyInjection.cs`, e as comparações com o nome "Pedro" em `MemoryAutomaticIngestionService.cs` (linhas 303 a 309). O mapa só lê `options.OwnerName` quando nenhuma entidade tem a marca de dono.
+- A lista de palavras de tipo existe em duas cópias (cliente e servidor), conferidas por um teste que lê o arquivo do cliente; o backend não pode embutir o arquivo porque a imagem usa `backend/` como contexto. Mudar um lado e não o outro falha o teste.
+- A busca de texto de fato distingue acento (sem `unaccent` no PostgreSQL). O nome e o apelido não.
+- A rota de uma entidade lê toda a memória, como o mapa. Se virar gargalo, ler só o que toca a entidade.
 - Correção pelo usuário e desligamento de grupos (sugestão das fontes sobre Google Photos e Apple). Não está no desenho do brief; a decisão é do proprietário.
 - Histerese de vários meses: não implementada (a análise do checkpoint é uma só passagem).
 
@@ -201,4 +230,4 @@ Pendências deste trecho (o cliente não faz parte desta etapa):
 
 - Decisão de interface: protótipo aprovado em 2026-12-23, `artifacts/memory-map/approved-2026-12-23.html` (fora do repositório).
 - Código: `backend/src/Aegis.Application/Memory/MemoryMapService.cs`, `MemoryMapContracts.cs`, `backend/src/Aegis.Api/Controllers/MemoryMapController.cs`.
-- Consultas: `MemoryStore.LoadMapSourceAsync`, seis consultas sem rastreamento e sem consulta por nó.
+- Consultas: `MemoryStore.LoadFullMapSourceAsync` (mapa; sem teto) e `LoadMapSourceAsync` (Sentinels; com teto), consultas sem rastreamento e sem consulta por nó, mais uma agrupada para o primeiro dia de cada memória. Busca: `MemoryStore.SearchMapAsync`.
