@@ -15,7 +15,7 @@ public static class AdminCommands
 {
     public const string Usage = "Usage: Aegis.MemoryAdmin status|recover --state <dir> | edit <plan.json> --state <dir> [--apply] | " +
         "import <batch-dir> --provider <name> --decisions <file> [--only <file>] --state <dir> [--apply] | " +
-        "revert <run id> --state <dir> [--apply]. ask is not available in this build.";
+        "revert <run id> --state <dir> [--apply] | trace <local claim id> --state <dir>. ask is not available in this build.";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -54,8 +54,14 @@ public static class AdminCommands
             case "recover" when positional.Count == 1:
             {
                 var checks = await LedgerRecovery.ClassifyAsync(db, stateDir, writeMissingDone: true, ct);
-                output.WriteLine(JsonSerializer.Serialize(new { runs = checks }, Json));
+                var completed = ProvenanceStore.CompleteAll(stateDir, checks);
+                output.WriteLine(JsonSerializer.Serialize(new { runs = checks, provenance_completed = completed }, Json));
                 return checks.Any(c => c.State == LedgerState.Inconsistent) ? 1 : 0;
+            }
+            case "trace" when positional.Count == 2:
+            {
+                output.WriteLine(JsonSerializer.Serialize(new { claims = ProvenanceStore.Trace(stateDir, positional[1]) }, Json));
+                return 0;
             }
             case "edit" when positional.Count == 2:
             {
@@ -72,8 +78,10 @@ public static class AdminCommands
                 var run = Guid.NewGuid().ToString("N");
                 var done = await MemoryEdit.RunAsync(db, stateDir, run, ops, false, clock,
                     before => DryRunGuard.CheckApply(record, MemoryFingerprint.Of(before)), ct);
+                var remapped = done.Result.Committed ? ProvenanceStore.RecordLedgerRemaps(stateDir, run, done.Result.Entries,
+                    await MergeTargetsAsync(db, ops, done.Result.Entries, ct), reverting: false) : 0;
                 output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run, committed = done.Result.Committed,
-                    counts = Counts(done.Result.Entries), log = done.Log }, Json));
+                    counts = Counts(done.Result.Entries), log = done.Log, provenance_files = remapped }, Json));
                 return 0;
             }
             case "revert" when positional.Count == 2:
@@ -92,7 +100,9 @@ public static class AdminCommands
                 var revertRun = Guid.NewGuid().ToString("N");
                 var done = await MemoryRevert.RunAsync(db, stateDir, target, revertRun, false, clock,
                     before => DryRunGuard.CheckApply(record, MemoryFingerprint.Of(before)), ct);
-                output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run = revertRun, committed = done.Committed,
+                var revertRemapped = done.Committed ? ProvenanceStore.RecordLedgerRemaps(stateDir, revertRun, done.Entries,
+                    new Dictionary<Guid, Guid?>(), reverting: true) : 0;
+                output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run = revertRun, committed = done.Committed, provenance_files = revertRemapped,
                     removed = done.Removed, restored = done.Restored, changed = done.Changed, absent = done.Absent, kept = done.Kept,
                     counts = Counts(done.Entries) }, Json));
                 return 0;
@@ -108,15 +118,27 @@ public static class AdminCommands
                 {
                     var dry = await StagingImport.RunAsync(db, stateDir, input, "dry-" + Guid.NewGuid().ToString("N"), true, clock, null, ct);
                     DryRunGuard.Save(stateDir, new DryRunRecord(hash, dry.Fingerprint, clock.GetUtcNow()));
+                    // The plan file is the only place with memory texts: what needs a decision, held items and candidate pairs.
+                    LedgerStore.WriteAtomic(Path.Combine(stateDir, "plans", hash + ".json"),
+                        JsonSerializer.Serialize(new { inputHash = hash, counts = dry.Counts, plan = dry.Plan }, Json));
                     output.WriteLine(JsonSerializer.Serialize(new { mode = "dry-run", inputHash = hash, counts = dry.Counts }, Json));
                     return 0;
                 }
+                // The record is the dry run, or the state left by the last confirmed block of an interrupted import.
                 var record = DryRunGuard.Load(stateDir, hash);
-                string? Gate(MemorySnapshot before) => DryRunGuard.CheckApply(record, MemoryFingerprint.Of(before));
+                input = input with { InputHash = hash };
+                string? Gate(MemorySnapshot before)
+                {
+                    var current = MemoryFingerprint.Of(before);
+                    // An interrupted import may continue from the state any of its own blocks left.
+                    return StagingImport.AcceptsProgress(stateDir, hash, current) && record is not null ? null : DryRunGuard.CheckApply(record, current);
+                }
                 // Apply runs the dry run again first: a pending decision or a changed state refuses the whole import.
                 var precheck = await StagingImport.RunAsync(db, stateDir, input, "dry-" + Guid.NewGuid().ToString("N"), true, clock, Gate, ct);
                 if (precheck.Counts.GetValueOrDefault("needs_decision") > 0)
                     throw new AdminRefusedException("import refused: decisions are still needed");
+                if (precheck.Counts.GetValueOrDefault("provenance_missing") > 0)
+                    throw new AdminRefusedException("import refused: rows of this batch exist but the provenance file does not know them; restore it");
                 var importRun = Guid.NewGuid().ToString("N");
                 var done = await StagingImport.RunAsync(db, stateDir, input, importRun, false, clock, Gate, ct);
                 output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run = importRun, committed = done.Committed, counts = done.Counts }, Json));
@@ -135,6 +157,29 @@ public static class AdminCommands
             JsonSerializer.Serialize(new { inputHash = hash, counts = Counts(result.Entries), log }));
         output.WriteLine(JsonSerializer.Serialize(new { mode = "dry-run", inputHash = hash, operations = log.Count,
             counts = Counts(result.Entries) }, Json));
+    }
+
+    // merge-claim and merge-entity delete the source: where it went comes from the plan, resolved against the rows.
+    private static async Task<Dictionary<Guid, Guid?>> MergeTargetsAsync(AegisDbContext db, IReadOnlyList<JsonElement> ops,
+        IReadOnlyList<LedgerEntry> entries, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, Guid?>();
+        foreach (var op in ops.Where(o => o.GetProperty("op").GetString() is "merge-claim" or "merge-entity"))
+        {
+            var claim = op.GetProperty("op").GetString() == "merge-claim";
+            var table = claim ? "memory_records" : "memory_entities";
+            var from = op.TryGetProperty("id", out var f) ? f.GetString() ?? "" : "";
+            var into = op.TryGetProperty("into", out var t) ? t.GetString() ?? "" : "";
+            var gone = entries.Where(e => e.Table == table && e.Op == LedgerOp.Deleted).Select(e => ProvenanceStore.KeyId(e.Key))
+                .Where(i => i is not null && i.ToString()!.StartsWith(from, StringComparison.OrdinalIgnoreCase)).Select(i => i!.Value).ToList();
+            // shortcut: a target given as "@key" (created in the same plan) is not resolved here; the remap then has no target.
+            var all = claim ? await db.MemoryRecords.AsNoTracking().Select(r => r.Id).ToListAsync(ct)
+                : await db.MemoryEntities.AsNoTracking().Select(r => r.Id).ToListAsync(ct);
+            var target = into.StartsWith('@') || into.Length < 8 ? null
+                : all.Where(i => i.ToString().StartsWith(into, StringComparison.OrdinalIgnoreCase)).Select(i => (Guid?)i).SingleOrDefault();
+            foreach (var id in gone) result[id] = target;
+        }
+        return result;
     }
 
     private static Dictionary<string, int> Counts(IReadOnlyList<LedgerEntry> entries) =>
