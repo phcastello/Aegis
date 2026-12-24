@@ -375,6 +375,8 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             claim = new MemoryRecord(plan.Text, plan.From, plan.Until, now, attributes);
             await claims.CreateClaimAsync(claim, Rows(bound, claim.Id, now), now, ct);
         }
+        // The fact is as recent as the message that told it, not as the moment it was processed (an imported or late message).
+        if (action != "reinforce") await claims.ConfirmByOwnerAsync(claim.Id, source.ObservedAt, ct);
         await AddEvidenceAsync(s, claim.Id, source, now, ct);
         if (action != "reinforce" && activity is not null)
             await activity.RecordAsync(new(source.ConversationId, source.UserMessageId,
@@ -403,8 +405,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             // An older message does not end an intention that a later statement has already moved on.
             if (await claims.LatestStatementAsync(target.Id, ct) is { } latestTarget && latestTarget > source.ObservedAt) continue;
             // A future start cannot stay as a period ending before it begins: the intention ends now without one.
-            var from = target.ValidFrom is { } start && start < now ? start : (DateTimeOffset?)null;
-            var next = await claims.ReviseAsync(target.Id, MemorySupersessionKind.Revision, null, from, now, now, ct);
+            var from = target.ValidFrom is { } start && start < source.ObservedAt ? start : (DateTimeOffset?)null;
+            var next = await claims.ReviseAsync(target.Id, MemorySupersessionKind.Revision, null, from, source.ObservedAt, now, ct);
+            await claims.ConfirmByOwnerAsync(next.Id, source.ObservedAt, ct);
             closed++;
             if (activity is not null)
                 await activity.RecordAsync(new(source.ConversationId, source.UserMessageId, MemoryActivityKind.Updated,

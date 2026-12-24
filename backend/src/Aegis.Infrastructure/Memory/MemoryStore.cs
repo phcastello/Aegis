@@ -78,7 +78,7 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
                 .Where(x => x.Status == MemoryStatus.Active &&
                     (x.ValidFrom == null || x.ValidFrom <= now || x.Mode == MemoryMode.Intended) &&
                     (historical || x.ValidUntil == null || x.ValidUntil > now))
-                .OrderByDescending(x => x.CreatedAt).Take(500).ToListAsync(ct);
+                .OrderByDescending(x => x.LastConfirmedAt ?? x.CreatedAt).Take(500).ToListAsync(ct);
         }
         var terms = MemoryQueryTerms.Stems(query);
         var documentTerms = candidates.ToDictionary(x => x.Id, x => MemoryQueryTerms.Stems(x.Content));
@@ -92,7 +92,7 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
                 (terms.Count == 1 || x.Matches[0].Length >= 7 && frequency[x.Matches[0]] == 1))
             .OrderByDescending(x => x.Matches.Sum(t => 1.0 / frequency[t]))
             .ThenByDescending(x => x.Matches.Length)
-            .ThenByDescending(x => x.Record.CreatedAt)
+            .ThenByDescending(x => x.Record.LastConfirmedAt ?? x.Record.CreatedAt)
             .Take(limit).Select(x => x.Record).ToArray();
     }
     public async Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct) =>

@@ -47,7 +47,7 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         return await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active &&
                 (r.Mode == MemoryMode.Intended || r.ValidFrom == null || r.ValidFrom <= now) && (r.ValidUntil == null || r.ValidUntil > now) &&
                 db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link != MemoryParticipantLink.Pending && group.Contains(p.EntityId)))
-            .OrderByDescending(r => r.CreatedAt).Take(limit).ToArrayAsync(ct);
+            .OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
 
     // Open plans of the given entities: active intentions not yet ended. Bounded, so a long history cannot flood a prompt.
@@ -57,7 +57,7 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         return await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active && r.Mode == MemoryMode.Intended &&
                 (r.ValidUntil == null || r.ValidUntil > now) &&
                 db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link != MemoryParticipantLink.Pending && group.Contains(p.EntityId)))
-            .OrderByDescending(r => r.CreatedAt).Take(limit).ToArrayAsync(ct);
+            .OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
 
     // When the owner last stated this claim: the latest message among its evidence. Copies keep the message instant.
@@ -85,7 +85,7 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         query = knownAt is null
             ? query.Where(r => r.Status == MemoryStatus.Active)
             : query.Where(r => r.CreatedAt <= knownAt && (r.SupersededAt == null || r.SupersededAt > knownAt));
-        return await query.OrderByDescending(r => r.CreatedAt).Take(limit).ToArrayAsync(ct);
+        return await query.OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
 
     // Entities that take part in the given claims (resolved or probable), for expansion through shared claims.

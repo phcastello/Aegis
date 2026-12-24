@@ -111,7 +111,7 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
                     catch (Exception) { semanticFailed = true; TurnLatencyProfile.Mark("memory.claims_semantic_failed"); }
                 }
             // Among the facts of the person in focus, the ones that share words with the question come before the newest ones.
-            var candidates = claims.Values.OrderBy(x => x.Tier == 0 && !textHits.Contains(x.Record.Id) ? 1 : x.Tier * 2).ThenByDescending(x => x.Record.CreatedAt).Select(x => x.Record).ToArray();
+            var candidates = claims.Values.OrderBy(x => x.Tier == 0 && !textHits.Contains(x.Record.Id) ? 1 : x.Tier * 2).ThenByDescending(x => x.Record.LastConfirmedAt ?? x.Record.CreatedAt).Select(x => x.Record).ToArray();
             if (silenced.Count > 0)
             {
                 var hidden = (await store.FindClaimParticipantEntitiesAsync(candidates.Select(x => x.Id).ToArray(), ct))

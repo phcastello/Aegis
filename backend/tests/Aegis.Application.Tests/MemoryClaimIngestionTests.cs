@@ -599,6 +599,32 @@ public sealed class MemoryClaimIngestionTests
         Assert.Equal("pessoa que acompanhou a proprietária", role);
     }, null);
 
+    // Story: a message from years ago is processed today. The fact keeps the date it was told and stays behind newer ones.
+    [NodePostgresTests.PostgresFact]
+    public Task AnOldMessageProcessedTodayKeepsItsOwnDate() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var told = Now.AddYears(-3);
+        var conversation = new Conversation();
+        var message = conversation.AddMessage("user", "Trabalhei na padaria Aurora", told);
+        db.Conversations.Add(conversation);
+        await db.SaveChangesAsync();
+        var source = new MemoryExtractionSource(conversation.Id, message.Id, message.Content, told, []);
+        await Ingestion(db).ApplyAsync(source, Input(message, [], []), new(
+            [Proposal("Teodora trabalha na padaria Aurora.", "Trabalhei na padaria Aurora", message.Id)]), default);
+        db.ChangeTracker.Clear();
+        var claim = await db.MemoryRecords.SingleAsync();
+        Assert.Equal(told, claim.LastConfirmedAt);
+        Assert.Contains("contado em " + told.UtcDateTime.ToString("yyyy-MM-dd"), MemoryClaimRetriever.FormatLine(claim, new Dictionary<Guid, string>()));
+
+        var owner = await db.MemoryEntities.SingleAsync(x => x.IsOwner);
+        var claims = new MemoryClaimStore(db);
+        var recent = new MemoryRecord("Teodora trabalha na livraria Sol", null, null, Now.AddYears(-1), claim.ToAttributes());
+        await claims.CreateClaimAsync(recent, [new MemoryParticipant(recent.Id, owner.Id, "sujeito", null, null, null, MemoryParticipantLink.Resolved, Now)], Now, default);
+        var ordered = await claims.ClaimsForEntitiesAsync([owner.Id], Now, null, 10, default);
+        Assert.Equal([recent.Id, claim.Id], ordered.Select(x => x.Id));
+    }, null);
+
     private static MemoryClaimIngestionService Ingestion(AegisDbContext db)
     {
         var store = new MemoryStore(db);
