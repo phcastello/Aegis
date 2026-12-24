@@ -97,7 +97,7 @@ function focusout(event: FocusEvent) {
 }
 
 onMounted(() => { document.addEventListener('pointerdown', outside); void load(); });
-onBeforeUnmount(() => { release?.(); document.removeEventListener('pointerdown', outside); });
+onBeforeUnmount(() => { release?.(); emit('active', false); document.removeEventListener('pointerdown', outside); });
 </script>
 <template>
   <div ref="root" class="chat-model-picker">

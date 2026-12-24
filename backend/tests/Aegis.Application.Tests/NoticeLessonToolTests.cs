@@ -20,7 +20,7 @@ public sealed class NoticeLessonToolTests
         var tool = new NoticeLessonSaveTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var context = new ToolExecutionContext(Conversation, Message, "isso é spam, não me avise mais disso");
 
-        var alone = await tool.ExecuteAsync(Json("""{"text":"Não avisar sobre promoções de loja de inventário"}"""), context);
+        var alone = await tool.ExecuteAsync(Json("""{"text":"Não avisar sobre promoções de loja de inventário","hasOtherLastingFact":false}"""), context);
         var withFact = await tool.ExecuteAsync(Json("""{"text":"Avisos de prazo de matrícula são úteis","hasOtherLastingFact":true}"""), context);
 
         Assert.True(alone.Success);
@@ -39,7 +39,7 @@ public sealed class NoticeLessonToolTests
         var tool = new NoticeLessonSaveTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var context = new ToolExecutionContext(Conversation, Message, "guarde isso sobre avisos");
 
-        var result = await tool.ExecuteAsync(Json("""{"text":"Avisar quando chegar o token ghp_abcdefghijklmnop123456"}"""), context);
+        var result = await tool.ExecuteAsync(Json("""{"text":"Avisar quando chegar o token ghp_abcdefghijklmnop123456","hasOtherLastingFact":false}"""), context);
 
         Assert.False(result.Success);
         Assert.Equal("memory_secret_not_allowed", result.ErrorCode);
@@ -54,7 +54,7 @@ public sealed class NoticeLessonToolTests
         var context = new ToolExecutionContext(Conversation, Message, "x");
         var tooLong = new string('a', 501);
 
-        var result = await tool.ExecuteAsync(Json($$"""{"text":"{{tooLong}}"}"""), context);
+        var result = await tool.ExecuteAsync(Json($$"""{"text":"{{tooLong}}","hasOtherLastingFact":false}"""), context);
 
         Assert.False(result.Success);
         Assert.Equal("invalid_tool_arguments", result.ErrorCode);
@@ -68,8 +68,8 @@ public sealed class NoticeLessonToolTests
         var tool = new NoticeLessonSaveTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var list = new NoticeLessonListTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var context = new ToolExecutionContext(Conversation, Message, "x");
-        await tool.ExecuteAsync(Json("""{"text":"Sem aviso de mercado","sourceKind":"github"}"""), context);
-        await tool.ExecuteAsync(Json("""{"text":"Sem aviso de qualquer fonte"}"""), context);
+        await tool.ExecuteAsync(Json("""{"text":"Sem aviso de mercado","sourceKind":"github","hasOtherLastingFact":false}"""), context);
+        await tool.ExecuteAsync(Json("""{"text":"Sem aviso de qualquer fonte","hasOtherLastingFact":false}"""), context);
 
         var result = await list.ExecuteAsync(Json("""{"sourceKind":"gmail"}"""), context);
 
@@ -86,7 +86,7 @@ public sealed class NoticeLessonToolTests
         var tool = new NoticeLessonSaveTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var remove = new NoticeLessonRemoveTool(null!, new SentinelToolReferences(TimeProvider.System), lessons);
         var context = new ToolExecutionContext(Conversation, Message, "x");
-        await tool.ExecuteAsync(Json("""{"text":"Sem aviso sobre cursos de férias"}"""), context);
+        await tool.ExecuteAsync(Json("""{"text":"Sem aviso sobre cursos de férias","hasOtherLastingFact":false}"""), context);
         var id = lessons.Stored.Single().Id;
 
         var removed = await remove.ExecuteAsync(Json($$"""{"lessonId":"{{id}}"}"""), context);

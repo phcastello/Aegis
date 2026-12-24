@@ -45,7 +45,7 @@ public sealed class MemoryContextExclusionChatTests
         db.Conversations.Add(conversation);
         await db.SaveChangesAsync();
         // ASCII only: the serialized request escapes accents, and the control must find its text.
-        var forgotten = new ChatMessage(conversation.Id, ChatRoles.User, "Dora guarda um segredo de familia");
+        var forgotten = new ChatMessage(conversation.Id, ChatRoles.User, "Dora guarda um zimbro de familia");
         var kept = new ChatMessage(conversation.Id, ChatRoles.User, "Dora gosta de cha de hortela");
         db.ChatMessages.AddRange(forgotten, kept);
         await db.SaveChangesAsync();
@@ -61,7 +61,7 @@ public sealed class MemoryContextExclusionChatTests
 
         var sent = JsonSerializer.Serialize(loop.Request);
         Assert.Contains("cha de hortela", sent);
-        Assert.DoesNotContain("segredo", sent);
+        Assert.DoesNotContain("zimbro", sent);
     }
 
     private sealed class CaptureLoop : IAegisToolLoop

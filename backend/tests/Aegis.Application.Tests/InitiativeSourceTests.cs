@@ -158,8 +158,9 @@ public sealed class InitiativeSourceTests
         public bool FailFirst { get; init; }
 
         public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
-            CancellationToken ct)
+            CancellationToken ct, bool withLessons = true)
         {
+            Assert.False(withLessons);
             Calls.Add((objective, recent));
             if (FailFirst && Calls.Count <= 2) throw new SentinelSourceException("sentinel_invalid_task_output");
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",

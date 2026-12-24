@@ -124,7 +124,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var people = source.Entities.Where(entity => entity.IsOwner || entity.EntityType is not { Length: > 0 } kind ||
             kind.StartsWith("pess", StringComparison.OrdinalIgnoreCase) || kind.StartsWith("person", StringComparison.OrdinalIgnoreCase)).Select(entity => entity.Id).ToHashSet();
         var blocked = people.Select(id => names[id]).Concat(source.Aliases.Where(alias => people.Contains(alias.EntityId)).Select(alias => alias.Alias))
-            .SelectMany(name => new[] { name }.Concat(name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(word => word.Length >= 3))).Distinct().ToList();
+            .SelectMany(name => new[] { name }.Concat(name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(word => word.Length >= 3 && word.ToLowerInvariant() is not ("dos" or "das")))).Distinct().ToList();
         return new(memories, reminders.Select(reminder => $"{reminder.DueAtUtc:yyyy-MM-dd}: {(reminder.Text.Length > 350 ? reminder.Text[..350] : reminder.Text)}").ToList(), blocked);
     }
 
@@ -142,8 +142,11 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
 
         var observations = new List<SentinelObservation>();
         var round = "no_new_subject";
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         foreach (var question in questions)
         {
+            // The worker cuts a round at two minutes. A question that may not fit waits for tomorrow, so the first one is not lost.
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(60)) break;
             var key = Fold(question.Subject);
             if (ledger.Any(entry => Fold(entry.Subject) == key && today < entry.Next)) continue;
             if (Refusal(question.PublicQuestion, personal.BlockedNames) is { } refusal)
@@ -153,16 +156,16 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 continue;
             }
 
-            // The researcher gets only the public question and no history: nothing personal reaches the search.
+            // The researcher gets only the public question: no history, no memory and none of the owner's own sentences about notices.
             // One failed question is tried again tomorrow and does not cost the other one its turn.
             SentinelTaskRound research;
             try
             {
-                try { research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct); }
+                try { research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false); }
                 // An unreadable answer is usually a one-off: one more try before leaving it for tomorrow.
                 catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_task_output")
                 {
-                    research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct);
+                    research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false);
                 }
             }
             catch (SentinelSourceException error) when (error.Authentication is null)

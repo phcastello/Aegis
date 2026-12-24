@@ -228,6 +228,31 @@ public sealed class ScheduledTaskSourceTests
 
     private static TaskSource Source(ISentinelTaskResearcher researcher) => new(researcher, NullLogger<TaskSource>.Instance);
 
+    // Story: the owner's sentence about a notice names someone. The own-initiative research goes to a public search and must not carry it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyAResearchThatAsksForThemReceivesTheOwnersLessons(bool withLessons)
+    {
+        var model = new FixtureModel("""{"facts":[],"loginHelp":null}""");
+        var researcher = new SentinelTaskResearcher(model, new NoPages(), new WebSearchOptions(), new AegisMetrics(),
+            NullLogger<AegisToolLoop>.Instance, TimeProvider.System, new OneLesson("Não me avise mais disso, a Noêmia já foi contratada."));
+
+        await researcher.ResearchAsync("Qual é o prazo da inscrição?", [], 3, default, withLessons);
+
+        var sent = System.Text.RegularExpressions.Regex.Unescape(System.Text.Json.JsonSerializer.Serialize(model.Request));
+        Assert.Equal(withLessons, sent.Contains("contratada"));
+    }
+
+    private sealed class OneLesson(string text) : INoticeLessons
+    {
+        public Task<IReadOnlyList<NoticeLesson>> ReadAsync(string? sourceKind, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<NoticeLesson>>([new(Guid.NewGuid(), text, "task", Now)]);
+        public Task<NoticeLesson> SaveAsync(string text, string? sourceKind, Guid? sourceMessageId, Guid? sourceConversationId,
+            bool suppressExtraction, CancellationToken ct) => throw new NotSupportedException();
+        public Task<bool> RemoveAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     private static SentinelTaskResearcher Researcher(FixtureModel model) =>
         new(model, new NoPages(), new WebSearchOptions(), new AegisMetrics(), NullLogger<AegisToolLoop>.Instance, TimeProvider.System);
 
@@ -256,7 +281,7 @@ public sealed class ScheduledTaskSourceTests
         public List<(string Objective, IReadOnlyList<SentinelKnownFact> Recent, int Maximum)> Calls { get; } = [];
 
         public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
-            CancellationToken ct)
+            CancellationToken ct, bool withLessons = true)
         {
             Calls.Add((objective, recent, maximum));
             return Task.FromResult(Rounds.Count > 0 ? Rounds.Dequeue() : new SentinelTaskRound(Now, [], null));
@@ -527,7 +552,7 @@ public sealed class ScheduledTaskEngineTests
         public List<int> Calls { get; } = [];
 
         public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
-            CancellationToken ct)
+            CancellationToken ct, bool withLessons = true)
         {
             Calls.Add(maximum);
             return Task.FromResult(Rounds.Count > 0 ? Rounds.Dequeue() : new SentinelTaskRound(DateTimeOffset.UtcNow, [], null));

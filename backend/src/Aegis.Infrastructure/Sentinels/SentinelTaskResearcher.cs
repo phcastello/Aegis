@@ -20,7 +20,7 @@ public sealed record SentinelTaskRound(DateTimeOffset ObservedAt, IReadOnlyList<
 public interface ISentinelTaskResearcher
 {
     Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
-        CancellationToken ct);
+        CancellationToken ct, bool withLessons = true);
 }
 
 // Reuses the chat research path: the tool loop with native web search and read_public_page, and no other tool.
@@ -52,7 +52,7 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
         """;
 
     public async Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
-        CancellationToken ct)
+        CancellationToken ct, bool withLessons = true)
     {
         var now = clock.GetUtcNow();
         var loop = new AegisToolLoop(model, new AegisToolRegistry([new PublicPageReadTool(pages)]), loopLog, metrics, webSearch);
@@ -61,7 +61,7 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
         {
             objective, now, maximum,
             history = recent.OrderByDescending(fact => fact.ObservedAt).Take(40),
-            noticeLessons = (await ReadLessonsAsync(ct)).Select(x => new { x.Text, x.SourceKind })
+            noticeLessons = (withLessons ? await ReadLessonsAsync(ct) : []).Select(x => new { x.Text, x.SourceKind })
         }, Json);
         var rules = Message("developer", Policy + SentinelEvaluator.NoticeContextPolicy);
         var user = Message("user", brief);

@@ -282,15 +282,15 @@ public sealed class SentinelAcknowledgeTool(ISentinelService service, SentinelTo
 
 public sealed class NoticeLessonSaveTool(ISentinelService service, SentinelToolReferences references, INoticeLessons lessons) : SentinelTool(service, references)
 {
-    private static readonly string[] SourceKinds = ["gmail", "weather_alert", "google_calendar", "github", "technology_news", "task"];
+    private static readonly string[] SourceKinds = ["gmail", "weather_alert", "google_calendar", "github", "technology_news", "task", "initiative"];
 
     public override string Name => "notice_lesson_save";
     public override string Description => "Guarda uma lição sobre avisos quando o proprietário diz o que vale ou não vale a pena avisar, ou elogia ou rejeita um tipo de aviso, inclusive ao responder um aviso. Use esta ferramenta, e não memory_remember, para isso. Escreva o texto nas palavras dele, em até 500 caracteres. Omita sourceKind para valer para todas as fontes. Se a mesma mensagem também trouxer outro fato duradouro sobre a vida dele, passe hasOtherLastingFact true; sem isso, a mensagem não entra na memória comum. Não precisa de confirmação: a lição pode ser removida com notice_lesson_remove.";
     public override JsonElement ParametersSchema { get; } = Schema("""
-        {"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":500},"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","technology_news","task"]},"hasOtherLastingFact":{"type":"boolean"}},"required":["text"],"additionalProperties":false}
+        {"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":500},"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","technology_news","task","initiative"]},"hasOtherLastingFact":{"type":"boolean"}},"required":["text","hasOtherLastingFact"],"additionalProperties":false}
         """);
 
-    private sealed record Arguments(string Text, string? SourceKind = null, bool HasOtherLastingFact = false);
+    private sealed record Arguments(string Text, string? SourceKind = null, bool HasOtherLastingFact = true);
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
@@ -315,7 +315,7 @@ public sealed class NoticeLessonListTool(ISentinelService service, SentinelToolR
     public override string Name => "notice_lesson_list";
     public override string Description => "Lista as lições sobre avisos que o proprietário ensinou. Use quando ele perguntar o que já ficou combinado sobre avisos, ou antes de remover uma. Passe sourceKind para ver as lições daquela fonte e as que valem para todas.";
     public override JsonElement ParametersSchema { get; } = Schema("""
-        {"type":"object","properties":{"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","technology_news","task"]}},"additionalProperties":false}
+        {"type":"object","properties":{"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","technology_news","task","initiative"]}},"additionalProperties":false}
         """);
 
     private sealed record Arguments(string? SourceKind = null);
