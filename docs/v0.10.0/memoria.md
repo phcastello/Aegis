@@ -62,7 +62,7 @@ Unir aponta `MergedIntoId`, e a leitura segue o ponteiro. Nada muda de dono, ent
 
 ## 3. Aprendizado
 
-O extrator recebe a mensagem, as falas recentes, as afirmações e as entidades candidatas, cada uma com uma referência curta e o bastante para distinguir homônimos.
+O extrator recebe a mensagem, as falas recentes, as afirmações e as entidades candidatas, cada uma com uma referência curta e o bastante para distinguir homônimos. A mensagem vem por último: com as memórias depois dela, o modelo imitava o estilo delas e guardava pedidos e desabafos como planos. O limite é de 50 afirmações por mensagem, com espaço de resposta e tempo mínimos para isso garantidos no código.
 
 Para cada afirmação ele devolve: texto, operação, modo, certeza, base, tempo, participantes com papel, efeitos sobre afirmações existentes e **o trecho e a mensagem que sustentam cada parte**.
 
