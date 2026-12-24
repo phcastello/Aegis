@@ -35,35 +35,63 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
 
     public async Task<SpokenReminderClaim?> ClaimAsync(Guid nodeId, SpokenReminderActivity? activity, CancellationToken ct)
     {
-        if (context.GetSpokenOpportunity() is null) return null;
+        if (context.GetSpokenOpportunity() is null)
+        {
+            context.RecordReason(nodeId, "phone_not_home");
+            return null;
+        }
         if (activity is not null)
         {
             var maximum = activity.MediaPlaying
                 ? ReminderDeliveryContext.MaximumMediaIdleMilliseconds : ReminderDeliveryContext.MaximumIdleMilliseconds;
-            if (activity.IdleMilliseconds < 0 || activity.IdleMilliseconds > maximum) return null;
+            if (activity.IdleMilliseconds < 0 || activity.IdleMilliseconds > maximum)
+            {
+                context.RecordReason(nodeId, "no_recent_activity");
+                return null;
+            }
             if (activity.IdleMilliseconds > ReminderDeliveryContext.MaximumIdleMilliseconds &&
                 !await db.Nodes.AnyAsync(n => n.Id == nodeId &&
                     (n.Platform == NodePlatform.Windows || n.Platform == NodePlatform.Linux), ct)) return null;
         }
-        if (!context.RegisterCandidateIfCurrent(nodeId, activity)) return null;
+        if (!context.RegisterCandidateIfCurrent(nodeId, activity))
+        {
+            context.RecordReason(nodeId, "phone_not_home");
+            return null;
+        }
 
         var reservation = await transactions.Locked<(SpokenReminderClaim Claim, Guid ReferencePhone)?>(async () =>
         {
-            if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) is not { } referencePhone) return null;
+            if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) is not { } referencePhone)
+            {
+                context.RecordReason(nodeId, "no_reference_phone");
+                return null;
+            }
             var atHome = context.HomeReminders(referencePhone);
-            if (atHome.Length == 0) return null;
+            if (atHome.Length == 0)
+            {
+                context.RecordReason(nodeId, "phone_not_home");
+                return null;
+            }
             var available = context.AvailableNodes();
             var eligible = await db.Nodes.AsNoTracking().Where(n => available.Contains(n.Id) && n.Enabled && n.RevokedAt == null && n.ReceiveReminders &&
                 db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.input" && c.Version >= 1) &&
                 db.NodeCapabilities.Any(c => c.NodeId == n.Id && c.Name == "audio.output" && c.Version >= 1)).ToListAsync(ct);
 
             var now = clock.GetUtcNow();
-            if (await HasRecentClaimAsync(now, ct)) return null;
+            if (await HasRecentClaimAsync(now, ct))
+            {
+                context.RecordReason(nodeId, "announcement_spacing");
+                return null;
+            }
 
             var nextId = await Candidates(now).Where(r => atHome.Contains(r.Id) && r.TriggeredAt <= now - ElectionWindow)
                 .OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id)
                 .Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
-            if (nextId is not { } id) return null;
+            if (nextId is not { } id)
+            {
+                context.RecordReason(nodeId, "no_due_reminder");
+                return null;
+            }
 
             // Serialize against acknowledge, snooze and cancellation before publishing the notice.
             var locked = db.Database.IsNpgsql()
@@ -73,9 +101,22 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
 
             now = clock.GetUtcNow();
             if (locked is null || locked.TriggeredAt > now - ElectionWindow ||
-                !await Candidates(now).AnyAsync(r => r.Id == id, ct)) return null;
+                !await Candidates(now).AnyAsync(r => r.Id == id, ct))
+            {
+                context.RecordReason(nodeId, "no_due_reminder");
+                return null;
+            }
             var winner = context.Winner(id, locked.Generation, referencePhone, eligible);
-            if (winner is null || winner.Value.NodeId != nodeId) return null;
+            if (winner is null)
+            {
+                context.RecordReason(nodeId, "no_eligible_device");
+                return null;
+            }
+            if (winner.Value.NodeId != nodeId)
+            {
+                context.RecordReason(nodeId, "other_device_chosen");
+                return null;
+            }
 
             var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
             var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Text), now);
@@ -89,6 +130,7 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
         }, ct);
         if (reservation is not { } completed) return null;
         var claim = completed.Claim;
+        context.RecordReason(nodeId, null);
         var requiresPrivateAudio = context.CompleteSpokenOpportunity(claim.ReminderId, claim.Generation, completed.ReferencePhone);
         // The home report can expire or become stricter while the reservation commits.
         return requiresPrivateAudio is { } currentPolicy
