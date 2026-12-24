@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Aegis.Application.Memory;
 using Aegis.Application.Tools;
 
 namespace Aegis.Application.Sentinels;
@@ -276,5 +277,70 @@ public sealed class SentinelAcknowledgeTool(ISentinelService service, SentinelTo
         References.Require(context.ConversationId, request.SentinelId, request.DecisionId);
         var acknowledgement = await Service.AcknowledgeAsync(request.SentinelId, request.DecisionId, ct);
         return Ok(new { acknowledgement });
+    }
+}
+
+public sealed class NoticeLessonSaveTool(ISentinelService service, SentinelToolReferences references, INoticeLessons lessons) : SentinelTool(service, references)
+{
+    private static readonly string[] SourceKinds = ["gmail", "weather_alert", "google_calendar", "github", "task"];
+
+    public override string Name => "notice_lesson_save";
+    public override string Description => "Guarda uma lição sobre avisos quando o proprietário diz o que vale ou não vale a pena avisar, como 'isso é spam, não me avise mais' ou 'esse tipo de aviso foi ótimo', inclusive ao responder um aviso. Use esta ferramenta, e não memory_remember, para isso. Escreva o texto nas palavras dele, em até 500 caracteres. Omita sourceKind para valer para todas as fontes. Se a mesma mensagem também trouxer outro fato duradouro sobre a vida dele, passe hasOtherLastingFact true; sem isso, a mensagem não entra na memória comum. Não precisa de confirmação: a lição pode ser removida com notice_lesson_remove.";
+    public override JsonElement ParametersSchema { get; } = Schema("""
+        {"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":500},"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","task"]},"hasOtherLastingFact":{"type":"boolean"}},"required":["text"],"additionalProperties":false}
+        """);
+
+    private sealed record Arguments(string Text, string? SourceKind = null, bool HasOtherLastingFact = false);
+
+    protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
+    {
+        var request = arguments.Deserialize<Arguments>(JsonOptions)!;
+        if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > 500)
+            throw new ArgumentException("A lição precisa ter de 1 a 500 caracteres.");
+        if (request.SourceKind is not null && !SourceKinds.Contains(request.SourceKind))
+            throw new ArgumentException("Fonte desconhecida.");
+        try { MemorySecretGuard.RejectIfSecret(request.Text); }
+        catch (MemoryException error) { throw new SentinelException(error.Code, error.Message); }
+
+        var messageId = context.UserMessageId == Guid.Empty ? (Guid?)null : context.UserMessageId;
+        var conversationId = context.ConversationId == Guid.Empty ? (Guid?)null : context.ConversationId;
+        var lesson = await lessons.SaveAsync(request.Text, request.SourceKind, messageId, conversationId, !request.HasOtherLastingFact, ct);
+        return Ok(new { lesson });
+    }
+}
+
+public sealed class NoticeLessonListTool(ISentinelService service, SentinelToolReferences references, INoticeLessons lessons) : SentinelTool(service, references)
+{
+    public override string Name => "notice_lesson_list";
+    public override string Description => "Lista as lições sobre avisos que o proprietário ensinou. Use quando ele perguntar o que já ficou combinado sobre avisos, ou antes de remover uma. Passe sourceKind para ver as lições daquela fonte e as que valem para todas.";
+    public override JsonElement ParametersSchema { get; } = Schema("""
+        {"type":"object","properties":{"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","task"]}},"additionalProperties":false}
+        """);
+
+    private sealed record Arguments(string? SourceKind = null);
+
+    protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
+    {
+        var request = arguments.Deserialize<Arguments>(JsonOptions)!;
+        return Ok(new { lessons = await lessons.ReadAsync(request.SourceKind, ct) });
+    }
+}
+
+public sealed class NoticeLessonRemoveTool(ISentinelService service, SentinelToolReferences references, INoticeLessons lessons) : SentinelTool(service, references)
+{
+    public override string Name => "notice_lesson_remove";
+    public override string Description => "Remove uma lição sobre avisos pelo id retornado por notice_lesson_list, quando o proprietário pedir para esquecer ou mudar essa regra de aviso. Não precisa de confirmação.";
+    public override JsonElement ParametersSchema { get; } = Schema("""
+        {"type":"object","properties":{"lessonId":{"type":"string","format":"uuid"}},"required":["lessonId"],"additionalProperties":false}
+        """);
+
+    private sealed record Arguments(Guid LessonId);
+
+    protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
+    {
+        var request = arguments.Deserialize<Arguments>(JsonOptions)!;
+        if (!await lessons.RemoveAsync(request.LessonId, ct))
+            throw new SentinelException("notice_lesson_not_found", "Lição não encontrada.");
+        return Ok(new { removed = true, lessonId = request.LessonId });
     }
 }

@@ -64,5 +64,13 @@ internal static class SentinelModelConfiguration
                 .HasForeignKey(decision => decision.MessageId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
+
+        model.Entity<SentinelNoticeLesson>(entity =>
+        {
+            entity.ToTable("notice_lessons");
+            entity.HasKey(lesson => lesson.Id);
+            entity.Property(lesson => lesson.Text).IsRequired().HasMaxLength(500);
+            entity.Property(lesson => lesson.SourceKind).HasMaxLength(64);
+        });
     }
 }

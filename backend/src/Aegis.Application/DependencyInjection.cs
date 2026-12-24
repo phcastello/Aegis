@@ -68,6 +68,9 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, SentinelUpdateTool>();
         services.AddScoped<IAegisTool, SentinelHistoryTool>();
         services.AddScoped<IAegisTool, SentinelAcknowledgeTool>();
+        services.AddScoped<IAegisTool, NoticeLessonSaveTool>();
+        services.AddScoped<IAegisTool, NoticeLessonListTool>();
+        services.AddScoped<IAegisTool, NoticeLessonRemoveTool>();
         services.AddScoped<IChatService, ChatService>();
         services.AddSingleton<AegisMetrics>();
         services.AddScoped<IVoiceService, VoiceService>();
