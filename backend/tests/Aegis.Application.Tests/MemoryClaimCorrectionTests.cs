@@ -410,6 +410,39 @@ public sealed class MemoryClaimCorrectionTests
     });
 
     [NodePostgresTests.PostgresFact]
+    public Task UnknownNameCreatesTheEntityAndReportedByChangesTheBasis() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var lima = await EntityAsync(db, "Rute Lima");
+        var story = await StoryAsync(db);
+        var claim = await ClaimAsync(db, story, "Rute Lima chegou ontem", [(lima.Id, "pessoa", "Rute Lima", MemoryParticipantLink.Resolved)]);
+        var sister = await ClaimAsync(db, story, "Rute Lima viaja amanhã", [(lima.Id, "pessoa", "Rute Lima", MemoryParticipantLink.Resolved)]);
+        await ObserveAsync(db, story, claim);
+        using var metrics = new AegisMetrics();
+
+        var result = await Update(ServiceFor(db, metrics), story, new { memoryId = claim.Id, content = "Tina Prado chegou ontem",
+            people = new[] { new { name = "Tina Prado" } }, reportedBy = "o vizinho", basis = "reported" });
+
+        var newId = NewMemoryId(result);
+        using var doc = JsonDocument.Parse(result.Content);
+        var root = doc.RootElement;
+        Assert.Equal("Rute Lima", root.GetProperty("before").GetProperty("people")[0].GetProperty("name").GetString());
+        Assert.Equal("Tina Prado", root.GetProperty("after").GetProperty("people")[0].GetProperty("name").GetString());
+        var changed = root.GetProperty("changed").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Contains("people", changed);
+        Assert.Contains("basis", changed);
+        db.ChangeTracker.Clear();
+        var tina = await db.MemoryEntities.AsNoTracking().SingleAsync(e => e.CanonicalName == "Tina Prado", Ct);
+        Assert.True(await db.MemoryParticipants.AnyAsync(p => p.ClaimId == newId && p.EntityId == tina.Id, Ct));
+        Assert.True(await db.MemoryProjectionJobs.AnyAsync(j => j.AggregateId == tina.Id && j.ProjectionTarget == MemoryProjectionTarget.Graph, Ct));
+        var next = await db.MemoryRecords.AsNoTracking().FirstAsync(x => x.Id == newId, Ct);
+        Assert.Equal(MemoryBasis.Reported, next.Basis);
+        Assert.Equal("o vizinho", next.AttributedText);
+        // The sister claim was listed as related, so the owner can correct it in the same conversation.
+        Assert.True(await new MemoryStore(db).WasObservedAsync(story.Conversation.Id, sister.Id, DateTimeOffset.UtcNow, Ct));
+    });
+
+    [NodePostgresTests.PostgresFact]
     public Task UnchangedWhenNothingDiffers() => NodePostgresTests.WithDatabase(async create =>
     {
         await using var db = create();
