@@ -92,6 +92,26 @@ Um participante sem sustentação vira `Pending`. A afirmação não é descarta
 
 A pasta `--state` guarda `provenance/<id do proprietário>/<provedor>.jsonl` (acréscimo apenas, com um `.sha256` ao lado) e `runs/` (ledger). Ela diz de onde cada afirmação veio e o que a manutenção fez com ela depois (`edit` e `revert` acrescentam o destino). `trace <id local>` mostra isso. **Essa pasta entra no backup junto com o banco**: com linhas importadas e sem o arquivo, a importação seguinte recusa aplicar, porque não saberia o que já foi importado.
 
+### 3.2. Manutenção com `Aegis.MemoryAdmin`
+
+`backend/tools/Aegis.MemoryAdmin` trabalha direto no PostgreSQL, com as operações de domínio, sem conversas simuladas e sem modelo. A conexão vem de `AEGIS_MEMORY_ADMIN_DATABASE`. Todo comando que grava só simula por padrão: roda tudo em uma transação, desfaz no fim e guarda a impressão digital das tabelas `memory_*`. `--apply` exige uma simulação da mesma entrada e recusa se algo mudou desde então; nesse caso, basta simular de novo.
+
+| Comando | O que faz |
+|---|---|
+| `status` | Conta os registros e classifica cada execução anterior. |
+| `edit <plano.json>` | Corrige, consolida, reclassifica, liga ou apaga. Apagar aqui é manutenção: não cria restrição de esquecimento. |
+| `import <pasta> --provider <nome> --decisions <arquivo> [--only <arquivo>]` | Importa um lote. O que depende de decisão aparece na simulação e fica de fora até ser decidido. |
+| `revert <execução>` | Desfaz uma execução inteira. Mantém o que foi feito depois dela e não traz de volta o que o proprietário esqueceu. |
+| `recover` | Depois de uma queda, confere no próprio PostgreSQL se a transação foi confirmada e completa a proveniência. |
+| `trace <id local>` | Mostra de qual conversa, mensagem e execução veio a afirmação. |
+| `ask` | Faz perguntas à busca local, uma por linha em JSON na entrada padrão. Os textos só aparecem com `--show`. |
+
+Para outro lote no mesmo formato, repita `import` com a pasta e as decisões dele. O que já entrou é reconhecido pelos identificadores de origem, mesmo depois de corrigido, unido, renomeado ou esquecido.
+
+**Papel do proprietário.** O nome dele no texto não prova participação. A ferramenta decide pela estrutura da frase e das relações; o que ela não consegue decidir entra sem ligação e aparece como `owner_undetermined`.
+
+**Depois de gravar**, os workers normais projetam no Neo4j e geram os embeddings com o modelo configurado. Importar tem, portanto, o custo dos embeddings do lote.
+
 ## 4. Relações e índices
 
 `memory_relations` continua sendo gravada a partir das afirmações, só para as que são `Actual`, `Firm` e `Stated`. Ela alimenta o Neo4j e mantém a volta possível. A conversa recebe afirmações, nunca a relação solta. O Neo4j é comparado com a consulta por `memory_participants` antes de qualquer decisão sobre ele.
@@ -120,6 +140,8 @@ O código só aplica efeito sobre afirmação oferecida ao modelo e só encerra 
 6. **Situação**: encontrado, não encontrado, falhou ou em conflito. O modelo recebe a diferença.
 
 `memory_search` consulta a frase do proprietário e a reformulação do modelo e junta os resultados.
+
+**Ordem das linhas.** Com um histórico longo, as afirmações mais recentes de alguém não são as que respondem à pergunta. Todas as afirmações da entidade em foco são comparadas com as palavras da pergunta, sem o nome dela, e as palavras raras pesam mais. Vêm primeiro as que respondem, depois as que a semântica achou, as que sustentam uma relação ativa ("quem é") e, por fim, as demais por data. A semântica roda no chat quando as afirmações com palavras em comum são menos que o limite. Uma única palavra em comum só conta quando aparece em poucas afirmações.
 
 **Implementação com a chave ligada (`MemoryClaimRetriever`).** O foco vem de nomes e apelidos inteiros, sem tamanho mínimo; quando um nome casa entidades diferentes, todas entram e o status é `conflict`. A expansão por afirmações compartilhadas roda só enquanto houver menos itens que o limite, com orçamento de itens e de tempo, sem número fixo de saltos. O dono nunca abre a vizinhança. Sem o flag, o caminho antigo é usado sem alteração.
 
