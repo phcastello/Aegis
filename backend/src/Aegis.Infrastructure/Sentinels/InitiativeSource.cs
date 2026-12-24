@@ -113,9 +113,10 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var silenced = await store.FindDoNotMentionEntitiesAsync(ct);
         var silencedClaims = silenced.Count == 0 ? new HashSet<Guid>() : (await store.FindClaimParticipantEntitiesAsync(
             source.Memories.Select(memory => memory.Id).ToArray(), ct)).Where(link => silenced.Contains(link.EntityId)).Select(link => link.ClaimId).ToHashSet();
+        var realized = await store.FindRealizedIntentionIdsAsync(source.Memories.Select(memory => memory.Id).ToArray(), ct);
         var memories = source.Memories.Where(memory => (memory.ValidUntil is null || memory.ValidUntil >= now) && !silencedClaims.Contains(memory.Id))
             .OrderByDescending(memory => memory.LastConfirmedAt ?? memory.CreatedAt)
-            .Select(memory => MemoryClaimRetriever.FormatLine(memory, names)).ToList();
+            .Select(memory => MemoryClaimRetriever.FormatLine(memory, names, realized: realized.Contains(memory.Id))).ToList();
         var reminders = await db.Reminders.AsNoTracking().Where(reminder => reminder.Status == ReminderStatus.Scheduled &&
                 reminder.DueAtUtc >= now && reminder.DueAtUtc <= now.AddDays(45))
             .OrderBy(reminder => reminder.DueAtUtc).ThenBy(reminder => reminder.Id).Take(40)
