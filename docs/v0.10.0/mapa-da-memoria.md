@@ -55,20 +55,45 @@ O motor do protótipo aprovado é o motor do app. O código dele foi movido para
 
 Decisões:
 
-- Grupos: quando o servidor envia `groups`, o modelo (`memoryMapModel.ts`) usa esses grupos, a `key` e o `label` deles, `featured`, e `node.group` como grupo principal (onde a estrela fica). Estrelas sem grupo principal vão para as famílias, como antes; sem `groups` no JSON, vale o agrupamento antigo (comunidades sem o dono, "Em torno de ..."; famílias de tipo). Grupos de tipo e de vínculo não são marcados como comunidade, então o motor mostra a legenda deles na linha de tipo da estrela, pelo mesmo caminho das famílias. Isso é um efeito colateral não revisado. Busca por nome de grupo existe no modelo (`searchGroups`, destaques primeiro) e ainda não aparece na tela. Faltam, no motor: "Também em" no painel, lista por grupos, "+N" de grupos com mais de 24 estrelas e posição semeada pelo id e pela chave do grupo (hoje é pela ordem no vetor).
+- Grupos: quando o servidor envia `groups`, o modelo usa esses grupos, a `key`, o `label`, `featured` e `node.group`. Sem `groups` no JSON, vale o agrupamento antigo (comunidades sem o dono, "Em torno de ..."; famílias de tipo) e a tela é a de antes. Um tipo de grupo desconhecido aparece como qualquer outro.
+- Onde a estrela fica: no grupo principal só quando ele está em destaque (`featured`, tem legenda no céu); senão fica na família do tipo, como antes, e o grupo é alcançado pela lista, pela busca e pelo "Também em". `star.groups` guarda todos os grupos da estrela. A legenda e a cor de névoa vão para os grupos em destaque e para as quatro famílias (a névoa tem 12 cores no shader: valem os 12 primeiros por destaque e tamanho). Sem grupos do servidor, as 12 maiores constelações têm legenda, como antes.
+- "+N": com grupos do servidor, cada grupo desenha as 24 estrelas com mais fatos (empate pelo id). As outras esperam fora do céu e entram quando o grupo é aberto (legenda, lista, busca, "Também em") ou quando uma delas é focada. A legenda mostra `NOME · +N`; tocar nela abre o grupo: expande, refaz o layout sem perder as estrelas que o dono arrastou e leva a câmera até lá. Sem grupos do servidor, todas as estrelas são desenhadas (o limite de 24 não vale).
+- Abrir um grupo que não tem lugar no céu (suas estrelas estão nas famílias) abre a lista na seção dele.
+- Painel da estrela: "Também em: ..." com um botão por grupo (os mesmos botões abrem o grupo); a mesma estrela aparece uma vez no céu. As ligações do painel incluem vizinhas que ainda esperam fora do céu; tocar numa delas a desenha.
+- Lista: com grupos do servidor, uma seção por grupo (a estrela aparece em cada grupo dela); quem não tem grupo do servidor aparece sob a família. O total conta cada estrela uma vez. Sem grupos do servidor, a lista é por tipo, como antes. As linhas fora da tela não são desenhadas pelo navegador (`content-visibility`), e só as primeiras ganham animação de entrada.
+- Busca: acha estrelas (nome e apelido, também as que não estão desenhadas) e nomes de grupos (até três, em destaque primeiro); escolher um grupo o abre. Ela vale para o mês escolhido na linha do tempo e não depende de a estrela estar desenhada.
+- Posição semeada pelo id: o ponto de partida de cada estrela, a profundidade e a fase da oscilação vêm de um hash do id e da chave do grupo, e a ordem e a profundidade das constelações vêm do hash da chave; a posição no vetor não conta. Teste: a mesma estrela cai no mesmo lugar com a lista invertida. Limites: o relaxamento depende do tamanho do grupo, então um grupo que ganha uma estrela se reacomoda por inteiro, e a vizinhança muda de lugar quando o empacotamento das constelações muda.
+- Datas do fato, em palavras: "Aconteceu: ..." (`timeText`, senão "desde ..." pelo `validFrom` e `timePrecision`: `Exact` mostra o dia, `Approximate` mostra o mês "(aproximado)", `Unknown` o mês), "Contado em ..." (primeira vez, `firstToldAt`) com "confirmado em ..." quando a última é outra, e "Terminou em ..."/"Já não vale" (`ended` ou `validUntil` passado), com o fato esmaecido. A linha do tempo usa o mês da primeira vez em que foi dito, então uma história importada de uma vez não parece recente. Sem `firstToldAt` o painel diz o que dizia antes ("... contou · mês").
+- Cortes do servidor: `factCount`/`linkCount` dizem o total real. Quando a estrela trouxe menos, o painel avisa e oferece "Carregar o resto" (`GET /api/memory/map/entities/{id}`); chegam os fatos, o que cita a estrela e as ligações que o céu não desenha (listadas no painel, não desenhadas). Servidor sem a rota: o botão não muda nada e o painel fica como estava.
+- Sem dono (`hasOwner: false` ou nenhum `isOwner`): sem sol, só os grupos e as famílias. Testado no navegador.
+- Teclado e leitor de tela: a lista tem os mesmos grupos, estrelas e totais do céu e é por onde se chega a tudo; abrir um grupo anuncia quantas estrelas entraram. O "+N" da legenda só existe no céu, o equivalente por teclado é abrir o grupo pela lista, pela busca ou pelo botão do painel.
 
-Medições do cliente (`packages/aegis-client/scripts/measure-memory-map.mjs`, dados inventados, mediana de cinco execuções na máquina de desenvolvimento):
+Medições do cliente, parte pura (`packages/aegis-client/scripts/measure-memory-map.mjs`, dados inventados, mediana de cinco execuções, máquina de desenvolvimento com outras cargas ao mesmo tempo, então os números oscilam). Com grupos do servidor o layout conta só as estrelas desenhadas (24 por grupo):
 
-| Memórias / entidades | Grupos | JSON cru / gzip | Modelo | Cena | Layout |
+| Memórias / entidades | Grupos | JSON cru / gzip | Modelo | Cena | Layout (estrelas) |
 |---|---|---|---|---|---|
-| 1 000 / 300 | antigos | 244 KB / 17 KB | 10 ms | 3 ms | 553 ms |
-| 1 000 / 300 | do servidor | 256 KB / 20 KB | 4 ms | 2 ms | 696 ms |
-| 10 000 / 3 000 | antigos | 2,4 MB / 163 KB | 44 ms | 24 ms | 23 348 ms |
-| 10 000 / 3 000 | do servidor | 2,5 MB / 175 KB | 50 ms | 26 ms | 2 733 ms |
-| 30 000 / 3 000 | antigos | 5,6 MB / 356 KB | 164 ms | 72 ms | 22 900 ms |
-| 30 000 / 3 000 | do servidor | 5,6 MB / 368 KB | 168 ms | 56 ms | 3 390 ms |
+| 1 000 / 300 | antigos | 244 KB / 17 KB | 6 ms | 3 ms | 216 ms (301) |
+| 1 000 / 300 | do servidor | 256 KB / 20 KB | 5 ms | 4 ms | 103 ms (169) |
+| 10 000 / 3 000 | antigos | 2,4 MB / 163 KB | 48 ms | 47 ms | 4 366 ms (3 001) |
+| 10 000 / 3 000 | do servidor | 2,5 MB / 175 KB | 124 ms | 65 ms | 112 ms (169) |
+| 30 000 / 3 000 | antigos | 5,6 MB / 356 KB | 169 ms | 194 ms | 4 032 ms (3 001) |
+| 30 000 / 3 000 | do servidor | 5,6 MB / 368 KB | 157 ms | 72 ms | 56 ms (169) |
 
-O layout é o que pesa, e cresce com o número de grupos: com 500 grupos pequenos (agrupamento antigo) ele leva 23 s; com 131 grupos (o caso do servidor no gerador) cai para cerca de 3 s. Com 1 000 memórias o layout do servidor é um pouco mais lento (696 ms contra 553 ms), e a causa não foi investigada. Esses números são do layout puro, sem o motor, a câmera e o desenho. Não medidos: primeiro desenho, tempo de quadro durante a animação, expansão, busca e alocação do navegador. A coluna de memória heap é ruidosa e não entra aqui. Os grupos de servidor no gerador são sintéticos (120 comunidades de seis entidades e um grupo por tipo); os 12 em destaque são fixados pelo gerador, não calculados pelo cliente.
+O custo estava no empacotamento das constelações (busca em espiral com `Math.hypot`, a partir do zero para cada uma). Começar a espiral na distância mínima e comparar quadrados dá o mesmo resultado e derrubou o layout antigo de 23 s para cerca de 4 s com 500 grupos; o relaxamento passou a comparar só pares do mesmo grupo nos céus grandes. No gerador, só 12 grupos têm estrelas no céu e as outras ficam nas famílias, por isso "169" estrelas desenhadas. O agrupamento antigo (sem servidor) continua a desenhar todas e segue lento com milhares de grupos pequenos; não foi mexido porque é o caminho de servidores antigos.
+
+Medições na tela real (`packages/aegis-client/tests/memory-map-groups-browser.mjs`, Chromium com WebGL por software da SwiftShader, servidor de desenvolvimento do Vite, dados inventados de 900 entidades e 1 500 fatos e de 40 entidades; a máquina estava com carga 9 a 16, então são ordens de grandeza). Celular 390x844 com CPU 4x mais lenta, e computador 1440x900:
+
+| Medida | Celular 4x | Celular sem limite | Computador |
+|---|---|---|---|
+| Modelo + cena | 127 ms | 39 ms | 57 ms |
+| Layout inicial (370 estrelas desenhadas de 900) | 563 ms | 125 ms | 128 ms |
+| Abrir o mapa até o primeiro desenho | 1 799 ms | 332 ms | 1 004 ms |
+| Quadro, parte da CPU (mediana / p95) | 14 / 40 ms | 2,5 / 6 ms | 2,6 / 12 ms |
+| Abrir o maior grupo (+284 estrelas, relayout) | 750 ms | | 459 ms |
+| Montar a lista (899 linhas, 24 seções) | 198 ms | | 49 ms |
+| Busca (nome de grupo) | 46 ms | | 10 ms |
+
+Com 40 entidades: modelo + cena 33 ms, layout 185 ms (celular 4x), primeiro desenho em cerca de 920 ms (celular 4x) e 670 ms (computador). O intervalo real entre quadros nessas execuções ficou em 400 a 550 ms porque o WebGL por software não acompanha; ele não diz nada sobre uma GPU, e só o custo de CPU por quadro (linhas acima) vale como medida. Telas em `artifacts/memimport/telas/`; as imagens foram olhadas, e legendas que tocavam nomes de estrela ou o anel do sol foram corrigidas (margem de 2 px nas legendas, caixa maior para o anel do sol). Resta, com a legenda do celular, que em 16 grupos só poucas cabem de uma vez: as outras aparecem ao aproximar. Não medido: GPU e aparelho reais, alocação de memória do navegador no celular, expansão de grupos muito maiores que 300 estrelas.
 - "Terminou" vem do servidor (`ended`) no mês atual; em meses passados vale `validUntil`.
 - Certeza nula não mostra "certo". Sem `saidBy`, o painel mostra só a data.
 - Memórias sem ligação são uma nuvem de poeira tênue com a legenda "Sem ligação" e a contagem; tocar abre a lista nessa seção.
