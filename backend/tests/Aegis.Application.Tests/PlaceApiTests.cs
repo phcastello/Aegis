@@ -274,6 +274,122 @@ public sealed class PlaceApiTests
         Assert.True(result.GetProperty("requiresPrivateAudio").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AComputerInUseWinsAndThePhoneFallbackSpeaksOnlyWhenNoComputerIsInUseNeverBoth(bool computerInUse)
+    {
+        const string observation = "/api/nodes/reminders/home-observation";
+        const string claim = "/api/nodes/reminders/spoken-claim";
+        const string status = "/api/nodes/reminders/spoken-status";
+        await using var host = await Host.Create();
+        var phone = await host.Pair();
+        var desktop = await host.Pair("windows");
+        var now = host.Clock.Now;
+        var reminder = new Reminder("Synthetic fallback reminder", now, "UTC", null, now.AddMinutes(-1));
+        reminder.BeginTrigger(now);
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            foreach (var node in new[] { phone.Id, desktop.Id })
+                db.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(node, "audio.input", 1), new NodeCapabilitySnapshot(node, "audio.output", 1));
+            db.Reminders.Add(reminder);
+            await db.SaveChangesAsync();
+        }
+
+        host.Clock.Now = now.AddSeconds(1);
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(reminder.Id, 1, "home", false))).StatusCode);
+        // The computer reports during the election window, as it does when the push reaches it.
+        host.Clock.Now = now.AddSeconds(2);
+        // A computer not in use sends no candidate at all.
+        if (computerInUse)
+        {
+            host.Authenticate(desktop.Credential);
+            Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(claim, SpokenCandidate(200))).StatusCode);
+        }
+
+        // The phone's background claim: idle zero and no private audio, sent only after the election window.
+        host.Clock.Now = now.AddSeconds(7);
+        host.Authenticate(phone.Credential);
+        var phoneClaim = await host.Client.PostAsJsonAsync(claim, SpokenCandidate(0));
+        if (computerInUse)
+        {
+            Assert.Equal(HttpStatusCode.NoContent, phoneClaim.StatusCode);
+            Assert.Equal("other_device_chosen", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+            host.Authenticate(desktop.Credential);
+            Assert.Equal(reminder.Id, (await Read(await host.Client.PostAsJsonAsync(claim, new { useReportedActivity = true }))).GetProperty("reminderId").GetGuid());
+        }
+        else
+        {
+            Assert.Equal(reminder.Id, (await Read(phoneClaim)).GetProperty("reminderId").GetGuid());
+            host.Authenticate(desktop.Credential);
+            Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(claim, SpokenCandidate(200))).StatusCode);
+        }
+        // One claim, one voice: nobody else gets one for the same occurrence.
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(claim, SpokenCandidate(0))).StatusCode);
+        await using var check = host.Db();
+        Assert.Single(await check.ChatMessages.Where(m => m.IsProactive).ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task SpokenReminderReasonsAreReportedAndAFailedPlaybackReleasesTheClaim()
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        const string observation = "/api/nodes/reminders/home-observation";
+        const string status = "/api/nodes/reminders/spoken-status";
+        const string report = "/api/nodes/reminders/spoken-report";
+        await using var host = await Host.Create();
+        var phone = await host.Pair("android");
+        var now = host.Clock.Now;
+        var due = new Reminder("Regar as plantas", now.AddSeconds(1), "UTC", null, now);
+        due.BeginTrigger(now.AddSeconds(1));
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            db.Reminders.Add(due);
+            db.NodeCapabilities.Add(new(phone.Id, "audio.input", 1));
+            db.NodeCapabilities.Add(new(phone.Id, "audio.output", 1));
+            await db.SaveChangesAsync();
+        }
+        host.Authenticate(phone.Credential);
+        host.Clock.Now = now.AddSeconds(8);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
+        Assert.Equal("phone_not_home", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PostAsJsonAsync(report, new { reason = "anything" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(report, new { reason = "session_not_active" })).StatusCode);
+        Assert.Equal("session_not_active", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        var claim = await Read(await host.Client.PostAsJsonAsync(path, SpokenCandidate(10)));
+        var messageId = claim.GetProperty("messageId").GetGuid();
+        Assert.Null((await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        // Without a failure report the announcement spacing blocks the next attempt.
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
+        Assert.Equal("announcement_spacing", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(report, new { reason = "playback_failed", messageId })).StatusCode);
+        Assert.Equal("playback_failed", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        var second = await Read(await host.Client.PostAsJsonAsync(path, SpokenCandidate(10)));
+        Assert.Equal(due.Id, second.GetProperty("reminderId").GetGuid());
+        var secondId = second.GetProperty("messageId").GetGuid();
+
+        // Another device cannot release a claim it does not own.
+        var intruder = await host.Pair("windows");
+        host.Authenticate(intruder.Credential);
+        await host.Client.PostAsJsonAsync(report, new { reason = "playback_failed", messageId = secondId });
+        await using var check = host.Db();
+        Assert.Contains("\"released\":true", (await check.ChatMessages.SingleAsync(m => m.Id == messageId)).MetadataJson);
+        Assert.DoesNotContain("released", (await check.ChatMessages.SingleAsync(m => m.Id == secondId)).MetadataJson);
+    }
+
     [Fact]
     public async Task SpokenReminderClaimsRequireEligibleNodeAndPublishOnlyOneFreshNotice()
     {

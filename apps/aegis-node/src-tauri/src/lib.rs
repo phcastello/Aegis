@@ -423,6 +423,8 @@ pub fn run() {
             native_notifications::node_cancel_private_reminder,
             #[cfg(any(windows, target_os = "linux"))]
             desktop_spoken_reminders::node_spoken_reminders_preference,
+            #[cfg(any(windows, target_os = "linux"))]
+            desktop_spoken_reminders::node_spoken_reminders_test,
             #[cfg(windows)]
             windows_private_jack_commands::node_windows_private_jack,
             node_domains::node_consume_reminder_open,

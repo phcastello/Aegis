@@ -28,6 +28,7 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
     private readonly object gate = new();
     private readonly Dictionary<(Guid, int), HomeReport> observations = [];
     private readonly Dictionary<Guid, CandidateReport> availability = [];
+    private readonly Dictionary<Guid, string> lastReasons = [];
 
     public static Task<Guid?> FindReferencePhoneAsync(AegisDbContext db, CancellationToken ct) =>
         (from profile in db.Set<NodeLocationProfile>().AsNoTracking()
@@ -89,6 +90,21 @@ public sealed class ReminderDeliveryContext(TimeProvider clock)
             // Reusing a report while the election is open preserves its expiry.
             return availability.ContainsKey(nodeId);
         }
+    }
+
+    // Why the last due reminder was not spoken on each device. Memory only; cleared when that device gets a claim.
+    public void RecordReason(Guid nodeId, string? reason)
+    {
+        lock (gate)
+        {
+            if (reason is null) lastReasons.Remove(nodeId);
+            else lastReasons[nodeId] = reason;
+        }
+    }
+
+    public string? LastReason(Guid nodeId)
+    {
+        lock (gate) return lastReasons.GetValueOrDefault(nodeId);
     }
 
     internal Guid[] AvailableNodes()

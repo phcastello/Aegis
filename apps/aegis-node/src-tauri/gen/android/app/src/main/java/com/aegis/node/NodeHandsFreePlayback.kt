@@ -37,7 +37,7 @@ internal class HandsFreePlayback(
 ) {
     constructor(createDevice: (() -> Unit) -> HandsFreePcmDevice) : this({ _, _, onFocusLoss -> createDevice(onFocusLoss) })
     constructor(createDevice: (Boolean, () -> Unit) -> HandsFreePcmDevice) : this({ nativeCapture, _, onFocusLoss -> createDevice(nativeCapture, onFocusLoss) })
-    constructor(context: Context) : this({ nativeCapture, borrowedFocus, onFocusLoss -> openDevice(context, nativeCapture, borrowedFocus, onFocusLoss) })
+    constructor(context: Context, attributes: AudioAttributes = handsFreeSpeechMediaAttributes()) : this({ nativeCapture, borrowedFocus, onFocusLoss -> openDevice(context, nativeCapture, borrowedFocus, onFocusLoss, attributes) })
     private val generation = AtomicInteger()
     private val active = AtomicReference<HandsFreePcmSink?>()
     fun cancel() { generation.incrementAndGet(); active.getAndSet(null)?.abort() }
@@ -106,9 +106,8 @@ internal class HandsFreePlayback(
     private const val START_BUFFER_FRAMES = 24_000 * 160 / 1_000
 
     private fun openDevice(context: Context, nativeCapture: Boolean, borrowedFocus: Boolean,
-                           onFocusLoss: () -> Unit): HandsFreePcmDevice {
+                           onFocusLoss: () -> Unit, attributes: AudioAttributes): HandsFreePcmDevice {
         val manager = context.getSystemService(AudioManager::class.java)
-        val attributes = handsFreeSpeechMediaAttributes()
         if (nativeCapture) {
             // The media route must still be compatible with the microphone's native AEC.
             check(manager.mode == AudioManager.MODE_IN_COMMUNICATION &&

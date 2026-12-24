@@ -105,9 +105,20 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
     app: &AppHandle,
     private_only: bool,
 ) -> Option<ReminderReadiness> {
+    desktop_reminder_check(app, private_only).await.ok()
+}
+
+/// Same gates as the readiness above, but a refusal names the first failed condition.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_check(
+    app: &AppHandle,
+    private_only: bool,
+) -> Result<ReminderReadiness, &'static str> {
     #[cfg(target_os = "linux")]
     let _ = app;
-    let idle_milliseconds = crate::desktop_activity::idle_age_ms().await?;
+    let idle_milliseconds = crate::desktop_activity::idle_age_ms()
+        .await
+        .ok_or("session_not_active")?;
     let maximum = if private_only {
         PRIVATE_RECENT_INPUT_MS
     } else {
@@ -120,7 +131,9 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
             crate::windows_notifications::reminder_output_requires_media(&app, private_only)
         })
         .await
-        .ok()??
+        .ok()
+        .flatten()
+        .ok_or("output_unavailable")?
     };
     #[cfg(target_os = "linux")]
     let requires_media = false;
@@ -138,7 +151,7 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
         false
     };
     if (requires_media || idle_milliseconds > maximum) && !media_playing {
-        return None;
+        return Err("no_recent_activity");
     }
     #[cfg(windows)]
     {
@@ -148,14 +161,14 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
                 let _ = send_focus.send(crate::windows_notifications::focus_allows_announcement());
             }
         })
-        .ok()?;
+        .map_err(|_| "output_unavailable")?;
         if !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
             Ok(Ok(true))
         ) {
-            return None;
+            return Err("do_not_disturb");
         }
-        Some(ReminderReadiness {
+        Ok(ReminderReadiness {
             idle_milliseconds,
             private_audio: private_only,
             media_playing,
@@ -165,16 +178,23 @@ pub(crate) async fn desktop_reminder_readiness_in_background(
     {
         let private_sink = if private_only {
             if !crate::linux_notifications::announcements_allowed() {
-                return None;
+                return Err("do_not_disturb");
             }
-            Some(crate::linux_notifications::private_sink_serial().await?)
+            Some(
+                crate::linux_notifications::private_sink_serial()
+                    .await
+                    .ok_or("private_audio_required")?,
+            )
         } else {
-            if !crate::linux_notifications::can_announce_reminder().await {
-                return None;
+            if !crate::linux_notifications::announcements_allowed() {
+                return Err("do_not_disturb");
+            }
+            if !crate::linux_notifications::audible_default_sink().await {
+                return Err("output_muted");
             }
             None
         };
-        Some(ReminderReadiness {
+        Ok(ReminderReadiness {
             idle_milliseconds,
             private_audio: private_sink.is_some(),
             media_playing,

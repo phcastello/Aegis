@@ -31,6 +31,7 @@ import { checkUpdate } from './services/updates';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
 import { remindersApi } from './services/domains';
+import { spokenReasonText } from './services/spokenReasons';
 import type { NativeSpokenReminder, SpokenReminder, SpokenReminderAdapter, SpokenReminderReadiness } from '@aegis/client/services/spokenReminders';
 const RemindersPanel = defineAsyncComponent(() => import('./components/RemindersPanel.vue'));
 const PlacesPanel = defineAsyncComponent(() => import('./components/PlacesPanel.vue'));
@@ -40,6 +41,8 @@ const desktopVoicePlatform = computed(() => {
   const { platform } = props.runtime;
   return platform === 'windows' || platform === 'linux' ? platform : null;
 });
+// Desktop and Android both keep this switch natively, so reminders speak without the window on screen.
+const nativeSpokenPlatform = computed(() => desktopVoicePlatform.value !== null || props.runtime.platform === 'android');
 const section = ref<SettingsSection | null>(null); const dirty = ref(false); const activity = ref(false);
 const chat = ref<InstanceType<typeof ChatView> | null>(null);
 const nativeVoiceActive = ref(false);
@@ -55,17 +58,25 @@ const pendingActions = computed(() => actionSettings.value?.pendingActions ?? 0)
 const actionStatusUnavailable = computed(() => actionDiagnosticsUnavailable(actionSettings.value));
 const identity = ref<IdentityStatus | null>(null); const updates = useUpdates(() => checkUpdate(props.runtime));
 const spokenReminderPreference = 'aegis.reminders.spoken';
-const speakReminders = ref(!desktopVoicePlatform.value && localStorage.getItem(spokenReminderPreference) === 'true');
-const spokenPreferenceBusy = ref(!!desktopVoicePlatform.value);
+const speakReminders = ref(!nativeSpokenPlatform.value && localStorage.getItem(spokenReminderPreference) === 'true');
+const spokenPreferenceBusy = ref(nativeSpokenPlatform.value);
+const spokenFullScreenMissing = ref(false);
 const spokenPreferenceError = ref('');
-type NativeReminderPreference = { enabled: boolean; configured: boolean };
+type NativeReminderPreference = { enabled: boolean; configured: boolean; fullScreenAllowed?: boolean };
+function nativeSpokenPreference(enabled?: boolean) {
+  const payload = enabled === undefined ? undefined : { enabled };
+  return desktopVoicePlatform.value
+    ? invoke<NativeReminderPreference>('node_spoken_reminders_preference', payload)
+    : remindersApi<NativeReminderPreference>('spokenPreference', payload);
+}
 async function loadSpokenReminderPreference() {
-  if (!desktopVoicePlatform.value) return;
+  if (!nativeSpokenPlatform.value) return;
   try {
-    let preference = await invoke<NativeReminderPreference>('node_spoken_reminders_preference');
+    let preference = await nativeSpokenPreference();
     if (!preference.configured && localStorage.getItem(spokenReminderPreference) === 'true')
-      preference = await invoke<NativeReminderPreference>('node_spoken_reminders_preference', { enabled: true });
+      preference = await nativeSpokenPreference(true);
     speakReminders.value = preference.enabled;
+    spokenFullScreenMissing.value = preference.fullScreenAllowed === false;
     localStorage.removeItem(spokenReminderPreference);
   } catch {
     spokenPreferenceError.value = 'Não foi possível carregar a preferência dos lembretes falados.';
@@ -74,20 +85,46 @@ async function loadSpokenReminderPreference() {
   }
 }
 onMounted(() => void loadSpokenReminderPreference());
+const spokenState = ref('');
+const spokenTesting = ref(false);
+async function loadSpokenState() {
+  try {
+    const { reason } = await remindersApi<{ reason: string | null }>('spokenStatus', {});
+    spokenState.value = reason ? `Último lembrete não falou. ${spokenReasonText(reason)}` : '';
+  } catch {
+    spokenState.value = '';
+  }
+}
+async function testSpokenReminder() {
+  spokenTesting.value = true;
+  try {
+    const result = desktopVoicePlatform.value
+      ? await invoke<{ ok: boolean; reason: string | null }>('node_spoken_reminders_test')
+      : await remindersApi<{ ok: boolean; reason: string | null }>('spokenTest');
+    spokenState.value = result.ok ? 'Teste falado. A presença em casa só é conferida quando um lembrete vence.' : `Não falou. ${spokenReasonText(result.reason)}`;
+  } catch {
+    spokenState.value = 'Não foi possível fazer o teste.';
+  } finally {
+    spokenTesting.value = false;
+  }
+}
+watch(() => section.value === 'reminders' && identity.value?.state === 'paired', open => { if (open) void loadSpokenState(); }, { immediate: true });
 async function setSpeakReminders(enabled: boolean) {
   if (spokenPreferenceBusy.value) return;
   const previous = speakReminders.value;
   speakReminders.value = enabled;
   spokenPreferenceError.value = '';
-  if (!desktopVoicePlatform.value) {
+  if (!nativeSpokenPlatform.value) {
     localStorage.setItem(spokenReminderPreference, String(enabled));
     if (enabled) void chat.value?.prepareReminderAudio();
     return;
   }
   spokenPreferenceBusy.value = true;
   try {
-    const preference = await invoke<NativeReminderPreference>('node_spoken_reminders_preference', { enabled });
+    const preference = await nativeSpokenPreference(enabled);
     speakReminders.value = preference.enabled;
+    spokenFullScreenMissing.value = preference.fullScreenAllowed === false;
+    if (preference.enabled && !desktopVoicePlatform.value) void chat.value?.prepareReminderAudio();
     localStorage.removeItem(spokenReminderPreference);
   } catch {
     speakReminders.value = previous;
@@ -307,10 +344,16 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
             <input id="spoken-reminders" type="checkbox" class="settings-switch" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" />
           </div>
           <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
+          <p v-if="spokenState" class="settings-status" role="status">{{ spokenState }}</p>
+          <p v-if="speakReminders && spokenFullScreenMissing" class="settings-status" role="status">Para acender a tela e falar, permita notificações em tela cheia para a Aegis nas configurações do Android.</p>
+          <div v-if="nativeSpokenPlatform" class="settings-row">
+            <button type="button" :disabled="spokenTesting || !speakReminders" @click="testSpokenReminder">Testar agora</button>
+          </div>
           <details class="settings-help">
             <summary>Saiba mais</summary>
             <p>Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
             <p v-if="desktopVoicePlatform">Os lembretes falados funcionam enquanto a Aegis estiver em execução, mesmo com a janela fechada.</p>
+            <p v-if="runtime.platform === 'android'">No celular, o lembrete fala em casa mesmo com a tela apagada, se o Android deixar; senão, acende a tela. Toque silencioso, vibrar, Não incomodar, chamada ou conversa por voz aberta mantêm o celular calado.</p>
             <p>Com a Aegis em primeiro plano e o microfone autorizado, diga “ok” ou “me lembra daqui a dez minutos” depois do aviso.</p>
           </details>
         </section>
