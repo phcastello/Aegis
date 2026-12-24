@@ -35,6 +35,15 @@ public interface IMemoryClaimStore
     Task EraseLineageAsync(Guid recordId, MemoryForgetReason reason, DateTimeOffset now, CancellationToken ct);
     Task<bool> AddRelationAsync(Guid subjectId, string predicate, Guid objectId, DateTimeOffset? validFrom,
         DateTimeOffset? validUntil, Guid claimId, DateTimeOffset now, CancellationToken ct);
+    // memory_update correction: like ReviseAsync, and it reports how many relations of the old version were kept.
+    Task<MemoryClaimRevision> ReviseCorrectionAsync(Guid recordId, MemorySupersessionKind kind, string? content,
+        DateTimeOffset? validFrom, DateTimeOffset? validUntil, DateTimeOffset now, CancellationToken ct,
+        MemoryClaimAttributes? attributes = null, IReadOnlyList<MemoryParticipant>? participants = null, IReadOnlyList<MemoryClaimSwap>? swaps = null);
+    Task<IReadOnlyList<MemoryParticipant>> ParticipantsOfAsync(Guid claimId, CancellationToken ct);
+    // Active claims born from the same messages as the claim that still hold one of the entities or a pending mention.
+    Task<IReadOnlyList<MemoryRecord>> RelatedClaimsAsync(Guid claimId, IReadOnlyList<Guid> entityIds, IReadOnlyList<string> mentions, int limit, CancellationToken ct);
+    // A version of this text was corrected away, and the message was its source.
+    Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, Guid messageId, CancellationToken ct);
 }
 
 // What forgetting an entity would take: its active claims (every version goes with them), the links, and how many claims other people share.

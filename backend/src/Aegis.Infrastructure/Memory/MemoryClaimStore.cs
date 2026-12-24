@@ -235,7 +235,14 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
     // Relations that only the old version supported are forgotten, as the other supersession paths do.
     public async Task<MemoryRecord> ReviseAsync(Guid recordId, MemorySupersessionKind kind, string? content,
         DateTimeOffset? validFrom, DateTimeOffset? validUntil, DateTimeOffset now, CancellationToken ct,
-        MemoryClaimAttributes? attributes = null, IReadOnlyList<MemoryParticipant>? participants = null)
+        MemoryClaimAttributes? attributes = null, IReadOnlyList<MemoryParticipant>? participants = null) =>
+        (await ReviseCorrectionAsync(recordId, kind, content, validFrom, validUntil, now, ct, attributes, participants)).Record;
+
+    // Relations of the old version are recreated on the new one when the statement is the same up to the swapped names,
+    // it is stated as fact, and both ends are resolved participants of the new version.
+    public async Task<MemoryClaimRevision> ReviseCorrectionAsync(Guid recordId, MemorySupersessionKind kind, string? content,
+        DateTimeOffset? validFrom, DateTimeOffset? validUntil, DateTimeOffset now, CancellationToken ct,
+        MemoryClaimAttributes? attributes = null, IReadOnlyList<MemoryParticipant>? participants = null, IReadOnlyList<MemoryClaimSwap>? swaps = null)
     {
         // Inside MemoryStore.WriteAsync the transaction already belongs to the caller; EF rejects a second one.
         await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
@@ -253,16 +260,61 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         db.MemoryProjectionJobs.Add(new MemoryProjectionJob(MemoryProjectionTarget.Semantic, MemoryAggregateType.MemoryRecord,
             next.Id, next.Revision, MemoryProjectionOperation.Upsert, now));
         var legacy = new MemoryStore(db);
+        var forgotten = new List<MemoryRelation>();
         foreach (var relation in await legacy.FindRelationsExclusivelySupportedByMemoryAsync(old.Id, now, ct))
-            if (relation.Forget(now)) db.MemoryProjectionJobs.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph,
-                MemoryAggregateType.MemoryRelation, relation.Id, relation.Revision, MemoryProjectionOperation.Delete, now));
+            if (relation.Forget(now))
+            {
+                forgotten.Add(relation);
+                db.MemoryProjectionJobs.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph,
+                    MemoryAggregateType.MemoryRelation, relation.Id, relation.Revision, MemoryProjectionOperation.Delete, now));
+            }
         await db.SaveChangesAsync(ct);
         // The partial unique index allows one active version per lineage, so the lineage joins once the old version is no longer active.
         next.JoinLineage(old.LineageId ?? old.Id);
         await db.SaveChangesAsync(ct);
+        // Recreated after the save above, so AddRelationAsync does not reuse the relation that was just forgotten.
+        var resolved = sourceParticipants.Where(p => p.Link == MemoryParticipantLink.Resolved && p.EntityId is not null)
+            .Select(p => p.EntityId!.Value).ToHashSet();
+        var moved = (swaps ?? []).Where(s => s.FromEntityId is not null).ToDictionary(s => s.FromEntityId!.Value, s => s.ToEntityId);
+        var sameText = MemoryClaimCorrection.SameAfterSwaps(old.Content, next.Content, swaps ?? []);
+        var stated = (next.Mode ?? MemoryMode.Actual) == MemoryMode.Actual && (next.Certainty ?? MemoryCertainty.Firm) == MemoryCertainty.Firm &&
+            (next.Basis ?? MemoryBasis.Stated) == MemoryBasis.Stated;
+        var kept = 0;
+        foreach (var relation in forgotten)
+        {
+            var subject = moved.GetValueOrDefault(relation.SubjectEntityId, relation.SubjectEntityId);
+            var target = moved.GetValueOrDefault(relation.ObjectEntityId, relation.ObjectEntityId);
+            if (!stated || !sameText || subject == target || !resolved.Contains(subject) || !resolved.Contains(target)) continue;
+            await AddRelationAsync(subject, relation.Predicate, target, next.ValidFrom, next.ValidUntil, next.Id, now, ct);
+            kept++;
+        }
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return next;
+        return new MemoryClaimRevision(next, kept, forgotten.Count - kept);
     }
+
+    public async Task<IReadOnlyList<MemoryParticipant>> ParticipantsOfAsync(Guid claimId, CancellationToken ct) =>
+        await db.MemoryParticipants.Where(p => p.ClaimId == claimId).ToArrayAsync(ct);
+
+    // Shortcut: the sister claims are the active claims with an evidence from one of the same messages. Upgrade: an index on evidence message ids, if correction gets slow.
+    public async Task<IReadOnlyList<MemoryRecord>> RelatedClaimsAsync(Guid claimId, IReadOnlyList<Guid> entityIds, IReadOnlyList<string> mentions, int limit, CancellationToken ct)
+    {
+        var messages = await db.MemoryEvidences.AsNoTracking().Where(e => e.MemoryId == claimId && e.SourceMessageId != null)
+            .Select(e => e.SourceMessageId!.Value).Distinct().ToArrayAsync(ct);
+        if (messages.Length == 0) return [];
+        var people = entityIds.Select(x => (Guid?)x).ToArray();
+        var names = mentions.ToArray();
+        var sisters = await db.MemoryEvidences.AsNoTracking().Where(e => e.MemoryId != claimId && e.SourceMessageId != null && messages.Contains(e.SourceMessageId.Value))
+            .Select(e => e.MemoryId).Distinct().ToArrayAsync(ct);
+        var holders = await db.MemoryParticipants.AsNoTracking().Where(p => sisters.Contains(p.ClaimId) &&
+            (people.Contains(p.EntityId) || (p.EntityId == null && p.Link == MemoryParticipantLink.Pending && p.NormalizedMention != null && names.Contains(p.NormalizedMention))))
+            .Select(p => p.ClaimId).Distinct().ToArrayAsync(ct);
+        return await db.MemoryRecords.AsNoTracking().Where(r => holders.Contains(r.Id) && r.Status == MemoryStatus.Active)
+            .OrderBy(r => r.CreatedAt).Take(limit).ToArrayAsync(ct);
+    }
+
+    public Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, Guid messageId, CancellationToken ct) =>
+        db.MemoryRecords.AsNoTracking().AnyAsync(x => x.ContentHash == normalizedContentHash && x.Status == MemoryStatus.Superseded &&
+            x.SupersessionKind == MemorySupersessionKind.Correction && db.MemoryEvidences.Any(e => e.MemoryId == x.Id && e.SourceMessageId == messageId), ct);
 
     // Storage-level erasure of every version of the claim. Keeps ids, dates and status; removes texts, hashes and
     // the context copies of the texts. Keeps the reason code. Joins the caller's transaction when one is open.

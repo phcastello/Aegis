@@ -23,7 +23,8 @@ public abstract class MemoryToolBase(MemoryService service) : IAegisTool
     public abstract JsonElement ParametersSchema { get; }
     protected static JsonElement Schema(string json) => JsonSerializer.Deserialize<JsonElement>(json);
     protected static AegisToolResult Ok(object data) => new(true, JsonSerializer.Serialize(data, JsonOptions));
-    protected static object View(MemoryRecord record) => new { memoryId = record.Id, content = record.Content, status = record.Status.ToString(), validFrom = record.ValidFrom, validUntil = record.ValidUntil };
+    protected static object View(MemoryRecord record) => new { memoryId = record.Id, content = record.Content, status = record.Status.ToString(), validFrom = record.ValidFrom, validUntil = record.ValidUntil,
+        mode = record.Mode?.ToString(), certainty = record.Certainty?.ToString(), timeText = record.TimeText };
     protected static DateTimeOffset? Instant(string? input)
     {
         if (input is null) return null;
@@ -133,15 +134,47 @@ public sealed class MemorySearchTool(MemoryService service, MemoryClaimRetriever
 
 public sealed class MemoryUpdateTool(MemoryService service) : MemoryToolBase(service)
 {
+    // Flag off keeps the legacy schema, description and handler exactly.
+    private static readonly JsonElement LegacySchema = Schema("""{"type":"object","properties":{"memoryId":{"type":"string"},"content":{"type":"string","minLength":1,"maxLength":2000},"validFrom":{"type":"string"},"validUntil":{"type":"string"}},"required":["memoryId","content"],"additionalProperties":false}""");
+    private static readonly JsonElement ClaimsSchema = Schema("""{"type":"object","properties":{"memoryId":{"type":"string"},"content":{"type":"string","minLength":1,"maxLength":2000},"validFrom":{"type":"string","description":"Opcional; RFC3339 com offset."},"validUntil":{"type":"string","description":"Opcional; RFC3339 com offset."},"people":{"type":"array","maxItems":10,"description":"Conjunto completo das outras pessoas ou coisas de que a memória trata, sem o proprietário.","items":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":200},"entityId":{"type":"string"},"role":{"type":"string","maxLength":40}},"required":["name"],"additionalProperties":false}},"mode":{"type":"string","enum":["actual","intended"]},"certainty":{"type":"string","enum":["firm","tentative"]},"timeText":{"type":"string","maxLength":200,"description":"Expressão de tempo como dita."},"condition":{"type":"string","maxLength":200},"change":{"type":"string","enum":["correction","update"],"description":"correction: nunca foi verdade (padrão); update: era verdade e mudou."},"reportedBy":{"type":"string","maxLength":200,"description":"Quem contou."},"basis":{"type":"string","enum":["stated","impression","reported"]}},"required":["memoryId","content"],"additionalProperties":false}""");
     public override string Name => "memory_update";
-    public override string Description => "Corrige uma memória específica mediante pedido do usuário. Requer memoryId real observado nesta conversa por memory_search/remember/update, nunca inventado; consulte primeiro e pergunte se houver ambiguidade. Substitui por nova memória, preservando histórico. Não execute correções em lote.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"memoryId":{"type":"string"},"content":{"type":"string","minLength":1,"maxLength":2000},"validFrom":{"type":"string"},"validUntil":{"type":"string"}},"required":["memoryId","content"],"additionalProperties":false}""");
+    public override string Description => Service.ClaimsEnabled
+        ? "Corrige uma memória observada nesta conversa por memory_search/remember/update: texto, pessoas, certeza, plano, fato ou datas. Para correção sobre quem, envie people com todas as pessoas. Só afirme o que changed e after mostram. related lista memórias da mesma conversa que podem ter o mesmo erro: corrija só as que a fala do proprietário abrange, nunca troque uma pessoa por outra em todas. Não execute correções em lote."
+        : "Corrige uma memória específica mediante pedido do usuário. Requer memoryId real observado nesta conversa por memory_search/remember/update, nunca inventado; consulte primeiro e pergunte se houver ambiguidade. Substitui por nova memória, preservando histórico. Não execute correções em lote.";
+    public override JsonElement ParametersSchema => Service.ClaimsEnabled ? ClaimsSchema : LegacySchema;
     protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
     {
         var a = args.Deserialize<Arguments>(JsonOptions)!;
-        return Ok(new { memory = View(await Service.UpdateAsync(a.MemoryId, a.Content, Instant(a.ValidFrom), Instant(a.ValidUntil), context, ct)) });
+        if (!Service.ClaimsEnabled)
+            return Ok(new { memory = View(await Service.UpdateAsync(a.MemoryId, a.Content, Instant(a.ValidFrom), Instant(a.ValidUntil), context, ct)) });
+        if (a.People is { Count: > 10 }) throw new ArgumentException("people aceita no máximo 10 pessoas.");
+        var input = new MemoryClaimCorrectionInput(
+            a.People?.Select(p => new MemoryClaimPerson(p.Name, p.EntityId is null ? null : Guid.Parse(p.EntityId), p.Role)).ToArray(),
+            Instant(a.ValidFrom), Instant(a.ValidUntil), Parse<MemoryMode>(a.Mode), Parse<MemoryCertainty>(a.Certainty), a.TimeText, a.Condition,
+            a.Change switch { null or "correction" => false, "update" => true, _ => throw new ArgumentException("change deve ser correction ou update.") },
+            a.ReportedBy, Parse<MemoryBasis>(a.Basis));
+        var result = await Service.CorrectClaimAsync(a.MemoryId, a.Content, input, context, ct);
+        return result.Status switch
+        {
+            "ambiguous" => new AegisToolResult(false, JsonSerializer.Serialize(new { error = "memory_identity_ambiguous",
+                message = "Mais de uma entidade tem esse nome. Pergunte ao proprietário qual é e repita com entityId em people.",
+                candidates = result.Candidates }, JsonOptions), "memory_identity_ambiguous"),
+            "unchanged" => Ok(new { status = "unchanged", memory = View(result.Memory) }),
+            _ => Ok(new { status = "corrected",
+                before = new { content = result.Before.Content, people = result.BeforePeople },
+                memory = View(result.Memory),
+                after = new { people = result.AfterPeople },
+                changed = result.Changed,
+                relationsKept = result.RelationsKept,
+                relationsDropped = result.RelationsDropped,
+                related = result.Related.Select(r => new { memoryId = r.Id, content = r.Content }) }),
+        };
     }
-    private sealed record Arguments(Guid MemoryId, string Content, string? ValidFrom = null, string? ValidUntil = null);
+    private static T? Parse<T>(string? value) where T : struct, Enum =>
+        value is null ? null : Enum.TryParse<T>(value, true, out var parsed) && Enum.IsDefined(parsed) ? parsed : throw new ArgumentException($"Valor inválido: {value}.");
+    private sealed record PersonArguments(string Name, string? EntityId = null, string? Role = null);
+    private sealed record Arguments(Guid MemoryId, string Content, string? ValidFrom = null, string? ValidUntil = null, List<PersonArguments>? People = null,
+        string? Mode = null, string? Certainty = null, string? TimeText = null, string? Condition = null, string? Change = null, string? ReportedBy = null, string? Basis = null);
 }
 
 public sealed class MemoryForgetTool(MemoryService service) : MemoryToolBase(service)

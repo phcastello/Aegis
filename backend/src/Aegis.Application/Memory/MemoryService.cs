@@ -14,6 +14,7 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
     IMemoryClaimStore? claimStore = null)
 {
     private bool ClaimsOn => claimStore is not null && automatic?.ClaimsEnabled == true;
+    public bool ClaimsEnabled => ClaimsOn;
     public const int DefaultSearchLimit = 10;
     public const int MaxSearchLimit = 30;
     public Task<string?> GetContextAsync(Guid conversationId, CancellationToken ct) => store.GetContextAsync(conversationId, clock.GetUtcNow(), ct);
@@ -95,6 +96,169 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
         metrics.MemorySearches.Add(1); metrics.MemorySearchResults.Record(result.Memories.Count);
         return result;
     }
+
+    // Claims path of memory_update (section 2): who, what, when and how certain. Nothing is written when the identity is ambiguous or restricted.
+    public async Task<MemoryClaimCorrectionResult> CorrectClaimAsync(Guid id, string content, MemoryClaimCorrectionInput input, ToolExecutionContext context, CancellationToken ct)
+    {
+        MemorySecretGuard.RejectIfSecret(content);
+        var claims = claimStore!;
+        var now = clock.GetUtcNow();
+        var outcome = await store.WriteAsync(async s =>
+        {
+            if (!await s.WasObservedAsync(context.ConversationId, id, now, ct)) throw new MemoryException("memory_reference_required", "Consulte memory_search e escolha uma memória inequívoca e ainda válida.");
+            var old = await s.FindRecordAsync(id, ct);
+            if (old is null || old.Status != MemoryStatus.Active) throw new MemoryException("memory_not_active", "Essa memória não está vigente. Consulte memory_search novamente.");
+            // An intention whose planned period has passed is still a plan, so it stays correctable.
+            if (input.ValidFrom is null && input.ValidUntil is null && old.Mode != MemoryMode.Intended && (old.ValidFrom > now || old.ValidUntil <= now))
+                throw new MemoryException("memory_not_current", "A memória observada está fora da validade atual; consulte e informe a nova validade antes de corrigi-la.");
+            var names = await s.ListEntityNamesAsync(ct);
+            var entityNames = names.Select(x => x.Entity).DistinctBy(e => e.Id).ToDictionary(e => e.Id, e => e.CanonicalName);
+            var owner = await claims.FindOwnerAsync(ct);
+            bool IsOwnerRow(MemoryParticipant p) => owner is not null && p.EntityId == owner.Id;
+            var oldRows = await claims.ParticipantsOfAsync(old.Id, ct);
+            var ownerRows = oldRows.Where(IsOwnerRow).ToArray();
+            var nonOwner = oldRows.Where(p => !IsOwnerRow(p)).ToArray();
+            var before = PersonViews(nonOwner, entityNames);
+            var newEntities = new List<MemoryEntity>();
+            var added = new List<(MemoryEntity Entity, string? Role)>();
+            List<MemoryParticipant> kept;
+            List<MemoryParticipant> dropped;
+            if (input.People is { } people)
+            {
+                var ambiguous = new List<MemoryEntity>();
+                var chosen = new List<(MemoryClaimPerson Person, MemoryEntity? Entity)>();
+                foreach (var person in people)
+                {
+                    if (person.EntityId is { } entityId)
+                    {
+                        var entity = await s.FindEntityAsync(entityId, ct);
+                        var wanted = MemoryText.Normalize(person.Name, 200);
+                        if (entity is null || entity.MergedIntoId is not null || entity.RetiredAt is not null || entity.IsOwner ||
+                            (entity.NormalizedName != wanted && await s.FindAliasAsync(entityId, wanted, ct) is null))
+                            throw new MemoryException("memory_entity_not_found", "Entidade não encontrada com esse nome.");
+                        chosen.Add((person, entity));
+                        continue;
+                    }
+                    var matches = MemoryClaimCorrection.Matching(names, person.Name);
+                    if (matches.Count > 1) ambiguous.AddRange(matches);
+                    else chosen.Add((person, matches.FirstOrDefault()));
+                }
+                if (ambiguous.Count > 0)
+                    return new MemoryClaimCorrectionResult("ambiguous", old, old, before, [], [], 0, 0, [], await CandidatesAsync(ambiguous, now, ct));
+                kept = ownerRows.ToList();
+                var fresh = new Dictionary<string, MemoryEntity>(StringComparer.Ordinal);
+                foreach (var (person, existing) in chosen)
+                {
+                    var key = MemoryText.Normalize(person.Name, 200);
+                    if (existing is null && !fresh.ContainsKey(key))
+                    {
+                        fresh[key] = new MemoryEntity(person.Name, null, now);
+                        newEntities.Add(fresh[key]);
+                    }
+                    var entity = existing ?? fresh[key];
+                    if (kept.Any(p => p.EntityId == entity.Id) || added.Any(a => a.Entity.Id == entity.Id)) continue;
+                    var previous = nonOwner.FirstOrDefault(p => p.EntityId == entity.Id);
+                    if (previous is null) { added.Add((entity, person.Role)); continue; }
+                    if (person.Role is null || person.Role == previous.Role) kept.Add(previous);
+                    else kept.Add(new MemoryParticipant(Guid.Empty, entity.Id, person.Role, previous.Mention, previous.Quote, previous.SupportMessageId, previous.Link, now));
+                }
+                var keptIds = kept.Select(p => p.EntityId).ToHashSet();
+                dropped = nonOwner.Where(p => p.EntityId is not { } eid || !keptIds.Contains(eid)).ToList();
+            }
+            else
+            {
+                var homonyms = MemoryClaimCorrection.Homonyms(names, content);
+                if (homonyms.Count > 0)
+                    return new MemoryClaimCorrectionResult("ambiguous", old, old, before, [], [], 0, 0, [], await CandidatesAsync(homonyms, now, ct));
+                bool NotOwner(MemoryEntity e) => owner is null || e.Id != owner.Id;
+                var participantIds = nonOwner.Select(p => p.EntityId).OfType<Guid>().ToHashSet();
+                var wasCited = MemoryClaimRetriever.UnambiguousMentions(names, old.Content).Where(NotOwner).ToArray();
+                var nowCited = MemoryClaimRetriever.UnambiguousMentions(names, content).Where(NotOwner).ToArray();
+                var removed = wasCited.Where(e => participantIds.Contains(e.Id) && nowCited.All(n => n.Id != e.Id)).Select(e => e.Id).ToHashSet();
+                dropped = nonOwner.Where(p => p.EntityId is { } eid && removed.Contains(eid)).ToList();
+                var pending = nonOwner.Where(p => p.EntityId is null && p.Link == MemoryParticipantLink.Pending).ToArray();
+                var joined = nowCited.Where(e => wasCited.All(o => o.Id != e.Id) && !participantIds.Contains(e.Id)).ToArray();
+                // A pending person is the one the owner means when a single new entity takes his place.
+                if (joined.Length == 1 && pending.Length == 1) dropped.Add(pending[0]);
+                foreach (var entity in joined) added.Add((entity, null));
+                kept = ownerRows.Concat(nonOwner.Where(p => !dropped.Contains(p))).ToList();
+            }
+            var (rows, swaps) = MemoryClaimCorrection.Reconcile(kept, dropped, added, entityNames, now);
+            MemoryEntity? reporter = null;
+            if (input.ReportedBy is { } reportedBy)
+            {
+                var found = MemoryClaimCorrection.Matching(names, reportedBy);
+                reporter = found.Count == 1 ? found[0] : null;
+            }
+            var oldAttributes = old.ToAttributes();
+            var attributes = new MemoryClaimAttributes(input.Mode ?? oldAttributes.Mode, input.Certainty ?? oldAttributes.Certainty,
+                input.Basis ?? (input.ReportedBy is not null ? MemoryBasis.Reported : oldAttributes.Basis),
+                input.ReportedBy is null ? oldAttributes.AttributedEntityId : reporter?.Id,
+                input.ReportedBy is null ? oldAttributes.AttributedText : reporter is null ? input.ReportedBy.Trim() : null,
+                input.Condition?.Trim() ?? oldAttributes.Condition, input.TimeText?.Trim() ?? oldAttributes.TimeText,
+                input.TimeText is null ? oldAttributes.TimePrecision : MemoryTimePrecision.Unknown);
+            var text = MemoryText.Clean(content, MemoryText.MaxContentLength);
+            var validFrom = input.ValidFrom ?? old.ValidFrom;
+            var validUntil = input.ValidUntil ?? old.ValidUntil;
+            var changed = new List<string>();
+            if (text != old.Content) changed.Add("content");
+            if (PeopleKey(nonOwner) != PeopleKey(rows.Where(p => !IsOwnerRow(p)))) changed.Add("people");
+            if (oldAttributes.Mode != attributes.Mode) changed.Add("mode");
+            if (oldAttributes.Certainty != attributes.Certainty) changed.Add("certainty");
+            if (oldAttributes.Basis != attributes.Basis) changed.Add("basis");
+            if (oldAttributes.AttributedEntityId != attributes.AttributedEntityId || oldAttributes.AttributedText != attributes.AttributedText) changed.Add("attribution");
+            if (oldAttributes.Condition != attributes.Condition) changed.Add("condition");
+            if (oldAttributes.TimeText != attributes.TimeText) changed.Add("timeText");
+            if (validFrom != old.ValidFrom) changed.Add("validFrom");
+            if (validUntil != old.ValidUntil) changed.Add("validUntil");
+            if (changed.Count == 0)
+                return new MemoryClaimCorrectionResult("unchanged", old, old, before, before, [], 0, 0, [], []);
+            var entityIds = rows.Where(p => p.EntityId is not null).Select(p => p.EntityId!.Value).Distinct().ToArray();
+            if (!await claims.MayLearnFromSourceAsync(entityIds, now, ct))
+                throw new MemoryException("memory_restricted", "Essa correção envolve alguém que a Aegis não pode aprender agora.");
+            foreach (var entity in newEntities)
+            {
+                s.Add(entity);
+                s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph, MemoryAggregateType.MemoryEntity, entity.Id, entity.Revision, MemoryProjectionOperation.Upsert, now));
+            }
+            var kind = input.Update ? MemorySupersessionKind.Revision : MemorySupersessionKind.Correction;
+            var revision = await claims.ReviseCorrectionAsync(old.Id, kind, text, validFrom, validUntil, now, ct, attributes, rows, swaps);
+            var next = revision.Record;
+            if (!await s.HasEvidenceAsync(next.Id, MemorySourceKind.ExplicitMemoryRequest, context.UserMessageId, ct))
+                s.Add(new MemoryEvidence(next.Id, MemorySourceKind.ExplicitMemoryRequest, context.ConversationId, context.UserMessageId, now, now));
+            await s.ObserveAsync(context.ConversationId, [next], "memory_update", now, ct);
+            var leaving = dropped.Where(p => p.EntityId is not null).Select(p => p.EntityId!.Value).ToArray();
+            var mentions = dropped.Where(p => p.EntityId is null && p.NormalizedMention is not null).Select(p => p.NormalizedMention!).ToArray();
+            var related = leaving.Length + mentions.Length == 0 ? Array.Empty<MemoryRecord>() : await claims.RelatedClaimsAsync(next.Id, leaving, mentions, 5, ct);
+            if (related.Count > 0) await s.ObserveAsync(context.ConversationId, related, "memory_update", now, ct);
+            if (activity is not null)
+                await activity.RecordAsync(new(context.ConversationId, context.UserMessageId, MemoryActivityKind.Updated,
+                    MemoryActivitySource.ExplicitTool, MemoryActivityTargetType.MemoryRecord, next.Id, now), ct);
+            var afterNames = new Dictionary<Guid, string>(entityNames);
+            foreach (var entity in newEntities) afterNames[entity.Id] = entity.CanonicalName;
+            return new MemoryClaimCorrectionResult("corrected", old, next, before, PersonViews(rows.Where(p => !IsOwnerRow(p)), afterNames),
+                changed, revision.RelationsKept, revision.RelationsDropped, related, []);
+        }, ct);
+        if (outcome.Status == "corrected") { metrics.MemorySuperseded.Add(1); metrics.MemoryProjectionJobsCreated.Add(2); }
+        return outcome;
+    }
+
+    private async Task<IReadOnlyList<MemoryIdentityCandidate>> CandidatesAsync(IEnumerable<MemoryEntity> entities, DateTimeOffset now, CancellationToken ct)
+    {
+        var list = new List<MemoryIdentityCandidate>();
+        foreach (var entity in entities.DistinctBy(e => e.Id))
+        {
+            var fact = (await claimStore!.ActiveClaimsForEntitiesAsync([entity.Id], now, 1, ct)).FirstOrDefault()?.Content;
+            list.Add(new(entity.Id, entity.CanonicalName, entity.EntityType, fact is null ? null : fact[..Math.Min(fact.Length, 160)]));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<MemoryClaimPersonView> PersonViews(IEnumerable<MemoryParticipant> rows, IReadOnlyDictionary<Guid, string> names) =>
+        rows.Select(p => new MemoryClaimPersonView(p.EntityId is { } id && names.TryGetValue(id, out var name) ? name : p.Mention ?? "", p.Link.ToString(), p.Role)).ToArray();
+
+    private static string PeopleKey(IEnumerable<MemoryParticipant> rows) =>
+        string.Join("\u001f", rows.Select(p => $"{p.EntityId}|{p.Role}|{(p.EntityId is null ? p.NormalizedMention : "")}").Order(StringComparer.Ordinal));
 
     public async Task<MemoryRecord> UpdateAsync(Guid id, string content, DateTimeOffset? validFrom, DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct)
     {
