@@ -84,11 +84,13 @@ public static class MemoryCheck
                 if (!byId.TryGetValue(p.EntityId!.Value, out var entity)) continue;
                 var first = Words(entity.CanonicalName).FirstOrDefault();
                 if (first is null || first.Length < 2 || !Word(folded, first)) continue;
+                // Said by the name of its own, with or without what tells homonyms apart, it contradicts nothing.
+                if (data.Names.Any(x => Root(x.Entity.Id) == Root(entity.Id) && Word(folded, Fold(x.Name.Split('(')[0].Trim())))) continue;
                 var rest = folded;
                 foreach (var (other, name) in data.Names)
                 {
                     var fullName = Fold(name);
-                    if (!linked.Contains(Root(other.Id)) && Words(name).Count() > 1 && Word(fullName, first)) rest = rest.Replace(fullName, " ");
+                    if (other.EntityType == entity.EntityType && !linked.Contains(Root(other.Id)) && Words(name).Count() > 1 && Word(fullName, first)) rest = rest.Replace(fullName, " ");
                 }
                 if (!Word(rest, first)) contradicting.Add(entity.Id);
             }
@@ -119,7 +121,7 @@ public static class MemoryCheck
         foreach (var group in active.GroupBy(r => r.ContentHash).Where(g => g.Count() > 1)) AddGroup("duplicate_claims", group.ToList());
         foreach (var group in active.GroupBy(r => (MemoryText.Normalize(r.Content, MemoryText.MaxContentLength), ResolvedSet(r))).Where(g => g.Count() > 1))
             AddGroup("duplicate_claims", group.ToList());
-        foreach (var group in active.GroupBy(r => r.LineageId).Where(g => g.Count() > 1)) AddGroup("two_active_versions", group.ToList());
+        foreach (var group in active.GroupBy(r => r.LineageId ?? r.Id).Where(g => g.Count() > 1)) AddGroup("two_active_versions", group.ToList());
 
         // Candidates for human review only: same source message, same entities and mode, and similar words.
         var pairs = new HashSet<string>();
