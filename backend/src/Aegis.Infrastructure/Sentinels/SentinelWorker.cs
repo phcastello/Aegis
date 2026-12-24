@@ -306,13 +306,14 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             return new(observation, new("notify", "independent_sources", confirmed.FactKey, confirmed.MaterialKey,
                 Summary: observation.Text), Preview: SentinelNotificationPreview.FromHeadline(observation.Subject, observation.Text));
         }
-        if (kind == TaskSource.SourceKind)
+        if (kind == TaskSource.SourceKind || kind == InitiativeSource.SourceKind)
         {
             // The source validated the owner-facing text and its public links; the notice needs at least one of them.
             if (observation.ConfirmedFact is not { } task || NewsLinks(task).Length == 0 ||
                 observation.Text.Length is < 3 or > 400 || observation.Text.Any(char.IsControl))
                 return new(observation, new("silent", "unverified_evidence"));
-            return new(observation, new("notify", "task_fact", task.FactKey, task.MaterialKey, Summary: observation.Text),
+            var reason = kind == TaskSource.SourceKind ? "task_fact" : "initiative_fact";
+            return new(observation, new("notify", reason, task.FactKey, task.MaterialKey, Summary: observation.Text),
                 Preview: SentinelNotificationPreview.FromSummary(observation.Text));
         }
         if (kind == CalendarChangeSource.SourceKind)
@@ -348,7 +349,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var sent = db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
             d.SourceKind == kind && d.Outcome == "notified" && d.FactKey != null && d.MaterialKey != null);
         // Scheduled tasks use their own limit, and none unless the owner set one in chat.
-        var limit = kind == TaskSource.SourceKind
+        var limit = kind == TaskSource.SourceKind || kind == InitiativeSource.SourceKind
             ? (await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.MaxNoticesPerDay).SingleAsync(ct)) ?? int.MaxValue
             : TechnologyNewsSource.MaximumDailyNotices;
         var cutoff = clock.GetUtcNow().AddDays(-1);
@@ -480,7 +481,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     // One row per round outcome. A repeat of the latest outcome only moves its time, so silent rounds do not flood the table.
     private async Task RecordRoundAsync(Guid sentinelId, string kind, string round, DateTimeOffset now, CancellationToken ct)
     {
-        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected or CalendarChangeSource.ChangesSelected or TaskSource.FactsSelected
+        var outcome = round is TechnologyNewsSource.StoriesSelected or WeatherAlertSource.AlertsSelected or CalendarChangeSource.ChangesSelected or TaskSource.FactsSelected or InitiativeSource.InitiativeSelected
             ? "round_selected" : "round_silent";
         log?.LogInformation("Sentinel round outcome {Outcome}: {Reason}.", outcome, round);
         var latest = await db.SentinelDecisions.Where(d => d.SentinelId == sentinelId && d.SourceKind == kind &&
@@ -503,7 +504,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     {
         var (observation, assessment, _, preview) = result;
         NewsNotice? deferred = null;
-        var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind || source == TaskSource.SourceKind) && observation.ConfirmedFact is { } verified
+        var newsLinks = (source == TechnologyNewsSource.SourceKind || source == WeatherAlertSource.SourceKind || source == TaskSource.SourceKind || source == InitiativeSource.SourceKind) && observation.ConfirmedFact is { } verified
             ? NewsLinks(verified) : [];
         var decision = new SentinelDecision
         {
