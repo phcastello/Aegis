@@ -157,7 +157,7 @@ public static partial class StagingImport
         foreach (var entry in entries.Where(e => e.Table == "memory_projection_jobs" && e.Op == LedgerOp.Inserted))
         {
             using var doc = JsonDocument.Parse(entry.After!);
-            var target = Str(doc.RootElement, "Target") ?? "unknown";
+            var target = Str(doc.RootElement, "ProjectionTarget") ?? "unknown";
             counts["jobs:" + target.ToLowerInvariant()] = counts.GetValueOrDefault("jobs:" + target.ToLowerInvariant()) + 1;
         }
     }

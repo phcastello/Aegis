@@ -36,7 +36,7 @@ Migration única, só com acréscimos. Registros antigos ficam com os campos nov
 | `TimeText`, `TimePrecision` | Expressão original e `Exact`, `Approximate` ou `Unknown` |
 | `LineageId` | Agrupa as versões da mesma afirmação |
 | `SupersessionKind` | `Correction` (nunca foi verdade) ou `Revision` (o que se sabia mudou) |
-| `LastConfirmedAt` | Última vez que o proprietário afirmou. Busca e leitura não alteram |
+| `LastConfirmedAt` | Última vez que o proprietário contou isso. Só alimenta a ordem por recência e o "contado em"; não diz que é verdade, isso fica em `Certainty` e `Basis`. Busca e leitura não alteram |
 
 **Tabelas novas**
 
@@ -85,6 +85,12 @@ Um participante sem sustentação vira `Pending`. A afirmação não é descarta
 **Ordem.** A posição da mensagem de origem acompanha a gravação. Se uma versão posterior da mesma linhagem veio de mensagem mais nova, o resultado atrasado só acrescenta evidência.
 
 **Repetição.** Duas afirmações são a mesma quando texto, participantes, modo, certeza, base e quem disse coincidem.
+
+### 3.1. Importação em lote e proveniência
+
+`Aegis.MemoryAdmin import` grava um lote `aegis-staging-1` com `LastConfirmedAt` igual ao instante mais recente de contar a afirmação, nunca ao da importação. `ValidFrom` e `ValidUntil` ficam vazios: a data em que algo foi contado não é a data em que valeu. Uma afirmação `Tentative` ou `Impression` continua assim por mais vezes que seja repetida; só ganha evidências. `Realizes` encerra uma intenção apenas quando a afirmação nova é `Exact` e traz data completa ("18 de junho de 2025"); nos demais casos só liga as duas.
+
+A pasta `--state` guarda `provenance/<id do proprietário>/<provedor>.jsonl` (acréscimo apenas, com um `.sha256` ao lado) e `runs/` (ledger). Ela diz de onde cada afirmação veio e o que a manutenção fez com ela depois (`edit` e `revert` acrescentam o destino). `trace <id local>` mostra isso. **Essa pasta entra no backup junto com o banco**: com linhas importadas e sem o arquivo, a importação seguinte recusa aplicar, porque não saberia o que já foi importado.
 
 ## 4. Relações e índices
 

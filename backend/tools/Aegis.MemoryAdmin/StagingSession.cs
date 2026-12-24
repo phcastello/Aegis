@@ -170,8 +170,8 @@ public static partial class StagingImport
             var relationRows = batch.Relations.GetValueOrDefault(ext) ?? [];
             var ownerRole = DecideOwner(ext, content, participantRows, relationRows, d, out var ownerLinked);
             var otherCount = participantRows.Count(p => Str(p, "role") != "declarante" && Str(p, "entity_id") != batch.OwnerExt);
-            if (ownerLinked is null && otherCount == 0) { Stop("held", "no_subject", ext, sha, content, sources); return; }
             if (ownerLinked is null) plan.Add(new PlanItem("owner_undetermined", ext, null, content));
+            if (ownerLinked is null && otherCount == 0) { Stop("held", "no_subject", ext, sha, content, sources); return; }
 
             var plansByExt = new Dictionary<string, EntityPlan>(StringComparer.Ordinal);
             var needs = false;
@@ -550,15 +550,19 @@ public static partial class StagingImport
                     prov.Link(run, newerExt, effectName, olderExt, "context");
                     continue;
                 }
-                var newer = await ExistingClaimAsync(newerExt, ct);
-                var older = await ExistingClaimAsync(olderExt, ct);
-                if (newer is null || older is null) { Inc("link_waiting"); continue; }
+                var newerKnown = await ExistingClaimAsync(newerExt, ct);
+                var olderKnown = await ExistingClaimAsync(olderExt, ct);
+                if (newerKnown is null || olderKnown is null) { Inc("link_waiting"); continue; }
+                var newer = newerKnown.Value.Id;
+                var older = olderKnown.Value.Id;
                 if (await db.MemoryClaimLinks.AnyAsync(l => l.SourceClaimId == newer && l.TargetClaimId == older && l.Effect == effect, ct))
                 { Inc("effect_existing"); continue; }
-                await store.AddEffectAsync(newer.Value, older.Value, effect, now, ct);
+                // A claim that maintenance corrected, merged or deleted is never touched again by a later import.
+                if (newerKnown.Value.Remapped || olderKnown.Value.Remapped) { Inc("link_skipped"); continue; }
+                await store.AddEffectAsync(newer, older, effect, now, ct);
                 Inc("effects");
                 prov.Link(run, newerExt, effectName, olderExt, "effect");
-                if (effect == MemoryClaimEffect.Realizes) await EndIntentionAsync(newerExt, older.Value, ct);
+                if (effect == MemoryClaimEffect.Realizes) await EndIntentionAsync(newerExt, older, ct);
             }
         }
 
@@ -592,12 +596,13 @@ public static partial class StagingImport
             catch (ArgumentOutOfRangeException) { return false; }
         }
 
-        // What an external claim is now: through provenance (merges, reinforcements, maintenance), else by its deterministic id.
-        private async Task<Guid?> ExistingClaimAsync(string ext, CancellationToken ct)
+        // The local claim an external id stands for (the row the importer wrote or reinforced), and whether maintenance moved it since.
+        private async Task<(Guid Id, bool Remapped)?> ExistingClaimAsync(string ext, CancellationToken ct)
         {
-            if (prov.FindClaim(ext) is { } known) return known.Final;
+            if (prov.FindClaim(ext) is { Id: { } known } claim)
+                return await db.MemoryRecords.AnyAsync(r => r.Id == known, ct) ? (known, claim.Remapped) : null;
             var id = Det("claim", ext);
-            return await db.MemoryRecords.AnyAsync(r => r.Id == id, ct) ? id : null;
+            return await db.MemoryRecords.AnyAsync(r => r.Id == id, ct) ? (id, false) : null;
         }
 
         // Deterministic identity: the same external id under the same owner and provider always gets the same guid.

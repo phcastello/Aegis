@@ -39,6 +39,7 @@ public sealed class StagingProvenanceTests
         var applied = await kit.DryThenApplyAsync(batch, decisions);
         Assert.Equal(1, StagingTestKit.Count(applied, "created"));
         Assert.Equal(1, StagingTestKit.Count(applied, "held:behaviour_observation"));
+        Assert.True(StagingTestKit.Count(applied, "jobs:graph") > 0 && StagingTestKit.Count(applied, "jobs:semantic") > 0);
 
         // Format, owner and provider in the header; a .sha256 that matches; private permissions.
         var lines = File.ReadAllLines(kit.ProvenanceFile);
