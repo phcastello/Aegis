@@ -424,6 +424,28 @@ public sealed class MemoryPostgresTests
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
     }
 
+    // Six hundred newer records share one common word; the only older record matches both query words and must still be found.
+    [PostgresFact]
+    public async Task OlderRecordMatchingBothWordsSurvivesManyNewerRecordsWithOneCommonWord()
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var now = new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero);
+            db.MemoryRecords.Add(new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now.AddDays(-10)));
+            for (var i = 1; i <= 600; i++)
+                db.MemoryRecords.Add(new MemoryRecord($"Relatório número {i} do projeto da equipe.", null, null, now.AddSeconds(i)));
+            await db.SaveChangesAsync();
+            var found = await new MemoryStore(db).SearchAsync("Farol projeto", 10, now, default);
+            var record = Assert.Single(found);
+            Assert.Equal("Farol concluído no projeto da equipe.", record.Content);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
     [PostgresFact]
     public async Task ConcurrentSemanticClaimsAreAtomicAndIgnoreGraph()
     {

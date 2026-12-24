@@ -69,7 +69,9 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
                   AND ("ValidFrom" IS NULL OR "ValidFrom" <= {now} OR "Mode" = 'Intended')
                   AND ({historical} OR "ValidUntil" IS NULL OR "ValidUntil" > {now})
                   AND to_tsvector('portuguese', "Content") @@ to_tsquery('portuguese', {tsQuery})
-                ORDER BY "CreatedAt" DESC LIMIT 500
+                ORDER BY ts_rank(to_tsvector('portuguese', "Content"), to_tsquery('portuguese', {tsQuery})) DESC,
+                         COALESCE("LastConfirmedAt", "CreatedAt") DESC, "Id"
+                LIMIT 500
                 """).AsNoTracking().ToListAsync(ct);
         }
         else
