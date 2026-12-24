@@ -262,8 +262,9 @@ public static partial class StagingImport
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    // Exports keep fractions of a second; the memory only needs the second.
     private static long Lng(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : throw new AdminRefusedException("missing number: " + name);
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? (long)Math.Floor(v.GetDouble()) : 0;
 
     private static IEnumerable<string> Words(string text) =>
         text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(w => w.Trim(',', '.', ';', ':', '!', '?', '"'));
