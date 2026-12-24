@@ -11,6 +11,7 @@ import { loadTypeScript } from '../tests/loadTypeScript.mjs';
 const model = await loadTypeScript('../src/services/memoryMapModel.ts');
 const scene = await loadTypeScript('../src/services/memoryMapScene.ts');
 const layout = await loadTypeScript('../src/services/memoryMapLayout.ts');
+const math = await loadTypeScript('../src/services/memoryMapMath.ts');
 
 const memories = Number(process.argv[2] ?? 10000);
 const entities = Number(process.argv[3] ?? 3000);
@@ -67,16 +68,25 @@ for (const withGroups of [false, true]) {
   const built = time(() => model.buildMapModel(data));
   const heapMb = (process.memoryUsage().heapUsed - heapBefore) / 1048576;
   const sc = time(() => scene.buildScene(built.last));
+  // as the engine does: with server groups only the 24 stars with most facts of each group are drawn and laid out; seeds come from ids and keys
+  const nodes = sc.last.nodes, shown = new Map(), skip = nodes.map(() => false);
+  if (withGroups) {
+    const byGroup = new Map();
+    nodes.forEach((n, i) => { if (n.g >= 0) byGroup.set(n.g, [...(byGroup.get(n.g) ?? []), i]); });
+    for (const members of byGroup.values()) members.sort((p, q) => nodes[q].tf - nodes[p].tf || (nodes[p].id < nodes[q].id ? -1 : 1)).forEach((i, rank) => { skip[i] = rank >= 24; });
+  }
+  nodes.forEach((n, i) => { if (n.g >= 0 && !skip[i]) shown.set(n.g, (shown.get(n.g) ?? 0) + 1); });
   const lay = time(() => layout.layoutConstellations({
-    count: built.last.stars.length, group: sc.last.nodes.map(n => n.g), groupSize: sc.last.groups.map(g => g.count),
-    edges: built.last.links.map(l => [l.a, l.b]), dust: 0, aspect: 1.6
+    count: built.last.stars.length, group: nodes.map(n => n.g), groupSize: sc.last.groups.map((_, g) => shown.get(g) ?? 0),
+    edges: built.last.links.map(l => [l.a, l.b]), dust: 0, aspect: 1.6, skip,
+    seed: nodes.map(n => math.hashSeed(n.id + '|' + n.g)), groupSeed: sc.last.groups.map(g => math.hashSeed(g.key))
   }));
   console.log(JSON.stringify({
     groups: withGroups ? 'server' : 'client fallback', memories, entities,
     jsonRawKB: Math.round(json.length / 1024), jsonGzipKB: Math.round(gz / 1024),
     stars: built.last.stars.length, links: built.last.links.length, groupCount: built.last.groups.length,
     featured: built.last.groups.filter(g => g.featured).length,
-    buildModelMs: Math.round(built.ms), buildSceneMs: Math.round(sc.ms), layoutMs: Math.round(lay.ms),
+    buildModelMs: Math.round(built.ms), buildSceneMs: Math.round(sc.ms), layoutMs: Math.round(lay.ms), starsLaidOut: skip.filter(v => !v).length,
     heapDeltaMB: Math.round(heapMb)
   }));
 }
