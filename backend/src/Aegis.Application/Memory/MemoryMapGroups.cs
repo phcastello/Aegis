@@ -258,6 +258,17 @@ public static class MemoryMapGroups
         var previousSets = previous.Select(p => (p.Key, Set: p.Members.ToHashSet())).ToList();
         // Hubs are not evidence for or against a community, so their weight is left out of the inside ratio.
         var hubIds = nodes.Where((_, i) => hub[i]).ToHashSet();
+        // Claims of two or more people (without owner and hubs), indexed by person, so each community reads only its own claims.
+        var claimPeople = claims.Where(c => c.Current).Select(c => (Day: DateOnly.FromDateTime(c.Told.UtcDateTime),
+            People: c.Participants.Select(p => p.Entity).Where(e => !owners.Contains(e) && !hubIds.Contains(e)).Distinct().ToArray()))
+            .Where(c => c.People.Length >= 2).ToArray();
+        var claimsOfPerson = new Dictionary<Guid, List<int>>();
+        for (var i = 0; i < claimPeople.Length; i++)
+            foreach (var person in claimPeople[i].People)
+            {
+                if (!claimsOfPerson.TryGetValue(person, out var list)) claimsOfPerson[person] = list = [];
+                list.Add(i);
+            }
 
         var themes = new List<Theme>();
         foreach (var members in communities)
@@ -271,11 +282,8 @@ public static class MemoryMapGroups
             var ratio = total == 0 ? 0 : inner.Values.Sum() / total;
             var largestGroup = entityGroups.Count == 0 ? 0 : entityGroups.Max(g => members.Count(id => g.Contains(id)));
             if (largestGroup >= ThemeLargestEntityShare * members.Count) continue;
-            var days = claims.Where(c => c.Current).Where(c =>
-            {
-                var others = c.Participants.Select(p => p.Entity).Where(e => !owners.Contains(e) && !hubIds.Contains(e)).Distinct().ToArray();
-                return others.Length >= 2 && others.All(set.Contains);
-            }).Select(c => DateOnly.FromDateTime(c.Told.UtcDateTime)).Distinct().Count();
+            var days = members.SelectMany(id => claimsOfPerson.TryGetValue(id, out var list) ? list : [])
+                .Distinct().Where(i => claimPeople[i].People.All(set.Contains)).Select(i => claimPeople[i].Day).Distinct().Count();
             if (days < MinDays) continue;
             var match = previousSets.Select(p => (p.Key, Overlap: members.Count(id => p.Set.Contains(id))))
                 .Where(x => x.Overlap * 2 >= members.Count)
