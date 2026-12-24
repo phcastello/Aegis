@@ -15,15 +15,18 @@ public static class AdminCommands
 {
     public const string Usage = "Usage: Aegis.MemoryAdmin status|recover --state <dir> | edit <plan.json> --state <dir> [--apply] | " +
         "import <batch-dir> --provider <name> --decisions <file> [--only <file>] --state <dir> [--apply] | " +
-        "revert <run id> --state <dir> [--apply] | trace <local claim id> --state <dir>. ask is not available in this build.";
+        "revert <run id> --state <dir> [--apply] | trace <local claim id> --state <dir> | ask [--about-owner] [--repeat N] [--show] (one JSON question per line on stdin; no state needed).";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
-    public static async Task<int> RunAsync(string[] args, string connectionString, TimeProvider clock, TextWriter output, CancellationToken ct)
+    public static async Task<int> RunAsync(string[] args, string connectionString, TimeProvider clock, TextWriter output, CancellationToken ct, TextReader? stdin = null)
     {
         var positional = new List<string>();
         string? state = null, provider = null, decisions = null, only = null;
         var apply = false;
+        var aboutOwner = false;
+        var show = false;
+        var repeat = 1;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--state" && i + 1 < args.Length) state = args[++i];
@@ -31,11 +34,21 @@ public static class AdminCommands
             else if (args[i] == "--decisions" && i + 1 < args.Length) decisions = args[++i];
             else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
             else if (args[i] == "--apply") apply = true;
+            else if (args[i] == "--about-owner") aboutOwner = true;
+            else if (args[i] == "--show") show = true;
+            else if (args[i] == "--repeat" && i + 1 < args.Length && int.TryParse(args[++i], out var n) && n is >= 1 and <= 10_000) repeat = n;
             else if (args[i].StartsWith("--", StringComparison.Ordinal)) return Fail(output, "unknown option");
             else positional.Add(args[i]);
         }
         if (positional.Count == 0) return Fail(output, Usage);
-        if (positional[0] == "ask") return Fail(output, "ask is not available in this build");
+        if (positional[0] == "ask" && positional.Count == 1)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString)) return Fail(output, Usage);
+            await using var askDb = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseNpgsql(connectionString).Options);
+            var questions = AdminAsk.ReadQuestions(stdin ?? Console.In);
+            output.WriteLine(JsonSerializer.Serialize(await AdminAsk.RunAsync(askDb, questions, aboutOwner, repeat, show, clock, ct), Json));
+            return 0;
+        }
         if (state is null || string.IsNullOrWhiteSpace(connectionString)) return Fail(output, Usage);
 
         var stateDir = Path.GetFullPath(state);

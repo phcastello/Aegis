@@ -207,6 +207,20 @@ public sealed class ProvenanceStore
     public void Remap(string run, string kind, Guid from, Guid? to, string reason, bool reimport = false) =>
         Add(new() { ["t"] = "remap", ["kind"] = kind, ["from"] = from.ToString(), ["to"] = to?.ToString(), ["reason"] = reason, ["reimport"] = reimport }, run);
 
+    // A revert removed these evidence rows: their keys are free again, and a claim that was only reinforced by them is not imported any more.
+    public void EvidenceReverted(string run, IReadOnlySet<Guid> deleted)
+    {
+        var gone = evidence.SelectMany(e => e.Value.Select(l => (Ext: e.Key, Line: l)))
+            .Where(x => Str(x.Line, "outcome") == "created" && Guid.TryParse(Str(x.Line, "id"), out var id) && deleted.Contains(id)).ToList();
+        foreach (var (ext, line) in gone)
+        {
+            AddEvidenceLine(run, ext, Str(line, "conversation") ?? "", Str(line, "message") ?? "", Str(line, "digest") ?? "",
+                line.TryGetProperty("source_time", out var t) ? t.GetInt64() : 0, Guid.Parse(Str(line, "id")!), "reverted");
+            if (claims.TryGetValue(ext, out var claim) && Str(claim, "outcome") == "reinforced")
+                Claim(run, ext, Str(claim, "sha") ?? "", null, "reverted", "reinforcement_reverted");
+        }
+    }
+
     public void Restore(string run, Guid id) => Add(new() { ["t"] = "restore", ["id"] = id.ToString() }, run);
 
     private void Index(JsonElement line)
@@ -230,9 +244,15 @@ public sealed class ProvenanceStore
                 var claim = Str(line, "claim") ?? "";
                 if (!evidence.TryGetValue(claim, out var list)) evidence[claim] = list = [];
                 list.Add(line);
-                evidenceLines.Add(EvidenceKey(claim, Str(line, "conversation") ?? "", Str(line, "message") ?? "") + "\u001f" + Str(line, "outcome"));
-                if (Str(line, "outcome") is "created" or "existing")
-                    evidenceKeys.Add(EvidenceKey(claim, Str(line, "conversation") ?? "", Str(line, "message") ?? ""));
+                var key = EvidenceKey(claim, Str(line, "conversation") ?? "", Str(line, "message") ?? "");
+                evidenceLines.Add(key + "\u001f" + Str(line, "outcome"));
+                if (Str(line, "outcome") is "created" or "existing") evidenceKeys.Add(key);
+                else if (Str(line, "outcome") == "reverted")
+                {
+                    evidenceKeys.Remove(key);
+                    evidenceLines.Remove(key + "\u001fcreated");
+                    evidenceLines.Remove(key + "\u001fexisting");
+                }
                 break;
             case "entity":
                 entities[Str(line, "ext") ?? ""] = line;
@@ -413,6 +433,9 @@ public sealed class ProvenanceStore
         {
             if (!Guid.TryParseExact(Path.GetFileName(Path.GetDirectoryName(file)), "N", out var owner)) continue;
             var store = Load(stateDir, owner, Path.GetFileNameWithoutExtension(file));
+            if (reverting)
+                store.EvidenceReverted(run, entries.Where(e => e.Table == "memory_evidence" && e.Op == LedgerOp.Deleted)
+                    .Select(e => KeyId(e.Key)).OfType<Guid>().ToHashSet());
             foreach (var entry in entries)
             {
                 var kind = entry.Table == "memory_records" ? "claim" : entry.Table == "memory_entities" ? "entity" : null;

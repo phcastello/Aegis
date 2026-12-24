@@ -125,10 +125,13 @@ internal sealed class StagingTestKit : IAsyncDisposable
         return path;
     }
 
-    public async Task<JsonElement> CliAsync(params string[] args)
+    public Task<JsonElement> CliAsync(params string[] args) => CliWithInputAsync(null, args);
+
+    public async Task<JsonElement> CliWithInputAsync(string? stdin, params string[] args)
     {
         var writer = new StringWriter();
-        var code = await AdminCommands.RunAsync(args.Concat(["--state", State]).ToArray(), Connection, new FixedClock(), writer, default);
+        var code = await AdminCommands.RunAsync(args.Concat(["--state", State]).ToArray(), Connection, new FixedClock(), writer, default,
+            stdin is null ? null : new StringReader(stdin));
         Assert.Equal(0, code);
         return JsonDocument.Parse(writer.ToString()).RootElement.Clone();
     }
@@ -171,6 +174,16 @@ internal sealed class StagingTestKit : IAsyncDisposable
 
     public IReadOnlyList<JsonElement> ProvenanceLines(string type) => File.ReadAllLines(ProvenanceFile).Skip(1)
         .Select(l => JsonDocument.Parse(l).RootElement.Clone()).Where(l => l.GetProperty("t").GetString() == type).ToList();
+
+    // Every memory_* row except the projection queue, which revert never copies back.
+    public async Task<Dictionary<RowRef, string>> RowsAsync()
+    {
+        await using var db = Open(Schema);
+        var connection = db.Database.GetDbConnection();
+        await connection.OpenAsync();
+        var snapshot = await MemorySnapshotReader.TakeAsync(connection, null, default);
+        return snapshot.Rows.Where(r => r.Key.Table != MemoryFingerprint.ExcludedTable).ToDictionary(r => r.Key, r => r.Value);
+    }
 
     public async Task<Dictionary<string, int>> CountsAsync()
     {
