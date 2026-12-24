@@ -103,6 +103,9 @@ SAFE_MIGRATIONS = {
     # Up widens one check constraint with the Held extraction status. No row changes.
     "20261224000000_HeldMemoryExtractionJobs":
         "e0b17bec681bf7097a79974f0871d087691b039463a1cc1ce83ec67d30a54c17",
+    # Up creates one new table, notice_lessons. No existing table changes.
+    "20261224120000_AddNoticeLessons":
+        "b7d10ad583cb83940b694d63c2b9efe3cec3f7c5e983e32de668ea96b5954790",
 }
 
 
