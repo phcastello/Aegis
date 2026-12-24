@@ -442,6 +442,74 @@ public sealed class MemoryMapGroupsTests
         Assert.Equal(before.Members.Order(), after.Members.Order());
     }
 
+    // Comparison of theme methods on synthetic sets whose scenes are known. Numbers are printed for the docs.
+    // recovered = known scenes with a theme holding at least 80 % of their people; glued = themes holding 3+ people of 2+ scenes.
+    [Fact]
+    public void Theme_methods_are_compared_on_known_scenes()
+    {
+        var sets = new List<(string Name, World W, List<Guid[]> Scenes)>();
+
+        var s8 = new World(); var r8 = new Random(8);
+        sets.Add(("8 scenes", s8, new List<Guid[]> { Scene(s8, r8, 40, null, Band), Scene(s8, r8, 40, null, Course), Scene(s8, r8, 40, null, Sport) }));
+
+        var s9 = new World(); var r9 = new Random(9); var lang = s9.Add("Português", "language");
+        sets.Add(("9 universal", s9, new List<Guid[]> { Scene(s9, r9, 40, lang, Band), Scene(s9, r9, 40, lang, Sport) }));
+
+        var s10 = new World(); var r10 = new Random(10);
+        var first10 = Scene(s10, r10, 40, null, Band);
+        var second10 = new[] { first10[0], first10[1] }.Concat(Course.Take(5).Select(p => s10.Add(p.Item1, p.Item2))).ToArray();
+        Share(s10, r10, 40, second10, null);
+        sets.Add(("10 overlap", s10, new List<Guid[]> { first10, second10 }));
+
+        var s11 = new World(); var r11 = new Random(11);
+        var band11 = Scene(s11, r11, 40, null, Band);
+        var course11 = Scene(s11, r11, 40, null, Course.Append(("Ana Lima", "person")).ToArray());
+        sets.Add(("11 homonyms", s11, new List<Guid[]> { band11, course11 }));
+
+        var s14 = new World(); var r14 = new Random(14);
+        sets.Add(("14 owner in facts", s14, new List<Guid[]> { Scene(s14, r14, 40, s14.Owner, Band), Scene(s14, r14, 40, s14.Owner, Course), Scene(s14, r14, 40, s14.Owner, Sport) }));
+
+        var s7 = new World(); var r7 = new Random(7);
+        var randomPeople = Enumerable.Range(0, 30).Select(i => s7.Add($"Aleatória {i}")).ToArray();
+        Share(s7, r7, 300, randomPeople, null);
+        sets.Add(("7 random", s7, new List<Guid[]>()));
+
+        var s18 = new World(); var r18 = new Random(18);
+        var scale = Enumerable.Range(0, 6).Select(k => Scene(s18, r18, 300, null, Enumerable.Range(0, 15).Select(i => ($"Cena {k}-{i}", i % 3 == 0 ? "person" : i % 3 == 1 ? "thing" : "event")).ToArray())).ToList();
+        sets.Add(("18 scale", s18, scale));
+
+        var methods = new[] { MemoryMapGroups.ThemeMethod.Louvain, MemoryMapGroups.ThemeMethod.LabelPropagation, MemoryMapGroups.ThemeMethod.None };
+        foreach (var (name, world, scenes) in sets)
+        {
+            foreach (var method in methods)
+            {
+                var row = Print(name, world, scenes, method, MemoryMapGroups.DefaultResolution);
+                // The chosen method (Louvain at the default resolution) recovers every known scene and glues none, except the
+                // overlap set, where a member listed by the overlap rule reaches three people of the second scene.
+                if (method != MemoryMapGroups.ThemeMethod.Louvain) continue;
+                Assert.Equal(row.Scenes, row.Recovered);
+                if (name.StartsWith("10", StringComparison.Ordinal)) Assert.Equal(1, row.Glued);
+                else Assert.Equal(0, row.Glued);
+                if (name.StartsWith("7", StringComparison.Ordinal)) Assert.Equal(0, row.Themes);
+            }
+            foreach (var resolution in new[] { 0.5, 2.0 })
+                Print(name, world, scenes, MemoryMapGroups.ThemeMethod.Louvain, resolution);
+        }
+    }
+
+    private static (int Themes, int Recovered, int Scenes, int Glued) Print(string name, World world, List<Guid[]> scenes, MemoryMapGroups.ThemeMethod method, double resolution)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = MemoryMapGroups.Build(world.Claims, world.Bonds, world.Entities, new HashSet<Guid> { world.Owner }, Now, method, resolution);
+        sw.Stop();
+        var themes = Themes(result);
+        var recovered = scenes.Count(s => themes.Any(t => t.Members.Count(m => s.Contains(m)) * 5 >= s.Length * 4));
+        var glued = themes.Count(t => scenes.Count(s => t.Members.Count(m => s.Contains(m)) >= 3) >= 2);
+        var shape = string.Join(";", themes.Select(th => string.Join("/", scenes.Select(sc => th.Members.Count(m => sc.Contains(m))))));
+        ScaleReport.Line($"[THEMES] set={name} method={method} resolution={resolution} themes={themes.Count} recovered={recovered}/{scenes.Count} glued={glued} ms={sw.ElapsedMilliseconds} shape={shape}");
+        return (themes.Count, recovered, scenes.Count, glued);
+    }
+
     // Featured: at most twelve groups get a caption at once; the others are reached by the list and by search.
     [Fact]
     public void Twelve_groups_are_featured_and_the_rest_are_not()

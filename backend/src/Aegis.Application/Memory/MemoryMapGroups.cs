@@ -273,7 +273,7 @@ public static class MemoryMapGroups
             if (largestGroup >= ThemeLargestEntityShare * members.Count) continue;
             var days = claims.Where(c => c.Current).Where(c =>
             {
-                var others = c.Participants.Select(p => p.Entity).Where(e => !owners.Contains(e)).Distinct().ToArray();
+                var others = c.Participants.Select(p => p.Entity).Where(e => !owners.Contains(e) && !hubIds.Contains(e)).Distinct().ToArray();
                 return others.Length >= 2 && others.All(set.Contains);
             }).Select(c => DateOnly.FromDateTime(c.Told.UtcDateTime)).Distinct().Count();
             if (days < MinDays) continue;
