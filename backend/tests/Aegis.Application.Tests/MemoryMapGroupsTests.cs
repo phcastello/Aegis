@@ -311,6 +311,121 @@ public sealed class MemoryMapGroupsTests
         Assert.DoesNotContain(result.Groups, g => g.Key == "t:JOGO");
     }
 
+    // A scene: people of several kinds who share claims among themselves, one claim per day, seeded and invented.
+    private static Guid[] Scene(World w, Random random, int claims, Guid? always, params (string Name, string Type)[] people)
+    {
+        var ids = people.Select(p => w.Add(p.Name, p.Type)).ToArray();
+        Share(w, random, claims, ids, always);
+        return ids;
+    }
+
+    // Claims among existing people; `always` joins every claim (for a universal entity).
+    private static void Share(World w, Random random, int claims, Guid[] ids, Guid? always)
+    {
+        for (var i = 0; i < claims; i++)
+        {
+            var pick = ids.OrderBy(_ => random.Next()).Take(random.Next(2, 4)).ToList();
+            if (always is { } a) pick.Add(a);
+            w.ClaimOn(Now.AddDays(-i - 1), pick.ToArray());
+        }
+    }
+
+    private static readonly (string, string)[] Band =
+        [("Ana Lima", "person"), ("Bruno Reis", "person"), ("Violão", "thing"), ("Bateria", "thing"), ("Canção Azul", "thing"), ("Show Verão", "event"), ("Estúdio Norte", "place")];
+    private static readonly (string, string)[] Course =
+        [("Professora Helena", "person"), ("Colega Tiago", "person"), ("Álgebra", "project"), ("Prova Final", "event"), ("Sala Quatro", "place"), ("Turma Noite", "organization"), ("Lucas Melo", "person")];
+    private static readonly (string, string)[] Sport =
+        [("Time Azul", "organization"), ("Goleiro Rui", "person"), ("Atacante Bia", "person"), ("Campeonato", "event"), ("Estádio Leste", "place"), ("Chuteira", "thing"), ("Técnico Joel", "person")];
+
+    private static List<MemoryMapGroup> Themes(MemoryMapGroups.Result result) => result.Groups.Where(g => g.Kind == "theme").ToList();
+
+    // 8) Scenes with different kinds (band, course, sport) become one theme each, named by their members.
+    [Fact]
+    public void Scenes_with_several_kinds_become_one_theme_each()
+    {
+        var w = new World();
+        var random = new Random(8);
+        var scenes = new[] { Scene(w, random, 40, null, Band), Scene(w, random, 40, null, Course), Scene(w, random, 40, null, Sport) };
+        var themes = Themes(w.Run());
+        Assert.Equal(3, themes.Count);
+        foreach (var scene in scenes)
+            Assert.Contains(themes, t => t.Members.Count(m => scene.Contains(m)) * 10 >= scene.Length * 8);
+        Assert.All(themes, t => Assert.True(t.Label.Length is > 0 and <= 40));
+    }
+
+    // 9) A universal entity (a language used by everyone) does not glue two scenes into one theme.
+    [Fact]
+    public void Universal_entity_does_not_glue_two_scenes()
+    {
+        var w = new World();
+        var random = new Random(9);
+        var language = w.Add("Português", "language");
+        var first = Scene(w, random, 40, language, Band);
+        var second = Scene(w, random, 40, language, Sport);
+        var themes = Themes(w.Run());
+        Assert.DoesNotContain(themes, t => t.Members.Count(m => first.Contains(m)) >= 3 && t.Members.Count(m => second.Contains(m)) >= 3);
+    }
+
+    // 10) Two scenes that share two people: two themes, and the shared people are listed in both.
+    [Fact]
+    public void Overlapping_scenes_are_two_themes_with_shared_people_in_both()
+    {
+        var w = new World();
+        var random = new Random(10);
+        var first = Scene(w, random, 40, null, Band);
+        var second = new[] { first[0], first[1] }.Concat(Course.Take(5).Select(p => w.Add(p.Item1, p.Item2))).ToArray();
+        Share(w, random, 40, second, null);
+        var themes = Themes(w.Run());
+        Assert.Equal(2, themes.Count);
+        Assert.Equal(2, themes.Count(t => t.Members.Contains(first[0])));
+        Assert.Equal(2, themes.Count(t => t.Members.Contains(first[1])));
+    }
+
+    // 11) Homonyms in different scenes stay two different entities, each in its own theme.
+    [Fact]
+    public void Homonyms_in_different_scenes_stay_apart()
+    {
+        var w = new World();
+        var random = new Random(11);
+        var band = Scene(w, random, 40, null, Band);
+        var course = Scene(w, random, 40, null, Course.Append(("Ana Lima", "person")).ToArray());
+        var homonymBand = band[0];
+        var homonymCourse = course[^1];
+        var themes = Themes(w.Run());
+        Assert.Contains(themes, t => t.Members.Contains(homonymBand) && !t.Members.Contains(homonymCourse));
+        Assert.Contains(themes, t => t.Members.Contains(homonymCourse) && !t.Members.Contains(homonymBand));
+    }
+
+    // 13) Everything imported on one day: no theme and no entity group, because the facts come from one day only.
+    [Fact]
+    public void History_imported_in_one_day_makes_no_theme_or_entity_group()
+    {
+        var w = new World();
+        var random = new Random(13);
+        var ids = Band.Select(p => w.Add(p.Item1, p.Item2)).ToArray();
+        for (var i = 0; i < 60; i++)
+            w.ClaimOn(Now.AddHours(-1), ids.OrderBy(_ => random.Next()).Take(3).ToArray());
+        var result = w.Run();
+        Assert.Empty(Themes(result));
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "entity");
+    }
+
+    // 4) Developer: 25 projects share 5 tools. Tools form no group, and projects are not all glued into one theme.
+    [Fact]
+    public void Projects_sharing_tools_are_not_glued_into_one_theme()
+    {
+        var w = new World();
+        var tools = Enumerable.Range(0, 5).Select(i => w.Add($"Ferramenta {i}", "tool")).ToArray();
+        var projects = Enumerable.Range(0, 25).Select(i => w.Add($"Projeto {i:D2}", "project")).ToArray();
+        var day = 0;
+        foreach (var p in projects)
+            foreach (var t in tools)
+                w.ClaimOn(Now.AddDays(-++day), p, t);
+        var result = w.Run();
+        Assert.DoesNotContain(result.Groups, g => g.Key.StartsWith("e:", StringComparison.Ordinal) && tools.Contains(g.EntityId!.Value));
+        Assert.DoesNotContain(Themes(result), t => t.Members.Count(m => projects.Contains(m)) >= 20);
+    }
+
     // 15) One claim with 3,000 participants: it makes no pairs, is a fact of each of them, and makes no entity group.
     [Fact]
     public void One_claim_with_three_thousand_participants_makes_no_pairs_or_entity_group()
