@@ -205,6 +205,58 @@ public sealed class MemoryMapServiceFixesTests
         Assert.Equal(group.Members.Distinct().Count(), group.Members.Count);
     }
 
+    // Groups read every claim, so a group whose claims are all cut by the fact cap still exists; its facts are cut, not its group.
+    [Fact]
+    public void Groups_are_computed_before_the_fact_cap_and_the_entity_is_still_a_node()
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var person = data.Entity("Helena Rocha");
+        for (var i = 0; i < 30; i++)
+        {
+            var memory = data.Memory($"Helena e o dono se encontraram {i}.", Now.AddDays(-i - 40));
+            data.Participate(memory, owner, "dono");
+            data.Participate(memory, person, "visita");
+        }
+        // Newer than the 30 above: with the cap of facts they are the ones cut.
+        for (var i = 0; i < MemoryMapService.MaxFacts; i++)
+            data.Participate(data.Memory($"Registro novo {i}.", Now.AddMinutes(-i)), owner, "dono");
+
+        var map = data.Build();
+
+        Assert.True(map.Truncated);
+        Assert.Contains(map.Groups, g => g.Key == $"e:{person.Id:D}" && g.Members.Contains(person.Id));
+        var node = map.Nodes.Single(n => n.Id == person.Id);
+        Assert.Equal($"e:{person.Id:D}", node.Group);
+        Assert.Empty(node.Facts);
+    }
+
+    // Ended facts keep their time text and precision, and are marked as past; a fact still true is not.
+    [Fact]
+    public void Ended_fact_keeps_its_time_text_precision_and_the_ended_flag()
+    {
+        var data = new Data();
+        var ana = data.Entity("Ana Souza");
+        var ended = new MemoryRecord("Ana morou em Recife.", null, Now.AddDays(-30), Now.AddDays(-400),
+            new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, "em 2019", MemoryTimePrecision.Approximate));
+        var current = new MemoryRecord("Ana mora em Lisboa.", Now.AddDays(-30), null, Now.AddDays(-30),
+            new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+        data.Memories.Add(ended);
+        data.Memories.Add(current);
+        data.Participate(ended, ana, "pessoa");
+        data.Participate(current, ana, "pessoa");
+
+        var facts = data.Build().Nodes.Single(n => n.Id == ana.Id).Facts.ToDictionary(f => f.Id);
+
+        var past = facts[ended.Id];
+        Assert.True(past.Ended);
+        Assert.Equal("em 2019", past.TimeText);
+        Assert.Equal(MemoryTimePrecision.Approximate.ToString(), past.TimePrecision);
+        Assert.False(facts[current.Id].Ended);
+        Assert.Null(facts[current.Id].TimeText);
+    }
+
     // Scale of the whole map endpoint (service with its caps), synthetic and invented. The numbers are printed.
     [Theory]
     [InlineData(1_000, 300)]
@@ -229,6 +281,6 @@ public sealed class MemoryMapServiceFixesTests
         sw.Stop();
         var json = JsonSerializer.Serialize(map, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         ScaleReport.Line($"[MEMGROUPS-SCALE] service claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} nodes={map.Nodes.Count} links={map.Links.Count} groups={map.Groups.Count} truncated={map.Truncated} jsonBytes={json.Length}");
-        Assert.True(map.Nodes.Count <= MemoryMapService.MaxNodes);
+        Assert.True(map.Nodes.Count <= entityCount + 1);
     }
 }
