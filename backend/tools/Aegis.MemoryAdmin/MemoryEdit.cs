@@ -15,12 +15,10 @@ namespace Aegis.MemoryAdmin;
 // A refused plan or revert is rolled back as a whole: nothing of it stays.
 public sealed class AdminRefusedException(string message) : Exception(message);
 
-// Implemented: the entity, alias and single-row delete operations. The rest of the brief's list is refused, not faked.
 public static partial class MemoryEdit
 {
     private static readonly HashSet<string> Implemented = ["create-entity", "add-alias", "rename-entity", "retype-entity",
-        "delete-claim", "delete-relation", "delete-entity"];
-    private static readonly HashSet<string> Planned = ["merge-claim", "rewrite-claim", "link-claim", "create-claim", "merge-entity"];
+        "delete-claim", "delete-relation", "delete-entity", "merge-claim", "rewrite-claim", "link-claim", "create-claim", "merge-entity"];
 
     [GeneratedRegex("^[0-9a-fA-F-]{8,36}$")]
     private static partial Regex IdPrefix();
@@ -35,7 +33,6 @@ public static partial class MemoryEdit
         foreach (var op in ops.EnumerateArray())
         {
             var name = op.TryGetProperty("op", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
-            if (Planned.Contains(name)) throw new AdminRefusedException($"{name}: not implemented in this build");
             if (!Implemented.Contains(name)) throw new AdminRefusedException($"unknown operation: '{name}'");
             if (!op.TryGetProperty("reason", out var reason) || reason.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(reason.GetString()))
                 throw new AdminRefusedException($"{name}: 'reason' is required");
@@ -48,10 +45,11 @@ public static partial class MemoryEdit
     // Runs the whole plan in one ledger transaction. Returns the ledger result and one line per operation.
     // gate runs first, inside the transaction, on the state it sees: a non-null reason refuses the whole plan.
     public static async Task<(LedgerTxResult Result, IReadOnlyList<string> Log)> RunAsync(AegisDbContext db, string stateDir, string run,
-        IReadOnlyList<JsonElement> ops, bool dryRun, TimeProvider clock, Func<MemorySnapshot, string?>? gate, CancellationToken ct)
+        IReadOnlyList<JsonElement> ops, bool dryRun, TimeProvider clock, Func<MemorySnapshot, string?>? gate, CancellationToken ct,
+        LedgerFailPoint failAt = LedgerFailPoint.None)
     {
         var log = new List<string>();
-        var result = await LedgerTransaction.ExecuteAsync(db, new LedgerBlock(stateDir, run, 1, "edit", null, dryRun), async before =>
+        var result = await LedgerTransaction.ExecuteAsync(db, new LedgerBlock(stateDir, run, 1, "edit", null, dryRun, failAt), async before =>
         {
             if (gate?.Invoke(before) is { } refusal) throw new AdminRefusedException(refusal);
             var connection = db.Database.GetDbConnection();
@@ -66,6 +64,8 @@ public static partial class MemoryEdit
                 log.Add(name + " " + line);
                 // Later raw SQL in this plan must see the rows that EF just added.
                 await db.SaveChangesAsync(ct);
+                // Raw SQL changed rows behind EF: the next operation reads them fresh.
+                db.ChangeTracker.Clear();
             }
         }, ct);
         return (result, log);
@@ -170,6 +170,11 @@ public static partial class MemoryEdit
                 await sql.EnqueueAsync(db, clock, "memory_entities", entity, revision, MemoryProjectionOperation.Delete, queued, ct);
                 return entity.ToString();
             }
+            case "merge-claim": return await MergeClaimAsync(db, sql, op, keys, clock, queued, ct);
+            case "rewrite-claim": return await RewriteClaimAsync(db, sql, op, keys, clock, queued, ct);
+            case "link-claim": return await LinkClaimAsync(db, sql, op, keys, clock, queued, ct);
+            case "create-claim": return await CreateClaimAsync(db, sql, op, keys, clock, queued, ct);
+            case "merge-entity": return await MergeEntityAsync(db, sql, op, keys, clock, queued, ct);
             default:
                 throw new AdminRefusedException($"unknown operation: '{name}'");
         }
@@ -201,7 +206,13 @@ public static partial class MemoryEdit
     private static async Task<Guid> ResolveAsync(AdminSql sql, string table, string value, Dictionary<string, Guid> keys, CancellationToken ct)
     {
         if (value.StartsWith('@'))
-            return keys.TryGetValue(value[1..], out var known) ? known : throw new AdminRefusedException("unknown key: " + value);
+        {
+            var known = keys.TryGetValue(value[1..], out var created) ? created : throw new AdminRefusedException("unknown key: " + value);
+            // A key made for a claim cannot stand for an entity, and the other way round.
+            if (await sql.ScalarTextAsync($"SELECT EXISTS (SELECT 1 FROM {MemorySnapshotReader.Ident(table)} WHERE \"Id\" = CAST(@p0 AS uuid))", [known.ToString()], ct) != "True")
+                throw new AdminRefusedException("key does not name a row of " + table + ": " + value);
+            return known;
+        }
         if (!IdPrefix().IsMatch(value)) throw new AdminRefusedException("invalid id: " + value);
         var matches = await sql.ColumnTextAsync($"SELECT \"Id\"::text FROM {MemorySnapshotReader.Ident(table)} WHERE \"Id\"::text LIKE @p0 LIMIT 2",
             [value.ToLowerInvariant() + "%"], ct);
@@ -213,11 +224,11 @@ public static partial class MemoryEdit
         };
     }
 
-    private static string Required(JsonElement op, string name) =>
+    internal static string Required(JsonElement op, string name) =>
         op.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
             ? value.GetString()!
             : throw new AdminRefusedException($"'{name}' is required");
 
-    private static string? Optional(JsonElement op, string name) =>
+    internal static string? Optional(JsonElement op, string name) =>
         op.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

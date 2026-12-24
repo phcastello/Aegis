@@ -96,10 +96,11 @@ public sealed class MemoryAdminTests
     }
 
     [Fact]
-    public void PlanRefusesMissingReasonPlannedAndUnknownOperations()
+    public void PlanRefusesMissingReasonAndUnknownOperations()
     {
         Assert.Throws<AdminRefusedException>(() => MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"create-entity\",\"name\":\"X\",\"reason\":\" \"}]}")));
-        Assert.Throws<AdminRefusedException>(() => MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"merge-claim\",\"id\":\"x\",\"reason\":\"r\"}]}")));
+        Assert.Throws<AdminRefusedException>(() => MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"merge-claim\",\"id\":\"x\"}]}")));
+        Assert.Single(MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"merge-claim\",\"id\":\"x\",\"into\":\"y\",\"reason\":\"r\"}]}")));
         Assert.Throws<AdminRefusedException>(() => MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"zap\",\"reason\":\"r\"}]}")));
         Assert.Throws<InvalidDataException>(() => MemoryEdit.ParseOps(Bytes("{\"ops\":[]}")));
         var ops = MemoryEdit.ParseOps(Bytes("{\"ops\":[{\"op\":\"create-entity\",\"name\":\"Lia\",\"reason\":\"r\"}]}"));
