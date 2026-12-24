@@ -11,7 +11,6 @@ public static class MemoryMapGroups
 {
     public const int MinClaimsForEntityGroups = 30;
     public const int MaxEntityGroups = 8;
-    public const int MaxRelationGroups = 2;
     public const int MaxTypeGroups = 6;
     public const int MaxGroupsPerEntity = 3;
     public const int MinOwn = 5;
@@ -109,29 +108,30 @@ public static class MemoryMapGroups
         void Record(Guid person, string? kind)
         {
             if (kind is null || !byId.ContainsKey(person)) return;
-            if (!kindOf.TryGetValue(person, out var known) || KindRank(kind) < KindRank(known)) kindOf[person] = kind;
+            if (!kindOf.TryGetValue(person, out var known) || PreferKind(kind, known)) kindOf[person] = kind;
         }
         foreach (var bond in bonds)
         {
-            if (!bond.Current || owners.Contains(bond.Subject) == owners.Contains(bond.Object)) continue;
+            if (!bond.Current || bond.Weight < 1 || owners.Contains(bond.Subject) == owners.Contains(bond.Object)) continue;
             Record(owners.Contains(bond.Subject) ? bond.Object : bond.Subject, KindOf(bond.Predicate));
         }
-        foreach (var claim in claims.Where(c => c.Current && c.Participants.Any(p => owners.Contains(p.Entity))))
-            foreach (var (entity, role) in claim.Participants)
-                if (!owners.Contains(entity)) Record(entity, KindOf(role));
-        var relationGroups = new List<(string Kind, List<Guid> Members)>();
-        foreach (var kind in new[] { "family", "friends" })
-        {
-            var people = entities.Where(e => kindOf.TryGetValue(e.Id, out var k) && k == kind).Select(e => e.Id).ToList();
-            if (people.Count >= MinRelationMembers && relationGroups.Count < MaxRelationGroups) relationGroups.Add((kind, people));
-        }
+        // A bond from a claim counts only when the claim has exactly two people: the owner and that person.
+        foreach (var claim in claims.Where(c => c.Current && c.Weight >= 1 && c.Participants.Select(p => p.Entity).Distinct().Count() == 2))
+            if (claim.Participants.Any(p => owners.Contains(p.Entity)))
+                foreach (var (entity, role) in claim.Participants)
+                    if (!owners.Contains(entity)) Record(entity, KindOf(role));
+        var relationGroups = kindOf.Values.Distinct().ToList()
+            .Select(kind => (Kind: kind, Members: entities.Where(e => kindOf.TryGetValue(e.Id, out var k) && k == kind).Select(e => e.Id).ToList()))
+            .Where(r => r.Members.Count >= MinRelationMembers)
+            .OrderBy(r => KindRank(r.Kind)).ThenBy(r => r.Kind, StringComparer.Ordinal).ToList();
 
         // Type groups: the same EntityType, counted among the entities that are not anchors.
         var anchorSet = anchors.ToHashSet();
-        var typeGroups = entities.Where(e => e.Type is not null).GroupBy(e => e.Type!, StringComparer.Ordinal)
-            .Select(g => (Type: g.Key, Members: g.Select(e => e.Id).ToList(), Free: g.Count(e => !anchorSet.Contains(e.Id))))
-            .Where(g => g.Free >= MinTypeMembers)
-            .OrderByDescending(g => g.Free).ThenBy(g => g.Type, StringComparer.Ordinal)
+        var typeGroups = entities.Where(e => e.Type is not null && !anchorSet.Contains(e.Id))
+            .GroupBy(e => TypeKey(e.Type!), StringComparer.Ordinal)
+            .Where(g => g.Count() >= MinTypeMembers)
+            .Select(g => (Type: g.Key, Members: g.Select(e => e.Id).ToList()))
+            .OrderByDescending(g => g.Members.Count).ThenBy(g => g.Type, StringComparer.Ordinal)
             .Take(MaxTypeGroups).ToList();
 
         var groups = new List<MemoryMapGroup>();
@@ -143,7 +143,7 @@ public static class MemoryMapGroups
             primary[anchors[g]] = key;
         }
         foreach (var (kind, people) in relationGroups)
-            groups.Add(new($"r:{kind}", "relation", null, kind == "family" ? "Família" : "Amigos", people));
+            groups.Add(new($"b:{kind}", "bond", null, BondCaption(kind), people));
         foreach (var t in typeGroups)
             groups.Add(new($"t:{t.Type}", "type", null, TypeLabel(t.Type), t.Members));
 
@@ -159,24 +159,69 @@ public static class MemoryMapGroups
                 if (share > best.Share) best = (g, share);
             }
             if (best.Group >= 0) { primary[entity.Id] = $"e:{anchors[best.Group]:D}"; continue; }
-            if (kindOf.TryGetValue(entity.Id, out var kind) && relationGroups.Any(r => r.Kind == kind)) { primary[entity.Id] = $"r:{kind}"; continue; }
-            if (entity.Type is { } type && typeGroups.Any(t => t.Type == type)) primary[entity.Id] = $"t:{type}";
+            if (kindOf.TryGetValue(entity.Id, out var kind) && relationGroups.Any(r => r.Kind == kind)) { primary[entity.Id] = $"b:{kind}"; continue; }
+            if (entity.Type is { } type && typeGroups.Any(t => t.Type == TypeKey(type))) primary[entity.Id] = $"t:{TypeKey(type)}";
         }
         return new(groups, primary);
     }
 
-    private static int KindRank(string kind) => kind == "family" ? 0 : 1;
+    // Bond kinds from the small vocabulary come first; any other predicate forms its own kind.
+    private static readonly (string Kind, string Caption, HashSet<string> Words)[] BondVocabulary =
+    [
+        ("family", "Família", FamilyWords),
+        ("friends", "Amigos", FriendWords),
+        ("partner", "Parceiros", new(StringComparer.Ordinal) { "PARCEIRO", "PARCEIRA", "NAMORADO", "NAMORADA", "PARTNER", "LOVER", "BOYFRIEND", "GIRLFRIEND" }),
+        ("work", "Trabalho", new(StringComparer.Ordinal) { "TRABALHO", "COLEGA", "CHEFE", "EMPREGADOR", "EMPREGADA", "EMPREGADO", "CLIENTE", "SOCIO", "SOCIA", "WORK", "COLLEAGUE", "BOSS", "EMPLOYER", "CLIENT" }),
+        ("study", "Estudo", new(StringComparer.Ordinal) { "ESTUDA", "ESTUDANTE", "ALUNO", "ALUNA", "PROFESSOR", "PROFESSORA", "TURMA", "STUDY", "STUDENT", "TEACHER", "CLASSMATE" }),
+        ("neighbours", "Vizinhos", new(StringComparer.Ordinal) { "VIZINHO", "VIZINHA", "VIZINHOS", "VIZINHAS", "NEIGHBOR", "NEIGHBOUR", "NEIGHBORS", "NEIGHBOURS" }),
+        ("care", "Cuidado", new(StringComparer.Ordinal) { "CUIDADOR", "CUIDADORA", "MEDICO", "MEDICA", "TERAPEUTA", "PSICOLOGO", "PSICOLOGA", "CARE", "CAREGIVER", "DOCTOR", "THERAPIST" }),
+    ];
+
+    // Type words written in two ways (Portuguese, English, plural) share one key, so they fall in one group.
+    private static readonly Dictionary<string, string> TypeSynonyms = new(StringComparer.Ordinal)
+    {
+        ["JOGO"] = "GAME", ["JOGOS"] = "GAME", ["GAMES"] = "GAME", ["VIDEO_GAME"] = "GAME", ["VIDEOGAME"] = "GAME",
+        ["PESSOA"] = "PERSON", ["PESSOAS"] = "PERSON", ["PEOPLE"] = "PERSON", ["HUMAN"] = "PERSON",
+        ["LUGAR"] = "PLACE", ["LUGARES"] = "PLACE",
+        ["COISA"] = "THING", ["COISAS"] = "THING", ["OBJECT"] = "THING", ["OBJETO"] = "THING",
+        ["PROJETO"] = "PROJECT", ["PROJETOS"] = "PROJECT",
+        ["EVENTO"] = "EVENT", ["EVENTOS"] = "EVENT",
+        ["ANIMAL"] = "PET", ["ANIMAIS"] = "PET",
+    };
+
+    private static string TypeKey(string type)
+    {
+        var key = string.Join('_', Words(type));
+        return TypeSynonyms.GetValueOrDefault(key, key);
+    }
+
+    private static int KindRank(string kind)
+    {
+        var rank = Array.FindIndex(BondVocabulary, v => v.Kind == kind);
+        return rank < 0 ? BondVocabulary.Length : rank;
+    }
+
+    private static bool PreferKind(string kind, string known) =>
+        KindRank(kind) < KindRank(known) || KindRank(kind) == KindRank(known) && string.CompareOrdinal(kind, known) < 0;
+
+    private static string BondCaption(string kind)
+    {
+        var known = BondVocabulary.FirstOrDefault(v => v.Kind == kind);
+        return known.Kind is null ? CultureInfo.InvariantCulture.TextInfo.ToTitleCase(kind.Replace('_', ' ').ToLowerInvariant()) : known.Caption;
+    }
 
     private static string TypeLabel(string type) =>
         TypeLabels.TryGetValue(type, out var label) ? label
-        : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(type.ToLowerInvariant());
+        : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(type.ToLowerInvariant().Replace('_', ' '));
 
     // Predicate or role words, accent-free and upper case: "FILHO_DE", "irmã" and "FRIEND_OF" are all understood.
+    // A predicate without a vocabulary word keeps its own words as the kind: "MENTOR_OF" forms its own bond kind.
     private static string? KindOf(string text)
     {
         var words = Words(text);
-        if (words.Any(FamilyWords.Contains)) return "family";
-        return words.Any(FriendWords.Contains) ? "friends" : null;
+        if (words.Count == 0) return null;
+        var known = BondVocabulary.FirstOrDefault(v => words.Any(v.Words.Contains));
+        return known.Kind ?? string.Join('_', words);
     }
 
     private static List<string> Words(string text)

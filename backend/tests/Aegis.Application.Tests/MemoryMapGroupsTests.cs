@@ -45,6 +45,9 @@ public sealed class MemoryMapGroupsTests
             Claims.Add(new(id, $"claim-{id:N}", Now.AddDays(-Claims.Count - 1), true, people.Select(p => (p, "")).ToArray(), weight));
             return id;
         }
+        public void ClaimWithRoles(params (Guid Person, string Role)[] people) =>
+            Claims.Add(new(new Guid(next++, 1, 0, new byte[8]), $"claim-{next}", Now.AddDays(-Claims.Count - 1), true, people.Select(p => (p.Person, p.Role)).ToArray()));
+
         public void Link(Guid a, Guid b, string predicate, DateTimeOffset? createdAt = null) =>
             Bonds.Add(new(a, b, predicate, createdAt ?? Now.AddDays(-400), true));
 
@@ -194,11 +197,11 @@ public sealed class MemoryMapGroupsTests
 
         var result = w.Run();
 
-        var familyGroup = Assert.Single(result.Groups, g => g.Key == "r:family");
+        var familyGroup = Assert.Single(result.Groups, g => g.Key == "b:family");
         Assert.Equal("Família", familyGroup.Label);
         Assert.Equal(family.Order(), familyGroup.Members.Order());
-        Assert.DoesNotContain(result.Groups, g => g.Key == "r:friends");
-        Assert.Equal("r:family", result.PrimaryKey[family[0]]);
+        Assert.DoesNotContain(result.Groups, g => g.Key == "b:friends");
+        Assert.Equal("b:family", result.PrimaryKey[family[0]]);
     }
 
     // Story: an ended bond leaves the group, and the person stays as a node (checked at service level too).
@@ -265,6 +268,49 @@ public sealed class MemoryMapGroupsTests
         Assert.DoesNotContain(w.Run().Groups, g => g.Kind == "entity");
     }
 
+    // Any predicate shared by four people with the owner forms its own bond group; three do not.
+    [Fact]
+    public void Any_bond_word_shared_by_four_people_forms_its_own_group()
+    {
+        var w = new World();
+        var mentees = Enumerable.Range(0, 4).Select(i => w.Add($"Aprendiz {i}")).ToArray();
+        var few = Enumerable.Range(0, 3).Select(i => w.Add($"Outra {i}")).ToArray();
+        foreach (var p in mentees) w.Link(w.Owner, p, "MENTOR_OF");
+        foreach (var p in few) w.Link(w.Owner, p, "ADMIRA");
+        var result = w.Run();
+        var group = Assert.Single(result.Groups, g => g.Key == "b:MENTOR_OF");
+        Assert.Equal("bond", group.Kind);
+        Assert.Equal("Mentor Of", group.Label);
+        Assert.DoesNotContain(result.Groups, g => g.Key == "b:ADMIRA");
+    }
+
+    // A claim with a third person is not a bond with the owner, even when its role is a bond word.
+    [Fact]
+    public void Claim_with_three_people_is_not_a_bond()
+    {
+        var w = new World();
+        var people = Enumerable.Range(0, 4).Select(i => w.Add($"Pessoa {i}")).ToArray();
+        foreach (var p in people) w.ClaimWithRoles((w.Owner, ""), (p, "FILHO"), (w.Add($"Terceira {p}"), ""));
+        Assert.DoesNotContain(w.Run().Groups, g => g.Kind == "bond");
+        // The same claim with only two people does make the bond.
+        var pair = Enumerable.Range(0, 4).Select(i => w.Add($"Par {i}")).ToArray();
+        foreach (var p in pair) w.ClaimWithRoles((w.Owner, ""), (p, "FILHO"));
+        Assert.Contains(w.Run().Groups, g => g.Key == "b:family");
+    }
+
+    // Two ways of writing the same type share one group, and anchors are not counted in it.
+    [Fact]
+    public void Portuguese_and_english_type_words_share_one_type_group()
+    {
+        var w = new World();
+        for (var i = 0; i < 3; i++) w.Add($"Game {i}", "GAME");
+        for (var i = 0; i < 3; i++) w.Add($"Jogo {i}", "Jogo");
+        var result = w.Run();
+        var group = Assert.Single(result.Groups, g => g.Key == "t:GAME");
+        Assert.Equal(6, group.Members.Count);
+        Assert.DoesNotContain(result.Groups, g => g.Key == "t:JOGO");
+    }
+
     // 15) One claim with 3,000 participants: it makes no pairs, is a fact of each of them, and makes no entity group.
     [Fact]
     public void One_claim_with_three_thousand_participants_makes_no_pairs_or_entity_group()
@@ -315,6 +361,7 @@ public sealed class MemoryMapGroupsTests
         sw.Stop();
         var json = JsonSerializer.Serialize(result.Groups);
         ScaleReport.Line($"[MEMGROUPS-SCALE] builder claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} groups={result.Groups.Count} groupsJsonBytes={json.Length}");
-        Assert.True(result.Groups.Count <= MemoryMapGroups.MaxEntityGroups + MemoryMapGroups.MaxRelationGroups + MemoryMapGroups.MaxTypeGroups);
+        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= MemoryMapGroups.MaxEntityGroups);
+        Assert.True(result.Groups.Count(g => g.Kind == "type") <= MemoryMapGroups.MaxTypeGroups);
     }
 }
