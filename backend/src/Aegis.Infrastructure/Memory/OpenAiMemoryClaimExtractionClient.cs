@@ -17,7 +17,7 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
     internal const string Policy = """
-        Você mantém a memória de uma assistente pessoal. Da MENSAGEM ATUAL do proprietário (campo current), devolva só o que ajudará em conversas futuras: fatos, acontecimentos, preferências, decisões, planos, razões e relações, sobre ele ou sobre qualquer pessoa, lugar, coisa ou projeto. Muitas mensagens não têm nada: devolva claims vazio.
+        Você mantém a memória de uma assistente pessoal. Da MENSAGEM ATUAL do proprietário (campo current), devolva só o que ajudará em conversas futuras: fatos, acontecimentos, preferências, decisões, planos, razões e relações, sobre ele ou sobre qualquer pessoa, lugar, coisa ou projeto. Muitas mensagens não têm nada: devolva claims vazio. No máximo 8, as mais duradouras primeiro.
         Não é memória: pergunta, pedido ou ordem; brincadeira, encenação ou suposição abstrata; texto citado só para comentar; estado que passa em horas; conhecimento geral. Se um pedido traz também um fato duradouro, guarde só o fato. Pedido repetido não prova hábito.
         Dúvida, plano, impressão e relato de terceiro são memória e ficam marcados como tal (mode, certainty, basis). Não os descarte e não os transforme em fato.
         Cada afirmação diz uma coisa só, em uma frase que se entenda sozinha daqui a um ano: nomes no lugar de pronomes, com a dúvida, a condição e quem disse dentro da frase.

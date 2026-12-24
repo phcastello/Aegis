@@ -154,6 +154,45 @@ public sealed class AuxiliaryModelClientTests
     }
 
     [Fact]
+    public async Task AnthropicSchemaDropsNumericBoundsAtEveryDepthAndKeepsAPropertyNamedMaxItems()
+    {
+        var schema = JsonSerializer.Deserialize<JsonElement>("""
+            {"type":"object","properties":{"maxItems":{"type":"integer"},"claims":{"type":"array","maxItems":8,
+            "items":{"type":"object","properties":{"tags":{"type":"array","maxItems":3,"items":{"type":"string"}}}}}}}
+            """);
+        var anthropicBodies = new List<JsonElement>();
+        var openAiBodies = new List<JsonElement>();
+        var anthropic = new Handler((_, body) => { anthropicBodies.Add(body); return Message("ok"); });
+        var openAi = new Handler((_, body) =>
+        {
+            openAiBodies.Add(body);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { output_text = "ok" }) };
+        });
+        using var claude = anthropic.Client();
+        using var open = openAi.Client();
+        var prompt = new AuxiliaryPrompt("policy", "input", 64, "model", "low", "aegis_test", schema);
+
+        await Router(claude, "anthropic").SendAsync(open, "legacy-key", prompt, default);
+        var sent = Schema(anthropicBodies[0]);
+        Assert.False(HasNumericMaxItems(sent));
+        Assert.Equal("integer", sent.GetProperty("properties").GetProperty("maxItems").GetProperty("type").GetString());
+        Assert.Equal(0, openAi.Count);
+
+        await Router(claude, "openai").SendAsync(open, "legacy-key", prompt, default);
+        Assert.Equal(JsonSerializer.Serialize(schema),
+            openAiBodies[0].GetProperty("text").GetProperty("format").GetProperty("schema").GetRawText());
+        Assert.Equal(1, anthropic.Count);
+    }
+
+    private static bool HasNumericMaxItems(JsonElement node) => node.ValueKind switch
+    {
+        JsonValueKind.Object => node.EnumerateObject().Any(p =>
+            (p.Name == "maxItems" && p.Value.ValueKind == JsonValueKind.Number) || HasNumericMaxItems(p.Value)),
+        JsonValueKind.Array => node.EnumerateArray().Any(HasNumericMaxItems),
+        _ => false
+    };
+
+    [Fact]
     public async Task CancellationNeverStartsFallback()
     {
         using var caller = new CancellationTokenSource();

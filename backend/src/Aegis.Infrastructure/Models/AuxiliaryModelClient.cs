@@ -5,6 +5,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Models;
@@ -84,11 +85,29 @@ public sealed class AuxiliaryModelClient
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) ? count : 0;
 
+    // Messages answers 400 to array bounds other than minItems 0 or 1. Each caller checks its own limits on the answer.
+    private static JsonNode WithoutUnsupportedBounds(object schema)
+    {
+        var root = JsonSerializer.SerializeToNode(schema)!;
+        Strip(root);
+        return root;
+
+        static void Strip(JsonNode? node)
+        {
+            if (node is JsonArray items) { foreach (var item in items) Strip(item); return; }
+            if (node is not JsonObject part) return;
+            // Only the bound of a schema is a number; a property that happens to have this name is an object.
+            if (part["maxItems"] is JsonValue) part.Remove("maxItems");
+            if (part["minItems"] is JsonValue least && least.TryGetValue<int>(out var count) && count > 1) part.Remove("minItems");
+            foreach (var (_, child) in part) Strip(child);
+        }
+    }
+
     private static HttpRequestMessage CreateAnthropicRequest(AuxiliaryPrompt prompt, string key, string model)
     {
         var config = new Dictionary<string, object> { ["effort"] = "low" };
         if (prompt.Schema is not null)
-            config["format"] = new { type = "json_schema", schema = prompt.Schema };
+            config["format"] = new { type = "json_schema", schema = WithoutUnsupportedBounds(prompt.Schema) };
         var payload = new Dictionary<string, object>
         {
             ["model"] = model,

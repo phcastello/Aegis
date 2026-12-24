@@ -57,7 +57,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
     public async Task<MemoryExtractionSummary> ApplyAsync(MemoryExtractionSource source, MemoryClaimExtractionInput input,
         MemoryClaimExtractionOutput output, CancellationToken ct)
     {
-        if (output.Claims.Count > MaxClaims) throw new MemoryExtractionException("memory_extraction_invalid_response", false);
+        // Not every provider enforces the bound in the schema: the extra claims are dropped and counted, the first ones stay.
+        var excess = output.Claims.Count - MaxClaims;
+        if (excess > 0) output = output with { Claims = output.Claims.Take(MaxClaims).ToArray() };
         var counters = new int[7];
         var skipReasons = new Dictionary<string, int>(StringComparer.Ordinal);
         void Skip(string reason, int count = 1)
@@ -66,6 +68,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             skipReasons[reason] = skipReasons.GetValueOrDefault(reason) + count;
             metrics.MemoryAutoSkipped.Add(count);
         }
+        if (excess > 0) Skip("claims_over_limit", excess);
         var now = clock.GetUtcNow();
         // The same new person named by several claims of one message is one entity.
         var createdInBatch = new Dictionary<string, Guid>(StringComparer.Ordinal);
