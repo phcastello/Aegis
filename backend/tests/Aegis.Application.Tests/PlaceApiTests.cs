@@ -275,6 +275,62 @@ public sealed class PlaceApiTests
     }
 
     [Fact]
+    public async Task SpokenReminderReasonsAreReportedAndAFailedPlaybackReleasesTheClaim()
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        const string observation = "/api/nodes/reminders/home-observation";
+        const string status = "/api/nodes/reminders/spoken-status";
+        const string report = "/api/nodes/reminders/spoken-report";
+        await using var host = await Host.Create();
+        var phone = await host.Pair("android");
+        var now = host.Clock.Now;
+        var due = new Reminder("Regar as plantas", now.AddSeconds(1), "UTC", null, now);
+        due.BeginTrigger(now.AddSeconds(1));
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            db.Reminders.Add(due);
+            db.NodeCapabilities.Add(new(phone.Id, "audio.input", 1));
+            db.NodeCapabilities.Add(new(phone.Id, "audio.output", 1));
+            await db.SaveChangesAsync();
+        }
+        host.Authenticate(phone.Credential);
+        host.Clock.Now = now.AddSeconds(8);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
+        Assert.Equal("phone_not_home", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.PostAsJsonAsync(report, new { reason = "anything" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(report, new { reason = "session_not_active" })).StatusCode);
+        Assert.Equal("session_not_active", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        var claim = await Read(await host.Client.PostAsJsonAsync(path, SpokenCandidate(10)));
+        var messageId = claim.GetProperty("messageId").GetGuid();
+        Assert.Null((await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        // Without a failure report the announcement spacing blocks the next attempt.
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, SpokenCandidate(10))).StatusCode);
+        Assert.Equal("announcement_spacing", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(report, new { reason = "playback_failed", messageId })).StatusCode);
+        Assert.Equal("playback_failed", (await Read(await host.Client.GetAsync(status))).GetProperty("reason").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(observation, new ReminderHomeObservation(due.Id, 1, "home", false))).StatusCode);
+        var second = await Read(await host.Client.PostAsJsonAsync(path, SpokenCandidate(10)));
+        Assert.Equal(due.Id, second.GetProperty("reminderId").GetGuid());
+        var secondId = second.GetProperty("messageId").GetGuid();
+
+        // Another device cannot release a claim it does not own.
+        var intruder = await host.Pair("windows");
+        host.Authenticate(intruder.Credential);
+        await host.Client.PostAsJsonAsync(report, new { reason = "playback_failed", messageId = secondId });
+        await using var check = host.Db();
+        Assert.Contains("\"released\":true", (await check.ChatMessages.SingleAsync(m => m.Id == messageId)).MetadataJson);
+        Assert.DoesNotContain("released", (await check.ChatMessages.SingleAsync(m => m.Id == secondId)).MetadataJson);
+    }
+
+    [Fact]
     public async Task SpokenReminderClaimsRequireEligibleNodeAndPublishOnlyOneFreshNotice()
     {
         const string path = "/api/nodes/reminders/spoken-claim";

@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 const OPPORTUNITY: &str = "/reminders/spoken-opportunity";
 const CLAIM: &str = "/reminders/spoken-claim";
+const REPORT: &str = "/reminders/spoken-report";
+const TEST: &str = "/reminders/spoken-test";
 const OPPORTUNITY_LIFETIME: Duration = Duration::from_secs(12);
 const SAMPLE_LIFETIME: Duration = Duration::from_secs(9);
 const RETRY_INTERVAL: Duration = Duration::from_millis(1_800);
@@ -191,6 +193,59 @@ pub fn node_spoken_reminders_preference(
     runtime.spoken_reminders.preference(enabled)
 }
 
+async fn report(runtime: &NodeRuntime, binding: [u8; 32], reason: &str, message_id: Option<Uuid>) {
+    let _ = runtime
+        .scoped_reminder_call(
+            binding,
+            Method::POST,
+            REPORT,
+            json!({"reason": reason, "messageId": message_id}),
+        )
+        .await;
+}
+
+#[derive(Serialize)]
+pub struct SpokenTest {
+    ok: bool,
+    reason: Option<&'static str>,
+}
+
+/// "Testar agora": the same device checks as a real reminder, then a short test sentence through the normal playback.
+#[tauri::command]
+pub async fn node_spoken_reminders_test(
+    app: AppHandle,
+    runtime: tauri::State<'_, NodeRuntime>,
+) -> Result<SpokenTest, &'static str> {
+    let fail = |reason| Ok(SpokenTest { ok: false, reason: Some(reason) });
+    if !runtime.spoken_reminders.enabled() {
+        return fail("spoken_off");
+    }
+    let Some(binding) = runtime.voice_credential().await.map(|credential| credential_binding(&credential)) else {
+        return fail("not_paired");
+    };
+    if let Err(reason) = native_notifications::desktop_reminder_check(&app, false).await {
+        report(&runtime, binding, reason, None).await;
+        return fail(reason);
+    }
+    let Ok(test) = runtime.scoped_reminder_call(binding, Method::POST, TEST, Value::Null).await else {
+        return fail("server_unavailable");
+    };
+    if test["reason"].as_str() == Some("no_reference_phone") {
+        return fail("no_reference_phone");
+    }
+    let Some(message_id) = test["messageId"].as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
+        return fail("server_unavailable");
+    };
+    if crate::desktop_private_speech::play_reminder(app, Uuid::new_v4(), message_id, Uuid::new_v4(), false, binding)
+        .await
+        .is_err()
+    {
+        report(&runtime, binding, "playback_failed", Some(message_id)).await;
+        return fail("playback_failed");
+    }
+    Ok(SpokenTest { ok: true, reason: None })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Opportunity {
@@ -247,6 +302,8 @@ impl Election {
         .await
         .is_err()
         {
+            // The claim is released so it does not hold back the next attempt.
+            report(&runtime, self.binding, "playback_failed", Some(notice.message_id)).await;
             return;
         }
         let spoken_at = chrono::Utc::now().timestamp_millis();
@@ -290,11 +347,18 @@ impl Election {
                     (json!({"useReportedActivity": true}), at)
                 }
                 _ => {
-                    let readiness = native_notifications::desktop_reminder_readiness_in_background(
+                    let readiness = match native_notifications::desktop_reminder_check(
                         app,
                         requires_private_audio,
                     )
-                    .await?;
+                    .await
+                    {
+                        Ok(readiness) => readiness,
+                        Err(reason) => {
+                            report(runtime, self.binding, reason, None).await;
+                            return None;
+                        }
+                    };
                     (serde_json::to_value(readiness).ok()?, Instant::now())
                 }
             };

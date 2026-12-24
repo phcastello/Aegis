@@ -108,6 +108,7 @@ fn main() {
             "node_play_private_reminder",
             "node_cancel_private_reminder",
             "node_spoken_reminders_preference",
+            "node_spoken_reminders_test",
             "node_windows_private_jack",
             "node_consume_reminder_open",
             "node_take_shared_attachments",

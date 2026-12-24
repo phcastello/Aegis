@@ -27,7 +27,11 @@ pub async fn available() -> bool {
 }
 
 pub async fn can_announce_reminder() -> bool {
-    announcements_allowed() && audible_sink("@DEFAULT_AUDIO_SINK@").await
+    announcements_allowed() && audible_default_sink().await
+}
+
+pub(crate) async fn audible_default_sink() -> bool {
+    audible_sink("@DEFAULT_AUDIO_SINK@").await
 }
 
 pub(crate) fn announcements_allowed() -> bool {

@@ -21,6 +21,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
 {
     public sealed record CreateRequest(string Text, string DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible");
     public sealed record UpdateRequest(int ExpectedRevision, string? Text = null, string? DueAt = null, string? TimeZoneId = null);
+    public sealed record SpokenReport(string Reason, Guid? MessageId = null);
     [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0, [FromQuery] int seriesOffset = 0, [FromQuery] Guid? focusId = null)
     {
         if (offset is < 0 or > 1_000_000 || seriesOffset is < 0 or > 1_000_000 || focusId == Guid.Empty) return BadRequest(new { code = "invalid_page", error = "Página ou referência inválida." });
@@ -110,6 +111,25 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
             return BadRequest(new { code = "invalid_spoken_claim" });
         var claim = await claims.ClaimAsync(nodeId, new(idleMilliseconds, route.GetBoolean(), media.ValueKind == JsonValueKind.True), ct);
         return claim is null ? NoContent() : Ok(claim);
+    }
+
+    [HttpGet("spoken-status")]
+    public IActionResult SpokenStatus([FromServices] ReminderDeliveryContext context) =>
+        Ok(new { reason = context.LastReason(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)) });
+
+    [HttpPost("spoken-report")]
+    public async Task<IActionResult> ReportSpoken(SpokenReport request, [FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        if (!SpokenReminderClaims.DeviceReasons.Contains(request.Reason)) return BadRequest(new { code = "invalid_spoken_report" });
+        await claims.ReportAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request.Reason, request.MessageId, ct);
+        return NoContent();
+    }
+
+    [HttpPost("spoken-test")]
+    public async Task<IActionResult> SpokenTest([FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        var (messageId, reason) = await claims.CreateTestAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), ct);
+        return Ok(new { messageId, reason });
     }
 
     [HttpPost("home-observation")]

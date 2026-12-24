@@ -4,6 +4,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
@@ -51,7 +52,11 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             }
             if (activity.IdleMilliseconds > ReminderDeliveryContext.MaximumIdleMilliseconds &&
                 !await db.Nodes.AnyAsync(n => n.Id == nodeId &&
-                    (n.Platform == NodePlatform.Windows || n.Platform == NodePlatform.Linux), ct)) return null;
+                    (n.Platform == NodePlatform.Windows || n.Platform == NodePlatform.Linux), ct))
+            {
+                context.RecordReason(nodeId, "no_recent_activity");
+                return null;
+            }
         }
         if (!context.RegisterCandidateIfCurrent(nodeId, activity))
         {
@@ -149,21 +154,61 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
     private async Task<bool> HasRecentClaimAsync(DateTimeOffset now, CancellationToken ct)
     {
         var cutoff = now - AnnouncementSpacing;
-        var recent = db.ChatMessages.AsNoTracking().Where(m => m.IsProactive && m.CreatedAt > cutoff && m.MetadataJson != null &&
-            db.Conversations.Any(c => c.Id == m.ConversationId && c.IsPrimary));
+        var metadata = await db.ChatMessages.AsNoTracking().Where(m => m.IsProactive && m.CreatedAt > cutoff && m.MetadataJson != null &&
+            db.Conversations.Any(c => c.Id == m.ConversationId && c.IsPrimary)).Select(m => m.MetadataJson!).ToArrayAsync(ct);
 
         // Spacing exceeds the eligibility window, so it also prevents duplicate claims for the same occurrence after a retry or restart.
-        if (db.Database.IsNpgsql())
-            return await recent.AnyAsync(m => EF.Functions.JsonExists(m.MetadataJson!, ClaimMetadataKey), ct);
-
-        var metadata = await recent.Select(m => m.MetadataJson!).ToArrayAsync(ct);
+        // A released claim (playback failed, or a test sentence) does not count.
         foreach (var json in metadata)
         {
             using var document = JsonDocument.Parse(json);
-            if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(ClaimMetadataKey, out _))
+            if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(ClaimMetadataKey, out var notice) &&
+                !(notice.ValueKind == JsonValueKind.Object && notice.TryGetProperty("released", out var released) && released.ValueKind == JsonValueKind.True))
                 return true;
         }
         return false;
+    }
+
+    // Reasons a desktop reports itself; the server cannot see these gates.
+    public static readonly IReadOnlySet<string> DeviceReasons = new HashSet<string>
+    {
+        "spoken_off", "session_not_active", "no_recent_activity", "do_not_disturb", "output_muted", "output_unavailable",
+        "private_audio_required", "playback_failed"
+    };
+
+    // A failed playback releases the claim, so the next attempt is not held back for the announcement spacing.
+    public async Task ReportAsync(Guid nodeId, string reason, Guid? messageId, CancellationToken ct)
+    {
+        context.RecordReason(nodeId, reason);
+        if (messageId is not { } id) return;
+        await transactions.Locked(async () =>
+        {
+            var message = await db.ChatMessages.SingleOrDefaultAsync(m => m.Id == id && m.IsProactive, ct);
+            if (message?.MetadataJson is not { } json || JsonNode.Parse(json) is not JsonObject root ||
+                root[ClaimMetadataKey] is not JsonObject notice || !Guid.TryParse((string?)notice["nodeId"], out var owner) || owner != nodeId)
+                return false;
+            notice["released"] = true;
+            message.AttachAuditData(message.Model, message.PromptSnapshot, message.RuntimeContextSnapshot, root.ToJsonString());
+            return true;
+        }, ct);
+    }
+
+    // Test sentence for "Testar agora": a released message, so it never blocks a real reminder.
+    public async Task<(Guid? MessageId, string? Reason)> CreateTestAsync(Guid nodeId, CancellationToken ct)
+    {
+        if (await ReminderDeliveryContext.FindReferencePhoneAsync(db, ct) is null) return (null, "no_reference_phone");
+        var id = await transactions.Locked<Guid>(async () =>
+        {
+            var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
+            var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + "teste do lembrete falado.", clock.GetUtcNow());
+            message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
+            {
+                spokenReminder = new { reminderId = Guid.NewGuid(), Generation = 1, nodeId, released = true }
+            }));
+            db.ChatMessages.Add(message);
+            return message.Id;
+        }, ct);
+        return (id, null);
     }
 
     private static string LiteralMarkdown(string text)

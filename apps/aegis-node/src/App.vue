@@ -31,6 +31,7 @@ import { checkUpdate } from './services/updates';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
 import { remindersApi } from './services/domains';
+import { spokenReasonText } from './services/spokenReasons';
 import type { NativeSpokenReminder, SpokenReminder, SpokenReminderAdapter, SpokenReminderReadiness } from '@aegis/client/services/spokenReminders';
 const RemindersPanel = defineAsyncComponent(() => import('./components/RemindersPanel.vue'));
 const PlacesPanel = defineAsyncComponent(() => import('./components/PlacesPanel.vue'));
@@ -74,6 +75,28 @@ async function loadSpokenReminderPreference() {
   }
 }
 onMounted(() => void loadSpokenReminderPreference());
+const spokenState = ref('');
+const spokenTesting = ref(false);
+async function loadSpokenState() {
+  try {
+    const { reason } = await remindersApi<{ reason: string | null }>('spokenStatus', {});
+    spokenState.value = reason ? `Último lembrete não falou. ${spokenReasonText(reason)}` : '';
+  } catch {
+    spokenState.value = '';
+  }
+}
+async function testSpokenReminder() {
+  spokenTesting.value = true;
+  try {
+    const result = await invoke<{ ok: boolean; reason: string | null }>('node_spoken_reminders_test');
+    spokenState.value = result.ok ? 'Teste falado. A presença em casa só é conferida quando um lembrete vence.' : `Não falou. ${spokenReasonText(result.reason)}`;
+  } catch {
+    spokenState.value = 'Não foi possível fazer o teste.';
+  } finally {
+    spokenTesting.value = false;
+  }
+}
+watch(() => section.value === 'reminders' && identity.value?.state === 'paired', open => { if (open) void loadSpokenState(); }, { immediate: true });
 async function setSpeakReminders(enabled: boolean) {
   if (spokenPreferenceBusy.value) return;
   const previous = speakReminders.value;
@@ -307,6 +330,10 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
             <input id="spoken-reminders" type="checkbox" class="settings-switch" :checked="speakReminders" :disabled="spokenPreferenceBusy" @change="setSpeakReminders(($event.target as HTMLInputElement).checked)" />
           </div>
           <p v-if="spokenPreferenceError" class="settings-error" role="status">{{ spokenPreferenceError }}</p>
+          <p v-if="spokenState" class="settings-status" role="status">{{ spokenState }}</p>
+          <div v-if="desktopVoicePlatform" class="settings-row">
+            <button type="button" :disabled="spokenTesting || !speakReminders" @click="testSpokenReminder">Testar agora</button>
+          </div>
           <details class="settings-help">
             <summary>Saiba mais</summary>
             <p>Em casa, atividade recente ou mídia tocando no computador pode liberar a fala. No horário de silêncio do Wi-Fi, a fala exige uma saída privada.</p>
