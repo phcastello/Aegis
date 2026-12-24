@@ -85,6 +85,11 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
    catch(_:Exception) { invoke.reject("Não foi possível verificar o Wi-Fi de casa.") }
   }
  }
+ @Command fun spokenPreference(invoke:Invoke) {
+  val args=invoke.getArgs()
+  homeNetwork(invoke) { context -> NodeSpokenReminder.preference(context, if(args.has("enabled")) args.getBoolean("enabled") else null) }
+ }
+ @Command fun spokenTest(invoke:Invoke) { homeNetwork(invoke, NodeSpokenReminder::test) }
  @Command fun syncGeofences(invoke:Invoke) {
   NodeGeofences.background {try{invoke.resolve(JSObject(NodeGeofences.sync(activity).toString()))}catch(_:Exception){invoke.reject("Sincronização pendente. Verifique a conexão e as permissões.")} }
  }
