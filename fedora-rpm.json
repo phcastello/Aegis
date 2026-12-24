@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "version": "0.10.0-unstable.31",
-  "pub_date": "2026-12-24T03:51:18.035Z",
-  "sourceCommit": "a18062bcededef747e8a6c2fcd896277652b09ac",
+  "version": "0.10.0-unstable.32",
+  "pub_date": "2026-12-24T16:42:05.586Z",
+  "sourceCommit": "bbdd39cd302a4a77ed28984d41820bdf3fc7490d",
   "platforms": {
     "linux-x86_64-rpm": {
-      "url": "https://github.com/phcastello/Aegis/releases/download/node-fedora-v0.10.0-unstable.31/Aegis-Fedora-x86_64.rpm",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcXhlR2hSTzc1akRJQVVTaGllKzhCeVVUeUx3eGpCZDArTXBiWjRxZzYwb0ZGenYweEJad1BlRXByYTVKN2pkVkRodVFwdEdrYkRHTnJ3d3haT1FxVEFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDg0ODI0CWZpbGU6QWVnaXMtRmVkb3JhLXg4Nl82NC5ycG0JdmVyc2lvbjowLjEwLjAtdW5zdGFibGUuMzEKOVFUeEkyWWdBb3gySmdlNjVZbmRabVhwKzhQbTlZbFlUM0ovU3VaOGgzRXVTaGJGTTY1aU5tc1F3VWNoR1NIOW0wM2ZpZjJEQ292ek5WR1FYTXpVREE9PQo=",
-      "sha256": "4ca16fa3e83e2788d4602c363ecd41a4b0b055b6f8c63708d09e6b17bf1cb74f"
+      "url": "https://github.com/phcastello/Aegis/releases/download/node-fedora-v0.10.0-unstable.32/Aegis-Fedora-x86_64.rpm",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRaWlWMm9xQkRNcTVHOHg0M2VaMEFmVzRHVGdkT2xiUURvY09zL2lEZDRRcVZMRm41WmRTeGV1QjB1cndlZkNnMG9hZEQwYlgvSVFNY3AvdFd6bVB1dysrUDNCcnJBb2dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTMxMjc4CWZpbGU6QWVnaXMtRmVkb3JhLXg4Nl82NC5ycG0JdmVyc2lvbjowLjEwLjAtdW5zdGFibGUuMzIKdG1wZnJ3ZnJkdTQxSngweThUczVaWmYvT0RqYnhCNDdSYi9kZkNEdzY5R1QxRFRtQ2lxblZJK3V2THRaN0c4WDhrS2FuNEp3VzRRUEI3ZXIwSGFXREE9PQo=",
+      "sha256": "0106bcbfcac8cc07f5d8777040c6971d22e02e052efff9b2625cbfc2b58d2651"
     }
   }
 }
