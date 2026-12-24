@@ -155,7 +155,7 @@ class MainActivity : TauriActivity() {
   }
   override fun onResume() {
     super.onResume()
-    readResumed=true
+    readResumed=true;NodeSpokenReminder.appResumed=true
     NodeConversationChanges.listener=conversationChanged
     voiceSearchGeneration++
     NodeConversationChanges.voiceSearchListener=voiceSearchProgress
@@ -173,7 +173,7 @@ class MainActivity : TauriActivity() {
     NodeHandsFree.runtime(this).recoverFromSystem()
   }
   override fun onPause() {
-    readResumed=false
+    readResumed=false;NodeSpokenReminder.appResumed=false
     lastReminderInputAt=0
     if(NodeConversationChanges.listener===conversationChanged)NodeConversationChanges.listener=null
     voiceSearchGeneration++
