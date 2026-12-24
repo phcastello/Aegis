@@ -51,7 +51,7 @@ test('everyone else goes by the family of the kind, each with its caption', () =
 });
 
 test('the common English kinds of the server map to the looks, the unknown stays neutral', () => {
-  for (const [kind, name] of [['PERSON', 'Pessoa'], ['PET', 'Animal'], ['ANIMAL', 'Animal'], ['PLACE', 'Lugar'], ['PROJECT', 'Projeto'], ['EVENT', 'Evento'], ['DEVICE', 'Coisa'], ['SOFTWARE', 'Coisa'], ['SERVICE', 'Coisa'], ['GAME', 'Coisa'], ['ORGANIZATION', 'Organização'], ['TEAM', 'Organização']]) {
+  for (const [kind, name] of [['PERSON', 'Pessoa'], ['PET', 'Animal'], ['ANIMAL', 'Animal'], ['PLACE', 'Lugar'], ['PROJECT', 'Projeto'], ['EVENT', 'Evento'], ['DEVICE', 'Coisa'], ['SOFTWARE', 'Coisa'], ['SERVICE', 'Coisa'], ['GAME', 'Jogo'], ['ORGANIZATION', 'Organização'], ['TEAM', 'Organização']]) {
     assert.equal(labels.kindName(kind), name, kind);
     assert.equal(labels.kindLook(kind).known, true, kind);
   }

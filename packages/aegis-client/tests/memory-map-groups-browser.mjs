@@ -91,7 +91,8 @@ const tap = (page, platform, p) => platform === 'phone' ? page.touchscreen.tap(p
 async function run(tag, { viewport, platform, throttle = 1, entities, facts, mutate, shoot = true, interact = true }) {
   const context = await browser.newContext({ viewport, hasTouch: platform === 'phone', deviceScaleFactor: platform === 'phone' ? 2 : 1, timezoneId: 'America/Sao_Paulo' });
   const page = await newPage(context, platform === 'phone' ? 'android' : 'windows');
-  const made = groupedData({ entities, facts });
+  // AEGIS_MM_DATA: a response saved from a real server, to look at one's own memory on this machine
+  const made = process.env.AEGIS_MM_DATA ? { data: JSON.parse(readFileSync(process.env.AEGIS_MM_DATA, 'utf8')), details: {} } : groupedData({ entities, facts });
   mapBody = made.data; details = made.details;
   if (mutate) mutate(mapBody);
   const cdp = await context.newCDPSession(page);

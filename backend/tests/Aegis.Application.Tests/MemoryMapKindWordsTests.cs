@@ -54,7 +54,7 @@ public sealed class MemoryMapKindWordsTests
                 Assert.Equal(key, MemoryMapGroups.TypeKey($" {word.ToUpperInvariant()}_ "));
             }
         }
-        Assert.Equal("THING", MemoryMapGroups.TypeKey("VIDEO_GAME"));
+        Assert.Equal("GAME", MemoryMapGroups.TypeKey("VIDEO_GAME"));
         Assert.Equal("PLACE", MemoryMapGroups.TypeKey("Lugár"));
         Assert.Equal("GARDEN_PLANT", MemoryMapGroups.TypeKey("garden plant"));
     }

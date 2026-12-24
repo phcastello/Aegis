@@ -68,7 +68,7 @@ export function linkChipText(link: LinkLike, factTextById: ReadonlyMap<string, s
 }
 
 // Looks of the map. The server stores English upper case kinds (PERSON, PET, SOFTWARE...); the prototype's own words work too.
-export type KindKey = 'pessoa' | 'animal' | 'projeto' | 'lugar' | 'coisa' | 'evento' | 'organizacao';
+export type KindKey = 'pessoa' | 'animal' | 'projeto' | 'lugar' | 'coisa' | 'jogo' | 'evento' | 'organizacao';
 export type Family = 'people' | 'places' | 'things' | 'events';
 
 export const KIND_LOOKS: Record<KindKey, { one: string; many: string; hue: string; icon: string; family: Family }> = {
@@ -77,6 +77,7 @@ export const KIND_LOOKS: Record<KindKey, { one: string; many: string; hue: strin
   projeto: { one: 'Projeto', many: 'Projetos', hue: '#8fd0ff', family: 'things', icon: 'M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5ZM3.5 12 12 16.5 20.5 12M3.5 16 12 20.5 20.5 16' },
   lugar: { one: 'Lugar', many: 'Lugares', hue: '#7fe3b6', family: 'places', icon: 'M12 21s6.5-5.6 6.5-10.8a6.5 6.5 0 0 0-13 0C5.5 15.4 12 21 12 21ZM12 12.8a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z' },
   coisa: { one: 'Coisa', many: 'Coisas', hue: '#d6e0f5', family: 'things', icon: 'M12 3 4.5 7.3v9.4L12 21l7.5-4.3V7.3L12 3ZM4.5 7.3 12 11.6l7.5-4.3M12 11.6V21' },
+  jogo: { one: 'Jogo', many: 'Jogos', hue: '#a9e27a', family: 'things', icon: 'M7.5 8h9a4.5 4.5 0 0 1 4.4 5.4l-.6 2.8a2.3 2.3 0 0 1-4 1L14.5 15h-5l-1.8 2.2a2.3 2.3 0 0 1-4-1l-.6-2.8A4.5 4.5 0 0 1 7.5 8ZM8.5 10.2v3M7 11.7h3M15.5 11.7h.01M17.5 11.7h.01' },
   evento: { one: 'Evento', many: 'Eventos', hue: '#ffd27a', family: 'events', icon: 'M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4M6 6l2.6 2.6M15.4 15.4 18 18M18 6l-2.6 2.6M8.6 15.4 6 18' },
   organizacao: { one: 'Organização', many: 'Organizações', hue: '#f0a6d2', family: 'things', icon: 'M4.5 20V9.5L12 5l7.5 4.5V20M9 20v-5h6v5M4.5 20h15' }
 };
@@ -93,7 +94,8 @@ const KIND_WORDS: Record<KindKey, string[]> = {
   animal: ['animal', 'pet', 'dog', 'cat', 'bird', 'horse', 'fish', 'creature', 'animais'],
   projeto: ['projeto', 'project', 'task', 'goal', 'plan', 'idea', 'repository', 'repo', 'course', 'study', 'projetos'],
   lugar: ['lugar', 'place', 'location', 'city', 'town', 'country', 'region', 'state', 'address', 'venue', 'home', 'house', 'building', 'street', 'store', 'shop', 'restaurant', 'park', 'school', 'office', 'geo', 'gpe', 'loc', 'fac', 'lugares'],
-  coisa: ['coisa', 'thing', 'object', 'item', 'device', 'software', 'app', 'application', 'service', 'tool', 'product', 'vehicle', 'car', 'book', 'document', 'file', 'account', 'game', 'food', 'drink', 'medication', 'medicine', 'brand', 'website', 'concept', 'topic', 'skill', 'hobby', 'music', 'movie', 'song', 'artwork', 'media', 'work', 'misc', 'coisas', 'jogo', 'jogos', 'games', 'videogame', 'videogames'],
+  coisa: ['coisa', 'thing', 'object', 'item', 'device', 'software', 'app', 'application', 'service', 'tool', 'product', 'vehicle', 'car', 'book', 'document', 'file', 'account', 'food', 'drink', 'medication', 'medicine', 'brand', 'website', 'concept', 'topic', 'skill', 'hobby', 'music', 'movie', 'song', 'artwork', 'media', 'work', 'misc', 'coisas', 'objeto', 'objetos'],
+  jogo: ['jogo', 'game', 'jogos', 'games', 'videogame', 'videogames'],
   evento: ['evento', 'event', 'meeting', 'trip', 'travel', 'party', 'appointment', 'holiday', 'birthday', 'occasion', 'celebration', 'eventos'],
   organizacao: ['organizacao', 'organization', 'organisation', 'org', 'company', 'team', 'group', 'club', 'band', 'institution', 'business', 'employer', 'community', 'corporation', 'agency', 'union', 'organizacoes']
 };

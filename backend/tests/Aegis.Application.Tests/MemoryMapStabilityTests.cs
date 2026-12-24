@@ -143,32 +143,32 @@ public sealed class MemoryMapStabilityTests
     {
         var lab = new Lab(false);
         // Thirteen bond groups of four people. Facts (claims that touch the members) fall by two per group: 40, 38 ... 16.
-        // Each member's claims sit on two days only, so nobody becomes an entity group.
+        // Each member's claims sit on two days only, so nobody becomes an entity group. The people's own kind takes one place.
         var groupMembers = new List<Guid[]>();
         for (var k = 0; k < 13; k++)
         {
             var kind = $"TIPO{(char)('A' + k)}_DE";
-            var members = Enumerable.Range(0, 4).Select(i => lab.Add($"Membro {k}-{i}", $"tipo{(char)('a' + k)}")).ToArray();
+            var members = Enumerable.Range(0, 4).Select(i => lab.Add($"Membro {k}-{i}", "pessoa")).ToArray();
             foreach (var member in members) lab.Bonds.Add(new(lab.Owner, member, kind, Now.AddDays(-400), true));
             for (var f = 0; f < 40 - 2 * k; f++) lab.Told(Now.AddDays(-40 - f % 2), lab.Owner, members[f % 4]);
             groupMembers.Add(members);
         }
-        var lastFeatured = "b:TIPOL_DE";
-        var challenger = "b:TIPOM_DE";
+        var lastFeatured = "b:TIPOK_DE";
+        var challenger = "b:TIPOL_DE";
         var before = lab.Run();
         Assert.True(before.Groups.Count(g => g.Featured) == 12 && before.Groups.Any(g => g.Key == lastFeatured && g.Featured),
             string.Join(' ', before.Groups.Select(g => $"{g.Key}{(g.Featured ? "*" : "")}:{g.Members.Count}")));
         Assert.DoesNotContain(before.Groups, g => g.Key == challenger && g.Featured);
 
-        // Three more facts put the challenger at 19 against 18: ahead, but not by a fifth. The holder keeps the place.
-        for (var f = 0; f < 3; f++) lab.Told(Now.AddHours(-f - 1), lab.Owner, groupMembers[12][f % 4]);
+        // Three more facts put the challenger at 21 against 20: ahead, but not by a fifth. The holder keeps the place.
+        for (var f = 0; f < 3; f++) lab.Told(Now.AddHours(-f - 1), lab.Owner, groupMembers[11][f % 4]);
         var close = lab.Run();
         Assert.Contains(close.Groups, g => g.Key == lastFeatured && g.Featured);
         Assert.DoesNotContain(close.Groups, g => g.Key == challenger && g.Featured);
         Assert.Equal(12, close.Groups.Count(g => g.Featured));
 
-        // Six more (22 >= 1.2 x 18) win the place.
-        for (var f = 3; f < 6; f++) lab.Told(Now.AddHours(-f - 1), lab.Owner, groupMembers[12][f % 4]);
+        // Six more (24 >= 1.2 x 20) win the place.
+        for (var f = 3; f < 6; f++) lab.Told(Now.AddHours(-f - 1), lab.Owner, groupMembers[11][f % 4]);
         var clear = lab.Run();
         Assert.Contains(clear.Groups, g => g.Key == challenger && g.Featured);
         Assert.DoesNotContain(clear.Groups, g => g.Key == lastFeatured && g.Featured);

@@ -471,9 +471,10 @@ public static partial class StagingImport
 
         private async Task<Guid> FollowMergeAsync(Guid id, CancellationToken ct)
         {
-            var entity = await db.MemoryEntities.FirstAsync(e => e.Id == id, ct);
             Inc("entities_matched");
-            return entity.MergedIntoId ?? entity.Id;
+            var seen = new HashSet<Guid>();
+            while (seen.Add(id) && await db.MemoryEntities.Where(e => e.Id == id).Select(e => e.MergedIntoId).FirstAsync(ct) is { } next) id = next;
+            return id;
         }
 
         // The entity line of provenance, written only for entities a claim actually used.

@@ -106,6 +106,8 @@ A pasta `--state` guarda `provenance/<id do proprietário>/<provedor>.jsonl` (ac
 | `trace <id local>` | Mostra de qual conversa, mensagem e execução veio a afirmação. |
 | `ask` | Faz perguntas à busca local, uma por linha em JSON na entrada padrão. Os textos só aparecem com `--show`. |
 
+Entidades marcadas como `match_required` no lote pedem uma decisão cada (`new`, `hold`, o id local ou `ext:<outra>`): nome parecido não prova identidade.
+
 Para outro lote no mesmo formato, repita `import` com a pasta e as decisões dele. O que já entrou é reconhecido pelos identificadores de origem, mesmo depois de corrigido, unido, renomeado ou esquecido.
 
 **Papel do proprietário.** O nome dele no texto não prova participação. A ferramenta decide pela estrutura da frase e das relações; o que ela não consegue decidir entra sem ligação e aparece como `owner_undetermined`.

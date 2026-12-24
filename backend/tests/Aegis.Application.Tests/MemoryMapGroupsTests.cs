@@ -376,13 +376,24 @@ public sealed class MemoryMapGroupsTests
         for (var i = 0; i < 3; i++) w.Add($"Game {i}", "VIDEO_GAME");
         for (var i = 0; i < 3; i++) w.Add($"Jogo {i}", "Jogo");
         var result = w.Run();
-        var group = Assert.Single(result.Groups, g => g.Key == "t:THING");
-        Assert.Equal("Coisas", group.Label);
+        var group = Assert.Single(result.Groups, g => g.Key == "t:GAME");
+        Assert.Equal("Jogos", group.Label);
         Assert.Equal(6, group.Members.Count);
         Assert.DoesNotContain(result.Groups, g => g.Key == "t:JOGO");
     }
 
-    // An unknown kind works: it keeps its own words and its caption is the kind in title case, without a guessed plural.
+    // Things the owner uses or plays are grouped by their kind; only someone, or a word like "family", makes a bond.
+    [Fact]
+    public void A_role_word_of_a_thing_is_not_a_bond()
+    {
+        var w = new World();
+        for (var i = 0; i < 5; i++) w.Bonds.Add(new(w.Owner, w.Add($"Ferramenta {i}", "objeto"), "USAVA", Now.AddDays(-9), true));
+        for (var i = 0; i < 4; i++) w.Bonds.Add(new(w.Add($"Parentes {i}", "grupo"), w.Owner, "TIOS_DE", Now.AddDays(-9), true));
+        var bond = Assert.Single(w.Run().Groups, g => g.Kind == "bond");
+        Assert.Equal("Família", bond.Label);
+    }
+
+    // An unknown kind works: it keeps its own words and its caption is the kind in title case, in the plural when that is only an "s".
     [Fact]
     public void An_unknown_kind_forms_its_own_group_captioned_by_its_words()
     {

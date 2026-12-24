@@ -30,6 +30,9 @@ public static class MemoryMapGroups
     public const double DefaultResolution = 1.0;
     // Featured groups get a caption at once; the last place is held by the checkpoint holder unless a challenger wins by the margin.
     public const int MaxFeatured = 12;
+    public const int FeaturedEntities = 5;
+    public const int FeaturedBonds = 2;
+    public const int FeaturedThemes = 2;
     public const double FeaturedMargin = 0.2;
     // Score thresholds: tuned with the synthetic sets only (tests), never with one real memory.
     public const double High = 4.0;
@@ -71,7 +74,7 @@ public static class MemoryMapGroups
     private static readonly Dictionary<string, string> TypeLabels = new(StringComparer.Ordinal)
     {
         ["PERSON"] = "Pessoas", ["PLACE"] = "Lugares", ["THING"] = "Coisas", ["PROJECT"] = "Projetos",
-        ["EVENT"] = "Eventos", ["PET"] = "Animais", ["ORGANIZATION"] = "Organizações",
+        ["EVENT"] = "Eventos", ["PET"] = "Animais", ["ORGANIZATION"] = "Organizações", ["GAME"] = "Jogos",
     };
 
     public static Result Build(IReadOnlyList<Claim> claimInput, IReadOnlyList<Bond> bondInput, IReadOnlyList<Entity> entityInput,
@@ -139,7 +142,10 @@ public static class MemoryMapGroups
         string? KindCached(string text) => kindWords.TryGetValue(text, out var k) ? k : kindWords[text] = KindOf(text);
         void Record(Guid person, string? kind)
         {
-            if (kind is null || !byId.ContainsKey(person)) return;
+            // Words like "sister" or "friend" are a bond whoever they name ("my sisters" may be recorded as a group). Any other word is
+            // one only for someone: a thing the owner used, played or bought is grouped by its own kind.
+            if (kind is null || !byId.TryGetValue(person, out var who) ||
+                who.Kind is not ("PERSON" or "PET") && BondVocabulary.All(v => v.Kind != kind)) return;
             if (!kindOf.TryGetValue(person, out var prior) || PreferKind(kind, prior)) kindOf[person] = kind;
         }
         foreach (var bond in bonds)
@@ -215,8 +221,10 @@ public static class MemoryMapGroups
         return new(new Result(groups, primary), anchors, themes, featured.ToList());
     }
 
-    // Featured: the groups that get a caption at once, ranked by facts (current claims that touch them). Eleven places go
-    // to the strongest; the twelfth is kept by the checkpoint holder unless a challenger wins by FeaturedMargin.
+    // Featured: the groups that get a caption at once. The broad kinds touch the most facts of any memory, so by facts alone they
+    // would hide what is particular to this one: entities, bonds and themes have places of their own, and the rest go by facts.
+    // An entity counts the facts it takes part in, the others the facts that touch a member. The last place of each share is kept
+    // by the checkpoint holder unless a challenger wins by FeaturedMargin.
     private static HashSet<string> FeaturedKeys(List<MemoryMapGroup> groups, Claim[] claims, IReadOnlySet<Guid> owners, IReadOnlyList<string> previousFeatured)
     {
         // One pass over the claims: each current claim counts once for every group that holds one of its non-owner participants.
@@ -237,14 +245,25 @@ public static class MemoryMapGroups
                 if (!owners.Contains(entity) && groupsOf.TryGetValue(entity, out var keys)) touched.UnionWith(keys);
             foreach (var key in touched) facts[key]++;
         }
-        var ranked = groups.Select(g => g.Key).OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).ToList();
-        var top = ranked.Take(MaxFeatured - 1).ToHashSet();
-        var challenger = ranked.Skip(MaxFeatured - 1).FirstOrDefault();
-        var holder = previousFeatured.Where(k => facts.ContainsKey(k) && !top.Contains(k))
-            .OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).FirstOrDefault();
-        var last = challenger;
-        if (holder is not null && (challenger is null || facts[challenger] < (1 + FeaturedMargin) * facts[holder])) last = holder;
-        if (last is not null) top.Add(last);
+        foreach (var g in groups.Where(g => g.EntityId is not null))
+            facts[g.Key] = claims.Count(c => c.Current && c.Participants.Any(p => p.Entity == g.EntityId));
+        var top = new HashSet<string>(StringComparer.Ordinal);
+        void Take(IEnumerable<MemoryMapGroup> from, int places)
+        {
+            var ranked = from.Select(g => g.Key).Where(k => !top.Contains(k)).OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).ToList();
+            if (places <= 0 || ranked.Count == 0) return;
+            top.UnionWith(ranked.Take(places - 1));
+            var challenger = ranked.Skip(places - 1).FirstOrDefault();
+            var holder = ranked.Skip(places - 1).FirstOrDefault(previousFeatured.Contains);
+            if ((holder is not null && facts[challenger!] < (1 + FeaturedMargin) * facts[holder] ? holder : challenger) is { } last) top.Add(last);
+        }
+        Take(groups.Where(g => g.Kind == "entity"), FeaturedEntities);
+        Take(groups.Where(g => g.Kind == "bond"), FeaturedBonds);
+        // A theme that holds an entity already shown would name the same thing twice.
+        var shown = groups.Where(g => top.Contains(g.Key) && g.EntityId is not null).Select(g => g.EntityId!.Value).ToHashSet();
+        var themes = groups.Where(g => g.Kind == "theme" && !g.Members.Any(shown.Contains)).ToList();
+        Take(themes, FeaturedThemes);
+        Take(groups.Where(g => g.Kind != "theme" || themes.Contains(g)), MaxFeatured - top.Count);
         return top;
     }
 
@@ -414,13 +433,14 @@ public static class MemoryMapGroups
         ["animal"] = ["animal", "pet", "dog", "cat", "bird", "horse", "fish", "creature", "animais"],
         ["projeto"] = ["projeto", "project", "task", "goal", "plan", "idea", "repository", "repo", "course", "study", "projetos"],
         ["lugar"] = ["lugar", "place", "location", "city", "town", "country", "region", "state", "address", "venue", "home", "house", "building", "street", "store", "shop", "restaurant", "park", "school", "office", "geo", "gpe", "loc", "fac", "lugares"],
-        ["coisa"] = ["coisa", "thing", "object", "item", "device", "software", "app", "application", "service", "tool", "product", "vehicle", "car", "book", "document", "file", "account", "game", "food", "drink", "medication", "medicine", "brand", "website", "concept", "topic", "skill", "hobby", "music", "movie", "song", "artwork", "media", "work", "misc", "coisas", "jogo", "jogos", "games", "videogame", "videogames"],
+        ["coisa"] = ["coisa", "thing", "object", "item", "device", "software", "app", "application", "service", "tool", "product", "vehicle", "car", "book", "document", "file", "account", "food", "drink", "medication", "medicine", "brand", "website", "concept", "topic", "skill", "hobby", "music", "movie", "song", "artwork", "media", "work", "misc", "coisas", "objeto", "objetos"],
+        ["jogo"] = ["jogo", "game", "jogos", "games", "videogame", "videogames"],
         ["evento"] = ["evento", "event", "meeting", "trip", "travel", "party", "appointment", "holiday", "birthday", "occasion", "celebration", "eventos"],
         ["organizacao"] = ["organizacao", "organization", "organisation", "org", "company", "team", "group", "club", "band", "institution", "business", "employer", "community", "corporation", "agency", "union", "organizacoes"],
     };
     public static readonly IReadOnlyDictionary<string, string> KindGroupKeys = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-["pessoa"] = "PERSON", ["animal"] = "PET", ["projeto"] = "PROJECT", ["lugar"] = "PLACE", ["coisa"] = "THING", ["evento"] = "EVENT", ["organizacao"] = "ORGANIZATION"
+["pessoa"] = "PERSON", ["animal"] = "PET", ["projeto"] = "PROJECT", ["lugar"] = "PLACE", ["coisa"] = "THING", ["jogo"] = "GAME", ["evento"] = "EVENT", ["organizacao"] = "ORGANIZATION"
     };
     private static readonly Dictionary<string, string> KindLookup = KindFamilies
         .SelectMany(f => f.Value.Select(word => (word, Key: KindGroupKeys[f.Key]))).ToDictionary(x => x.word, x => x.Key, StringComparer.Ordinal);
@@ -441,7 +461,10 @@ public static class MemoryMapGroups
 
     private static string TypeLabel(string type) =>
         TypeLabels.TryGetValue(type, out var label) ? label
-        : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(type.ToLowerInvariant().Replace('_', ' '));
+        : Plural(CultureInfo.InvariantCulture.TextInfo.ToTitleCase(type.ToLowerInvariant().Replace('_', ' ')));
+
+    // The name of a group of things of a kind the words above do not list. Only the regular ending; a word that is already plural stays.
+    private static string Plural(string word) => word.Length > 2 && "aeiouáéíóú".Contains(word[^1]) ? word + "s" : word;
 
     // Predicate or role words, accent-free and upper case: "FILHO_DE", "irmã" and "FRIEND_OF" are all understood.
     // A predicate without a vocabulary word keeps its own words as the kind: "MENTOR_OF" forms its own bond kind.

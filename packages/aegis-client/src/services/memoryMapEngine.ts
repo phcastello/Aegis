@@ -157,11 +157,13 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   const countF = (n: Star, m: number) => { let c = 0; for (const f of n.F) if (f.i <= m) c++; return c; };
   let RANKED: Star[] = NODES.slice();
   function applyTime() {
+    // Brightness is relative to the star with most facts, so a long history does not turn every group into one white spot.
+    const glowFull = Math.log(1 + NODES.reduce((most, n) => n === SUN ? most : Math.max(most, countF(n, M)), 14));
     for (const n of NODES) {
       const vt = n.s <= M && !n.hid ? 1 : 0;
       if (!initTime && vt && !n.vT) n.fl = 1;            // ignites when it appears
       n.vT = vt; n.cnt = countF(n, M);
-      n.bnT = vt ? Math.log(1 + n.cnt) / Math.log(15) : 0;
+      n.bnT = vt ? Math.log(1 + n.cnt) / glowFull : 0;
     }
     for (const l of LINKS) {
       const vt = (l.s <= M && l.a.vT && l.b.vT) ? 1 : 0, en = isEnded(l, M) ? 1 : 0;
@@ -1172,7 +1174,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
 
   /* ---------- list ---------- */
   const PT = new Intl.Collator('pt');
-  const LIST_ORDER = ['pessoa', 'animal', 'organizacao', 'projeto', 'lugar', 'coisa', 'evento', 'neutro'];
+  const LIST_ORDER = ['pessoa', 'animal', 'organizacao', 'projeto', 'lugar', 'jogo', 'coisa', 'evento', 'neutro'];
   const factsAndLinks = (n: Star, counts: Map<Star, number>) => { const nr = counts.get(n) ?? 0; return n.cnt + (n.cnt === 1 ? ' fato' : ' fatos') + ' · ' + nr + (nr === 1 ? ' ligação' : ' ligações'); };
   function buildList() {
     const sections: ListData['sections'] = []; let total = 0;
