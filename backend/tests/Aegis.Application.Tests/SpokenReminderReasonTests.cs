@@ -25,4 +25,13 @@ public sealed class SpokenReminderReasonTests
         Assert.Null(context.LastReason(laptop));
         Assert.Equal("no_eligible_device", context.LastReason(phone));
     }
+
+    [Theory]
+    [InlineData("in_call")]
+    [InlineData("hands_free_open")]
+    [InlineData("background_blocked")]
+    [InlineData("output_muted")]
+    [InlineData("do_not_disturb")]
+    [InlineData("spoken_off")]
+    public void ThePhoneCanReportEachOfItsOwnGates(string reason) => Assert.Contains(reason, SpokenReminderClaims.DeviceReasons);
 }

@@ -170,7 +170,7 @@ você está em casa, a sessão está bloqueada, o modo não perturbe está ligad
 a saída está sem áudio ou o horário de silêncio pede um fone). O servidor
 guarda só o último motivo de cada aparelho, em memória; ele some ao reiniciar.
 
-**Testar agora** (computador) faz as mesmas verificações do aparelho e fala
+**Testar agora** (computador e celular) faz as mesmas verificações do aparelho e fala
 uma frase curta pelo caminho normal de reprodução, ou diz qual condição
 falhou. A presença em casa só é conferida quando um lembrete vence.
 
@@ -178,3 +178,56 @@ Se a reprodução falhar depois da reserva do aviso, o motivo é registrado e a
 reserva é liberada, então ela não segura a próxima tentativa por um minuto.
 Nenhuma janela de atividade, regra de sessão bloqueada ou escolha do aparelho
 mudou.
+
+## O celular fala sem o app aberto
+
+Com o celular em casa, fora do horário de silêncio e sem nenhum computador em
+uso, o próprio celular fala o lembrete, com a tela apagada se o Android deixar,
+e sem a Aegis aberta. A escolha continua no servidor: um computador em uso agora
+vence, e o celular só entra depois que a eleição existente não acha computador.
+Uma reserva, uma voz. Os limites dos computadores não mudaram.
+
+O mesmo aviso do servidor (FCM de alta prioridade) já mostra a notificação,
+dispara a observação do Wi-Fi de casa e, agora, inicia um serviço em primeiro
+plano de mídia. O serviço espera a eleição (7 s depois do aviso), refaz as
+verificações, pede a reserva, baixa a fala e toca, depois se encerra. A reserva
+usa o pedido do celular com atividade zero, o que o põe depois de qualquer
+computador em uso. O relatório de falha e a liberação da reserva são os mesmos.
+Se a Aegis estiver aberta na tela, ela mesma faz a eleição, como antes.
+
+Antes de qualquer som o celular confere: o interruptor **Lembretes falados**,
+chamada ou toque em andamento, conversa por voz aberta, Não incomodar e o modo
+do toque (silencioso e vibrar não falam). O áudio usa `USAGE_ALARM`, que ignora
+o botão de silêncio, por isso essas verificações vêm antes. Cada motivo vira um
+código registrado no servidor: `spoken_off`, `in_call`, `hands_free_open`,
+`do_not_disturb`, `output_muted`, `background_blocked` (o Android recusou o
+foco de áudio) e `playback_failed`. O horário de silêncio e a presença em casa
+continuam vindo da observação do celular e da eleição (`private_audio_required`,
+`phone_not_home`).
+
+Caminhos, em ordem: (1) serviço em primeiro plano `mediaPlayback`, iniciado
+pelo aviso de alta prioridade, com permissão de alarme exato declarada e áudio
+`USAGE_ALARM`; (2) se o serviço não puder iniciar ou o foco for recusado, uma
+notificação em tela cheia acende a tela, mostra só “Lembrete” (nunca o texto
+privado) e fala de uma tela visível; (3) se isso também não for permitido, fica
+a notificação visual de sempre e o motivo é registrado. A notificação em tela
+cheia exige, no Android 14 ou mais novo, que o dono permita isso para a Aegis; o
+aplicativo avisa com uma frase quando falta. Com o celular desbloqueado e em uso,
+o Android mostra a notificação no alto em vez de abrir a tela, e a fala começa
+ao tocar nela.
+
+O interruptor e **Testar agora** do celular ficam no Android, em
+`SharedPreferences`, para funcionarem sem a janela. **Testar agora** usa as
+mesmas verificações e a mesma reprodução. A presença em casa só é conferida
+quando um lembrete vence.
+
+Permissões acrescentadas: `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `USE_EXACT_ALARM`
+(`SCHEDULE_EXACT_ALARM` até o Android 12L) e `USE_FULL_SCREEN_INTENT`.
+[Áudio em segundo plano no Android 17](https://developer.android.com/about/versions/17/changes/bg-audio) ·
+[Início de serviço em primeiro plano em segundo plano](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
+
+O que só um celular real prova: o serviço iniciar a partir do FCM e falar com a
+tela apagada no Android 17, o foco de áudio com `USAGE_ALARM` sem a exceção de
+while-in-use, o comportamento da tela cheia com o aparelho bloqueado, o Não
+incomodar e o modo silencioso reais, e se uma chamada ou conversa por voz abre
+mesmo as verificações.

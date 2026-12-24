@@ -3,7 +3,7 @@
 // See ADDITIONAL_TERMS.md for the attribution term.
 
 const reasons: Record<string, string> = {
-  spoken_off: 'Desligado neste computador.',
+  spoken_off: 'Desligado neste aparelho.',
   not_paired: 'Este computador ainda não está pareado.',
   no_reference_phone: 'Falta escolher o seu celular em Dispositivos.',
   phone_not_home: 'O celular não confirmou que você está em casa.',
@@ -14,6 +14,9 @@ const reasons: Record<string, string> = {
   output_unavailable: 'A saída de som não está disponível.',
   private_audio_required: 'No horário de silêncio é preciso um fone.',
   playback_failed: 'A fala falhou ao tocar.',
+  in_call: 'O celular está em uma chamada.',
+  hands_free_open: 'Há uma conversa por voz aberta.',
+  background_blocked: 'O Android não deixou falar com a tela apagada.',
   announcement_spacing: 'Outro lembrete falou há menos de um minuto.',
   other_device_chosen: 'Outro aparelho foi escolhido para falar.',
   no_eligible_device: 'Nenhum aparelho estava apto a falar.',

@@ -33,6 +33,8 @@ object NodeHandsFree {
     private var runtime:HandsFreeRuntime?=null
     @Synchronized internal fun runtime(context:Context):HandsFreeRuntime = runtime?:HandsFreeRuntime(context.applicationContext).also{runtime=it}
     fun state(context:Context)=runtime(context).state().toString()
+    /** Never creates the runtime: no runtime means no conversation. */
+    @Synchronized internal fun conversationOpen():Boolean=runtime?.conversationOpen()==true
     fun configure(context:Context,payload:String):String {
         val args=JSONObject(payload);return runtime(context).configure(args.getBoolean("enabled"),args.optBoolean("diagnostic",false)).toString()
     }
@@ -326,6 +328,8 @@ internal class HandsFreeRuntime(private val context:Context) {
         metrics.identity(info.versionName?:"unknown",if(Build.VERSION.SDK_INT>=28)info.longVersionCode.toString() else @Suppress("DEPRECATION") info.versionCode.toString(),modelReady,role,permission,
             modelVersion=model?.version,modelSha256=model?.sha256)
     }
+    /** A conversation the owner is in: not just waiting for the wake word. */
+    internal fun conversationOpen():Boolean=status in setOf("capturing","processing","speaking","manual_audio","continuation")
     fun state():JSONObject {
         // Never hold the audio/control lock while a platform snapshot is in flight.
         val batteryView=batteryState()

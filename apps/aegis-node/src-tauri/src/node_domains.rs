@@ -101,6 +101,31 @@ pub async fn node_reminders(
     id: Option<String>,
     payload: Option<Value>,
 ) -> Result<Value, String> {
+    // The phone keeps its own switch and "Testar agora" natively, so they work without the app on screen.
+    if matches!(operation.as_str(), "spokenPreference" | "spokenTest") {
+        #[cfg(target_os = "android")]
+        {
+            let payload = payload.unwrap_or_else(|| json!({}));
+            let valid = id.is_none()
+                && payload.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || (operation == "spokenPreference"
+                            && fields.len() == 1
+                            && fields.get("enabled").is_some_and(Value::is_boolean))
+                });
+            if !valid {
+                return Err("Dados inválidos.".into());
+            }
+            return app
+                .state::<crate::native_notifications::AndroidBridge>()
+                .0
+                .run_mobile_plugin_async(operation.as_str(), payload)
+                .await
+                .map_err(|_| "Não foi possível acessar os lembretes falados.".into());
+        }
+        #[cfg(not(target_os = "android"))]
+        return Err("Dados inválidos.".into());
+    }
     if operation == "action" {
         let mut body = payload.unwrap_or_else(|| json!({}));
         let identifier = id.clone().ok_or("Identificador necessário.")?;

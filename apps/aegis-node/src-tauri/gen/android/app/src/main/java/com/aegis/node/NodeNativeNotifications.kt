@@ -94,6 +94,7 @@ object NodeNativeNotifications {
       if (reminder != null && result.status in setOf("success", "duplicate", "permission_denied")) runCatching {
         val scope = expectedScope ?: NodeNativeSession.read(context)?.nodeId
         if (scope != null) NodeHomeNetwork.enqueue(context, scope, reminder)
+        if (scope != null && result.status == "success") NodeSpokenReminder.begin(context, scope, reminder.id)
       }
       result
     }

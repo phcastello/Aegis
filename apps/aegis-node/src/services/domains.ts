@@ -28,7 +28,7 @@ export interface MapConfig { tileUrl: string | null; attribution: string; geocod
 export interface SearchResult { name: string; latitude: number; longitude: number }
 type Operation<T extends string> = <R>(operation: T, payload?: object, id?: string) => Promise<R>;
 function domain<T extends string>(command: string): Operation<T> { return (operation, payload, id) => invoke(command, { operation, ...(id ? { id } : {}), ...(payload ? { payload } : {}) }); }
-export const remindersApi = domain<'list' | 'create' | 'update' | 'cancel' | 'action' | 'spokenOpportunity' | 'spokenStatus' | 'claimSpoken' | 'seriesCreate' | 'seriesUpdate' | 'seriesPause' | 'seriesResume' | 'seriesSkip' | 'seriesCancel'>('node_reminders');
+export const remindersApi = domain<'list' | 'create' | 'update' | 'cancel' | 'action' | 'spokenOpportunity' | 'spokenStatus' | 'claimSpoken' | 'spokenPreference' | 'spokenTest' | 'seriesCreate' | 'seriesUpdate' | 'seriesPause' | 'seriesResume' | 'seriesSkip' | 'seriesCancel'>('node_reminders');
 export const placesApi = domain<'list' | 'create' | 'update' | 'remove' | 'search' | 'config'>('node_places');
 export const locationApi = domain<'settings' | 'current' | 'permissions' | 'requestPermission' | 'configureNode' | 'selectSource' | 'homeNetworkStatus' | 'saveHomeNetwork' | 'removeHomeNetwork' | 'clearHomeNetwork' | 'setHomeQuietHours'>('node_location');
 export const geofencesApi = domain<'list' | 'create' | 'update' | 'pause' | 'resume' | 'cancel' | 'sync' | 'diagnostics' | 'verifyPresence'>('node_geofences');

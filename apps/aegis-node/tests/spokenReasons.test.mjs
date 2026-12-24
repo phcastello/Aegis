@@ -8,7 +8,7 @@ import { spokenReasonText } from '../.test-build/services/spokenReasons.js';
 
 test('every reason code the server and the desktop send has a plain sentence', () => {
   for (const code of ['spoken_off', 'no_reference_phone', 'phone_not_home', 'no_recent_activity', 'session_not_active', 'do_not_disturb',
-    'output_muted', 'output_unavailable', 'private_audio_required', 'playback_failed', 'announcement_spacing', 'other_device_chosen'])
+    'output_muted', 'output_unavailable', 'private_audio_required', 'playback_failed', 'in_call', 'hands_free_open', 'background_blocked', 'announcement_spacing', 'other_device_chosen'])
     assert.notEqual(spokenReasonText(code), 'Motivo desconhecido.', code);
   assert.equal(spokenReasonText(null), '');
   assert.equal(spokenReasonText('new_code'), 'Motivo desconhecido.');

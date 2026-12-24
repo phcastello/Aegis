@@ -169,11 +169,11 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
         return false;
     }
 
-    // Reasons a desktop reports itself; the server cannot see these gates.
+    // Reasons a device (computer or phone) reports itself; the server cannot see these gates.
     public static readonly IReadOnlySet<string> DeviceReasons = new HashSet<string>
     {
         "spoken_off", "session_not_active", "no_recent_activity", "do_not_disturb", "output_muted", "output_unavailable",
-        "private_audio_required", "playback_failed"
+        "private_audio_required", "playback_failed", "in_call", "hands_free_open", "background_blocked"
     };
 
     // A failed playback releases the claim, so the next attempt is not held back for the announcement spacing.
