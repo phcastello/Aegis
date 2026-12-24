@@ -39,7 +39,7 @@ function buildLooks(): Record<string, Look> {
   return out;
 }
 
-interface Gesture { mode: 'tap' | 'drag' | 'pan' | 'rot' | 'pinch'; down: number; sx: number; sy: number; node: Star | null; moved: number; rot: boolean; d: number; ang: number; mx: number; my: number; zv: number; t: number; back: Glide | null }
+interface Gesture { mode: 'tap' | 'drag' | 'pan' | 'pinch'; down: number; sx: number; sy: number; node: Star | null; moved: number; d: number; mx: number; my: number; zv: number; t: number; back: Glide | null }
 interface Glide { d: number; f: { x: number; y: number; z: number; l: number }; t: { x: number; y: number; z: number; l: number }; m: { x: number; y: number; z: number; l: number }; sw: number }
 interface Pair { o: Star; l: Thread; sc: number; all: number; rel: number }
 interface Item { o: Star; l: Thread; e: Pair; ang: number; ox: number; oy: number; blk: Block; bx: number; by: number; ra: boolean }
@@ -185,10 +185,10 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   const MIN_S = .06;
   const cam = { x: 0, y: 0, z: 0, s: 1 };
   let W = 0, H = 0, DPR = 1, CX = 0, CY = 0, tCX = 0, tCY = 0, T = 0, vx = 0, vy = 0, panning = false, glide: Glide | null = null, gt = 0, swing = 0, dolly = 0;
-  let uYaw = 0, uPit = 0, tilx = 0, tily = 0, oa = 1, frozen = false;
+  let tilx = 0, tily = 0, oa = 1, frozen = false;
   let m00 = 1, m02 = 0, m10 = 0, m11 = 1, m12 = 0, m20 = 0, m21 = 0, m22 = 1, Dc = D0e, Fc = D0e, PX = 0, PY = 0, PS = 1;
   function setCamMat() {
-    const yaw = oa * .3 * Math.sin(T * .075) + uYaw + tilx + swing, pit = oa * (.11 * Math.sin(T * .05 + 1.2) + .05) + uPit + tily;
+    const yaw = oa * .3 * Math.sin(T * .075) + tilx + swing, pit = oa * (.11 * Math.sin(T * .05 + 1.2) + .05) + tily;
     const c = Math.cos(yaw), s = Math.sin(yaw), cp = Math.cos(pit), sp = Math.sin(pit);
     m00 = c; m02 = s; m10 = sp * s; m11 = cp; m12 = -sp * c; m20 = -cp * s; m21 = sp; m22 = cp * c;
     Dc = D0e * (1 - dolly); Fc = cam.s * Dc;
@@ -199,6 +199,8 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     let dep = Dc - z2; if (dep < 80) dep = 80;
     const k = Fc / dep; PX = CX + x2 * k; PY = CY + y2 * k; PS = k / cam.s;
   }
+  // a caption is held inside the screen, so it must not be offered when what it names is outside the screen or behind the camera
+  const onScreen = (x: number, y: number, scale: number) => scale * 80 < Dc && x >= RG.x0 && x <= RG.x1 && y >= RG.y0 && y <= RG.y1;
   const cv = { x: 0, y: 0, z: 0, l: 0 }; let pcx = 0, pcy = 0, pcz = 0, pcl = 0, zmom: { v: number; x: number; y: number } | null = null, zc: { l: number; z: number } | null = null;
   // flights are cubic Hermite curves that start with the speed the camera has right now and end at rest: no jump when interrupted
   function flyTo(x: number, y: number, z: number, s: number, dur: number) {
@@ -406,7 +408,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
 
   /* ---------- frame update (virtual clock T so tests can settle deterministically) ---------- */
   let HOLD = false, rc = 0, ARR = 0, arrSkipped = false, FDT = 1 / 60, focT = 9, LF: LastFocus | null = null, lifeK = 1;
-  let uYawT = 0, uPitT = 0, rotating = false, gest: Gesture | null = null;
+  let gest: Gesture | null = null;
   const OMEGA = 9.5; // ring stars and neighbours follow their targets like a critically damped spring: they start gently and arrive softly
   function follow(p: number, v: number, t: number, dt: number): [number, number] {
     const d = p - t, c2 = v + OMEGA * d, e = Math.exp(-OMEGA * dt);
@@ -451,7 +453,6 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     const ttx = panning || moving ? clamp(-vx * .00014, -.12, .12) : 0, tty = panning || moving ? clamp(vy * .00010, -.08, .08) : 0;
     const kt = 1 - Math.exp(-dt / .35); tilx += (ttx - tilx) * kt; tily += (tty - tily) * kt;
     const oaT = RM ? 0 : (focusN ? .1 : 1); oa += (oaT - oa) * (RM ? 1 : 1 - Math.exp(-dt / .6));
-    if (!rotating) { uYaw += (uYawT - uYaw) * kl * .5; uPit += (uPitT - uPit) * kl * .5; }
     CX += (tCX - CX) * kl; CY += (tCY - CY) * kl;
     if (Math.abs(tCX - CX) + Math.abs(tCY - CY) > .2) moving = true; else { CX = tCX; CY = tCY; }
     labelTargets();
@@ -534,7 +535,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       c++;
     }
     // unlinked facts: a faint cloud of dust, each grain a tiny ember that floats on its own
-    let dsx = 0, dsy = 0, dsw = 0, dsMinY = 1e9, dsMaxY = -1e9;
+    let dsx = 0, dsy = 0, dsw = 0, dsMinY = 1e9, dsMaxY = -1e9, dsSeen = false;
     for (let i = 0; i < DUSTN; i++) {
       const v = DUSTV[i]; if (v < .02) continue;
       proj(DUSTX[i], DUSTY[i], 0);
@@ -544,10 +545,10 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       ND[o] = x; ND[o + 1] = y; ND[o + 2] = coreR * 8; ND[o + 3] = 0;
       ND[o + 4] = DUST_COL[0]; ND[o + 5] = DUST_COL[1]; ND[o + 6] = DUST_COL[2]; ND[o + 7] = .34 * v * (focusN ? .55 : 1) * (.7 + .3 * Math.sin(T * .8 + ph * 3.1));
       ND[o + 8] = coreR / (coreR * 8); ND[o + 9] = 0; ND[o + 10] = 0; ND[o + 11] = 0;
-      c++; dsx += x * v; dsy += y * v; dsw += v; dsMinY = Math.min(dsMinY, y); dsMaxY = Math.max(dsMaxY, y);
+      c++; dsx += x * v; dsy += y * v; dsw += v; dsMinY = Math.min(dsMinY, y); dsMaxY = Math.max(dsMaxY, y); dsSeen ||= onScreen(x, y, PS);
     }
     NSTAR = c;
-    dustCap = dsw > 0 ? { x: dsx / dsw, y: dsMaxY } : null;
+    dustCap = dsw > 0 && dsSeen ? { x: dsx / dsw, y: dsMaxY } : null;
     if (dustCap) { dustCap.y = dsMaxY; dustTop = dsMinY; }
     // links: quadratic bezier through the projected control point, bowed in depth
     let lc = 0;
@@ -640,8 +641,8 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   function drawIcon(kind: string, x: number, y: number, col: string, al: number) {
     tx.save(); tx.translate(x, y); tx.scale(ICS / 24, ICS / 24); tx.lineWidth = 1.9 * 24 / ICS * .78; tx.lineCap = 'round'; tx.lineJoin = 'round'; tx.strokeStyle = col; tx.globalAlpha = al; tx.stroke(LOOK[kind].p2); tx.restore();
   }
-  function chipText(l: Thread, f: Star) {
-    const base = l.a === f ? l.r + ' →' : '← ' + l.r;
+  function chipText(l: Thread, f: Star, text = l.r) {
+    const base = l.a === f ? text + ' →' : '← ' + text;
     const ended = isEnded(l, M);
     return { short: base, long: base + (ended ? ' · terminou' : l.t === 'i' ? ' · incerto' : ''), dashed: l.t === 'i', ended };
   }
@@ -655,7 +656,8 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     if (big) { blk.cap = kindLine(o).toUpperCase(); blk.capw = mw(blk.cap, F_CAP) + blk.cap.length * 1.4; w = Math.max(w, ICW + blk.capw); h += 15; }
     else if (l) {
       const ct = chipText(l, f); let t = ct.long, cw = mw(t, F_CHIP) + 14; if (cw > tw) { t = ct.short; cw = mw(t, F_CHIP) + 14; }
-      if (cw > tw) { cw = tw; }
+      // too long even so: the phrase is cut, never squeezed, and the arrow stays
+      for (let cut = l.r.replace(/…$/, ''); cw > tw && cut.length > 3;) { cut = cut.slice(0, -1).trimEnd(); t = chipText(l, f, cut + '…').short; cw = mw(t, F_CHIP) + 14; }
       blk.chip = t; blk.cw = cw; blk.dashed = ct.dashed; blk.ended = ct.ended; w = Math.max(w, ICW + cw); h += 21;
     }
     blk.w = Math.ceil(w); blk.h = h; return blk;
@@ -683,7 +685,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       tx.lineWidth = 1; if (blk.dashed) tx.setLineDash([2.5, 2.5]);
       tx.beginPath(); tx.roundRect(cx + .5, cy + .5, blk.cw - 1, 16, 8); tx.fill(); tx.stroke(); tx.setLineDash([]);
       tx.font = F_CHIP; tx.textAlign = 'center'; tx.textBaseline = 'middle'; tx.fillStyle = blk.dashed ? '#e7d6aa' : blk.ended ? '#8fa0c4' : '#c6d1ea';
-      tx.fillText(blk.chip, cx + blk.cw / 2, cy + 8.5, blk.cw - 8); tx.textBaseline = 'alphabetic';
+      tx.fillText(blk.chip, cx + blk.cw / 2, cy + 8.5); tx.textBaseline = 'alphabetic';
       rec(cx, cy, cx + blk.cw, cy + 17, blk.chip, id);
     }
   }
@@ -885,7 +887,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     // quiet group captions, outside the clusters
     for (const g of CAPG) {
       const gi = GINFO[g], gs = GCAP[g];
-      let want = s < 1.6 && gsw[g] >= .5;
+      let want = s < 1.6 && gsw[g] >= .5 && GROUPN[g].some(n => n.v >= .2 && onScreen(n.sx, n.sy, n.sc));
       if (want) {
         let ux = gsx[g] - CX, uy = gsy[g] - CY; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
         const nm = (GROUP(g) + (HIDN[g] > 0 ? ' · +' + HIDN[g] : '')).toUpperCase(); tx.font = F_CAP; tx.letterSpacing = '1.6px'; const w = tx.measureText(nm).width; tx.letterSpacing = '0px';
@@ -1055,7 +1057,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s };
   }
   function fitAll() {
-    clearFocus(true); uYawT = 0; uPitT = 0;
+    clearFocus(true);
     const f = computeFit(); flyTo(f.x, f.y, 0, f.s, 620);
   }
 
@@ -1270,7 +1272,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
   });
   on($('#more'), 'click', () => { snapFocus(); focT = 0; for (const m of NODES) { m.qx = m.qy = m.qvx = m.qvy = 0; m.act = m.hm ? m.act : 0; } FN.start += FN.N; retarget(); kick(2000); announce('Mais ligações de ' + (focusN ? focusN.n : '')); });
 
-  /* ---------- pointer: pan, pinch (+twist tilts), tap, wheel ---------- */
+  /* ---------- pointer: pan, pinch, tap, wheel (the sky is always seen from the front: no gesture tilts it) ---------- */
   const PTR = new Map<number, { x: number; y: number; tm: number }>(); let lastTap: { t: number; x: number; y: number } | null = null, lastInput = 0;
   const hintOff = () => { root.classList.add('used', 'calm'); hintEl.classList.remove('on'); hintShown = true; };
   function nodeAt(px: number, py: number) {
@@ -1297,10 +1299,10 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     if (glide) { back = glide; vx = -cv.x * cam.s; vy = -cv.y * cam.s; zc = { l: cv.l, z: cv.z }; glide = null; } // a touch catches the flight: it carries on with its speed, then brakes under the finger
     if (PTR.size === 1) {
       const nd = nodeAt(e.clientX, e.clientY);
-      gest = { mode: 'tap', down: performance.now(), sx: e.clientX, sy: e.clientY, node: nd, moved: 0, rot: e.button === 2 || e.shiftKey, d: 0, ang: 0, mx: 0, my: 0, zv: 0, t: 0, back }; panning = true;
+      gest = { mode: 'tap', down: performance.now(), sx: e.clientX, sy: e.clientY, node: e.button === 2 ? null : nd, moved: 0, d: 0, mx: 0, my: 0, zv: 0, t: 0, back }; panning = true;
       if (nd) { nd.pkT = Math.max(nd.pkT, .35); if (nd.act && !nd.hm) nd.ovx = nd.ovy = nd.qvx = nd.qvy = 0; } // a gliding star stops under the finger
     }
-    else if (PTR.size === 2) { zc = null; dragEnd(); if (gest && gest.node) gest.node.pkT = 0; const [a, b] = [...PTR.values()]; gest = { mode: 'pinch', down: 0, sx: 0, sy: 0, node: null, moved: 0, rot: false, d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, zv: 0, t: performance.now(), back: gest ? gest.back : back }; rotating = true; vx = vy = 0; }
+    else if (PTR.size === 2) { zc = null; dragEnd(); if (gest && gest.node) gest.node.pkT = 0; const [a, b] = [...PTR.values()]; gest = { mode: 'pinch', down: 0, sx: 0, sy: 0, node: null, moved: 0, d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, zv: 0, t: performance.now(), back: gest ? gest.back : back }; vx = vy = 0; }
     kick(2000);
   });
   on(txc, 'contextmenu', (e: Event) => e.preventDefault());
@@ -1309,29 +1311,25 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     if (!p) { if (e.pointerType === 'mouse') { const h = nodeAt(e.clientX, e.clientY); if (h !== hover) { hover = h; txc.style.cursor = h ? 'pointer' : 'grab'; kick(); } } return; }
     const ddx = e.clientX - p.x, ddy = e.clientY - p.y, now = performance.now(); p.x = e.clientX; p.y = e.clientY;
     if (!gest) return;
-    if (gest.mode === 'tap') { gest.moved += Math.hypot(ddx, ddy); if (gest.moved > 8) { if (gest.node && !gest.rot) { gest.mode = 'drag'; vx = vy = 0; dragBegin(gest.node, e.clientX, e.clientY, gest.sx, gest.sy); txc.style.cursor = 'grabbing'; } else gest.mode = gest.rot ? 'rot' : 'pan'; } }
+    if (gest.mode === 'tap') { gest.moved += Math.hypot(ddx, ddy); if (gest.moved > 8) { if (gest.node) { gest.mode = 'drag'; vx = vy = 0; dragBegin(gest.node, e.clientX, e.clientY, gest.sx, gest.sy); txc.style.cursor = 'grabbing'; } else gest.mode = 'pan'; } }
     if (gest.mode === 'drag') { dragP.x = e.clientX; dragP.y = e.clientY; }
     if (gest.mode === 'pan') {
       const ex = camEdge(cam.x, BND.x0 - 60, BND.x1 + 60), ey = camEdge(cam.y, BND.y0 - 60, BND.y1 + 60); // soft edge: pulling further out gets harder
       const rx = ex * ddx > 0 ? 1 : 1 / (1 + Math.abs(ex) * cam.s / 70), ry = ey * ddy > 0 ? 1 : 1 / (1 + Math.abs(ey) * cam.s / 70);
       cam.x -= ddx / cam.s * rx; cam.y -= ddy / cam.s * ry;
       const dtm = Math.max(4, now - p.tm); vx = .5 * vx + .5 * (ddx * 1000 / dtm); vy = .5 * vy + .5 * (ddy * 1000 / dtm); p.tm = now;
-    } else if (gest.mode === 'rot') {
-      rotating = true; uYaw = clamp(uYaw + ddx * .004, -.6, .6); uPit = clamp(uPit + ddy * .004, -.35, .35); uYawT = uYaw; uPitT = uPit;
     } else if (gest.mode === 'pinch' && PTR.size >= 2) {
-      const [a, b] = [...PTR.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const [a, b] = [...PTR.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const nowp = performance.now(), dtp = Math.max(8, nowp - gest.t); gest.zv = .6 * gest.zv + .4 * Math.log(d / gest.d) * 1000 / dtp; gest.t = nowp;
       zoomAt(mx, my, cam.s * (d / gest.d)); cam.x -= (mx - gest.mx) / cam.s; cam.y -= (my - gest.my) / cam.s;
-      let da = ang - gest.ang; if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI;
-      uYaw = clamp(uYaw + da * .5, -.6, .6); uPit = clamp(uPit + (my - gest.my) * .0016, -.35, .35); uYawT = uYaw; uPitT = uPit;
-      gest.d = d; gest.ang = ang; gest.mx = mx; gest.my = my;
+      gest.d = d; gest.mx = mx; gest.my = my;
     }
     kick(1500);
   });
   function release(e: PointerEvent, cancel: boolean) {
     const had = PTR.get(e.pointerId); PTR.delete(e.pointerId); if (!had) return;
     if (PTR.size === 0) {
-      panning = false; rotating = false; if (gest && gest.mode === 'pan' && performance.now() - had.tm > 90) vx = vy = 0; // a finger that rested before lifting does not fling the map
+      panning = false; if (gest && gest.mode === 'pan' && performance.now() - had.tm > 90) vx = vy = 0; // a finger that rested before lifting does not fling the map
       dragEnd(); if (gest && gest.node && gest.mode !== 'drag') gest.node.pkT = 0; txc.style.cursor = 'grab';
       let acted = false;
       if (gest && gest.mode === 'tap' && !cancel && gest.moved < 8 && performance.now() - gest.down < 500) {
@@ -1342,7 +1340,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       // a long press while the camera flew to a star would leave the picture off centre: finish the flight
       if (!acted && gest && gest.mode === 'tap' && gest.back && focusN) flyTo(focusN.x + focusN.ox, focusN.y + focusN.oy, focusN.z, FS, 500);
       gest = null;
-    } else if (PTR.size === 1 && gest && gest.mode === 'pinch') { const [q] = [...PTR.values()]; if (!cancel && performance.now() - gest.t < 90 && Math.abs(gest.zv) > .25) zmom = { v: clamp(gest.zv, -3, 3), x: gest.mx, y: gest.my }; gest = { mode: 'pan', down: 0, sx: 0, sy: 0, node: null, moved: 0, rot: false, d: 0, ang: 0, mx: 0, my: 0, zv: 0, t: 0, back: null }; panning = true; vx = vy = 0; q.tm = performance.now(); rotating = false; }
+    } else if (PTR.size === 1 && gest && gest.mode === 'pinch') { const [q] = [...PTR.values()]; if (!cancel && performance.now() - gest.t < 90 && Math.abs(gest.zv) > .25) zmom = { v: clamp(gest.zv, -3, 3), x: gest.mx, y: gest.my }; gest = { mode: 'pan', down: 0, sx: 0, sy: 0, node: null, moved: 0, d: 0, mx: 0, my: 0, zv: 0, t: 0, back: null }; panning = true; vx = vy = 0; q.tm = performance.now(); }
     kick(2000);
   }
   on(txc, 'pointerup', (e: PointerEvent) => release(e, false));
@@ -1398,7 +1396,7 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
     if (!drawn) { drawn = true; performance.mark('mm-first-draw'); }
     prepare();
     const dim = focusN ? .7 : 1;
-    const parx = cam.x * cam.s * .5 + (tilx + uYaw + swing) * 420, pary = cam.y * cam.s * .5 + (tily + uPit) * 420;
+    const parx = cam.x * cam.s * .5 + (tilx + swing) * 420, pary = cam.y * cam.s * .5 + tily * 420;
     (renderer as Renderer).draw({ W, H, DPR, T, RM, dim, parx, pary, nStar: NSTAR, nLink: NLINK });
     drawText();
   }
@@ -1507,7 +1505,8 @@ export function createMemoryMapEngine(root: HTMLElement, scene: Scene, options: 
       perf: PERF, cam, step: (n: number, dt?: number) => { for (let i = 0; i < n; i++) update(dt || 1 / 60); render(); }, pos: (id: string) => { const n = BY[id]; return { sx: n.sx, sy: n.sy, fdx: n.fdx, fdy: n.fdy, dx: n.dx, dy: n.dy, ox: n.ox, oy: n.oy, px: n.px, py: n.py, pk: n.pk }; },
       updOnly: (n: number) => { for (let i = 0; i < n; i++) update(1 / 60); }, prepOnly: (n: number) => { for (let i = 0; i < n; i++) prepare(); }, textOnly: (n: number) => { for (let i = 0; i < n; i++) drawText(); },
       hold: (v: boolean) => { HOLD = v; if (!v) { lastT = 0; kick(); } }, arr: () => ARR, T: () => T, page: () => { $('#more').click(); }, layoutMs: () => layoutMs, groups: () => scene.all.map((r, i) => ({ i, key: r.key, caption: r.caption, g: r.g, n: r.members.length, featured: r.featured, hid: r.g >= 0 ? HIDN[r.g] : 0 })), expand: (g: number) => expandGroup(g), openGroup: (ref: number) => openGroupRef(ref), hidden: () => NODES.filter(n => n.hid).length, caps: () => CAPG.map(g => ({ g, nm: GCAP[g].nm, a: GCAP[g].a, x: GCAP[g].x, y: GCAP[g].y, w: GCAP[g].w })),
-      dpr: (v: number) => { dprLock = v; resize(); }, links: () => LINKS.length, count: () => NODES.length, render: () => { update(0.0001); render(); }, tilt: (y: number, p: number) => { uYaw = uYawT = y; uPit = uPitT = p; },
+      dpr: (v: number) => { dprLock = v; resize(); }, links: () => LINKS.length, count: () => NODES.length, render: () => { update(0.0001); render(); },
+      members: (g: number) => GROUPN[g].map(n => n.id), chipFont: F_CHIP,
       dust: () => ({ n: DUSTN, cap: DCAP.nm, a: DCAP.a }), lost: () => { const g = glc.getContext('webgl2'); g?.getExtension('WEBGL_lose_context')?.loseContext(); },
       cpuRun: (frames: number) => { const t: number[][] = []; lastT = 0; for (let i = 0; i < frames; i++) { const c = performance.now(); update(1 / 60); prepare(); const a = performance.now(); (renderer as Renderer).draw({ W, H, DPR, T, RM, dim: 1, parx: 0, pary: 0, nStar: NSTAR, nLink: NLINK }); const b = performance.now(); drawText(); const d = performance.now(); t.push([a - c, b - a, d - b]); } return t; }
     };

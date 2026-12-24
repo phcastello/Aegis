@@ -88,7 +88,7 @@ const starsUnderCaptions = async page => page.evaluate(() => {
 });
 const tap = (page, platform, p) => platform === 'phone' ? page.touchscreen.tap(p.x, p.y) : page.mouse.click(p.x, p.y);
 
-async function run(tag, { viewport, platform, throttle = 1, entities, facts, mutate, shoot = true, interact = true }) {
+async function run(tag, { viewport, platform, throttle = 1, entities, facts, mutate, shoot = !process.env.AEGIS_MM_NOSHOTS, interact = true }) {
   const context = await browser.newContext({ viewport, hasTouch: platform === 'phone', deviceScaleFactor: platform === 'phone' ? 2 : 1, timezoneId: 'America/Sao_Paulo' });
   const page = await newPage(context, platform === 'phone' ? 'android' : 'windows');
   // AEGIS_MM_DATA: a response saved from a real server, to look at one's own memory on this machine
@@ -147,6 +147,33 @@ async function run(tag, { viewport, platform, throttle = 1, entities, facts, mut
     await page.evaluate(() => window.__mapa.settle(2000));
     if (shoot) await page.screenshot({ path: join(shots, `${tag}-2b-tudo-aberto.png`) });
   }
+  // looking elsewhere: a caption shows only while one of its own stars is on the screen
+  out.captionsElsewhere = await page.evaluate(() => {
+    const m = window.__mapa, wrong = [], shown = [], { x, y, s } = m.cam;
+    m.hold(true);
+    for (const c of m.caps().slice(0, 8)) {
+      const at = m.nodes().find(n => n.id === m.members(c.g)[0]);
+      m.cam.s = 1.3; m.cam.x = at.dx; m.cam.y = at.dy; for (let i = 0; i < 30; i++) m.step(2);
+      const { RG } = m.state(), stars = m.nodes().filter(n => n.v >= .2 && n.sx >= RG.x0 && n.sx <= RG.x1 && n.sy >= RG.y0 && n.sy <= RG.y1).map(n => n.id);
+      for (const c of m.caps().filter(c => c.a > .3)) { shown.push(c.nm); if (!m.members(c.g).some(id => stars.includes(id))) wrong.push(c.nm); }
+    }
+    m.cam.s = s; m.cam.x = x; m.cam.y = y; m.step(30); m.hold(false);
+    return { shown: shown.length, wrong };
+  });
+  if (out.captionsElsewhere.wrong.length) throw new Error('captions of groups outside the screen: ' + out.captionsElsewhere.wrong.join(', '));
+  // the relation under a name keeps its natural width: it is cut with an ellipsis, never squeezed
+  out.relationTexts = await page.evaluate(() => {
+    const m = window.__mapa, c = document.createElement('canvas').getContext('2d'), out = { seen: 0, squeezed: [] };
+    const hubs = m.nodes().sort((a, b) => b.cnt - a.cnt).slice(0, 8).map(n => n.id);
+    for (const id of hubs) {
+      m.focus(id); m.settle(1500); for (let i = 0; i < 40; i++) m.step(2);
+      c.font = m.chipFont;
+      for (const l of m.labels().filter(l => /^← | →( · |$)/.test(l.t))) { out.seen++; if (c.measureText(l.t).width > l.x1 - l.x0 - 8) out.squeezed.push(l.t.length); }
+    }
+    m.clear(); m.settle(1200); return out;
+  });
+  if (out.relationTexts.squeezed.length) throw new Error('squeezed relation texts: ' + out.relationTexts.squeezed.length + ' of ' + out.relationTexts.seen);
+  console.log('captions and relation texts', JSON.stringify([out.captionsElsewhere, out.relationTexts]));
   // a star that belongs to more groups, and one the server cut
   const multi = mapBody.nodes.find(n => !n.isOwner && mapBody.groups.filter(g => g.members.includes(n.id)).length > 1 && n.facts.length > 1);
   if (multi) {
@@ -203,7 +230,7 @@ async function run(tag, { viewport, platform, throttle = 1, entities, facts, mut
 const PHONE = { width: 390, height: 844 }, DESK = { width: 1440, height: 900 };
 const only = process.env.AEGIS_MM_ONLY;
 const plan = [
-  ['phone-grande', { viewport: PHONE, platform: 'phone', throttle: 4, entities: 900, facts: 1500 }],
+  ['phone-grande', { viewport: PHONE, platform: 'phone', throttle: Number(process.env.AEGIS_MM_THROTTLE || 4), entities: 900, facts: 1500 }],
   ['phone-grande-sem-limite', { viewport: PHONE, platform: 'phone', throttle: 1, entities: 900, facts: 1500, interact: false }],
   ['desktop-grande', { viewport: DESK, platform: 'desktop', entities: 900, facts: 1500 }],
   ['phone-pequeno', { viewport: PHONE, platform: 'phone', throttle: 4, entities: 40, facts: 70 }],

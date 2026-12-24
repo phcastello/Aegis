@@ -100,7 +100,7 @@ onBeforeUnmount(() => {
 
     <div id="whisper" aria-hidden="true">Mapa da memória</div>
     <p v-if="truncated && status === 'ready'" class="mm-truncated">Mostrando as memórias mais recentes.</p>
-    <div id="hint" aria-hidden="true">Arraste uma estrela para movê-la · arraste o céu para navegar</div>
+    <div id="hint" aria-hidden="true">Arraste uma estrela para movê-la · arraste o céu para navegar · toque duas vezes no vazio para ver tudo</div>
     <button type="button" class="mm-close" aria-label="Fechar mapa" @click="closeView"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
 
     <button id="more" type="button"><span></span></button>
