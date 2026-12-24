@@ -59,4 +59,6 @@ public interface IMemoryStore
     Task<IReadOnlyList<MemoryRelation>> FindRelationsExclusivelySupportedByMemoryAsync(Guid memoryId, DateTimeOffset at, CancellationToken ct);
     Task<IReadOnlySet<Guid>> FindRelationsWithoutValidSupportAsync(IReadOnlyList<Guid> relationIds, DateTimeOffset at, CancellationToken ct);
     Task<MemoryMapSource> LoadMapSourceAsync(CancellationToken ct);
+    Task<MemoryMapSource> LoadFullMapSourceAsync(CancellationToken ct);
+    Task<MemoryMapSearchSource> SearchMapAsync(string query, int limit, CancellationToken ct);
 }

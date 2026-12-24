@@ -19,6 +19,7 @@ public sealed class MemoryMapServiceFixesTests
         public List<MemoryRelation> Relations { get; } = [];
         public List<MemoryRelationEvidence> Evidence { get; } = [];
         public List<MemoryParticipant> Participants { get; } = [];
+        public Dictionary<Guid, DateTimeOffset> FirstTold { get; } = [];
 
         public MemoryEntity Entity(string name, string kind = "person")
         {
@@ -44,7 +45,7 @@ public sealed class MemoryMapServiceFixesTests
             Evidence.Add(new(relation.Id, support.Id, Now));
         }
 
-        public MemoryMapSource Source() => new(Entities, [], Relations, Evidence, Memories, Participants);
+        public MemoryMapSource Source() => new(Entities, [], Relations, Evidence, Memories, Participants, FirstTold);
         public MemoryMapResponse Build(string configuredOwner = "") => MemoryMapService.Build(Source(), Now, configuredOwner);
     }
 
@@ -257,6 +258,153 @@ public sealed class MemoryMapServiceFixesTests
         Assert.Null(facts[current.Id].TimeText);
     }
 
+    // Set 13: everything recorded on one day (the import), evidence over two years. The groups come from the evidence days.
+    [Fact]
+    public void A_history_imported_in_one_day_forms_groups_from_the_days_of_its_evidence()
+    {
+        var withEvidence = ImportedHistory(true);
+        var withoutEvidence = ImportedHistory(false);
+
+        Assert.Contains(withEvidence.Groups, g => g.Kind == "entity");
+        Assert.DoesNotContain(withoutEvidence.Groups, g => g.Kind == "entity");
+    }
+
+    private static MemoryMapResponse ImportedHistory(bool evidenceDays)
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var person = data.Entity("Helena Rocha");
+        for (var i = 0; i < 30; i++)
+        {
+            var memory = data.Memory($"Helena e o dono se encontraram {i}.", Now.AddHours(-1));
+            data.Participate(memory, owner, "dono");
+            data.Participate(memory, person, "visita");
+            if (evidenceDays) data.FirstTold[memory.Id] = Now.AddDays(-20 * i - 5);
+        }
+        return data.Build();
+    }
+
+    [Fact]
+    public void Facts_carry_the_first_day_they_were_told_beside_the_last()
+    {
+        var data = new Data();
+        var ana = data.Entity("Ana Souza");
+        var memory = data.Memory("Ana gosta de café.", Now.AddDays(-1));
+        data.Participate(memory, ana, "pessoa");
+        data.FirstTold[memory.Id] = Now.AddDays(-700);
+
+        var fact = data.Build().Nodes.Single(n => n.Id == ana.Id).Facts.Single();
+
+        Assert.Equal(Now.AddDays(-700), fact.FirstToldAt);
+        Assert.Equal(Now.AddDays(-1), fact.CreatedAt);
+    }
+
+    // The real totals survive the cut: nodes are all sent, facts and links are cut, and the entity detail loads what was cut.
+    [Fact]
+    public void Totals_are_real_when_facts_and_links_are_cut_and_the_detail_loads_the_rest()
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var star = data.Entity("Helena Rocha");
+        var others = Enumerable.Range(0, MemoryMapService.MaxLinks + 100).Select(i => data.Entity($"Pessoa {i:D4}")).ToArray();
+        // 5,200 claims: the 200 oldest are cut from the facts shown. The star is in the 2,500 oldest, so its facts are cut.
+        for (var i = 0; i < MemoryMapService.MaxFacts + 200; i++)
+        {
+            var memory = data.Memory($"Registro {i}.", Now.AddMinutes(-i));
+            data.Participate(memory, owner, "dono");
+            data.Participate(memory, others[i % others.Length], "tema");
+            if (i >= 2700) data.Participate(memory, star, "visita");
+        }
+
+        var map = data.Build();
+
+        Assert.True(map.Truncated);
+        Assert.Equal(MemoryMapService.MaxFacts + 200, map.TotalFacts);
+        Assert.Equal(others.Length + 1, map.TotalLinks);
+        Assert.Equal(MemoryMapService.MaxLinks, map.Links.Count);
+        Assert.Equal(others.Length + 2, map.Nodes.Count);
+        var node = map.Nodes.Single(n => n.Id == star.Id);
+        Assert.Equal(2500, node.FactCount);
+        Assert.Equal(2300, node.Facts.Count);
+        Assert.Equal(1, node.LinkCount);
+        var first = map.Nodes.Single(n => n.Id == others[0].Id);
+        Assert.Equal(2, first.FactCount);
+        Assert.Equal(2, first.Facts.Count);
+
+        var detail = MemoryMapService.BuildDetail(data.Source(), Now, others[^1].Id)!;
+        Assert.Single(detail.Facts);
+        Assert.Contains(detail.Links, l => l.From == owner.Id || l.To == owner.Id);
+        var starDetail = MemoryMapService.BuildDetail(data.Source(), Now, star.Id)!;
+        Assert.Equal(MemoryMapService.MaxDetail, starDetail.Facts.Count);
+        Assert.True(starDetail.Truncated);
+        Assert.Null(MemoryMapService.BuildDetail(data.Source(), Now, Guid.NewGuid()));
+    }
+
+    // A claim with more than twelve people besides the owner draws no line; it stays a fact of each of them.
+    [Theory]
+    [InlineData(12, 12)]
+    [InlineData(13, 0)]
+    public void A_claim_with_many_participants_draws_lines_only_up_to_the_bound(int people, int lines)
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var crowd = Enumerable.Range(0, people).Select(i => data.Entity($"Convidado {i:D2}")).ToArray();
+        var memory = data.Memory("Todos foram à festa.");
+        data.Participate(memory, owner, "dono");
+        foreach (var guest in crowd) data.Participate(memory, guest, "convidado");
+
+        var map = data.Build();
+
+        Assert.Equal(lines, map.Links.Count);
+        Assert.All(crowd, g => Assert.Equal(1, map.Nodes.Single(n => n.Id == g.Id).FactCount));
+        Assert.All(crowd, g => Assert.Single(map.Nodes.Single(n => n.Id == g.Id).Facts));
+    }
+
+    // Set 12: many ended relations. They leave the bond group, but the people, the links (marked past) and the facts all stay reachable.
+    [Fact]
+    public void Ended_relations_leave_the_bond_group_and_keep_the_people_the_links_and_the_facts()
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var relatives = Enumerable.Range(0, 9).Select(i => data.Entity($"Parente {i}")).ToArray();
+        for (var i = 0; i < relatives.Length; i++)
+        {
+            var support = data.Memory($"Parente {i} é da família do dono.");
+            var relation = new MemoryRelation(owner.Id, "PARENT_OF", relatives[i].Id, null, i < 6 ? Now.AddDays(-10) : null, Now);
+            data.Relations.Add(relation);
+            data.Evidence.Add(new(relation.Id, support.Id, Now));
+            data.Participate(support, relatives[i], "pessoa");
+        }
+
+        var map = data.Build();
+
+        // Six ended, three current: fewer than four people, so no bond group; nothing else is lost.
+        Assert.DoesNotContain(map.Groups, g => g.Kind == "bond");
+        Assert.Equal(10, map.Nodes.Count);
+        Assert.Equal(9, map.Links.Count);
+        Assert.Equal(6, map.Links.Count(l => l.Ended));
+        Assert.All(relatives, r => Assert.Single(map.Nodes.Single(n => n.Id == r.Id).Facts));
+
+        // The same people with eight current bonds make the group, and ending two of them takes exactly those two out.
+        var eight = new Data();
+        var boss = eight.Entity("Dono Teste");
+        boss.MarkOwner(Now);
+        var kin = Enumerable.Range(0, 8).Select(i => eight.Entity($"Parente {i}")).ToArray();
+        for (var i = 0; i < kin.Length; i++)
+        {
+            var support = eight.Memory($"Parente {i} é da família do dono.");
+            var relation = new MemoryRelation(boss.Id, "PARENT_OF", kin[i].Id, null, i < 2 ? Now.AddDays(-10) : null, Now);
+            eight.Relations.Add(relation);
+            eight.Evidence.Add(new(relation.Id, support.Id, Now));
+        }
+        var group = Assert.Single(eight.Build().Groups, g => g.Key == "b:family");
+        Assert.Equal(kin.Skip(2).Select(k => k.Id).Order(), group.Members.Order());
+    }
+
     // Scale of the whole map endpoint (service with its caps), synthetic and invented. The numbers are printed.
     [Theory]
     [InlineData(1_000, 300)]
@@ -282,5 +430,6 @@ public sealed class MemoryMapServiceFixesTests
         var json = JsonSerializer.Serialize(map, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         ScaleReport.Line($"[MEMGROUPS-SCALE] service claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} nodes={map.Nodes.Count} links={map.Links.Count} groups={map.Groups.Count} truncated={map.Truncated} jsonBytes={json.Length}");
         Assert.True(map.Nodes.Count <= entityCount + 1);
+        Assert.True(sw.ElapsedMilliseconds < 60_000);
     }
 }
