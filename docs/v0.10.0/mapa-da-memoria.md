@@ -18,6 +18,7 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
 - Memórias com participantes resolvidos viram fatos dos nós deles; duas ou mais entidades resolvidas geram uma ligação por par (com o dono, quando ele participa), sem duplicar pares já ligados por relação.
 - Participantes prováveis ou pendentes não criam nó, fato nem ligação.
 - Menções exigem nome completo ou apelido por palavras inteiras, sem diferenciar acento nem maiúsculas. Nomes compartilhados por mais de uma entidade não geram menções.
+- Fusões: a entidade aparece no fim da cadeia de `MergedIntoId`, com os nomes antigos como apelidos. Alvo ausente ou aposentado mantém a própria entidade. Em ciclo, vence o menor id. Relações que viram auto-ligação são descartadas.
 
 ## Contrato
 
@@ -28,14 +29,16 @@ Tela somente leitura que mostra a memória ativa como um céu de estrelas e liga
   nodes:  [{ id, name, aliases[], kind, isOwner, createdAt, facts[], mentions[], group }],
   groups: [{ key, kind: "entity"|"theme"|"bond"|"type", entityId?, label, featured, members[] }],
   links:  [{ id, from, to, label, ended, validFrom, validUntil, createdAt, certainty, facts[] }],
-  unlinked: [Fact] }
-Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty }
+  unlinked: [Fact], hasOwner }
+Fact = { id, text, createdAt, validFrom, validUntil, saidBy, certainty, ended, timeText, timePrecision }
 ```
 
 `label` é o predicado bruto. O cliente converte os predicados genéricos em palavras. `saidBy` e `certainty` ficam nulos até a reescrita da memória.
 
-`isOwner` vem da marca `IsOwner` da entidade. O nome `Pedro` (`MemoryHybridRetriever.IsPersonalHub`) só vale quando nenhuma entidade está marcada.
-`createdAt` de cada fato é o dia em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data.
+`isOwner` vem da marca `IsOwner` da entidade. Sem entidade marcada, vale o nome configurado (`AEGIS_OWNER_NAME`) somente quando exatamente uma entidade o tem (sem distinguir maiúsculas). Sem dono, `hasOwner` é `false`, não há grupos de entidade, tema nem vínculo, e o mapa mostra só os grupos de tipo e as famílias. O nome `Pedro` do padrão de configuração não é mais usado pelo mapa.
+`createdAt` de cada fato é a última vez em que foi dito: `LastConfirmedAt ?? CreatedAt`. A ordem dos limites de fatos usa a mesma data. A primeira evidência não é passada: a data é a última vez em que o fato foi dito, então uma importação antiga sem `LastConfirmedAt` ainda aparece com a data de criação.
+`ended` é `true` quando `validUntil` já passou. `timeText` e `timePrecision` (`Exact`, `Approximate`, `Unknown`) dizem quando o fato aconteceu, quando a memória os tem.
+Ligações entre a mesma entidade (ou entre duas entidades que se fundiram) não aparecem. Ligações derivadas de memórias usam a mesma data de "última vez dito" dos fatos.
 `groups` e `node.group` são aditivos: apps antigos os ignoram. Ver "Grupos" abaixo.
 
 ## Cliente
@@ -144,7 +147,9 @@ Fontes (pesquisa em `artifacts/memimport/pesquisa-mapa.md`; abertas em 2026-12-2
 
 Sem evidência nas fontes lidas: a estabilidade por checkpoint mensal, a exclusão do dono antes de medir, o vocabulário de vínculos, a lista de sinônimos de tipos, a regra de transversais (2× a mediana), os limiares de 60 % e 50 %, a margem de 20 % do destaque, os 40 caracteres do nome e a pontuação por fatos do destaque. São decisões de projeto, validadas só pelos sintéticos. Não há evidência de que Leiden puro seria melhor nesse tamanho. Leiden como linha de base não foi executado.
 
-Pendências deste trecho (o serviço e o cliente não fazem parte desta etapa):
+Feito no serviço nesta etapa: dono (marca, depois nome configurado único, senão `hasOwner = false`), fusões (cadeias, alvo ausente, ciclos, auto-ligações), data e fim dos fatos (`ended`, `timeText`, `timePrecision`), e a data da ligação de memórias igual à dos fatos. Testes: `MemoryMapServiceFixesTests` (dono configurado e ambíguo, alvo ausente com ciclo, auto-ligação) e a suíte filtrada `MemoryMap`: 62 aprovados, 0 falhas. Ainda não feito no serviço: limites (todas as entidades como nós compactos, cortes só de fatos e ligações, totais reais e busca no servidor), endpoint sob demanda de uma entidade, e medições de servidor desta etapa (a suíte não foi medida de novo). Mutação dos testes novos (reverter a regra e ver a falha) não foi executada.
+
+Pendências deste trecho (o cliente não faz parte desta etapa):
 - O serviço ainda não passa o peso: `MemoryMapService` monta cada `Claim` e cada `Bond` com o peso padrão 1. Logo, a regra de 0,5 para memórias incertas e a regra de certeza dos vínculos não valem no mapa real até o serviço ler a certeza de cada memória e da relação.
 - O serviço passa `LastConfirmedAt ?? CreatedAt`. A regra "primeiro dia em que foi dita" pede a data da primeira evidência, que não é passada.
 - A lista `KIND_WORDS` do cliente (`memoryMapLabels.ts`) serve para aparência (pessoa, animal, lugar, etc.), não para tipos de entidade. A lista de sinônimos de tipo do servidor ainda não é a mesma; não há teste que prove a concordância.
