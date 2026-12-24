@@ -105,6 +105,7 @@ A pasta `--state` guarda `provenance/<id do proprietário>/<provedor>.jsonl` (ac
 | `recover` | Depois de uma queda, confere no próprio PostgreSQL se a transação foi confirmada e completa a proveniência. |
 | `trace <id local>` | Mostra de qual conversa, mensagem e execução veio a afirmação. |
 | `ask` | Faz perguntas à busca local, uma por linha em JSON na entrada padrão. Os textos só aparecem com `--show`. |
+| `check [--show]` | Confere inconsistências entre afirmações ativas só lendo (transação somente leitura, sem modelo nem rede). Conta por tipo e lista ids; textos só com `--show`. Sai com 0 mesmo com achados. |
 
 Entidades marcadas como `match_required` no lote pedem uma decisão cada (`new`, `hold`, o id local ou `ext:<outra>`): nome parecido não prova identidade.
 
