@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+
+using System.Text.Json;
+using Aegis.Application.Models;
+using Aegis.Application.Sentinels;
+using Aegis.Infrastructure.Sentinels;
+using Xunit;
+
+namespace Aegis.Application.Tests;
+
+// Initiative uses fakes only: a queued model (think, then judge), a fake researcher and a fixed clock.
+public sealed class InitiativeSourceTests
+{
+    private static readonly DateTimeOffset Now = new(2027, 2, 10, 12, 0, 0, TimeSpan.Zero);
+    private const string Question = "Qual é o prazo oficial da matrícula do curso técnico de enfermagem?";
+    private const string Url = "https://escola.example.test/matricula";
+
+    [Fact]
+    public async Task ResearchGetsOnlyThePublicQuestionAndNoHistory()
+    {
+        var model = new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant"));
+        var researcher = new FakeResearcher();
+        var source = Source(model, researcher, blockedNames: ["Beatriz Campos"],
+            memories: ["Beatriz Campos cursa enfermagem e mora na cidade de teste."]);
+
+        await source.ReadAsync(null, null, Context(), default);
+
+        var call = Assert.Single(researcher.Calls);
+        Assert.Equal(Question, call.Objective);
+        Assert.Empty(call.Recent);
+        Assert.DoesNotContain("Beatriz", call.Objective);
+    }
+
+    [Fact]
+    public async Task RefusesAQuestionWithAKnownPersonsName()
+    {
+        var model = new QueueModel(Think("Regras de transferência", "Quais são as regras de transferência para a Marta Lobo?", 30));
+        var researcher = new FakeResearcher();
+        var batch = await Source(model, researcher, blockedNames: ["Marta Lobo"]).ReadAsync(null, null, Context(), default);
+
+        Assert.Empty(researcher.Calls);
+        Assert.Empty(batch.Observations);
+        Assert.Equal("contains_person_name", batch.Round);
+        Assert.Contains("contains_person_name", batch.Cursor);
+        Assert.DoesNotContain("Marta", batch.Cursor);
+    }
+
+    [Fact]
+    public async Task DoesNotRepeatASubjectBeforeItsReviewDate()
+    {
+        var researcher = new FakeResearcher();
+        var first = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant")),
+            researcher, clock: Now).ReadAsync(null, null, Context(), default);
+        var second = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), researcher, clock: Now.AddDays(1))
+            .ReadAsync(first.Cursor, null, Context(), default);
+
+        Assert.Single(researcher.Calls);
+        Assert.Equal("no_new_subject", second.Round);
+    }
+
+    [Fact]
+    public async Task SilentPathRecordsItsReason()
+    {
+        var batch = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "already_known")),
+            new FakeResearcher()).ReadAsync(null, null, Context(), default);
+
+        Assert.Empty(batch.Observations);
+        Assert.Equal("already_known", batch.Round);
+        Assert.Contains("already_known", batch.Cursor);
+    }
+
+    [Fact]
+    public async Task NoticeCarriesTheResearchedSourceAndTheReason()
+    {
+        var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
+        var batch = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: true, "deadline_near", text)),
+            new FakeResearcher()).ReadAsync(null, null, Context(), default);
+
+        var observation = Assert.Single(batch.Observations);
+        Assert.Equal(text, observation.Text);
+        Assert.Equal(InitiativeSource.InitiativeSelected, batch.Round);
+        Assert.Equal(Url, Assert.Single(observation.ConfirmedFact!.Links).Url);
+        Assert.Contains("deadline_near", batch.Cursor);
+    }
+
+    [Fact]
+    public async Task ChecksTheSecondQuestionWhenTheFirstStaysSilent()
+    {
+        var think = JsonSerializer.Serialize(new { items = new[]
+        {
+            new { subject = "Prazo da matrícula", publicQuestion = Question, why = "Pode haver prazo.", revisitDays = 30 },
+            new { subject = "Exame de proficiência", publicQuestion = "Quando é o próximo exame de proficiência do conselho regional?", why = "Pode ser exigido.", revisitDays = 60 },
+        } });
+        var researcher = new FakeResearcher();
+        var batch = await Source(new QueueModel(think, Judge(notify: false, "already_known"),
+            Judge(notify: true, "deadline_near", "O conselho regional informa que o exame será em abril, segundo o próprio site.")), researcher)
+            .ReadAsync(null, null, Context(), default);
+
+        Assert.Equal(2, researcher.Calls.Count);
+        Assert.Equal("Exame de proficiência", Assert.Single(batch.Observations).Subject);
+    }
+
+    [Fact]
+    public async Task ALaterLookAtTheSameSubjectIsANewNotice()
+    {
+        var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
+        var first = await Source(new QueueModel(Think("Prazo da matrícula", Question, 1), Judge(notify: true, "deadline_near", text)),
+            new FakeResearcher(), clock: Now).ReadAsync(null, null, Context(), default);
+        var second = await Source(new QueueModel(Think("Prazo da matrícula", Question, 1), Judge(notify: true, "deadline_near", text)),
+            new FakeResearcher(), clock: Now.AddDays(2)).ReadAsync(first.Cursor, null, Context(), default);
+
+        Assert.NotEqual(Assert.Single(first.Observations).Id, Assert.Single(second.Observations).Id);
+    }
+
+    private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
+
+    private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
+        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null) =>
+        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(memories ?? [], [], blockedNames ?? [])),
+            null, new FixedClock(clock ?? Now), null);
+
+    private static string Think(string subject, string question, int days) => JsonSerializer.Serialize(new
+    {
+        items = new[] { new { subject, publicQuestion = question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = days } }
+    });
+
+    private static string Judge(bool notify, string reason, string? text = null) =>
+        JsonSerializer.Serialize(new { notify, reason, text });
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class FakeResearcher : ISentinelTaskResearcher
+    {
+        public List<(string Objective, IReadOnlyList<SentinelKnownFact> Recent)> Calls { get; } = [];
+
+        public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
+            CancellationToken ct)
+        {
+            Calls.Add((objective, recent));
+            var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
+                [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
+            return Task.FromResult(new SentinelTaskRound(Now, [fact], null));
+        }
+    }
+
+    // Answers the calls in order: think first, then judge.
+    private sealed class QueueModel(params string[] responses) : IAegisModelClient
+    {
+        private readonly Queue<string> queue = new(responses);
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
+        {
+            var content = queue.Dequeue();
+            return Task.FromResult(new ModelToolResponse(content, "fixture", "fixture", ModelPurpose.Chat, [], [], null, null,
+                new("fixture", "fixture", true, 1, "{}", 200, null, null, null)));
+        }
+
+        public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

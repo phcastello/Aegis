@@ -33,12 +33,15 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
     public async Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
         int? intervalMinutes, CancellationToken ct, DateTimeOffset? endsAt = null, int? maxNoticesPerDay = null)
     {
-        objective = ValidateObjective(objective);
         var kinds = ValidateSources(sources);
         if (kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
+        var initiative = kinds.Contains(InitiativeSource.SourceKind);
+        // The initiative has a fixed objective, runs once a day and exists once.
+        objective = initiative ? InitiativeSource.Objective : ValidateObjective(objective);
+        if (initiative) RequireDaily(intervalMinutes);
         var task = kinds.Contains(SentinelTasks.SourceKind);
-        var interval = ValidateInterval(intervalMinutes ?? (task ? SentinelTasks.DefaultIntervalMinutes
+        var interval = ValidateInterval(intervalMinutes ?? (task || initiative ? SentinelTasks.DefaultIntervalMinutes
             : kinds.Contains(WeatherAlertSource.SourceKind) ? DefaultWeatherIntervalMinutes
             : kinds.Contains(CalendarChangeSource.SourceKind) ? DefaultCalendarIntervalMinutes : 5), task);
         ValidateNoticeLimit(maxNoticesPerDay, task);
@@ -48,6 +51,9 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         {
             if (!await db.Conversations.AnyAsync(c => c.Id == conversationId && c.DeletedAt == null, ct))
                 throw new SentinelException("sentinel_conversation_missing", "Abra uma conversa para criar o Sentinel.");
+            if (initiative && await db.SentinelSourceStates.AnyAsync(s => s.Kind == InitiativeSource.SourceKind &&
+                    db.Sentinels.Any(x => x.Id == s.SentinelId && x.Status != "deleted"), ct))
+                throw new SentinelException("sentinel_initiative_exists", "A iniciativa já existe. Retome ou pause a que há.");
             var now = clock.GetUtcNow();
             var sentinel = new Sentinel
             {
@@ -185,6 +191,12 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var kinds = sources is null ? prior : ValidateSources(sources);
         if (!isNews && kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
+        if (kinds.Contains(InitiativeSource.SourceKind))
+        {
+            if (!prior.Contains(InitiativeSource.SourceKind) || objective is not null || sources is not null)
+                throw new SentinelException("sentinel_initiative_scope", "A iniciativa tem objetivo e fonte fixos. Só dá para pausar, retomar ou excluir.");
+            RequireDaily(interval);
+        }
         var task = kinds.Contains(SentinelTasks.SourceKind);
         if (!task && (interval ?? current!.IntervalMinutes) > 1440)
             throw new SentinelException("sentinel_invalid_interval", "Use um intervalo entre 1 minuto e 24 horas.");
@@ -195,7 +207,8 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var willRun = state is null ? IsRunning(current) : state == "active";
         var resume = willRun && (finalEnd is null || finalEnd > startedAt) &&
             (current.Status == "paused" || current.EndsAt <= startedAt);
-        var newBaselines = state == "deleted" ? [] : resume ? kinds : kinds.Except(prior, StringComparer.Ordinal).ToArray();
+        // The initiative ledger lives in its cursor: resuming must not reset it.
+        var newBaselines = state == "deleted" ? [] : resume ? kinds.Where(kind => kind != InitiativeSource.SourceKind).ToArray() : kinds.Except(prior, StringComparer.Ordinal).ToArray();
         var baselines = await GetBaselinesAsync(newBaselines, ct);
 
         return await transactions.Locked(async () =>
@@ -348,9 +361,15 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         if (values.Length == 0 || values.Any(s => !connectors.ContainsKey(s)))
             throw new SentinelException("sentinel_invalid_source", "Escolha uma fonte disponível, como Gmail.");
         // A task's 31-day interval must not relax the 24-hour rule of the other sources.
-        if (values.Contains(SentinelTasks.SourceKind) && values.Length > 1)
+        if ((values.Contains(SentinelTasks.SourceKind) || values.Contains(InitiativeSource.SourceKind)) && values.Length > 1)
             throw new SentinelException("sentinel_invalid_source", "Tarefa programada não pode ser combinada com outras fontes. Crie um Sentinel separado.");
         return values;
+    }
+
+    private static void RequireDaily(int? interval)
+    {
+        if (interval is not null && interval != SentinelTasks.DefaultIntervalMinutes)
+            throw new SentinelException("sentinel_invalid_interval", "A iniciativa roda uma vez por dia.");
     }
 
     private static string ValidateObjective(string value) =>

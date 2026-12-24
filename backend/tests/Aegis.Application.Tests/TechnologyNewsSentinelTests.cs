@@ -281,6 +281,38 @@ public sealed class TechnologyNewsSentinelTests
         (await f.Service.HistoryAsync(id, 5, default)).Where(item => item.Outcome is not ("round_selected" or "round_silent")).ToArray();
 
     // Stands in for a source that ignores the daily allowance, so the worker's own limit is what holds.
+    [Fact]
+    public async Task TheInitiativeIsFixedDailyUniqueAndKeepsItsLedgerWhenResumed()
+    {
+        await using var f = new Fixture();
+        var transactions = new ReminderInterventionStore(f.Db, f.Clock);
+        var service = new SentinelService(f.Db, transactions, [new StubInitiative()], f.Clock);
+        var conversation = new Conversation(Conversation.DefaultTitle);
+        f.Db.Conversations.Add(conversation);
+        await f.Db.SaveChangesAsync();
+
+        var created = await service.CreateAsync(conversation.Id, "", [InitiativeSource.SourceKind], null, default);
+        Assert.Equal(InitiativeSource.Objective, created.Objective);
+        Assert.Equal(1440, created.IntervalMinutes);
+        await Assert.ThrowsAsync<SentinelException>(() => service.CreateAsync(conversation.Id, "", [InitiativeSource.SourceKind], null, default));
+        await Assert.ThrowsAsync<SentinelException>(() => service.CreateAsync(conversation.Id, "", [InitiativeSource.SourceKind], 60, default));
+
+        var state = await f.Db.SentinelSourceStates.SingleAsync();
+        state.Cursor = "[{\"ledger\":true}]";
+        await f.Db.SaveChangesAsync();
+        await service.UpdateAsync(created.Id, null, null, null, "paused", default);
+        await service.UpdateAsync(created.Id, null, null, null, "active", default);
+        Assert.Equal("[{\"ledger\":true}]", (await f.Db.SentinelSourceStates.AsNoTracking().SingleAsync()).Cursor);
+    }
+
+    private sealed class StubInitiative : ISentinelSource
+    {
+        public string Kind => InitiativeSource.SourceKind;
+        public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct) =>
+            Task.FromResult(new SentinelSourceBatch("initiative:v1", []));
+        public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct) => Task.FromResult<SentinelObservation?>(null);
+    }
+
     private sealed class OverDeliveredNews(TimeProvider clock) : ISentinelSource
     {
         public string Kind => TechnologyNewsSource.SourceKind;
