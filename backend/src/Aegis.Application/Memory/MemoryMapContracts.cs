@@ -13,9 +13,13 @@ public sealed record MemoryMapSource(
     IReadOnlyList<MemoryRecord> Memories,
     IReadOnlyList<MemoryParticipant> Participants);
 public sealed record MemoryMapResponse(DateTimeOffset GeneratedAt, bool Truncated,
-    IReadOnlyList<MemoryMapNode> Nodes, IReadOnlyList<MemoryMapLink> Links, IReadOnlyList<MemoryMapFact> Unlinked);
+    IReadOnlyList<MemoryMapNode> Nodes, IReadOnlyList<MemoryMapLink> Links, IReadOnlyList<MemoryMapFact> Unlinked,
+    IReadOnlyList<MemoryMapGroup> Groups);
+// Key is stable: "e:<entity id>", "r:<family|friends>", "t:<type>". Members are node ids, each listed once per group.
+public sealed record MemoryMapGroup(string Key, string Kind, Guid? EntityId, string Label, IReadOnlyList<Guid> Members);
+// Group = key of the primary group (where the star sits), null when it sits in the families.
 public sealed record MemoryMapNode(Guid Id, string Name, IReadOnlyList<string> Aliases, string? Kind, bool IsOwner,
-    DateTimeOffset CreatedAt, IReadOnlyList<MemoryMapFact> Facts, IReadOnlyList<MemoryMapFact> Mentions);
+    DateTimeOffset CreatedAt, IReadOnlyList<MemoryMapFact> Facts, IReadOnlyList<MemoryMapFact> Mentions, string? Group = null);
 public sealed record MemoryMapLink(Guid Id, Guid From, Guid To, string Label, bool Ended,
     DateTimeOffset? ValidFrom, DateTimeOffset? ValidUntil, DateTimeOffset CreatedAt, string? Certainty,
     IReadOnlyList<Guid> Facts);

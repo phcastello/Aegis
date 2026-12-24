@@ -24,51 +24,74 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
         var truncated = false;
         // The store already filters; these checks keep forgotten or superseded content out even if it is passed in.
         var memories = source.Memories.Where(m => m.Status == MemoryStatus.Active)
-            .OrderByDescending(m => m.CreatedAt).ThenBy(m => m.Id).ToArray();
+            .OrderByDescending(Told).ThenBy(m => m.Id).ToArray();
         if (memories.Length > MaxFacts) { memories = memories.Take(MaxFacts).ToArray(); truncated = true; }
         var memoryById = memories.ToDictionary(m => m.Id);
         var memoryIndex = memories.Select((m, i) => (m.Id, i)).ToDictionary(x => x.Id, x => x.i);
-        var entities = source.Entities.Where(e => e.RetiredAt is null).ToDictionary(e => e.Id);
-        var aliases = source.Aliases.GroupBy(a => a.EntityId)
-            .ToDictionary(g => g.Key, g => g.Select(a => a.Alias).ToArray());
+        var live = source.Entities.Where(e => e.RetiredAt is null).ToDictionary(e => e.Id);
+        // A merged entity is shown as the end of its chain: its facts, links, names and aliases belong to that entity.
+        Guid? Root(Guid id)
+        {
+            var cur = id;
+            for (var step = 0; step < 100 && live.TryGetValue(cur, out var entity); step++)
+            {
+                if (entity.MergedIntoId is not Guid next) return cur;
+                cur = next;
+            }
+            return null;
+        }
+        var entities = live.Values.Where(e => e.MergedIntoId is null).ToDictionary(e => e.Id);
+        var aliasLists = new Dictionary<Guid, List<string>>();
+        void AddAlias(Guid root, string name)
+        {
+            if (!aliasLists.TryGetValue(root, out var list)) aliasLists[root] = list = [];
+            list.Add(name);
+        }
+        foreach (var alias in source.Aliases)
+            if (Root(alias.EntityId) is Guid root) AddAlias(root, alias.Alias);
+        foreach (var entity in live.Values)
+            if (Root(entity.Id) is Guid root && root != entity.Id) AddAlias(root, entity.CanonicalName);
+        var aliases = aliasLists.ToDictionary(kv => kv.Key, kv => kv.Value.Distinct(StringComparer.Ordinal).ToArray());
         var evidence = source.Evidence.Where(v => memoryById.ContainsKey(v.MemoryId))
             .GroupBy(v => v.RelationId).ToDictionary(g => g.Key, g => g.Select(v => v.MemoryId).ToArray());
         // Only Resolved participants of kept claims and non-retired entities take part in the map.
         var participantsByClaim = source.Participants
-            .Where(p => p.Link == MemoryParticipantLink.Resolved && p.EntityId is Guid e && entities.ContainsKey(e) && memoryById.ContainsKey(p.ClaimId))
-            .GroupBy(p => p.ClaimId).ToDictionary(g => g.Key, g => g.Select(p => (Entity: p.EntityId!.Value, p.Role)).DistinctBy(x => x.Entity).ToArray());
-        var ownerIds = entities.Values.Where(e => MemoryHybridRetriever.IsPersonalHub(e.CanonicalName))
-            .Select(e => e.Id).ToHashSet();
+            .Where(p => p.Link == MemoryParticipantLink.Resolved && p.EntityId is Guid e && Root(e) is not null && memoryById.ContainsKey(p.ClaimId))
+            .GroupBy(p => p.ClaimId).ToDictionary(g => g.Key, g => g.Select(p => (Entity: Root(p.EntityId!.Value)!.Value, p.Role)).DistinctBy(x => x.Entity).ToArray());
+        // The owner is the entity marked IsOwner; the name is only a fallback when nothing is marked.
+        var ownerIds = live.Values.Where(e => e.IsOwner).Select(e => Root(e.Id)).OfType<Guid>().ToHashSet();
+        if (ownerIds.Count == 0)
+            ownerIds = entities.Values.Where(e => MemoryHybridRetriever.IsPersonalHub(e.CanonicalName)).Select(e => e.Id).ToHashSet();
 
         // Links keep the store's most-recent-first order. A link that would push the node count over the cap is dropped.
         var nodeOrder = new List<Guid>();
         var nodeSet = new HashSet<Guid>();
-        var links = new List<MemoryRelation>();
+        var links = new List<(MemoryRelation Relation, Guid From, Guid To)>();
         foreach (var relation in source.Relations)
         {
             // A link without an active supporting memory would show content that was forgotten or superseded.
             if (relation.Status != MemoryStatus.Active || !evidence.ContainsKey(relation.Id) ||
-                !entities.ContainsKey(relation.SubjectEntityId) || !entities.ContainsKey(relation.ObjectEntityId)) continue;
+                Root(relation.SubjectEntityId) is not Guid from || Root(relation.ObjectEntityId) is not Guid to) continue;
             if (links.Count == MaxLinks) { truncated = true; break; }
-            var missing = new[] { relation.SubjectEntityId, relation.ObjectEntityId }.Distinct()
+            var missing = new[] { from, to }.Distinct()
                 .Where(id => !nodeSet.Contains(id)).ToArray();
             if (nodeSet.Count + missing.Length > MaxNodes) { truncated = true; continue; }
             foreach (var id in missing) { nodeSet.Add(id); nodeOrder.Add(id); }
-            links.Add(relation);
+            links.Add((relation, from, to));
         }
 
         // Claims with Resolved participants: each is a fact of its participants' nodes, and two or more give one link per pair.
-        var existingPairs = links.Select(r => PairKey(r.SubjectEntityId, r.ObjectEntityId)).ToHashSet();
+        var existingPairs = links.Select(r => PairKey(r.From, r.To)).ToHashSet();
         var claimPairs = new Dictionary<(Guid, Guid), (Guid From, Guid To, string Label, DateTimeOffset CreatedAt, List<Guid> Claims)>();
         var pairOrder = new List<(Guid, Guid)>();
-        var claimNodes = new List<(Guid Claim, Guid[] Entities)>();
+        var claimNodes = new List<(MemoryRecord Memory, (Guid Entity, string Role)[] People)>();
         foreach (var memory in memories)
         {
             if (!participantsByClaim.TryGetValue(memory.Id, out var people)) continue;
             var missing = people.Where(p => !nodeSet.Contains(p.Entity)).Select(p => p.Entity).ToArray();
             if (nodeSet.Count + missing.Length > MaxNodes) { truncated = true; continue; }
             foreach (var id in missing) { nodeSet.Add(id); nodeOrder.Add(id); }
-            claimNodes.Add((memory.Id, people.Select(p => p.Entity).ToArray()));
+            claimNodes.Add((memory, people));
             // Doubt, hearsay, impressions and plans stay as facts on the nodes. Only what is stated and real draws a line.
             if (people.Length < 2 || memory.Mode is not (null or MemoryMode.Actual) || memory.Certainty is not (null or MemoryCertainty.Firm) ||
                 memory.Basis is not (null or MemoryBasis.Stated)) continue;
@@ -90,16 +113,16 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
         }
 
         var factsByNode = nodeOrder.ToDictionary(id => id, _ => new HashSet<Guid>());
-        foreach (var (claim, entityIds) in claimNodes)
-            foreach (var id in entityIds) factsByNode[id].Add(claim);
+        foreach (var (memory, people) in claimNodes)
+            foreach (var person in people) factsByNode[person.Entity].Add(memory.Id);
         var mapLinks = new List<MemoryMapLink>(links.Count);
-        foreach (var relation in links)
+        foreach (var (relation, from, to) in links)
         {
             var supporting = (evidence.GetValueOrDefault(relation.Id) ?? Array.Empty<Guid>()).OrderBy(id => memoryIndex[id]).ToArray();
-            factsByNode[relation.SubjectEntityId].UnionWith(supporting);
-            factsByNode[relation.ObjectEntityId].UnionWith(supporting);
+            factsByNode[from].UnionWith(supporting);
+            factsByNode[to].UnionWith(supporting);
             var ended = relation.ValidUntil is { } until && until <= now;
-            mapLinks.Add(new(relation.Id, relation.SubjectEntityId, relation.ObjectEntityId, relation.Predicate, ended,
+            mapLinks.Add(new(relation.Id, from, to, relation.Predicate, ended,
                 relation.ValidFrom, relation.ValidUntil, relation.CreatedAt, null, supporting));
         }
 
@@ -144,18 +167,32 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
         var nodes = new List<MemoryMapNode>();
         var shown = new HashSet<Guid>();
         foreach (var id in nodeOrder)
-            nodes.Add(BuildNode(entities[id], aliases, factsByNode[id], mentionsByEntity, memoryById, shown));
+            nodes.Add(BuildNode(entities[id], aliases, ownerIds, factsByNode[id], mentionsByEntity, memoryById, shown));
         var mentionOnly = mentionsByEntity.Keys.Where(id => !nodeSet.Contains(id))
             .OrderByDescending(id => entities[id].CreatedAt).ToArray();
         foreach (var id in mentionOnly)
         {
             if (nodes.Count == MaxNodes) { truncated = true; break; }
-            nodes.Add(BuildNode(entities[id], aliases, new HashSet<Guid>(), mentionsByEntity, memoryById, shown));
+            nodes.Add(BuildNode(entities[id], aliases, ownerIds, new HashSet<Guid>(), mentionsByEntity, memoryById, shown));
         }
 
+        var groupClaims = claimNodes.Select(c => new MemoryMapGroups.Claim(c.Memory.Id, c.Memory.ClaimIdentityHash ?? c.Memory.Id.ToString("N"),
+            Told(c.Memory), IsCurrent(c.Memory.ValidFrom, c.Memory.ValidUntil, now), c.People)).ToArray();
+        var groupBonds = links.Select(l => new MemoryMapGroups.Bond(l.From, l.To, l.Relation.Predicate, l.Relation.CreatedAt,
+            IsCurrent(l.Relation.ValidFrom, l.Relation.ValidUntil, now))).ToArray();
+        var groupEntities = nodes.Select(n => new MemoryMapGroups.Entity(n.Id, n.Name, n.Kind)).ToArray();
+        var groups = MemoryMapGroups.Build(groupClaims, groupBonds, groupEntities, ownerIds, now);
+        for (var i = 0; i < nodes.Count; i++)
+            if (groups.PrimaryKey.TryGetValue(nodes[i].Id, out var key)) nodes[i] = nodes[i] with { Group = key };
+
         var unlinked = memories.Where(m => !shown.Contains(m.Id)).Select(ToFact).ToArray();
-        return new(now, truncated, nodes, mapLinks, unlinked);
+        return new(now, truncated, nodes, mapLinks, unlinked, groups.Groups);
     }
+
+    private static DateTimeOffset Told(MemoryRecord memory) => memory.LastConfirmedAt ?? memory.CreatedAt;
+
+    private static bool IsCurrent(DateTimeOffset? from, DateTimeOffset? until, DateTimeOffset now) =>
+        (from is null || from <= now) && (until is null || until > now);
 
     private static (Guid, Guid) PairKey(Guid a, Guid b) => a.CompareTo(b) <= 0 ? (a, b) : (b, a);
 
@@ -163,21 +200,21 @@ public sealed class MemoryMapService(IMemoryStore store, TimeProvider clock)
     private static Guid PairLinkId((Guid, Guid) key) =>
         new(MD5.HashData(Encoding.UTF8.GetBytes($"{key.Item1:N}{key.Item2:N}")));
 
-    private static MemoryMapNode BuildNode(MemoryEntity entity, IReadOnlyDictionary<Guid, string[]> aliases,
+    private static MemoryMapNode BuildNode(MemoryEntity entity, IReadOnlyDictionary<Guid, string[]> aliases, HashSet<Guid> ownerIds,
         HashSet<Guid> factIds, Dictionary<Guid, List<MemoryRecord>> mentionsByEntity,
         Dictionary<Guid, MemoryRecord> memoryById, HashSet<Guid> shown)
     {
-        var facts = factIds.OrderBy(id => memoryById[id].CreatedAt).ThenBy(id => id).Select(id => ToFact(memoryById[id])).ToArray();
+        var facts = factIds.OrderBy(id => Told(memoryById[id])).ThenBy(id => id).Select(id => ToFact(memoryById[id])).ToArray();
         var mentions = (mentionsByEntity.GetValueOrDefault(entity.Id) ?? new List<MemoryRecord>())
             .Where(m => !factIds.Contains(m.Id)).Select(ToFact).ToArray();
         shown.UnionWith(factIds);
         shown.UnionWith(mentions.Select(m => m.Id));
         return new(entity.Id, entity.CanonicalName, aliases.GetValueOrDefault(entity.Id) ?? Array.Empty<string>(), entity.EntityType,
-            MemoryHybridRetriever.IsPersonalHub(entity.CanonicalName), entity.CreatedAt, facts, mentions);
+            ownerIds.Contains(entity.Id), entity.CreatedAt, facts, mentions);
     }
 
     private static MemoryMapFact ToFact(MemoryRecord memory) =>
-        new(memory.Id, memory.Content, memory.CreatedAt, memory.ValidFrom, memory.ValidUntil, null, null);
+        new(memory.Id, memory.Content, Told(memory), memory.ValidFrom, memory.ValidUntil, null, null);
 
     // Accent- and case-insensitive words: letters and digits only, so emoji and punctuation separate words.
     private static string[] Words(string text)

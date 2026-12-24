@@ -356,7 +356,7 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
             .Where(v => relationIds.Contains(v.RelationId) &&
                 db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active)).ToListAsync(ct);
         var memories = await db.MemoryRecords.AsNoTracking().Where(m => m.Status == MemoryStatus.Active)
-            .OrderByDescending(m => m.CreatedAt).ThenBy(m => m.Id)
+            .OrderByDescending(m => m.LastConfirmedAt ?? m.CreatedAt).ThenBy(m => m.Id)
             .Take(MemoryMapService.MaxFacts + 1).ToListAsync(ct);
         var memoryIds = memories.Select(m => m.Id).ToArray();
         var participants = await db.MemoryParticipants.AsNoTracking()

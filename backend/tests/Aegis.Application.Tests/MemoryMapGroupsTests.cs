@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Pedro Hasson Castello
+// See ADDITIONAL_TERMS.md for the attribution term.
+using System.Diagnostics;
+using System.Text.Json;
+using Aegis.Application.Memory;
+using Aegis.Domain.Entities;
+using Xunit;
+namespace Aegis.Application.Tests;
+// Invented data only. Synthetic sets 1 to 8 of docs/v0.10.0/mapa-da-memoria.md, run on the pure builder.
+public sealed class MemoryMapGroupsTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+
+    private sealed class World
+    {
+        private int next = 1;
+        public Guid Owner { get; }
+        public List<MemoryMapGroups.Entity> Entities { get; } = [];
+        public List<MemoryMapGroups.Claim> Claims { get; } = [];
+        public List<MemoryMapGroups.Bond> Bonds { get; } = [];
+
+        public World() { Owner = Add("Dono", "person"); }
+
+        public Guid Add(string name, string? type = "person")
+        {
+            var id = new Guid(next++, 0, 0, new byte[8]);
+            Entities.Add(new(id, name, type?.ToUpperInvariant()));
+            return id;
+        }
+
+        // One claim told on its own day, so day counts follow the claim count unless the test says otherwise.
+        public Guid Claim(params Guid[] people) => ClaimOn(Now.AddDays(-Claims.Count - 1), people);
+
+        public Guid ClaimOn(DateTimeOffset told, params Guid[] people)
+        {
+            var id = new Guid(next++, 1, 0, new byte[8]);
+            Claims.Add(new(id, $"claim-{id:N}", told, true, people.Select(p => (p, "")).ToArray()));
+            return id;
+        }
+
+        public void Link(Guid a, Guid b, string predicate, DateTimeOffset? createdAt = null) =>
+            Bonds.Add(new(a, b, predicate, createdAt ?? Now.AddDays(-400), true));
+
+        public MemoryMapGroups.Result Run() => MemoryMapGroups.Build(Claims, Bonds, Entities, new HashSet<Guid> { Owner }, Now);
+    }
+
+    private static List<Guid> Members(MemoryMapGroups.Result result, string key) =>
+        result.Groups.Single(g => g.Key == key).Members.ToList();
+
+    // 1) A gardener with 300 plant facts: plants are things, not groups of their own.
+    [Fact]
+    public void Gardener_plants_do_not_form_entity_groups()
+    {
+        var w = new World();
+        for (var i = 0; i < 300; i++)
+            w.Claim(w.Owner, w.Add($"Planta {i}", "plant"));
+
+        var result = w.Run();
+
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "entity");
+        Assert.Contains(result.Groups, g => g.Key == "t:PLANT");
+    }
+
+    // 2) A teacher with 40 students in 3 classes: each class is a group and its students are members.
+    [Fact]
+    public void Teacher_classes_are_groups_and_their_students_are_members()
+    {
+        var w = new World();
+        var classes = new[] { w.Add("Turma A", "event"), w.Add("Turma B", "event"), w.Add("Turma C", "event") };
+        var students = new List<(Guid Id, Guid Class)>();
+        for (var i = 0; i < 40; i++)
+        {
+            var student = w.Add($"Aluno {i:D2}");
+            var cls = classes[i % 3];
+            students.Add((student, cls));
+            w.Claim(w.Owner, student, cls);
+        }
+
+        var result = w.Run();
+
+        Assert.Equal(3, result.Groups.Count(g => g.Kind == "entity"));
+        foreach (var cls in classes)
+        {
+            var members = Members(result, $"e:{cls:D}");
+            Assert.Contains(cls, members);
+            Assert.Equal(students.Where(s => s.Class == cls).Select(s => s.Id).Order(), members.Where(m => m != cls).Order());
+            Assert.Equal($"e:{cls:D}", result.PrimaryKey[cls]);
+        }
+    }
+
+    // 3) An owner of a company with 12 clients: the company is one group with all of its clients.
+    [Fact]
+    public void Company_with_twelve_clients_is_one_group_with_all_of_them()
+    {
+        var w = new World();
+        var company = w.Add("Empresa Norte", "place");
+        var clients = Enumerable.Range(0, 12).Select(i => w.Add($"Cliente {i}")).ToArray();
+        foreach (var client in clients) w.Claim(w.Owner, client, company);
+        // Fewer than 30 claims give no entity group at all: 18 more dated facts about the company keep the memory large enough.
+        for (var i = 0; i < 18; i++) w.Claim(w.Owner, company);
+
+        var result = w.Run();
+
+        var group = Assert.Single(result.Groups, g => g.Kind == "entity");
+        Assert.Equal(company, group.EntityId);
+        Assert.Equal(13, group.Members.Count);
+        Assert.All(clients, c => Assert.Equal(group.Key, result.PrimaryKey[c]));
+    }
+
+    // 4) A developer with 25 projects sharing 5 tools: no tool becomes a main group.
+    [Fact]
+    public void Developer_projects_sharing_five_tools_leave_the_tools_without_a_group()
+    {
+        var w = new World();
+        var tools = Enumerable.Range(0, 5).Select(i => w.Add($"Ferramenta {i}", "tool")).ToArray();
+        var projects = Enumerable.Range(0, 25).Select(i => w.Add($"Projeto {i}", "project")).ToArray();
+        foreach (var project in projects)
+            foreach (var tool in tools) w.Claim(w.Owner, project, tool);
+
+        var result = w.Run();
+
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "entity");
+        Assert.All(tools, t => Assert.False(result.PrimaryKey.ContainsKey(t)));
+        Assert.Equal(25, Members(result, "t:PROJECT").Count);
+    }
+
+    // 5) One person with 30 episodes and no other link: must become a group.
+    [Fact]
+    public void Person_with_thirty_episodes_and_no_other_link_becomes_a_group()
+    {
+        var w = new World();
+        var person = w.Add("Helena Rocha");
+        for (var i = 0; i < 30; i++) w.Claim(w.Owner, person);
+
+        var result = w.Run();
+
+        var group = Assert.Single(result.Groups, g => g.Kind == "entity");
+        Assert.Equal(person, group.EntityId);
+    }
+
+    // 6) Fifty repeated evidences of one fact: must not become a group. Evidence of one claim shares one identity key.
+    [Fact]
+    public void Fifty_repeated_evidences_of_one_claim_do_not_form_a_group()
+    {
+        var w = new World();
+        var a = w.Add("Ricardo Lemos");
+        var b = w.Add("Sofia Lemos");
+        for (var i = 0; i < 50; i++)
+            w.Claims.Add(new(new Guid(900 + i, 2, 0, new byte[8]), "same-fact", Now.AddDays(-i - 1), true,
+                new[] { (w.Owner, ""), (a, ""), (b, "") }));
+
+        var result = w.Run();
+
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "entity");
+    }
+
+    // 7) A random graph without structure: the entity groups stay within the limit, no explosion.
+    [Fact]
+    public void Random_graph_without_structure_keeps_entity_groups_within_the_limit()
+    {
+        var random = new Random(7);
+        var w = new World();
+        var ids = Enumerable.Range(0, 400).Select(i => w.Add($"Pessoa {i:D3}")).ToArray();
+        for (var i = 0; i < 1000; i++)
+        {
+            var picks = ids.OrderBy(_ => random.Next()).Take(2 + random.Next(2)).ToArray();
+            w.Claim(picks);
+        }
+
+        var result = w.Run();
+
+        Assert.True(result.Groups.Count(g => g.Kind == "entity") <= MemoryMapGroups.MaxEntityGroups);
+        Assert.All(result.Groups, g => Assert.All(g.Members, m => Assert.Contains(m, ids)));
+    }
+
+    // Story: a family and a friend group come from current bonds with the owner, one group each, and only at four people.
+    [Fact]
+    public void Four_current_family_bonds_make_a_family_group_and_three_do_not()
+    {
+        var w = new World();
+        var family = Enumerable.Range(0, 4).Select(i => w.Add($"Parente {i}")).ToArray();
+        var friends = Enumerable.Range(0, 3).Select(i => w.Add($"Amigo {i}")).ToArray();
+        foreach (var p in family) w.Link(w.Owner, p, "PARENT_OF");
+        foreach (var p in friends) w.Link(p, w.Owner, "FRIEND_OF");
+        var ended = w.Add("Antigo Parente");
+        w.Bonds.Add(new(w.Owner, ended, "SIBLING_OF", Now.AddDays(-400), false));
+
+        var result = w.Run();
+
+        var familyGroup = Assert.Single(result.Groups, g => g.Key == "r:family");
+        Assert.Equal("Família", familyGroup.Label);
+        Assert.Equal(family.Order(), familyGroup.Members.Order());
+        Assert.DoesNotContain(result.Groups, g => g.Key == "r:friends");
+        Assert.Equal("r:family", result.PrimaryKey[family[0]]);
+    }
+
+    // Story: an ended bond leaves the group, and the person stays as a node (checked at service level too).
+    [Fact]
+    public void Adding_or_removing_one_claim_or_link_changes_no_other_group()
+    {
+        var w = new World();
+        var classes = new[] { w.Add("Turma A", "event"), w.Add("Turma B", "event") };
+        for (var i = 0; i < 20; i++)
+        {
+            var student = w.Add($"Aluno {i:D2}");
+            w.Claim(w.Owner, student, classes[i % 2]);
+        }
+        var before = w.Run();
+
+        // A type with fewer than six members, so adding these two cannot change any type group either.
+        var stranger1 = w.Add("Visitante X", "guest");
+        var stranger2 = w.Add("Visitante Y", "guest");
+        var extra = w.Claim(stranger1, stranger2);
+        w.Link(stranger1, stranger2, "KNOWS");
+        var after = w.Run();
+
+        foreach (var group in before.Groups)
+        {
+            var same = after.Groups.Single(g => g.Key == group.Key);
+            Assert.Equal(group.Members.Order(), same.Members.Order());
+            Assert.Equal(group.Label, same.Label);
+        }
+        Assert.Equal(before.Groups.Count, after.Groups.Count(g => before.Groups.Any(b => b.Key == g.Key)));
+
+        w.Claims.RemoveAll(c => c.Id == extra);
+        w.Bonds.RemoveAll(b => b.Subject == stranger1 && b.Object == stranger2);
+        Assert.Equal(Signature(before), Signature(w.Run()));
+    }
+
+    [Fact]
+    public void Same_data_in_any_order_gives_the_same_groups()
+    {
+        var w = new World();
+        var company = w.Add("Empresa Sul", "place");
+        var clients = Enumerable.Range(0, 12).Select(i => w.Add($"Cliente {i}")).ToArray();
+        foreach (var client in clients) w.Claim(w.Owner, client, company);
+        var first = w.Run();
+
+        var reversedClaims = w.Claims.AsEnumerable().Reverse().ToList();
+        var reversedEntities = w.Entities.AsEnumerable().Reverse().ToList();
+        var second = MemoryMapGroups.Build(reversedClaims, w.Bonds.AsEnumerable().Reverse().ToList(), reversedEntities,
+            new HashSet<Guid> { w.Owner }, Now);
+
+        Assert.Equal(Signature(first), Signature(second));
+        Assert.Equal(first.PrimaryKey.OrderBy(kv => kv.Key), second.PrimaryKey.OrderBy(kv => kv.Key));
+    }
+
+    private static string[] Signature(MemoryMapGroups.Result result) =>
+        result.Groups.Select(g => $"{g.Key}|{g.Label}|{string.Join(',', g.Members.Order())}").Order().ToArray();
+
+    [Fact]
+    public void Small_memory_with_fewer_than_thirty_claims_has_no_entity_group()
+    {
+        var w = new World();
+        var person = w.Add("Dora Pires");
+        for (var i = 0; i < 29; i++) w.Claim(w.Owner, person);
+
+        Assert.DoesNotContain(w.Run().Groups, g => g.Kind == "entity");
+    }
+
+    // Scale measurements (synthetic, invented). Printed, not asserted, except that every run finishes with valid groups.
+    [Theory]
+    [InlineData(1_000, 300)]
+    [InlineData(10_000, 3_000)]
+    [InlineData(30_000, 3_000)]
+    public void Scale_of_the_pure_builder_is_measured(int claimCount, int entityCount)
+    {
+        var random = new Random(11);
+        var w = new World();
+        var ids = Enumerable.Range(0, entityCount).Select(i => w.Add($"Entidade {i:D4}", i % 3 == 0 ? "person" : "thing")).ToArray();
+        // Structure: a hub-like set of 30 people with many episodes, plus random noise.
+        var hubs = ids.Take(30).ToArray();
+        for (var i = 0; i < claimCount; i++)
+        {
+            var people = i % 4 == 0
+                ? new[] { w.Owner, hubs[random.Next(hubs.Length)], ids[random.Next(ids.Length)] }
+                : new[] { ids[random.Next(ids.Length)], ids[random.Next(ids.Length)] };
+            w.ClaimOn(Now.AddMinutes(-i * 7), people);
+        }
+        var sw = Stopwatch.StartNew();
+        var result = w.Run();
+        sw.Stop();
+        var json = JsonSerializer.Serialize(result.Groups);
+        ScaleReport.Line($"[MEMGROUPS-SCALE] builder claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} groups={result.Groups.Count} groupsJsonBytes={json.Length}");
+        Assert.True(result.Groups.Count <= MemoryMapGroups.MaxEntityGroups + MemoryMapGroups.MaxRelationGroups + MemoryMapGroups.MaxTypeGroups);
+    }
+}
