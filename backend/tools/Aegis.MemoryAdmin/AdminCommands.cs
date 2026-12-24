@@ -13,7 +13,7 @@ namespace Aegis.MemoryAdmin;
 // Argument handling and the dry run / apply flow. Output is JSON with counts and ids, never memory texts.
 public static class AdminCommands
 {
-    public const string Usage = "Usage: Aegis.MemoryAdmin status|recover --state <dir> | edit <plan.json> --state <dir> [--apply] | " +
+    public const string Usage = "Usage: Aegis.MemoryAdmin check [--show] | status|recover --state <dir> | edit <plan.json> --state <dir> [--apply] | " +
         "import <batch-dir> --provider <name> --decisions <file> [--only <file>] --state <dir> [--apply] | " +
         "revert <run id> --state <dir> [--apply] | trace <local claim id> --state <dir> | ask [--about-owner] [--repeat N] [--show] (one JSON question per line on stdin; no state needed).";
 
@@ -47,6 +47,13 @@ public static class AdminCommands
             await using var askDb = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseNpgsql(connectionString).Options);
             var questions = AdminAsk.ReadQuestions(stdin ?? Console.In);
             output.WriteLine(JsonSerializer.Serialize(await AdminAsk.RunAsync(askDb, questions, aboutOwner, repeat, show, clock, ct), Json));
+            return 0;
+        }
+        if (positional[0] == "check" && positional.Count == 1)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString)) return Fail(output, Usage);
+            await using var checkDb = new AegisDbContext(new DbContextOptionsBuilder<AegisDbContext>().UseNpgsql(connectionString).Options);
+            output.WriteLine(JsonSerializer.Serialize(await AdminCheck.RunAsync(checkDb, show, clock, ct), Json));
             return 0;
         }
         if (state is null || string.IsNullOrWhiteSpace(connectionString)) return Fail(output, Usage);
