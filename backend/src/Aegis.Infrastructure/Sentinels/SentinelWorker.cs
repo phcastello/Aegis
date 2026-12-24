@@ -348,8 +348,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             : null;
         var sent = db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id &&
             d.SourceKind == kind && d.Outcome == "notified" && d.FactKey != null && d.MaterialKey != null);
-        // Scheduled tasks use their own limit, and none unless the owner set one in chat.
-        var limit = kind == TaskSource.SourceKind || kind == InitiativeSource.SourceKind
+        // Scheduled tasks use their own limit, and none unless the owner set one in chat. The initiative keeps the news limit.
+        var limit = kind == TaskSource.SourceKind
             ? (await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.MaxNoticesPerDay).SingleAsync(ct)) ?? int.MaxValue
             : TechnologyNewsSource.MaximumDailyNotices;
         var cutoff = clock.GetUtcNow().AddDays(-1);

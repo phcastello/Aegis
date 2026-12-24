@@ -42,7 +42,7 @@ public sealed class InitiativeSourceTests
 
         Assert.Empty(researcher.Calls);
         Assert.Empty(batch.Observations);
-        Assert.Equal("all_refused_or_due", batch.Round);
+        Assert.Equal("contains_person_name", batch.Round);
         Assert.Contains("contains_person_name", batch.Cursor);
         Assert.DoesNotContain("Marta", batch.Cursor);
     }
@@ -57,7 +57,7 @@ public sealed class InitiativeSourceTests
             .ReadAsync(first.Cursor, null, Context(), default);
 
         Assert.Single(researcher.Calls);
-        Assert.Equal("all_refused_or_due", second.Round);
+        Assert.Equal("no_new_subject", second.Round);
     }
 
     [Fact]
@@ -85,7 +85,36 @@ public sealed class InitiativeSourceTests
         Assert.Contains("deadline_near", batch.Cursor);
     }
 
-    private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 1);
+    [Fact]
+    public async Task ChecksTheSecondQuestionWhenTheFirstStaysSilent()
+    {
+        var think = JsonSerializer.Serialize(new { items = new[]
+        {
+            new { subject = "Prazo da matrícula", publicQuestion = Question, why = "Pode haver prazo.", revisitDays = 30 },
+            new { subject = "Exame de proficiência", publicQuestion = "Quando é o próximo exame de proficiência do conselho regional?", why = "Pode ser exigido.", revisitDays = 60 },
+        } });
+        var researcher = new FakeResearcher();
+        var batch = await Source(new QueueModel(think, Judge(notify: false, "already_known"),
+            Judge(notify: true, "deadline_near", "O conselho regional informa que o exame será em abril, segundo o próprio site.")), researcher)
+            .ReadAsync(null, null, Context(), default);
+
+        Assert.Equal(2, researcher.Calls.Count);
+        Assert.Equal("Exame de proficiência", Assert.Single(batch.Observations).Subject);
+    }
+
+    [Fact]
+    public async Task ALaterLookAtTheSameSubjectIsANewNotice()
+    {
+        var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
+        var first = await Source(new QueueModel(Think("Prazo da matrícula", Question, 1), Judge(notify: true, "deadline_near", text)),
+            new FakeResearcher(), clock: Now).ReadAsync(null, null, Context(), default);
+        var second = await Source(new QueueModel(Think("Prazo da matrícula", Question, 1), Judge(notify: true, "deadline_near", text)),
+            new FakeResearcher(), clock: Now.AddDays(2)).ReadAsync(first.Cursor, null, Context(), default);
+
+        Assert.NotEqual(Assert.Single(first.Observations).Id, Assert.Single(second.Observations).Id);
+    }
+
+    private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
 
     private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
         IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null) =>

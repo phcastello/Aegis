@@ -278,6 +278,14 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TechnologyNewsSource>();
         services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelTaskResearcher, Aegis.Infrastructure.Sentinels.SentinelTaskResearcher>();
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TaskSource>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource>(provider => new Aegis.Infrastructure.Sentinels.InitiativeSource(
+            provider.GetRequiredService<Aegis.Infrastructure.Sentinels.ISentinelTaskResearcher>(),
+            provider.GetRequiredService<Aegis.Application.Models.IAegisModelClient>(),
+            (now, ct) => Aegis.Infrastructure.Sentinels.InitiativeSource.ReadContextAsync(
+                provider.GetRequiredService<Aegis.Application.Memory.IMemoryStore>(),
+                provider.GetRequiredService<Aegis.Infrastructure.Persistence.AegisDbContext>(), now, ct),
+            provider.GetService<Aegis.Application.Sentinels.INoticeLessons>(), provider.GetService<TimeProvider>(),
+            provider.GetService<Microsoft.Extensions.Logging.ILogger<Aegis.Infrastructure.Sentinels.InitiativeSource>>()));
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();
