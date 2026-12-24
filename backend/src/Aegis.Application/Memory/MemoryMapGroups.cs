@@ -38,7 +38,11 @@ public static class MemoryMapGroups
 
     // Told = LastConfirmedAt ?? CreatedAt. Key = claim identity, so repeated evidence of one claim counts once.
     // Weight: 1 for Actual, Firm or Stated (or legacy), 0.5 for Intended, Tentative, Impression or Reported.
-    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants, double Weight = 1.0);
+    // FirstTold is the earliest evidence (when the claim was first told); days and the checkpoint read it, Told is the last time.
+    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants, double Weight = 1.0, DateTimeOffset? FirstTold = null)
+    {
+        public DateTimeOffset First => FirstTold ?? Told;
+    }
     public sealed record Bond(Guid Subject, Guid Object, string Predicate, DateTimeOffset CreatedAt, bool Current, double Weight = 1.0);
     public sealed record Entity(Guid Id, string Name, string? Type);
     public sealed record Result(IReadOnlyList<MemoryMapGroup> Groups, IReadOnlyDictionary<Guid, string> PrimaryKey);
@@ -69,7 +73,7 @@ public static class MemoryMapGroups
     {
         // Sorting first makes every sum and tie independent of the order the caller used.
         var claims = claimInput.GroupBy(c => c.Key, StringComparer.Ordinal)
-            .Select(g => g.OrderBy(c => c.Told).ThenBy(c => c.Id).First())
+            .Select(g => g.OrderBy(c => c.First).ThenBy(c => c.Id).First())
             .OrderBy(c => c.Id).ToArray();
         var bonds = bondInput.OrderBy(b => b.Subject).ThenBy(b => b.Object).ThenBy(b => b.Predicate, StringComparer.Ordinal).ToArray();
         var entities = entityInput.Where(e => !owners.Contains(e.Id)).OrderBy(e => e.Id).ToArray();
@@ -77,7 +81,7 @@ public static class MemoryMapGroups
 
         // What the map knew at the checkpoint (first day of the month): the same rules on the data told before it.
         var checkpoint = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var known = Analyse(claims.Where(c => c.Told < checkpoint).ToArray(), bonds.Where(b => b.CreatedAt < checkpoint).ToArray(),
+        var known = Analyse(claims.Where(c => c.First < checkpoint).ToArray(), bonds.Where(b => b.CreatedAt < checkpoint).ToArray(),
             entities, byId, owners, themeMethod, resolution, null);
         return Analyse(claims, bonds, entities, byId, owners, themeMethod, resolution, known).Result;
     }
@@ -256,7 +260,7 @@ public static class MemoryMapGroups
         // Hubs are not evidence for or against a community, so their weight is left out of the inside ratio.
         var hubIds = nodes.Where((_, i) => hub[i]).ToHashSet();
         // Claims of two or more people (without owner and hubs), indexed by person, so each community reads only its own claims.
-        var claimPeople = claims.Where(c => c.Current).Select(c => (Day: DateOnly.FromDateTime(c.Told.UtcDateTime),
+        var claimPeople = claims.Where(c => c.Current).Select(c => (Day: DateOnly.FromDateTime(c.First.UtcDateTime),
             People: c.Participants.Select(p => p.Entity).Where(e => !owners.Contains(e) && !hubIds.Contains(e)).Distinct().ToArray()))
             .Where(c => c.People.Length >= 2).ToArray();
         var claimsOfPerson = new Dictionary<Guid, List<int>>();
@@ -561,7 +565,7 @@ public static class MemoryMapGroups
                 var all = claim.Participants.Select(p => p.Entity).Distinct().ToArray();
                 var others = all.Where(id => !owners.Contains(id)).OrderBy(id => id).ToArray();
                 var index = claims.Count;
-                claims.Add((others, DateOnly.FromDateTime(claim.Told.UtcDateTime), claim.Weight));
+                claims.Add((others, DateOnly.FromDateTime(claim.First.UtcDateTime), claim.Weight));
                 foreach (var id in others)
                 {
                     if (!claimsOf.TryGetValue(id, out var list)) claimsOf[id] = list = [];

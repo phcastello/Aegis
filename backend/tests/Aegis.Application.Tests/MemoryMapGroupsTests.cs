@@ -57,6 +57,25 @@ public sealed class MemoryMapGroupsTests
     private static List<Guid> Members(MemoryMapGroups.Result result, string key) =>
         result.Groups.Single(g => g.Key == key).Members.ToList();
 
+    // Days are the days claims were first told: one day repeated many times is one day, however recently it was confirmed.
+    [Fact]
+    public void Days_count_the_first_day_a_claim_was_told_not_the_last()
+    {
+        var spread = new World();
+        var rosa = spread.Add("Rosa Lima");
+        for (var i = 0; i < 30; i++)
+            spread.Claims.Add(new(new Guid(i + 1, 2, 0, new byte[8]), $"fact-{i}", Now, true,
+                new[] { (spread.Owner, ""), (rosa, "") }, 1.0, Now.AddDays(-i - 1)));
+        Assert.Contains(spread.Run().Groups, g => g.Key == $"e:{rosa:D}");
+
+        var oneDay = new World();
+        var lia = oneDay.Add("Lia Matos");
+        for (var i = 0; i < 30; i++)
+            oneDay.Claims.Add(new(new Guid(i + 1, 2, 0, new byte[8]), $"fact-{i}", Now.AddDays(-i - 1), true,
+                new[] { (oneDay.Owner, ""), (lia, "") }, 1.0, Now.AddDays(-1)));
+        Assert.DoesNotContain(oneDay.Run().Groups, g => g.Key == $"e:{lia:D}");
+    }
+
     // 1) A gardener with 300 plant facts: plants are things, not groups of their own.
     [Fact]
     public void Gardener_plants_do_not_form_entity_groups()
