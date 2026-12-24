@@ -115,7 +115,7 @@ public static class MemoryCheck
             if (seen.Add(kind + ":" + string.Join(",", ids))) Add(kind, ids[0], ids.Skip(1));
         }
         string ResolvedSet(MemoryRecord r) => string.Join(",", Parts(r.Id).Where(p => p.Link == MemoryParticipantLink.Resolved && p.EntityId is not null)
-            .Select(p => p.EntityId!.Value).Distinct().OrderBy(x => x));
+            .Select(p => Root(p.EntityId!.Value)).Distinct().OrderBy(x => x));
         foreach (var group in active.GroupBy(r => r.ContentHash).Where(g => g.Count() > 1)) AddGroup("duplicate_claims", group.ToList());
         foreach (var group in active.GroupBy(r => (MemoryText.Normalize(r.Content, MemoryText.MaxContentLength), ResolvedSet(r))).Where(g => g.Count() > 1))
             AddGroup("duplicate_claims", group.ToList());

@@ -14,7 +14,7 @@ public static class AdminCheck
 {
     public static async Task<object> RunAsync(AegisDbContext db, bool show, TimeProvider clock, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct); // one snapshot for every query
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var data = await LoadAsync(db, ct);
         await transaction.RollbackAsync(ct);
