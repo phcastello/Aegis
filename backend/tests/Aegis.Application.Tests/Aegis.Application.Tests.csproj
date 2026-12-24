@@ -22,5 +22,6 @@
     <ProjectReference Include="../../src/Aegis.Application/Aegis.Application.csproj" />
     <ProjectReference Include="../../src/Aegis.Infrastructure/Aegis.Infrastructure.csproj" />
     <ProjectReference Include="../../src/Aegis.Api/Aegis.Api.csproj" />
+    <ProjectReference Include="../../tools/Aegis.MemoryAdmin/Aegis.MemoryAdmin.csproj" />
   </ItemGroup>
 </Project>
