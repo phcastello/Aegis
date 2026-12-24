@@ -84,6 +84,12 @@ pub(crate) fn route(
         {
             return Ok((Method::GET, "/reminders/spoken-opportunity".into()));
         }
+        ("reminders", "spokenStatus")
+            if identifier.is_none()
+                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+        {
+            return Ok((Method::GET, "/reminders/spoken-status".into()));
+        }
         ("reminders", "claimSpoken")
             if identifier.is_none() && valid_spoken_claim(payload) =>
         {
@@ -202,6 +208,10 @@ mod tests {
         assert_eq!(
             route("reminders", "spokenOpportunity", None, &mut json!({})).unwrap(),
             (Method::GET, "/reminders/spoken-opportunity".into())
+        );
+        assert_eq!(
+            route("reminders", "spokenStatus", None, &mut json!({})).unwrap(),
+            (Method::GET, "/reminders/spoken-status".into())
         );
         assert_eq!(
             route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":500,"privateAudio":true})).unwrap(),

@@ -161,3 +161,20 @@ fora de uma sessão de Foco tem cobertura parcial.
 [Notificações do GNOME](https://help.gnome.org/gnome-help/shell-notifications.html.en) ·
 [Estado de notificações do Windows](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shqueryusernotificationstate) ·
 [Sessões de Foco do Windows](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/applifecycle/focus-session)
+
+## Quando um lembrete não fala
+
+Em **Lembretes falados**, a linha de estado mostra por que o último lembrete
+vencido não falou neste aparelho (por exemplo: o celular não confirmou que
+você está em casa, a sessão está bloqueada, o modo não perturbe está ligado,
+a saída está sem áudio ou o horário de silêncio pede um fone). O servidor
+guarda só o último motivo de cada aparelho, em memória; ele some ao reiniciar.
+
+**Testar agora** (computador) faz as mesmas verificações do aparelho e fala
+uma frase curta pelo caminho normal de reprodução, ou diz qual condição
+falhou. A presença em casa só é conferida quando um lembrete vence.
+
+Se a reprodução falhar depois da reserva do aviso, o motivo é registrado e a
+reserva é liberada, então ela não segura a próxima tentativa por um minuto.
+Nenhuma janela de atividade, regra de sessão bloqueada ou escolha do aparelho
+mudou.
