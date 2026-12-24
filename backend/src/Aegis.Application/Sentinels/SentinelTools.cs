@@ -285,7 +285,7 @@ public sealed class NoticeLessonSaveTool(ISentinelService service, SentinelToolR
     private static readonly string[] SourceKinds = ["gmail", "weather_alert", "google_calendar", "github", "technology_news", "task"];
 
     public override string Name => "notice_lesson_save";
-    public override string Description => "Guarda uma lição sobre avisos quando o proprietário diz o que vale ou não vale a pena avisar, como 'isso é spam, não me avise mais' ou 'esse tipo de aviso foi ótimo', inclusive ao responder um aviso. Use esta ferramenta, e não memory_remember, para isso. Escreva o texto nas palavras dele, em até 500 caracteres. Omita sourceKind para valer para todas as fontes. Se a mesma mensagem também trouxer outro fato duradouro sobre a vida dele, passe hasOtherLastingFact true; sem isso, a mensagem não entra na memória comum. Não precisa de confirmação: a lição pode ser removida com notice_lesson_remove.";
+    public override string Description => "Guarda uma lição sobre avisos quando o proprietário diz o que vale ou não vale a pena avisar, ou elogia ou rejeita um tipo de aviso, inclusive ao responder um aviso. Use esta ferramenta, e não memory_remember, para isso. Escreva o texto nas palavras dele, em até 500 caracteres. Omita sourceKind para valer para todas as fontes. Se a mesma mensagem também trouxer outro fato duradouro sobre a vida dele, passe hasOtherLastingFact true; sem isso, a mensagem não entra na memória comum. Não precisa de confirmação: a lição pode ser removida com notice_lesson_remove.";
     public override JsonElement ParametersSchema { get; } = Schema("""
         {"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":500},"sourceKind":{"type":"string","enum":["gmail","weather_alert","google_calendar","github","technology_news","task"]},"hasOtherLastingFact":{"type":"boolean"}},"required":["text"],"additionalProperties":false}
         """);
@@ -294,6 +294,7 @@ public sealed class NoticeLessonSaveTool(ISentinelService service, SentinelToolR
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
+        RequireUserTurn(context);
         var request = arguments.Deserialize<Arguments>(JsonOptions)!;
         if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > 500)
             throw new ArgumentException("A lição precisa ter de 1 a 500 caracteres.");
@@ -338,6 +339,7 @@ public sealed class NoticeLessonRemoveTool(ISentinelService service, SentinelToo
 
     protected override async Task<AegisToolResult> RunAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
+        RequireUserTurn(context);
         var request = arguments.Deserialize<Arguments>(JsonOptions)!;
         if (!await lessons.RemoveAsync(request.LessonId, ct))
             throw new SentinelException("notice_lesson_not_found", "Lição não encontrada.");

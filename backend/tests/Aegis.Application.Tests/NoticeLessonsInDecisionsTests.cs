@@ -82,6 +82,18 @@ public sealed class NoticeLessonsInDecisionsTests
         Assert.False(context.LastMemoryOnly);
     }
 
+    [Fact]
+    public async Task AFailureToReadTheMemoryDoesNotBlockTheDecision()
+    {
+        var model = new RecordingModel("""{"outcome":"silent","reason":"not_relevant"}""");
+        var evaluator = new SentinelEvaluator(model, new FailingContext(), new FakeLessons());
+
+        var decision = await evaluator.AssessCalendarAsync(Mail(), [], Now, default, sourceKind: "google_calendar");
+
+        Assert.Equal("silent", decision.Outcome);
+        Assert.NotNull(model.Request);
+    }
+
     private static SentinelObservation Mail() =>
         new("gmail:invented", "thread-invented", Now, "Aviso de teste", "Remetente Inventado", "Corpo de teste sobre Odete.",
             false, "https://mail.google.com/mail/#all/invented");
@@ -113,6 +125,12 @@ public sealed class NoticeLessonsInDecisionsTests
             throw new InvalidOperationException("Leitura de teste indisponível.");
 
         public Task<bool> RemoveAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingContext : ISentinelPersonalContext
+    {
+        public Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now,
+            CancellationToken ct, bool memoryOnly = false) => throw new InvalidOperationException("Memória de teste indisponível.");
     }
 
     private sealed class RecordingContext(params SentinelContextItem[] items) : ISentinelPersonalContext

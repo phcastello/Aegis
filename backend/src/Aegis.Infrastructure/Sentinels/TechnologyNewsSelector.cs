@@ -83,8 +83,12 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILog
             .DistinctBy(article => article.Url, StringComparer.Ordinal).Take(MaximumArticles).ToArray();
 
         var rules = Message("developer", Policy + SentinelEvaluator.NoticeContextPolicy);
-        var memory = automatic?.ClaimsEnabled == true && claims is not null
-            ? (await claims.BuildAutomaticContextResultAsync(interests, [], ct)).Text : null;
+        string? memory = null;
+        // A failure to read the memory never blocks the selection.
+        if (automatic?.ClaimsEnabled == true && claims is not null)
+            try { memory = (await claims.BuildAutomaticContextResultAsync(interests, [], ct)).Text; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { }
         var evidence = Message("user", JsonSerializer.Serialize(new
         {
             interests,

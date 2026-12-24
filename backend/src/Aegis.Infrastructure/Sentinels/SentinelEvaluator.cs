@@ -223,9 +223,12 @@ public sealed partial class SentinelEvaluator(IAegisModelClient model, ISentinel
 
         var general = objective is null && !calendar;
         // General notices read the full personal context; the other decisions read only the common memory.
-        var context = personalContext is null ? []
-            : general ? await personalContext.ReadAsync(observation, now, ct)
-            : await personalContext.ReadAsync(observation, now, ct, memoryOnly: true);
+        IReadOnlyList<SentinelContextItem> context = [];
+        // A failure to read the memory never blocks a notice decision.
+        if (personalContext is not null)
+            try { context = await personalContext.ReadAsync(observation, now, ct, memoryOnly: !general); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { }
         var input = new Dictionary<string, object?>
         {
             ["objective"] = objective,
