@@ -54,6 +54,11 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
     public Task<IReadOnlySet<Guid>> FindClaimsWithProbableParticipantsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct) =>
         new MemoryClaimStore(db).ProbableClaimIdsAsync(claimIds, ct);
 
+    // The link runs from the later claim (source) to the intention (target), as AddEffectAsync writes it.
+    public async Task<IReadOnlySet<Guid>> FindRealizedIntentionIdsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct) =>
+        (await db.MemoryClaimLinks.AsNoTracking().Where(l => claimIds.Contains(l.TargetClaimId) && l.Effect == MemoryClaimEffect.Realizes)
+            .Select(l => l.TargetClaimId).Distinct().ToArrayAsync(ct)).ToHashSet();
+
     private async Task<IReadOnlyList<MemoryRecord>> SearchCoreAsync(string query, int limit,
         DateTimeOffset now, bool historical, CancellationToken ct)
     {
@@ -80,7 +85,7 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
                 .Where(x => x.Status == MemoryStatus.Active &&
                     (x.ValidFrom == null || x.ValidFrom <= now || x.Mode == MemoryMode.Intended) &&
                     (historical || x.ValidUntil == null || x.ValidUntil > now))
-                .OrderByDescending(x => x.LastConfirmedAt ?? x.CreatedAt).Take(500).ToListAsync(ct);
+                .ToListAsync(ct); // ranked below over every candidate: a cap taken by recency would hide the best match
         }
         var terms = MemoryQueryTerms.Stems(query);
         var documentTerms = candidates.ToDictionary(x => x.Id, x => MemoryQueryTerms.Stems(x.Content));

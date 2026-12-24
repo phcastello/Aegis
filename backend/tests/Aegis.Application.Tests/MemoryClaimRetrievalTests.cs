@@ -104,6 +104,39 @@ public sealed class MemoryClaimRetrievalTests
         Assert.Contains("até " + Dec1.UtcDateTime.ToString("yyyy-MM-dd"), line);
     }
 
+    // Story: an intention that a later claim says happened reads as done, with its day unknown, never as still planned.
+    [NodePostgresTests.PostgresFact]
+    public Task ARealizedIntentionReadsAsDoneWithUnknownDay() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var store = new MemoryClaimStore(db);
+        var bento = await PersonAsync(db, "Bento");
+        var intention = await ClaimAsync(store, "Bento quer convidar Dora para jantar", Dec1, [bento],
+            new MemoryClaimAttributes(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+        var later = await ClaimAsync(store, "Bento jantou com Dora", Dec20, [bento]);
+        await store.AddEffectAsync(later.Id, intention.Id, MemoryClaimEffect.Realizes, Dec20, CancellationToken.None);
+
+        var result = await Retriever(db).SearchAsync(Query("Bento", validAt: Dec20), CancellationToken.None);
+        var line = result.Items.Single(x => x.Id == intention.Id).Line;
+        Assert.Contains("realizado", line);
+        Assert.DoesNotContain("planejado", line);
+        Assert.Contains("data do fato desconhecida", line);
+    }, null);
+
+    [Fact]
+    public void RealizedFlagReplacesPlannedAndKeepsTheRecordedEnd()
+    {
+        var intention = new MemoryClaimAttributes(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown);
+        var open = new MemoryRecord("Pretende visitar Lagoa Funda", null, null, Dec1, intention);
+        var ended = new MemoryRecord("Pretende visitar Lagoa Funda", null, Dec20, Dec1, intention);
+        var names = new Dictionary<Guid, string>();
+        Assert.Contains("planejado", MemoryClaimRetriever.FormatLine(open, names));
+        Assert.Contains("realizado", MemoryClaimRetriever.FormatLine(open, names, realized: true));
+        Assert.DoesNotContain("planejado", MemoryClaimRetriever.FormatLine(open, names, realized: true));
+        Assert.Contains("até " + Dec20.UtcDateTime.ToString("yyyy-MM-dd"), MemoryClaimRetriever.FormatLine(ended, names, realized: true));
+        Assert.DoesNotContain("data do fato desconhecida", MemoryClaimRetriever.FormatLine(ended, names, realized: true));
+    }
+
     // Story: a memory saved before its person was known is reached by "forget everything about"; a longer name is someone else.
     [NodePostgresTests.PostgresFact]
     public Task ForgettingReachesAMemoryThatOnlyNamesThePerson() => NodePostgresTests.WithDatabase(async create =>
@@ -358,4 +391,35 @@ public sealed class MemoryClaimRetrievalTests
         Assert.Equal([rita.Id], MemoryClaimRetriever.UnambiguousMentions(names, "Rita chegou").Select(x => x.Id));
         Assert.Empty(MemoryClaimRetriever.UnambiguousMentions(names, "Joanaldo chegou"));
     }
+
+    [Fact]
+    public void QualifiedNameIsMatchedByItsBaseOnlyWhenNoOtherNameIsTheBase()
+    {
+        MemoryEntity P(string n) => new(n, "pessoa", Dec1);
+        var lia = P("Lia (prima da Rute)"); var rute = P("Rute");
+        var names = new List<(MemoryEntity Entity, string Name)> { (lia, "Lia (prima da Rute)"), (rute, "Rute") };
+        Assert.Equal([lia.Id], MemoryClaimRetriever.UnambiguousMentions(names, "A Lia chegou").Select(x => x.Id));
+        Assert.Contains(lia.Id, MemoryClaimRetriever.UnambiguousMentions(names, "Lia (prima da Rute) chegou").Select(x => x.Id));
+        Assert.Empty(MemoryClaimRetriever.UnambiguousMentions(names, "A Liana chegou"));
+
+        var otherLia = P("Lia");
+        var homonyms = new List<(MemoryEntity Entity, string Name)> { (lia, "Lia (prima da Rute)"), (rute, "Rute"), (otherLia, "Lia") };
+        Assert.Empty(MemoryClaimRetriever.UnambiguousMentions(homonyms, "A Lia chegou"));
+        Assert.Equal([rute.Id], MemoryClaimRetriever.UnambiguousMentions(homonyms, "Rute chegou").Select(x => x.Id));
+    }
+
+    [NodePostgresTests.PostgresFact]
+    public Task HomonymsByBaseNameAreReportedAsAConflict() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var store = new MemoryClaimStore(db);
+        var lia = await PersonAsync(db, "Lia (prima da Rute)");
+        var otherLia = await PersonAsync(db, "Lia");
+        await ClaimAsync(store, "Lia (prima da Rute) mora em Goiânia", Dec1, [lia]);
+        await ClaimAsync(store, "Lia gosta de chá", Dec1, [otherLia]);
+
+        var result = await Retriever(db).SearchAsync(Query("A Lia chegou"), CancellationToken.None);
+        Assert.Equal("conflict", result.Status);
+        Assert.Single(result.Homonyms);
+    }, null);
 }

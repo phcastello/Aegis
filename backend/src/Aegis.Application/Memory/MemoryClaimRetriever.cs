@@ -58,7 +58,7 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
             var silenced = query.Automatic ? await store.FindDoNotMentionEntitiesAsync(ct) : new HashSet<Guid>();
             if (silenced.Count > 0) focus = focus.Where(x => !silenced.Contains(x.Entity.Id)).ToList();
             // Homonyms: different entities with the same name. Each one is labelled with its type and one fact of its own.
-            var homonymGroups = focus.GroupBy(x => Fold(x.Name)).Where(g => g.Select(x => x.Entity.Id).Distinct().Count() > 1).ToList();
+            var homonymGroups = focus.GroupBy(x => BaseName(Fold(x.Name))).Where(g => g.Select(x => x.Entity.Id).Distinct().Count() > 1).ToList();
             var labels = new Dictionary<Guid, string>();
             foreach (var (entity, name) in homonymGroups.SelectMany(g => g).DistinctBy(x => x.Entity.Id))
                 labels[entity.Id] = await DistinguishingLabelAsync(entity, name, validAt, query.KnownAt, ct);
@@ -121,6 +121,7 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
             var ordered = candidates.Take(query.Limit).ToArray();
             var entityNames = names.GroupBy(x => x.Entity.Id).ToDictionary(g => g.Key, g => g.First().Entity.CanonicalName);
             var doubtful = await store.FindClaimsWithProbableParticipantsAsync(ordered.Select(x => x.Id).ToArray(), ct);
+            var realized = await store.FindRealizedIntentionIdsAsync(ordered.Select(x => x.Id).ToArray(), ct);
             // A line says whose it is when one of its participants is a homonym.
             var whose = new Dictionary<Guid, string>();
             if (labels.Count > 0)
@@ -131,7 +132,7 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
             var used = 0;
             foreach (var record in ordered)
             {
-                var line = FormatLine(record, entityNames, whose.GetValueOrDefault(record.Id), doubtful.Contains(record.Id));
+                var line = FormatLine(record, entityNames, whose.GetValueOrDefault(record.Id), doubtful.Contains(record.Id), realized.Contains(record.Id));
                 // Whole lines only: a line that does not fit is left out, never cut.
                 if (used + line.Length + 1 > query.MaxChars) continue;
                 used += line.Length + 1;
@@ -177,10 +178,14 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
     public static IReadOnlyList<MemoryEntity> UnambiguousMentions(IReadOnlyList<(MemoryEntity Entity, string Name)> names, string text)
     {
         var found = MatchNames(names, [text]);
-        return found.Where(x => !found.Any(o => o.Entity.Id != x.Entity.Id && $" {Fold(o.Name)} ".Contains($" {Fold(x.Name)} ")))
+        // Two entities with the same base name ("Lia" and "Lia (prima da Rute)") are homonyms: neither is unambiguous.
+        return found.Where(x => !found.Any(o => o.Entity.Id != x.Entity.Id &&
+                (BaseName(Fold(o.Name)) == BaseName(Fold(x.Name)) || $" {Fold(o.Name)} ".Contains($" {Fold(x.Name)} "))))
             .Select(x => x.Entity).DistinctBy(x => x.Id).ToList();
     }
 
+    // A name with a trailing qualifier, "Lia (prima da Rute)", is also matched by its base, "Lia". Entities that share
+    // a base are homonyms: both come back and the caller reports a conflict instead of choosing one.
     private static List<(MemoryEntity Entity, string Name)> MatchNames(IReadOnlyList<(MemoryEntity Entity, string Name)> names, IReadOnlyList<string> texts)
     {
         var found = new List<(MemoryEntity, string)>();
@@ -189,11 +194,14 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
         {
             var term = Fold(name);
             if (term.Length == 0) continue;
-            var pattern = new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(term) + @"(?![\p{L}\p{N}])", RegexOptions.CultureInvariant);
-            if (folded.Any(t => pattern.IsMatch(t))) found.Add((entity, name.Trim()));
+            var patterns = new[] { term, BaseName(term) }.Where(x => x.Length > 0).Distinct()
+                .Select(x => new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(x) + @"(?![\p{L}\p{N}])", RegexOptions.CultureInvariant)).ToArray();
+            if (folded.Any(t => patterns.Any(p => p.IsMatch(t)))) found.Add((entity, name.Trim()));
         }
         return found;
     }
+
+    private static string BaseName(string folded) => Regex.Replace(folded, @"\s*\([^()]*\)$", "").Trim();
 
     // Accent- and case-insensitive form of a name. Only diacritics and case; no rule about any language or subject.
     private static string Fold(string value) =>
@@ -211,8 +219,9 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
 
     // Qualification inside the line: who reported it, uncertainty, intention, condition, period, last confirmation.
     // Shared with the observed context of the main model, so both read the same qualification.
+    // realized: a later claim says the intention happened. The day it happened is unknown unless an end was recorded.
     public static string FormatLine(MemoryRecord record, IReadOnlyDictionary<Guid, string> entityNames, string? whose = null,
-        bool identityDoubt = false)
+        bool identityDoubt = false, bool realized = false)
     {
         var parts = new List<string>();
         if (identityDoubt) parts.Add("identidade provável");
@@ -226,7 +235,11 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
                 : "relatado por " + (known ?? chain) + (known is not null && chain is not null ? " (cadeia: " + chain + ")" : ""));
         }
         if (record.Basis == MemoryBasis.Impression) parts.Add("impressão");
-        if (record.Mode == MemoryMode.Intended) parts.Add("planejado");
+        if (record.Mode == MemoryMode.Intended)
+        {
+            parts.Add(realized ? "realizado" : "planejado");
+            if (realized && record.ValidUntil is null) parts.Add("data do fato desconhecida");
+        }
         if (record.Certainty == MemoryCertainty.Tentative) parts.Add("incerto");
         if (record.Condition is { Length: > 0 } condition) parts.Add("condição: " + condition);
         if (record.TimePrecision is MemoryTimePrecision.Approximate or MemoryTimePrecision.Unknown)
