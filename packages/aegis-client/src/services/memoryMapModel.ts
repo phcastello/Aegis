@@ -18,6 +18,9 @@ export interface MapStar {
   group: number;
   // every group the star belongs to; group is its primary one (-1 for the owner)
   groups: number[];
+  // facts it really has: the server may have cut some of the ones sent
+  total: number;
+  totalLinks: number;
 }
 
 export interface MapLink {
@@ -57,6 +60,8 @@ export interface MapModel {
   truncated: boolean;
   owner: number;
   indexById: Map<string, number>;
+  generatedAt: string;
+  fromServer: boolean;
 }
 
 export function monthOf(iso: string | null | undefined): number | null {
@@ -64,6 +69,8 @@ export function monthOf(iso: string | null | undefined): number | null {
   const time = Date.parse(iso);
   return Number.isNaN(time) ? null : new Date(time).getUTCFullYear() * 12 + new Date(time).getUTCMonth();
 }
+// The month a fact was first told: an imported history keeps its own months and does not look recent.
+export const toldMonth = (fact: MemoryMapFact): number | null => monthOf(fact.firstToldAt) ?? monthOf(fact.createdAt);
 
 function findRoot(parent: number[], value: number): number {
   let root = value;
@@ -122,16 +129,19 @@ function serverGroups(data: MemoryMapData, indexById: Map<string, number>, owner
   });
 }
 
-// Server groups place a star by node.group; the stars left over go to the families, as before.
+// A star sits in its primary group only when that group is featured (has a caption); otherwise it sits in its family, as before,
+// and the group is reached by the list, the search and the chips. star.groups keeps every group the star belongs to.
 function placeOnServerGroups(data: MemoryMapData, stars: MapStar[], owner: number, indexById: Map<string, number>): { groups: Omit<MapGroup, 'index'>[]; primary: number[]; memberships: number[][] } {
   const groups = serverGroups(data, indexById, owner);
   const primaryKey = new Map(data.nodes.map(node => [node.id, node.group ?? null]));
+  const drawn = new Set(groups.filter(group => group.featured).map(group => group.key));
   const primary = stars.map(() => -1);
   const memberships: number[][] = stars.map(() => []);
   groups.forEach((group, groupIndex) => {
     for (const member of group.members) {
       memberships[member].push(groupIndex);
-      if (primaryKey.get(stars[member].id) === group.key) primary[member] = groupIndex;
+      const key = primaryKey.get(stars[member].id);
+      if (key === group.key && drawn.has(key)) primary[member] = groupIndex;
     }
   });
   const families = new Map<Family, number[]>();
@@ -165,11 +175,11 @@ export function buildMapModel(data: MemoryMapData): MapModel {
   const indexById = new Map<string, number>();
   const stars: MapStar[] = nodes.map((node, index) => {
     indexById.set(node.id, index);
-    const facts = [...node.facts].sort((p, q) => (monthOf(q.createdAt) ?? 0) - (monthOf(p.createdAt) ?? 0));
+    const facts = [...node.facts].sort((p, q) => (toldMonth(q) ?? 0) - (toldMonth(p) ?? 0));
     return {
       index, id: node.id, name: node.name, aliases: node.aliases, kind: node.kind,
       isOwner: node.id === ownerId, month: monthOf(node.createdAt) ?? 0,
-      facts, mentions: node.mentions, group: -1, groups: []
+      facts, mentions: node.mentions, group: -1, groups: [], total: node.factCount ?? facts.length, totalLinks: node.linkCount ?? 0
     };
   });
   const owner = ownerId ? indexById.get(ownerId) ?? -1 : -1;
@@ -192,13 +202,13 @@ export function buildMapModel(data: MemoryMapData): MapModel {
     groups = groupStars(stars, links, owner).map((group, index) => ({ ...group, index }));
     for (const group of groups) for (const member of group.members) { stars[member].group = group.index; stars[member].groups = [group.index]; }
   }
-  const months = [...stars.map(s => s.month), ...links.map(l => l.month), ...stars.flatMap(s => s.facts.map(f => monthOf(f.createdAt) ?? 0))];
+  const months = [...stars.map(s => s.month), ...links.map(l => l.month), ...stars.flatMap(s => s.facts.map(f => toldMonth(f) ?? 0))];
   const nowMonth = monthOf(data.generatedAt) ?? months[0] ?? 0;
   return {
     stars, links, groups, unlinked: data.unlinked, factTextById,
     monthMin: months.length ? Math.min(...months) : nowMonth,
     monthMax: Math.max(nowMonth, ...months), truncated: data.truncated,
-    owner, indexById
+    owner, indexById, generatedAt: data.generatedAt, fromServer: !!data.groups
   };
 }
 
@@ -213,7 +223,7 @@ export function linkEnded(link: MapLink, month: number, monthMax: number): boole
   return link.validUntilMonth !== null && link.validUntilMonth <= month;
 }
 export function factsAt(star: MapStar, month: number): MemoryMapFact[] {
-  return star.facts.filter(fact => (monthOf(fact.createdAt) ?? 0) <= month);
+  return star.facts.filter(fact => (toldMonth(fact) ?? 0) <= month);
 }
 
 // Group names are searched too, featured first, so a group that is not drawn can still be opened.

@@ -91,3 +91,86 @@ export function sizedData(n) {
   }
   return { generatedAt: '2026-12-23T10:00:00Z', truncated: false, nodes, links, unlinked: [] };
 }
+
+// A memory as the server sends it with groups: anchors with satellites (entity groups), mixed themes, bonds with the owner,
+// type groups, the strongest twelve featured, the rest left to the families. Fictional names built from syllables.
+export function groupedData({ entities = 900, facts = 1500, seed = 11, cut = 4 } = {}) {
+  const R = GEN(1, seed), pick = a => a[Math.floor(R() * a.length)];
+  const syl = ['ma', 'ri', 'lu', 'ta', 'ne', 'po', 'ca', 'vi', 'so', 'de', 'ke', 'bra', 'tin', 'gal', 'fe', 'lo', 'mi', 'zu'];
+  const name = () => { const s = Array.from({ length: 2 + Math.floor(R() * 2) }, () => pick(syl)).join(''); return s[0].toUpperCase() + s.slice(1) + (R() < .5 ? ' ' + pick(['Prado', 'Ventura', 'Lima Neto', 'Arruda', 'Cordeiro']) : ''); };
+  const placeName = () => pick(['Praça', 'Sítio', 'Ateliê', 'Biblioteca', 'Quadra', 'Padaria', 'Horta']) + ' ' + name().split(' ')[0];
+  const thingName = () => pick(['Câmera', 'Bicicleta', 'Violão', 'Telescópio', 'Roteador', 'Jogo', 'Livro']) + ' ' + name().split(' ')[0];
+  const KINDS = [['PERSON', 50], ['Pessoa', 5], ['PLACE', 8], ['lugar', 4], ['PROJECT', 9], ['THING', 8], ['coisa', 4], ['EVENT', 5], ['PET', 3], ['ORGANIZATION', 4]];
+  const kindPool = KINDS.flatMap(([k, w]) => new Array(w).fill(k));
+  const idOf = i => `e${String(i).padStart(4, '0')}`;
+  const nodes = [{ id: 'owner', name: 'Dona Exemplo', aliases: [], kind: 'PERSON', isOwner: true, createdAt: '2020-01-10T00:00:00Z', facts: [], mentions: [] }];
+  const kindOf = i => pick(kindPool);
+  for (let i = 0; i < entities; i++) {
+    const kind = kindOf(i);
+    const person = /^(PERSON|Pessoa)$/.test(kind);
+    nodes.push({ id: idOf(i), name: person ? name() : /^(PLACE|lugar)$/.test(kind) ? placeName() : /^(THING|coisa)$/.test(kind) ? thingName() : kind === 'PET' ? 'Gato ' + name().split(' ')[0] : kind === 'EVENT' ? 'Festa de ' + name().split(' ')[0] : kind === 'ORGANIZATION' ? 'Clube ' + name().split(' ')[0] : 'Projeto ' + name().split(' ')[0], aliases: R() < .08 ? ['Apelido ' + i] : [], kind, isOwner: false, createdAt: iso(`${2021 + Math.floor(R() * 5)}-${String(1 + Math.floor(R() * 12)).padStart(2, '0')}`, 1), facts: [], mentions: [] });
+  }
+  const real = nodes.slice(1), byId = new Map(nodes.map(n => [n.id, n]));
+  const free = real.map(n => n.id);
+  const take = k => free.splice(0, Math.min(k, free.length));
+  const groups = [], primary = new Map();
+  // anchors with satellites
+  const scale = Math.min(1, entities / 900), anchors = real.filter(n => /^(PERSON|Pessoa)$/.test(n.kind)).slice(0, Math.max(3, Math.round(10 * scale)));
+  anchors.forEach(a => { free.splice(free.indexOf(a.id), 1); });
+  const links = []; let li = 0;
+  const addLink = (a, b, label, extra = {}) => links.push({ id: `l${li++}`, from: a, to: b, label, ended: false, validFrom: null, validUntil: null, createdAt: iso(`${2022 + Math.floor(R() * 4)}-0${1 + Math.floor(R() * 9)}`, 3), certainty: R() < .15 ? 'tentative' : 'firm', facts: [], ...extra });
+  anchors.forEach((a, k) => {
+    const sat = take(Math.max(3, Math.round((12 + Math.floor(R() * (k < 3 ? 70 : 30))) * scale)));
+    groups.push({ key: `e:${a.id}`, kind: 'entity', entityId: a.id, label: a.name, featured: false, members: [a.id, ...sat] });
+    primary.set(a.id, `e:${a.id}`); sat.forEach(s => { primary.set(s, `e:${a.id}`); addLink(a.id, s, pick(['friend_of', 'uses', 'part_of', 'lives_in', 'works_at'])); });
+    addLink('owner', a.id, 'friend_of');
+  });
+  // themes of mixed types
+  [['Oficina de cerâmica', 28], ['Clube de xadrez', 22], ['Time de vôlei do bairro', 34]].forEach(([label, k], t) => {
+    const m = take(Math.max(5, Math.round(k * scale))); const lead = m[0];
+    groups.push({ key: `c:${lead}`, kind: 'theme', entityId: null, label, featured: false, members: m });
+    m.forEach((id, i) => { primary.set(id, `c:${lead}`); if (i) addLink(m[Math.floor(R() * i)], id, pick(['part_of', 'uses', 'friend_of'])); });
+  });
+  // bonds with the owner
+  [['b:amigo', 'Amigos', 30], ['b:familia', 'Família', 10], ['b:trabalho', 'Trabalho', 25]].forEach(([key, label, k]) => {
+    const m = free.filter(id => /^(PERSON|Pessoa)$/.test(byId.get(id).kind)).slice(0, Math.max(4, Math.round(k * scale)));
+    groups.push({ key, kind: 'bond', entityId: null, label, featured: false, members: m });
+    m.forEach(id => { primary.set(id, key); addLink('owner', id, key === 'b:familia' ? 'family_of' : 'friend_of'); free.splice(free.indexOf(id), 1); });
+  });
+  // types: kinds with at least six stars left over
+  const left = new Map();
+  free.forEach(id => { const k = ({ COISA: 'THING', LUGAR: 'PLACE', PESSOA: 'PERSON' })[byId.get(id).kind.toUpperCase()] ?? byId.get(id).kind.toUpperCase(); left.set(k, [...(left.get(k) ?? []), id]); });
+  for (const [k, m] of left) if (m.length >= 6 && k !== 'PERSON') { groups.push({ key: `t:${k.toLowerCase()}`, kind: 'type', entityId: null, label: k[0] + k.slice(1).toLowerCase(), featured: false, members: m }); m.forEach(id => primary.set(id, `t:${k.toLowerCase()}`)); }
+  // overlap: a few satellites also belong to a second group
+  const entityGroups = groups.filter(g => g.kind === 'entity');
+  entityGroups.slice(0, 4).forEach((g, i) => { const other = entityGroups[(i + 1) % entityGroups.length]; g.members.push(...other.members.slice(1, 4).filter(id => !g.members.includes(id))); });
+  groups.splice(0, groups.length, ...groups.filter(g => g.members.length >= 2));
+  groups.sort((p, q) => q.members.length - p.members.length).slice(0, 12).forEach(g => { g.featured = true; });
+  // cross links and a few ended ones
+  for (let i = 0; i < Math.floor(entities * .35); i++) addLink(pick(real).id, pick(real).id, pick(['uses', 'part_of', 'friend_of']));
+  links.filter(l => l.from === l.to).forEach(l => { l.to = 'owner'; });
+  links.slice(0, 25).forEach(l => { l.ended = true; l.validUntil = '2025-03-01T00:00:00Z'; });
+  // facts: more for anchors and their satellites
+  const weights = real.map(n => 1 + (primary.has(n.id) ? 2 : 0) + (anchors.includes(n) ? 12 : 0) + R() * 2), total = weights.reduce((p, q) => p + q, 0);
+  const texts = ['Gosta de passear aos sábados', 'Mudou de endereço', 'Prefere chá a café', 'Guardou as cartas antigas', 'Está aprendendo a nadar', 'Combinou de voltar em junho', 'Tem uma coleção de selos', 'Foi visto na feira de domingo'];
+  let fi = 0;
+  real.forEach((n, i) => {
+    const k = Math.round(facts * weights[i] / total);
+    for (let j = 0; j < k && fi < facts; j++, fi++) {
+      const told = iso(`${2022 + Math.floor(R() * 5)}-${String(1 + Math.floor(R() * 12)).padStart(2, '0')}`, 1 + Math.floor(R() * 27));
+      n.facts.push({ id: `f${fi}`, text: pick(texts) + ` (${fi})`, createdAt: told, validFrom: null, validUntil: null, saidBy: R() < .2 ? 'Dona Exemplo' : null, certainty: R() < .1 ? 'tentative' : 'firm',
+        ...(R() < .3 ? { firstToldAt: iso(`${2020 + Math.floor(R() * 2)}-0${1 + Math.floor(R() * 9)}`, 5) } : {}), ...(R() < .1 ? { timeText: 'no verão de 2019' } : {}), ...(R() < .05 ? { ended: true, validUntil: '2024-05-01T00:00:00Z' } : {}) });
+    }
+  });
+  nodes.forEach(n => { n.group = primary.get(n.id) ?? null; });
+  // the biggest few were cut by the server: only the latest facts came, the rest is loaded on demand
+  const details = {};
+  real.slice().sort((p, q) => q.facts.length - p.facts.length).slice(0, cut).forEach(n => {
+    const keep = Math.max(3, Math.floor(n.facts.length / 3));
+    details[n.id] = { id: n.id, facts: n.facts, mentions: [], links: [], truncated: false };
+    n.factCount = n.facts.length; n.linkCount = links.filter(l => l.from === n.id || l.to === n.id).length;
+    n.facts = n.facts.slice(0, keep);
+  });
+  const unlinked = Array.from({ length: 25 }, (_, i) => ({ id: `u${i}`, text: `Lembrança solta número ${i + 1}`, createdAt: iso(`${2023 + (i % 3)}-0${(i % 9) + 1}`, 9), validFrom: null, validUntil: null, saidBy: null, certainty: null }));
+  return { data: { generatedAt: '2026-12-24T10:00:00Z', truncated: false, nodes, links, unlinked, groups, hasOwner: true, totalFacts: fi, totalLinks: links.length }, details };
+}

@@ -14,9 +14,11 @@ export interface MemoryMapFact {
   validUntil: string | null;
   saidBy: string | null;
   certainty: MemoryCertainty | null;
+  // createdAt is the last time it was told; firstToldAt the first (an imported history is not recent), ended says it stopped being true
   ended?: boolean;
   timeText?: string | null;
   timePrecision?: string | null;
+  firstToldAt?: string | null;
 }
 
 export interface MemoryMapNode {
@@ -30,6 +32,9 @@ export interface MemoryMapNode {
   mentions: MemoryMapFact[];
   // Key of the primary group (where the star sits); null when it sits in the families.
   group?: string | null;
+  // real counts when the server cut facts or links of this node; the rest is loaded on demand
+  factCount?: number;
+  linkCount?: number;
 }
 
 // kind: 'entity' | 'theme' | 'bond' | 'type'; an unknown kind is shown like any other group.
@@ -63,4 +68,11 @@ export interface MemoryMapData {
   unlinked: MemoryMapFact[];
   groups?: MemoryMapGroupData[];
   hasOwner?: boolean;
+  totalFacts?: number;
+  totalLinks?: number;
 }
+
+// GET /api/memory/map/entities/{id}: the facts and links of one entity that the map cut. An older server answers 404 and the map keeps what it has.
+export interface MemoryMapEntityDetail { id: string; facts: MemoryMapFact[]; mentions: MemoryMapFact[]; links: MemoryMapLink[]; truncated: boolean }
+// GET /api/memory/map/search?q=: entities (by name or alias) and facts (by text, with the entities they are about) that the map did not send.
+export interface MemoryMapSearchResult { entities: string[]; facts: Array<{ fact: MemoryMapFact; entities: string[] }> }
