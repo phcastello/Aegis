@@ -54,7 +54,20 @@ O motor do protótipo aprovado é o motor do app. O código dele foi movido para
 
 Decisões:
 
-- Grupos: o cliente ainda usa o agrupamento antigo (comunidades sem o dono, "Em torno de ..."; famílias de tipo). Pendente: passar a ler `groups` e `node.group`, como descrito em "Grupos" abaixo.
+- Grupos: quando o servidor envia `groups`, o modelo (`memoryMapModel.ts`) usa esses grupos, a `key` e o `label` deles, `featured`, e `node.group` como grupo principal (onde a estrela fica). Estrelas sem grupo principal vão para as famílias, como antes; sem `groups` no JSON, vale o agrupamento antigo (comunidades sem o dono, "Em torno de ..."; famílias de tipo). Grupos de tipo e de vínculo não são marcados como comunidade, então o motor mostra a legenda deles na linha de tipo da estrela, pelo mesmo caminho das famílias. Isso é um efeito colateral não revisado. Busca por nome de grupo existe no modelo (`searchGroups`, destaques primeiro) e ainda não aparece na tela. Faltam, no motor: "Também em" no painel, lista por grupos, "+N" de grupos com mais de 24 estrelas e posição semeada pelo id e pela chave do grupo (hoje é pela ordem no vetor).
+
+Medições do cliente (`packages/aegis-client/scripts/measure-memory-map.mjs`, dados inventados, mediana de cinco execuções na máquina de desenvolvimento):
+
+| Memórias / entidades | Grupos | JSON cru / gzip | Modelo | Cena | Layout |
+|---|---|---|---|---|---|
+| 1 000 / 300 | antigos | 244 KB / 17 KB | 10 ms | 3 ms | 553 ms |
+| 1 000 / 300 | do servidor | 256 KB / 20 KB | 4 ms | 2 ms | 696 ms |
+| 10 000 / 3 000 | antigos | 2,4 MB / 163 KB | 44 ms | 24 ms | 23 348 ms |
+| 10 000 / 3 000 | do servidor | 2,5 MB / 175 KB | 50 ms | 26 ms | 2 733 ms |
+| 30 000 / 3 000 | antigos | 5,6 MB / 356 KB | 164 ms | 72 ms | 22 900 ms |
+| 30 000 / 3 000 | do servidor | 5,6 MB / 368 KB | 168 ms | 56 ms | 3 390 ms |
+
+O layout é o que pesa, e cresce com o número de grupos: com 500 grupos pequenos (agrupamento antigo) ele leva 23 s; com 131 grupos (o caso do servidor no gerador) cai para cerca de 3 s. Com 1 000 memórias o layout do servidor é um pouco mais lento (696 ms contra 553 ms), e a causa não foi investigada. Esses números são do layout puro, sem o motor, a câmera e o desenho. Não medidos: primeiro desenho, tempo de quadro durante a animação, expansão, busca e alocação do navegador. A coluna de memória heap é ruidosa e não entra aqui. Os grupos de servidor no gerador são sintéticos (120 comunidades de seis entidades e um grupo por tipo); os 12 em destaque são fixados pelo gerador, não calculados pelo cliente.
 - "Terminou" vem do servidor (`ended`) no mês atual; em meses passados vale `validUntil`.
 - Certeza nula não mostra "certo". Sem `saidBy`, o painel mostra só a data.
 - Memórias sem ligação são uma nuvem de poeira tênue com a legenda "Sem ligação" e a contagem; tocar abre a lista nessa seção.
