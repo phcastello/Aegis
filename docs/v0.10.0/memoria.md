@@ -76,15 +76,29 @@ O código aceita se:
 4. nenhuma restrição ou esquecimento impede;
 5. não há segredo.
 
-Um participante sem sustentação vira `Pending`. A afirmação não é descartada por causa dele, e todo descarte tem motivo contado.
+Um participante sem sustentação vira `Pending`. A afirmação não é descartada por causa dele, e todo descarte tem motivo contado. Uma data ilegível custa a data, nunca o fato; data sem fuso é o dia em que o proprietário está, e "2018" ou "2018-03" valem o período inteiro.
 
-**Identidade**
-- Mesma entidade só com referência escolhida pelo modelo. Homônimo novo cria outra entidade.
-- Na dúvida, `Probable` ou `Pending`. Um pendente é reavaliado quando a menção ou a pessoa aparece de novo, respeitando correções e esquecimentos posteriores.
-- Apelido contextual resolve a conversa e não é gravado. Apelido permanente exige declaração ou uso repetido, sem conflito, em conversas diferentes.
+Cada afirmação diz uma coisa que pode mudar sozinha: a viagem de alguém, a mudança do proprietário e a intenção dele são três, e a que depende de outra a cita. O desfecho de um plano é um fato próprio com efeito sobre o plano, que continua no histórico.
+
+**Identidade.** O trecho prova o que foi dito, não de quem se falava. As duas coisas são decididas em separado:
+
+1. **Candidatos.** Entram as entidades citadas na mensagem e nas até dez falas anteriores, por nome inteiro ou por parte dele ("Lia" traz Lia Fernanda e Lia Beatriz), e as pessoas a quem as falas anteriores da conversa já foram ligadas. Até 12, cada uma com os fatos que a distinguem (as relações) antes dos mais recentes. Parte de nome só torna candidato. Cada fala leva `about`, de quem ela tratava.
+2. **Primeira leitura.** O modelo diz quem é quem antes de escrever a frase, com o trecho da conversa que mostra isso.
+3. **Prova por nome.** Nome inteiro, dito na mensagem e que só uma entidade tem, encerra a questão.
+4. **Segunda leitura.** Pronome, papel ou parte de nome, quando há mais de um candidato do mesmo tipo, vai a uma segunda chamada do mesmo modelo, com mais raciocínio, que não vê a primeira resposta. As duas concordam: `Resolved`. Só a segunda decide, e é alguém da conversa: `Resolved`; se não é, `Probable`. Discordam ou há dúvida real: `Pending`. Falhou: `Probable`. É uma chamada por mensagem, com todas as dúvidas dela, em segundo plano.
+5. **Frase.** O código ajusta o texto ao vínculo: quem ficou em aberto aparece pela palavra dita ("ela"), quem é provável leva "(não confirmado)", e um nome que contradiz o vínculo é trocado. Quem a frase cita sem estar na lista de participantes também é ligado, com a mesma certeza do resto da mensagem. Assim busca, vetor, grafo, mapa e contexto dizem a mesma coisa.
+
+- Homônimo novo cria outra entidade. Nome igual ao de alguém conhecido nunca cria outra em silêncio.
+- Pronome em aberto nunca é ligado depois por coincidência de palavra, nem dentro da mesma conversa. Uma fala posterior que esclarece corrige a afirmação (`correct`), e um pendente que tem nome próprio é ligado como `Probable` quando esse nome passa a ter um único dono.
+- Outro nome da mesma pessoa só vira apelido quando o proprietário o declara e ninguém mais o usa.
+- Reclamar de uma memória ("por que você guardou que…") não é afirmação nova. Leitura atrasada ou repetida de uma mensagem não traz de volta quem ou o que o proprietário já corrigiu nela (`corrected_away`).
 - O proprietário é `IsOwner`. O nome não participa de nenhuma decisão.
 
 **Ordem.** A posição da mensagem de origem acompanha a gravação. Se uma versão posterior da mesma linhagem veio de mensagem mais nova, o resultado atrasado só acrescenta evidência.
+
+**Diagnóstico.** `OutcomeJson` do trabalho guarda, só com ids e códigos, o modelo que respondeu, os candidatos oferecidos, a segunda leitura, o nível de cada vínculo, o motivo de cada descarte e se a frase foi ajustada. Nenhum texto entra ali.
+
+**Referências.** A separação entre candidato por nome e decisão com contexto segue o [Graphiti](https://github.com/getzep/graphiti), que também mantém fatos com dois tempos e não apaga o anterior. A segunda leitura independente segue o [Chain-of-Verification](https://arxiv.org/abs/2309.11495) (conferir sem ver a resposta), acionada só nos casos difíceis como no [FrugalGPT](https://arxiv.org/abs/2305.05176). Tratar "ambíguo" como resposta própria vem do [AmbiCoref](https://arxiv.org/abs/2302.00762). Não adotamos fusão por semelhança de vetor nem reinterpretação periódica do banco: custam mais e erram em homônimos.
 
 **Repetição.** Duas afirmações são a mesma quando texto, participantes, modo, certeza, base e quem disse coincidem.
 
