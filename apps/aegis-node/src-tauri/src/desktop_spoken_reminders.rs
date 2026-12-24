@@ -122,7 +122,6 @@ impl DesktopSpokenReminders {
         })
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn enabled(&self) -> bool {
         self.preference(None)
             .is_ok_and(|preference| preference.enabled)
