@@ -28,6 +28,9 @@ public static class MemoryMapGroups
     public const double ThemeLargestEntityShare = 0.7;
     // Louvain resolution: the null model of modularity. Chosen with the synthetic sets (see the comparison in the docs).
     public const double DefaultResolution = 1.0;
+    // Featured groups get a caption at once; the last place is held by the checkpoint holder unless a challenger wins by the margin.
+    public const int MaxFeatured = 12;
+    public const double FeaturedMargin = 0.2;
     // Score thresholds: tuned with the synthetic sets only (tests), never with one real memory.
     public const double High = 4.0;
     public const double Low = 0.7 * High;
@@ -74,29 +77,36 @@ public static class MemoryMapGroups
         var entities = entityInput.Where(e => !owners.Contains(e.Id)).OrderBy(e => e.Id).ToArray();
         var byId = entities.ToDictionary(e => e.Id);
 
+        // What the map knew at the checkpoint (first day of the month): the same rules on the data told before it.
         var checkpoint = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var beforeClaims = claims.Where(c => c.Told < checkpoint).ToArray();
-        var before = new Graph(beforeClaims, bonds.Where(b => b.CreatedAt < checkpoint).ToArray(), owners);
+        var known = Analyse(claims.Where(c => c.Told < checkpoint).ToArray(), bonds.Where(b => b.CreatedAt < checkpoint).ToArray(),
+            entities, byId, owners, themeMethod, resolution, null);
+        return Analyse(claims, bonds, entities, byId, owners, themeMethod, resolution, known).Result;
+    }
+
+    // Anchors, themes and featured keys are kept so that the next analysis can hold them (stability, no stored state).
+    private sealed record State(Result Result, List<Guid> Anchors, List<Theme> Themes, List<string> Featured);
+
+    private static State Analyse(Claim[] claims, Bond[] bonds, Entity[] entities, IReadOnlyDictionary<Guid, Entity> byId, IReadOnlySet<Guid> owners,
+        ThemeMethod themeMethod, double resolution, State? known)
+    {
         var current = new Graph(claims, bonds, owners);
 
         // An anchor promoted at the checkpoint stays while its score is at least Low; a new one needs High.
-        var previous = before.ClaimCount < MinClaimsForEntityGroups ? new List<Guid>() : before.Measures()
-            .Where(kv => kv.Value.Eligible && kv.Value.Score >= High)
-            .OrderByDescending(kv => kv.Value.Score).ThenBy(kv => kv.Key).Select(kv => kv.Key).ToList();
+        var previous = known?.Anchors ?? new List<Guid>();
         var anchors = new List<Guid>();
         if (current.ClaimCount >= MinClaimsForEntityGroups)
         {
             var rank = previous.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
-            var scores = current.Measures();
-            anchors = scores
+            anchors = current.Measures()
                 .Where(kv => byId.ContainsKey(kv.Key) && ((kv.Value.Eligible && kv.Value.Score >= High) || (rank.ContainsKey(kv.Key) && kv.Value.Score >= Low)))
                 .OrderBy(kv => rank.TryGetValue(kv.Key, out var r) ? r : int.MaxValue)
                 .ThenByDescending(kv => kv.Value.Score).ThenBy(kv => kv.Key)
                 .Select(kv => kv.Key).Take(MaxEntityGroups).ToList();
         }
 
-        // An entity sits in at most MaxGroupsPerEntity entity groups: those where most of its weight goes.
         var members = GroupMembers(current, anchors);
+        // An entity sits in at most MaxGroupsPerEntity entity groups: those where most of its weight goes.
         var placements = new Dictionary<Guid, List<(int Group, double Share)>>();
         for (var g = 0; g < anchors.Count; g++)
             foreach (var id in members[g])
@@ -109,9 +119,7 @@ public static class MemoryMapGroups
             foreach (var (g, _) in list.OrderByDescending(p => p.Share).ThenBy(p => p.Group).Skip(MaxGroupsPerEntity))
                 if (anchors[g] != id) members[g].Remove(id);
 
-        // Themes: communities of the graph, judged at the checkpoint first so that an existing theme keeps its key.
-        var previousThemes = DetectThemes(before, byId, owners, beforeClaims, GroupMembers(before, previous), themeMethod, resolution, []);
-        var themes = DetectThemes(current, byId, owners, claims, members, themeMethod, resolution, previousThemes);
+        var themes = DetectThemes(current, byId, owners, claims, members, themeMethod, resolution, known?.Themes ?? new List<Theme>());
         var themeSets = themes.Select(t => t.Members.ToHashSet()).ToList();
 
         // Bond groups: people with the same kind of current bond with the owner.
@@ -119,7 +127,7 @@ public static class MemoryMapGroups
         void Record(Guid person, string? kind)
         {
             if (kind is null || !byId.ContainsKey(person)) return;
-            if (!kindOf.TryGetValue(person, out var known) || PreferKind(kind, known)) kindOf[person] = kind;
+            if (!kindOf.TryGetValue(person, out var prior) || PreferKind(kind, prior)) kindOf[person] = kind;
         }
         foreach (var bond in bonds)
         {
@@ -181,7 +189,31 @@ public static class MemoryMapGroups
             if (kindOf.TryGetValue(entity.Id, out var kind) && relationGroups.Any(r => r.Kind == kind)) { primary[entity.Id] = $"b:{kind}"; continue; }
             if (entity.Type is { } type && typeGroups.Any(t => t.Type == TypeKey(type))) primary[entity.Id] = $"t:{TypeKey(type)}";
         }
-        return new(groups, primary);
+
+        var featured = FeaturedKeys(groups, claims, owners, known?.Featured ?? new List<string>());
+        for (var i = 0; i < groups.Count; i++)
+            if (featured.Contains(groups[i].Key)) groups[i] = groups[i] with { Featured = true };
+        return new(new Result(groups, primary), anchors, themes, featured.ToList());
+    }
+
+    // Featured: the groups that get a caption at once, ranked by facts (current claims that touch them). Eleven places go
+    // to the strongest; the twelfth is kept by the checkpoint holder unless a challenger wins by FeaturedMargin.
+    private static HashSet<string> FeaturedKeys(List<MemoryMapGroup> groups, Claim[] claims, IReadOnlySet<Guid> owners, IReadOnlyList<string> previousFeatured)
+    {
+        var facts = groups.ToDictionary(g => g.Key, g =>
+        {
+            var set = g.Members.ToHashSet();
+            return claims.Count(c => c.Current && c.Participants.Any(p => set.Contains(p.Entity) && !owners.Contains(p.Entity)));
+        });
+        var ranked = groups.Select(g => g.Key).OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).ToList();
+        var top = ranked.Take(MaxFeatured - 1).ToHashSet();
+        var challenger = ranked.Skip(MaxFeatured - 1).FirstOrDefault();
+        var holder = previousFeatured.Where(k => facts.ContainsKey(k) && !top.Contains(k))
+            .OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).FirstOrDefault();
+        var last = challenger;
+        if (holder is not null && (challenger is null || facts[challenger] < (1 + FeaturedMargin) * facts[holder])) last = holder;
+        if (last is not null) top.Add(last);
+        return top;
     }
 
     // Members: the anchor, its satellites, and neighbours with a quarter of their weight on it.

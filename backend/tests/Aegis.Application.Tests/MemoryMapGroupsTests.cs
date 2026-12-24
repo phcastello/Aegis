@@ -426,6 +426,38 @@ public sealed class MemoryMapGroupsTests
         Assert.DoesNotContain(Themes(result), t => t.Members.Count(m => projects.Contains(m)) >= 20);
     }
 
+    // Stability: a clearly promoted entity group keeps its key and members when the month turns.
+    [Fact]
+    public void Clear_entity_group_keeps_key_and_members_when_the_month_turns()
+    {
+        var w = new World();
+        var dora = w.Add("Dora Pires");
+        var others = Enumerable.Range(0, 3).Select(i => w.Add($"Vizinho {i}")).ToArray();
+        for (var i = 0; i < 40; i++) w.ClaimOn(Now.AddDays(-i - 1), w.Owner, dora, others[i % 3]);
+        for (var i = 0; i < 10; i++) w.ClaimOn(Now.AddDays(-i - 1), w.Owner, others[i % 3]);
+        var dec = MemoryMapGroups.Build(w.Claims, w.Bonds, w.Entities, new HashSet<Guid> { w.Owner }, Now);
+        var jan = MemoryMapGroups.Build(w.Claims, w.Bonds, w.Entities, new HashSet<Guid> { w.Owner }, new DateTimeOffset(2027, 1, 3, 12, 0, 0, TimeSpan.Zero));
+        var before = Assert.Single(dec.Groups, g => g.Key == $"e:{dora:D}");
+        var after = Assert.Single(jan.Groups, g => g.Key == $"e:{dora:D}");
+        Assert.Equal(before.Members.Order(), after.Members.Order());
+    }
+
+    // Featured: at most twelve groups get a caption at once; the others are reached by the list and by search.
+    [Fact]
+    public void Twelve_groups_are_featured_and_the_rest_are_not()
+    {
+        var w = new World();
+        for (var k = 0; k < 15; k++)
+        {
+            var people = Enumerable.Range(0, 4 + k % 3).Select(i => w.Add($"Pessoa {k}-{i}")).ToArray();
+            foreach (var p in people) w.Link(w.Owner, p, $"TIPO{(char)('A' + k)}_DE");
+        }
+        var result = w.Run();
+        Assert.Equal(15, result.Groups.Count(g => g.Kind == "bond"));
+        Assert.Equal(12, result.Groups.Count(g => g.Featured));
+        Assert.All(result.Groups, g => Assert.Equal(g.Featured, result.Groups.Where(x => x.Featured).Select(x => x.Key).Contains(g.Key)));
+    }
+
     // 15) One claim with 3,000 participants: it makes no pairs, is a fact of each of them, and makes no entity group.
     [Fact]
     public void One_claim_with_three_thousand_participants_makes_no_pairs_or_entity_group()

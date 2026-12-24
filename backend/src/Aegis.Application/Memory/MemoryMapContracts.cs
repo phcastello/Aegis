@@ -16,7 +16,7 @@ public sealed record MemoryMapResponse(DateTimeOffset GeneratedAt, bool Truncate
     IReadOnlyList<MemoryMapNode> Nodes, IReadOnlyList<MemoryMapLink> Links, IReadOnlyList<MemoryMapFact> Unlinked,
     IReadOnlyList<MemoryMapGroup> Groups);
 // Key is stable: "e:<entity id>", "b:<bond kind>", "t:<type>". Members are node ids, each listed once per group.
-public sealed record MemoryMapGroup(string Key, string Kind, Guid? EntityId, string Label, IReadOnlyList<Guid> Members);
+public sealed record MemoryMapGroup(string Key, string Kind, Guid? EntityId, string Label, IReadOnlyList<Guid> Members, bool Featured = false);
 // Group = key of the primary group (where the star sits), null when it sits in the families.
 public sealed record MemoryMapNode(Guid Id, string Name, IReadOnlyList<string> Aliases, string? Kind, bool IsOwner,
     DateTimeOffset CreatedAt, IReadOnlyList<MemoryMapFact> Facts, IReadOnlyList<MemoryMapFact> Mentions, string? Group = null);
