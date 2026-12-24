@@ -166,12 +166,15 @@ public sealed class ProvenanceStore
         pending.Add(line);
     }
 
+    // The same line written after a revert is news: it says that the row exists again.
+    private bool Reverted(Guid? id) => id is { } known && remaps.TryGetValue(known, out var remap) && remap.Reimport;
+
     public void Claim(string run, string ext, string sha, Guid? id, string outcome, string? reason)
     {
         // The same fact is not written twice: a held claim that is held again for the same reason adds nothing.
         var same = outcome == "conflict" ? conflicts.Contains(ext + "\u001f" + sha) :
             claims.TryGetValue(ext, out var last) && Str(last, "sha") == sha && Str(last, "outcome") == outcome &&
-            Str(last, "id") == id?.ToString() && Str(last, "reason") == reason;
+            Str(last, "id") == id?.ToString() && Str(last, "reason") == reason && !Reverted(id);
         if (same) return;
         Add(new() { ["t"] = "claim", ["ext"] = ext, ["sha"] = sha, ["id"] = id?.ToString(), ["outcome"] = outcome, ["reason"] = reason }, run);
     }
@@ -188,7 +191,7 @@ public sealed class ProvenanceStore
 
     public void Entity(string run, string ext, string name, Guid? id, string outcome)
     {
-        if (entities.TryGetValue(ext, out var last) && Str(last, "id") == id?.ToString() && Str(last, "outcome") == outcome) return;
+        if (entities.TryGetValue(ext, out var last) && Str(last, "id") == id?.ToString() && Str(last, "outcome") == outcome && !Reverted(id)) return;
         Add(new() { ["t"] = "entity", ["ext"] = ext, ["name"] = name, ["id"] = id?.ToString(), ["outcome"] = outcome }, run);
     }
 
@@ -256,6 +259,7 @@ public sealed class ProvenanceStore
                 break;
             case "entity":
                 entities[Str(line, "ext") ?? ""] = line;
+                if (Str(line, "outcome") == "created" && Guid.TryParse(Str(line, "id"), out var entityId) && Reverted(entityId)) remaps.Remove(entityId);
                 break;
             case "remap":
                 if (Guid.TryParse(Str(line, "from"), out var from))

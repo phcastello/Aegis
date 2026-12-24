@@ -424,6 +424,8 @@ public static partial class StagingImport
             Inc(created ? "relations_created" : "relations_reused");
         }
 
+        private readonly HashSet<string> planning = new(StringComparer.Ordinal);
+
         // Resolves one batch entity without writing it. Order: decision, what it became before, name clash, new.
         private async Task<EntityPlan> PlanEntityAsync(string ext, CancellationToken ct)
         {
@@ -438,7 +440,7 @@ public static partial class StagingImport
             {
                 if (dec == "hold") plan = new EntityPlan(null, false, false, ext, name, kind);
                 else if (dec == "new") plan = await NewPlanAsync(det, ext, name, kind, ct);
-                else if (dec.StartsWith("ext:", StringComparison.Ordinal)) plan = await PlanEntityAsync(dec[4..], ct);
+                else if (dec.StartsWith("ext:", StringComparison.Ordinal)) plan = planning.Add(ext) ? await PlanEntityAsync(dec[4..], ct) : throw new AdminRefusedException("entity decisions point to each other: " + ext);
                 else if (Guid.TryParse(dec, out var g))
                 {
                     if (!await db.MemoryEntities.AnyAsync(e => e.Id == g, ct)) throw new AdminRefusedException("decision points to an unknown entity: " + dec);

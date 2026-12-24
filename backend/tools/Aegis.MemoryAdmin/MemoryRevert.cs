@@ -26,12 +26,16 @@ public static class MemoryRevert
         var target = checks.Where(c => c.Run == targetRun).ToList();
         if (target.Count == 0) throw new InvalidOperationException("Execução sem ledger: " + targetRun);
         if (target.Any(c => c.State == LedgerState.Reverted)) throw new InvalidOperationException("Execução já desfeita.");
-        if (target.Any(c => c.State != LedgerState.Confirmed))
+        // A run that stopped halfway leaves blocks that were never applied: there is nothing to undo in them.
+        if (target.Any(c => c.State is not (LedgerState.Confirmed or LedgerState.Interrupted)) || target.All(c => c.State == LedgerState.Interrupted))
             throw new InvalidOperationException("Execução não confirmada: " + string.Join("; ", target.Where(c => c.State != LedgerState.Confirmed).Select(c => c.Reason)));
+        target.RemoveAll(c => c.State == LedgerState.Interrupted);
 
         // Later ledgers first: the reverse of the order in which the run wrote.
         var entries = target.OrderByDescending(c => c.Sequence)
-            .SelectMany(c => LedgerStore.Entries(LedgerStore.Read(LedgerStore.LedgerPath(stateDir, targetRun, c.Sequence)))).ToList();
+            .SelectMany(c => LedgerStore.Entries(LedgerStore.Read(LedgerStore.LedgerPath(stateDir, targetRun, c.Sequence))))
+            // The queue is derived and the workers change it: it is rebuilt from the rows that come back or leave, never copied back.
+            .Where(e => e.Table != MemoryFingerprint.ExcludedTable).ToList();
 
         var baseline = LedgerStore.Read(LedgerStore.LedgerPath(stateDir, targetRun, target.Min(c => c.Sequence))).Context;
         var kept = new List<KeptRow>();
@@ -57,7 +61,11 @@ public static class MemoryRevert
                 var values = new List<string>();
                 await sql.ExecuteAsync($"UPDATE memory_records AS x SET \"LineageId\" = \"Id\" WHERE {sql.Predicate(row.Table, row.Key, "x", values)}", values, ct);
             }
-            foreach (var e in entries.Where(e => e.Op == LedgerOp.Updated).OrderBy(e => depth(e.Table)).ThenBy(e => e.Key, StringComparer.Ordinal))
+            // Versions that end superseded go back first, so the one that ends active finds its lineage free. The entries come later
+            // ledger first, so the last image kept for a row is the one it had before the run.
+            var endsActive = new Dictionary<RowRef, bool>();
+            foreach (var e in entries.Where(e => e.Op == LedgerOp.Updated)) endsActive[new RowRef(e.Table, e.Key)] = IsActiveRecord(e.Table, e.Before!);
+            foreach (var e in entries.Where(e => e.Op == LedgerOp.Updated).OrderBy(e => depth(e.Table)).ThenBy(e => endsActive[new RowRef(e.Table, e.Key)]).ThenBy(e => e.Key, StringComparer.Ordinal))
                 await UndoUpdateAsync(db, sql, guard, e, clock, queued, kept, counts, ct);
             await DeleteInsertsAsync(db, sql, doomed, depth, clock, queued, kept, counts, ct);
         }, ct);
@@ -203,6 +211,12 @@ public static class MemoryRevert
             var forgotten = await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE x.\"LineageId\" = CAST(CAST(@p0 AS jsonb) #>> '{}' AS uuid) " +
                 "AND x.\"ForgottenAt\" IS NOT NULL)", values, ct);
             if (forgotten == "True") return "lineage_forgotten";
+            if (IsActiveRecord(table, rowJson))
+            {
+                var newer = await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE x.\"LineageId\" = CAST(CAST(@p0 AS jsonb) #>> '{}' AS uuid) " +
+                    "AND x.\"Status\" = 'Active' AND x.\"Id\" <> CAST(CAST(@p1 AS jsonb) #>> '{}' AS uuid))", [lineage, ValueOfRaw(rowJson, "Id")!], ct);
+                if (newer == "True") return "newer_version_kept";
+            }
         }
         foreach (var fk in sql.ForeignKeys.Where(f => f.ChildTable == table))
         {
@@ -227,6 +241,9 @@ public static class MemoryRevert
         return document.RootElement.TryGetProperty(column, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetRawText() : null;
     }
 
+    private static bool IsActiveRecord(string table, string rowJson) =>
+        table == "memory_records" && JsonDocument.Parse(rowJson).RootElement.GetProperty("Status").GetString() == "Active";
+
     private static async Task EnqueueFor(AegisDbContext db, AdminSql sql, string table, string rowJson, MemoryProjectionOperation operation,
         TimeProvider clock, HashSet<string> queued, CancellationToken ct)
     {
@@ -234,6 +251,8 @@ public static class MemoryRevert
         using var document = JsonDocument.Parse(rowJson);
         var id = Guid.Parse(document.RootElement.GetProperty("Id").GetString()!);
         var revision = document.RootElement.GetProperty("Revision").GetInt32();
+        // Jobs of a row that leaves, or of revisions that no longer exist, would block the same revision when it is written again.
+        await sql.DropJobsAsync(table, id, operation == MemoryProjectionOperation.Delete ? 0 : revision, ct);
         await sql.EnqueueAsync(db, clock, table, id, revision, operation, queued, ct);
     }
 

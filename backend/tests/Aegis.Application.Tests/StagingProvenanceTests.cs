@@ -232,6 +232,14 @@ public sealed class StagingProvenanceTests
             }
             var expectedAfterCrash = point == LedgerFailPoint.AfterCommitBeforeDone ? 130 : 100;
             Assert.Equal(expectedAfterCrash, (await kit.CountsAsync())["records"]);
+            if (point == LedgerFailPoint.AfterPreparedBeforeCommit)
+            {
+                // The half that was applied can be undone; the half that never was is not in the way. Then the import starts over.
+                Assert.Equal(0, (await kit.RevertAsync("crashed")).GetProperty("kept").GetArrayLength());
+                Assert.Equal(0, (await kit.CountsAsync())["records"]);
+                Assert.Equal(130, StagingTestKit.Count(await kit.DryThenApplyAsync(batch, decisions), "created"));
+                continue;
+            }
 
             // Apply again with no new dry run: the state is one the interrupted import itself left.
             var resumed = await kit.ImportAsync(batch, decisions, apply: true);

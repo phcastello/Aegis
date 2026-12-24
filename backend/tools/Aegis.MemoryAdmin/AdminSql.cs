@@ -138,6 +138,18 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
         }
     }
 
+    public Task<int> DropJobsAsync(string table, Guid id, int aboveRevision, CancellationToken ct)
+    {
+        var type = table switch
+        {
+            "memory_entities" => MemoryAggregateType.MemoryEntity,
+            "memory_relations" => MemoryAggregateType.MemoryRelation,
+            _ => MemoryAggregateType.MemoryRecord,
+        };
+        return ExecuteAsync("DELETE FROM memory_projection_jobs WHERE \"AggregateType\" = @p0 AND \"AggregateId\" = CAST(@p1 AS uuid) " +
+            "AND \"AggregateRevision\" > CAST(@p2 AS integer)", [type.ToString(), id.ToString(), aboveRevision.ToString()], ct);
+    }
+
     private DbCommand Command(string sql, List<string> values)
     {
         var command = connection.CreateCommand();

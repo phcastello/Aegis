@@ -111,6 +111,7 @@ public sealed class StagingScenarioTests
         var run = applied.GetProperty("run").GetString()!;
         Assert.True(Directory.GetFiles(Path.Combine(kit.State, "runs", run), "ledger-*.json").Length >= 2);
         Assert.NotEqual(initial, await kit.RowsAsync());
+        await FinishQueueAsync(kit);
 
         var revert = await kit.RevertAsync(run);
         Assert.True(revert.GetProperty("committed").GetBoolean());
@@ -121,6 +122,85 @@ public sealed class StagingScenarioTests
         var second = await kit.DryThenApplyAsync(batch, decisions);
         Assert.Equal(applied.GetProperty("counts").GetProperty("created").GetInt32(), StagingTestKit.Count(second, "created"));
         Assert.Equal(0, StagingTestKit.Count(second, "already_imported"));
+        // Every imported row waits for its projection again, although the workers had finished the first time.
+        await using (var db = StagingTestKit.Open(kit.Schema))
+            Assert.Equal(130, await db.MemoryProjectionJobs.CountAsync(j => j.ProjectionTarget == MemoryProjectionTarget.Semantic
+                && j.Operation == MemoryProjectionOperation.Upsert && j.Status == MemoryProjectionStatus.Pending
+                && db.MemoryRecords.Any(r => r.Id == j.AggregateId && r.Id != local)));
+
+        // The import after a revert is remembered like any other one, and can be undone like any other one.
+        await FinishQueueAsync(kit);
+        var third = await kit.DryThenApplyAsync(batch, decisions);
+        Assert.Equal(0, StagingTestKit.Count(third, "created"));
+        Assert.Equal(StagingTestKit.Count(second, "created"), StagingTestKit.Count(third, "already_imported") - 1);
+        var undone = await kit.RevertAsync(second.GetProperty("run").GetString()!);
+        Assert.Equal(0, undone.GetProperty("kept").GetArrayLength());
+        Assert.Equal(initial, await kit.RowsAsync());
+    }
+
+    // The backup restored on another server: PostgreSQL there knows nothing about the transactions of the ledgers.
+    [MemoryPostgresTests.PostgresFact]
+    public async Task HistoryOfRunsStaysReadableWhenTheMemoryIsRestoredOnAnotherServer()
+    {
+        await using var kit = await StagingTestKit.CreateAsync();
+        var batch = kit.WriteBatch("b1", Basic(("c1", "Luís prefere chá verde."), ("c2", "Luís toca violino.")));
+        var decisions = kit.WriteDecisions(NewMarina);
+        var first = (await kit.DryThenApplyAsync(batch, decisions)).GetProperty("run").GetString()!;
+        ForgetServer(kit);
+        await kit.RevertAsync(first);
+        ForgetServer(kit);
+        var second = await kit.DryThenApplyAsync(batch, decisions);
+        Assert.Equal(2, StagingTestKit.Count(second, "created"));
+        ForgetServer(kit);
+
+        var states = (await kit.CliAsync("status")).GetProperty("runs").EnumerateArray()
+            .Select(r => (Run: r.GetProperty("Run").GetString()!, State: r.GetProperty("State").GetString())).ToList();
+        Assert.All(states, s => Assert.Equal(s.Run == first ? "Reverted" : "Confirmed", s.State));
+        Assert.Contains(states, s => s.Run == second.GetProperty("run").GetString()!);
+
+        // The memory of an older backup beside the ledgers of a newer one is still refused.
+        await using (var db = StagingTestKit.Open(kit.Schema))
+        {
+            await db.MemoryParticipants.ExecuteDeleteAsync();
+            await db.MemoryEvidences.ExecuteDeleteAsync();
+            await db.MemoryRecords.ExecuteDeleteAsync();
+            await db.MemoryEntityAliases.ExecuteDeleteAsync();
+            await db.MemoryEntities.ExecuteDeleteAsync();
+        }
+        Directory.Delete(Path.Combine(kit.State, "runs", first), true);
+        foreach (var run in Directory.GetDirectories(Path.Combine(kit.State, "runs")).Where(d => !d.EndsWith(second.GetProperty("run").GetString()!)))
+            Directory.Delete(run, true);
+        Assert.Equal("Inconsistent", (await kit.CliAsync("status")).GetProperty("runs").EnumerateArray().First().GetProperty("State").GetString());
+    }
+
+    private static void ForgetServer(StagingTestKit kit)
+    {
+        foreach (var path in Directory.GetFiles(Path.Combine(kit.State, "runs"), "ledger-*.json", SearchOption.AllDirectories))
+            File.WriteAllText(path, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(path), "\"SystemIdentifier\":\\s*\"[^\"]*\"", "\"SystemIdentifier\":\"other\""));
+    }
+
+    // What the workers do after a run: every job ends, with the columns they write.
+    private static async Task FinishQueueAsync(StagingTestKit kit)
+    {
+        await using var db = StagingTestKit.Open(kit.Schema);
+        await db.Database.ExecuteSqlRawAsync("UPDATE memory_projection_jobs SET \"Status\" = 'Completed', \"Attempt\" = 1, \"CompletedAt\" = now(), \"UpdatedAt\" = now()");
+    }
+
+    [MemoryPostgresTests.PostgresFact]
+    public async Task RevertNeverPutsAnOldVersionBesideANewerOneThatStays()
+    {
+        await using var kit = await StagingTestKit.CreateAsync();
+        var local = await LocalClaimAsync(kit, "Luís mora em Recife.");
+        var edit = await kit.EditAsync($"{{\"name\":\"fix\",\"ops\":[{{\"op\":\"rewrite-claim\",\"id\":\"{local}\",\"kind\":\"Correction\"," +
+            "\"content\":\"Luís mora em Olinda.\",\"reason\":\"fix\"}]}");
+        await using (var db = StagingTestKit.Open(kit.Schema))
+            await db.Database.ExecuteSqlRawAsync("UPDATE memory_records SET \"LastConfirmedAt\" = now() WHERE \"Status\" = 'Active'");
+
+        var revert = await kit.RevertAsync(edit.GetProperty("run").GetString()!);
+
+        Assert.Contains(revert.GetProperty("kept").EnumerateArray(), k => k.GetProperty("Reason").GetString() == "newer_version_kept");
+        await using var check = StagingTestKit.Open(kit.Schema);
+        Assert.Equal("Luís mora em Olinda.", (await check.MemoryRecords.SingleAsync(r => r.Status == MemoryStatus.Active)).Content);
     }
 
     [MemoryPostgresTests.PostgresFact]

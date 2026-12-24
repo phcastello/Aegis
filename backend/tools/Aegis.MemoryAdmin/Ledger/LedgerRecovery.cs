@@ -27,6 +27,23 @@ public static class LedgerRecovery
         var current = await MemorySnapshotReader.TakeAsync(connection, null, ct);
         var identity = await LedgerIdentity.ReadAsync(connection, ct);
 
+        // Read only when a transaction id cannot be checked here: a memory restored on another server.
+        Dictionary<RowRef, List<(string Ledger, string? After)>>? afters = null;
+        bool otherAfter(LedgerDocument doc, RowRef row, string? now)
+        {
+            if (afters is null)
+            {
+                afters = [];
+                foreach (var (run, sequence, path) in ledgers.Where(l => File.Exists(LedgerStore.DonePath(stateDir, l.Run, l.Sequence))))
+                    foreach (var e in LedgerStore.Entries(LedgerStore.Read(path)))
+                    {
+                        var key = new RowRef(e.Table, e.Key);
+                        if (!afters.TryGetValue(key, out var list)) afters[key] = list = [];
+                        list.Add((run + "/" + sequence, e.After));
+                    }
+            }
+            return afters.TryGetValue(row, out var known) && known.Any(k => k.Ledger != doc.Run + "/" + doc.Sequence && k.After == now);
+        }
         var results = new List<(LedgerCheck Check, LedgerDocument? Doc)>();
         foreach (var (run, sequence, path) in ledgers)
         {
@@ -37,8 +54,8 @@ public static class LedgerRecovery
                 results.Add((new LedgerCheck(run, sequence, "unknown", LedgerState.Inconsistent, error.Message), null));
                 continue;
             }
-            var (state, reason) = await ClassifyOneAsync(connection, doc, current, identity, ct);
             var hasDone = File.Exists(LedgerStore.DonePath(stateDir, run, sequence));
+            var (state, reason) = await ClassifyOneAsync(connection, doc, current, identity, hasDone, otherAfter, ct);
             if (state == LedgerState.Confirmed && !hasDone && writeMissingDone)
             {
                 LedgerStore.MarkDone(stateDir, run, sequence, doc.Xid ?? "");
@@ -63,7 +80,8 @@ public static class LedgerRecovery
     }
 
     private static async Task<(LedgerState State, string Reason)> ClassifyOneAsync(DbConnection connection, LedgerDocument doc,
-        MemorySnapshot current, (string? SystemIdentifier, string? DatabaseOid) identity, CancellationToken ct)
+        MemorySnapshot current, (string? SystemIdentifier, string? DatabaseOid) identity,
+        bool hasDone, Func<LedgerDocument, RowRef, string?, bool> otherAfter, CancellationToken ct)
     {
         // An id counts only when this very server and database wrote it (a restore elsewhere reuses ids for other transactions).
         var sameServer = doc.Context is { SystemIdentifier: not null, DatabaseOid: not null } written &&
@@ -80,9 +98,16 @@ public static class LedgerRecovery
                 case "in progress": return (LedgerState.Running, "transaction still in progress");
             }
         }
-        var entries = LedgerStore.Entries(doc);
+        // The workers change the queue after the commit, so its rows prove nothing.
+        var entries = LedgerStore.Entries(doc).Where(e => e.Table != MemoryFingerprint.ExcludedTable).ToList();
         string? Now(LedgerEntry e) => current.Rows.TryGetValue(new RowRef(e.Table, e.Key), out var row) ? row : null;
         if (entries.All(e => Now(e) == e.After)) return (LedgerState.Confirmed, "rows match the after images");
+        // The done marker is written after the commit and travels with the backup. Later runs change the rows, so other images are
+        // normal; only rows that all stand as before this run, with no other run to explain it, say that the memory is older than it.
+        if (hasDone)
+            return entries.All(e => Now(e) == e.Before) && !entries.Any(e => otherAfter(doc, new RowRef(e.Table, e.Key), Now(e)))
+                ? (LedgerState.Inconsistent, "done marker, but the rows are as before the run")
+                : (LedgerState.Confirmed, "done marker; the rows changed since");
         if (entries.All(e => Now(e) == e.Before)) return (LedgerState.Interrupted, "rows match the before images: never applied");
         return (LedgerState.Inconsistent, "rows match neither image");
     }

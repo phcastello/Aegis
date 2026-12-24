@@ -90,17 +90,20 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
             if (matches.Length > 0) matched.Add((x.Id, x.Stamp, matches));
         }
         // One shared word is enough only when it singles something out: "hora" in a hundred claims says nothing about the question.
+        // A search for that word alone is a different request: it asks for whatever has it.
         var selective = Math.Max(limit, candidates.Count / 50);
+        var singleWord = !query.Trim().Any(char.IsWhiteSpace);
         var ids = matched
-            .Where(x => x.Matches.Length >= 2 || terms.Count == 1 && frequency[x.Matches[0]] <= selective ||
+            .Where(x => x.Matches.Length >= 2 || terms.Count == 1 && (singleWord || frequency[x.Matches[0]] <= selective) ||
                 x.Matches[0].Length >= 7 && frequency[x.Matches[0]] == 1)
             .OrderByDescending(x => x.Matches.Sum(t => 1.0 / frequency[t]))
             .ThenByDescending(x => x.Matches.Length)
             .ThenByDescending(x => x.Stamp)
             .Take(limit).Select(x => x.Id).ToList();
         if (ids.Count == 0) return [];
-        var loaded = (await db.MemoryRecords.AsNoTracking().Where(x => ids.Contains(x.Id)).ToListAsync(ct)).ToDictionary(x => x.Id);
-        return ids.Select(id => loaded[id]).ToArray();
+        var loaded = (await db.MemoryRecords.AsNoTracking().Where(x => ids.Contains(x.Id) && x.Status == MemoryStatus.Active).ToListAsync(ct)).ToDictionary(x => x.Id);
+        // A claim forgotten between the two reads is not there any more.
+        return ids.Where(loaded.ContainsKey).Select(id => loaded[id]).ToArray();
     }
     public async Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct) =>
         await db.MemoryRecords.AsNoTracking().Where(x => ids.Contains(x.Id) && x.Status == MemoryStatus.Active &&

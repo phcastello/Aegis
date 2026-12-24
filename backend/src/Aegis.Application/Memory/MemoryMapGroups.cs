@@ -245,8 +245,10 @@ public static class MemoryMapGroups
                 if (!owners.Contains(entity) && groupsOf.TryGetValue(entity, out var keys)) touched.UnionWith(keys);
             foreach (var key in touched) facts[key]++;
         }
-        foreach (var g in groups.Where(g => g.EntityId is not null))
-            facts[g.Key] = claims.Count(c => c.Current && c.Participants.Any(p => p.Entity == g.EntityId));
+        var own = claims.Where(c => c.Current).SelectMany(c => c.Participants.Select(p => p.Entity).Distinct())
+            .GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+        foreach (var g in groups)
+            if (g.EntityId is { } id) facts[g.Key] = own.GetValueOrDefault(id);
         var top = new HashSet<string>(StringComparer.Ordinal);
         void Take(IEnumerable<MemoryMapGroup> from, int places)
         {
@@ -331,6 +333,7 @@ public static class MemoryMapGroups
                 list.Add(g);
             }
         var themes = new List<Theme>();
+        var candidates = new List<(List<Guid> Members, string Name, double Ratio, List<Guid> Strongest)>();
         foreach (var members in communities)
         {
             if (members.Count < MinThemeMembers) continue;
@@ -349,14 +352,27 @@ public static class MemoryMapGroups
             var days = members.SelectMany(id => claimsOfPerson.TryGetValue(id, out var list) ? list : [])
                 .Distinct().Where(i => claimPeople[i].People.All(set.Contains)).Select(i => claimPeople[i].Day).Distinct().Count();
             if (days < MinDays) continue;
-            var match = previousSets.Select(p => (p.Key, Overlap: members.Count(id => p.Set.Contains(id))))
-                .Where(x => x.Overlap * 2 >= members.Count)
-                .OrderByDescending(x => x.Overlap).ThenBy(x => x.Key, StringComparer.Ordinal).FirstOrDefault();
-            if (ratio < (match.Key is null ? ThemeInside : ThemeInsideLow)) continue;
-            var name = ThemeName(members, set, inner, graph, byId);
-            if (name is null) continue;
-            var strongest = members.OrderByDescending(id => inner[id]).ThenBy(id => id).First();
-            themes.Add(new(match.Key ?? $"c:{strongest:D}", name, members));
+            if (ratio < ThemeInsideLow || ThemeName(members, set, inner, graph, byId) is not { } name) continue;
+            candidates.Add((members, name, ratio, members.OrderByDescending(id => inner[id]).ThenBy(id => id).ToList()));
+        }
+
+        // A community continues at most one previous theme and a previous theme continues in at most one community (largest overlap
+        // first): when a theme splits, two groups never share a key.
+        var keys = new string?[candidates.Count];
+        var usedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var match in candidates.SelectMany((c, i) => previousSets.Select(p => (Index: i, p.Key, Overlap: c.Members.Count(p.Set.Contains))))
+            .Where(x => x.Overlap * 2 >= candidates[x.Index].Members.Count)
+            .OrderByDescending(x => x.Overlap).ThenBy(x => x.Key, StringComparer.Ordinal).ThenBy(x => x.Index))
+            if (keys[match.Index] is null && usedKeys.Add(match.Key)) keys[match.Index] = match.Key;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var (members, name, ratio, strongest) = candidates[i];
+            if (keys[i] is null)
+            {
+                if (ratio < ThemeInside) continue;
+                keys[i] = strongest.Select(id => $"c:{id:D}").First(usedKeys.Add);
+            }
+            themes.Add(new(keys[i]!, name, members));
         }
 
         // Overlap: an entity with a quarter of its weight inside another theme is listed there too.

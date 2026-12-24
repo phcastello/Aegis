@@ -674,4 +674,30 @@ public sealed class MemoryMapGroupsTests
         // Not a target: a bound that catches a return of the quadratic work (it took 5 s at 30,000 before the work was cut).
         Assert.True(sw.ElapsedMilliseconds < 30_000);
     }
+
+    [Fact]
+    public void Theme_that_splits_never_gives_the_same_key_to_two_groups()
+    {
+        var w = new World();
+        string[] types = ["person", "organization", "event"];
+        var all = Enumerable.Range(0, 10).Select(i => w.Add("Nome " + i, types[i % 3])).ToArray();
+        var random = new Random(7);
+        var old = Now.AddDays(-60);
+        for (var i = 0; i < 40; i++) w.ClaimOn(old.AddDays(-i), all.OrderBy(_ => random.Next()).Take(3).ToArray());
+        Assert.Single(Themes(MemoryMapGroups.Build(w.Claims, w.Bonds, w.Entities, new HashSet<Guid> { w.Owner }, Now)));
+        // This month the two halves live apart: each one keeps at least half of its members in the old theme.
+        for (var i = 0; i < 400; i++)
+            w.ClaimOn(Now.AddDays(-(i % 20) - 1), (i % 2 == 0 ? all[..5] : all[5..]).OrderBy(_ => random.Next()).Take(3).ToArray());
+
+        var result = w.Run();
+
+        Assert.Equal(2, Themes(result).Count);
+        Assert.Equal(result.Groups.Count, result.Groups.Select(g => g.Key).Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData("Quais são meus jogos?", "JOGO")]
+    [InlineData("Quais são os meus projetos?", "PROJET")]
+    public void Question_words_never_become_search_terms(string question, string only) =>
+        Assert.Equal([only], MemoryQueryTerms.Stems(question));
 }

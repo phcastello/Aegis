@@ -28,7 +28,7 @@ public static class MemoryQueryTerms
         .Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray();
 
     public static IReadOnlySet<string> Stems(string value) => Regex.Matches(value, @"[\p{L}\p{N}]+")
-        .Select(x => Stem(Fold(x.Value))).Where(x => x.Length >= 2 && !StopWords.Contains(x))
+        .Select(x => Fold(x.Value)).Where(x => !StopWords.Contains(x)).Select(Stem).Where(x => x.Length >= 2 && !StopWords.Contains(x))
         .ToHashSet(StringComparer.Ordinal);
 
     // "irmãs" finds "irmã" and "tatuagens" finds "tatuagem": the plural goes first, then the final vowel of longer words.
