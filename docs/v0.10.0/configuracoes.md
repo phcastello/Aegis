@@ -84,7 +84,7 @@ Os nomes das seções são os mesmos de antes. O título de cada tela é o nome 
 No celular, o botão aparece com o teclado: em repouso a barra tem uma linha, e ao escrever o texto sobe e os botões ficam embaixo dele. No computador as duas linhas ficam sempre à vista.
 
 Na barra de mensagem, ao lado do **+**, o botão mostra o modelo em uso, por
-exemplo **Opus 5.6 ⌄**. Toque nele (ou clique, no computador) para escolher
+exemplo **Opus 5.6 Alto**. Toque nele (ou clique, no computador) para escolher
 outro modelo e outro nível de raciocínio e depois em **Salvar**. O painel abre
 acima da barra. O botão diz o modelo e o raciocínio para leitores de tela.
 
