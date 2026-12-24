@@ -34,7 +34,8 @@ public static class MemoryTimePhrase
         var start = record.ValidFrom is { } fromInstant ? Local(fromInstant) : (DateTimeOffset?)null;
         var end = record.ValidUntil is { } until ? InclusiveEnd(until) : (DateTimeOffset?)null;
         if (record.Mode == MemoryMode.Intended) return Planned(record, now, outcome, map, text, start, end, exact);
-        if (text is not null) return map ? "Quando: " + text : "tempo: " + text;
+        // What ended is said even beside the owner's own expression, so it is never read as current.
+        if (text is not null) return map ? "Quando: " + text : "tempo: " + text + (end is { } known ? "; até " + Show(known, exact, map: false) : "");
         var fromPassed = record.ValidFrom is { } fv && fv <= now;
         var untilPassed = record.ValidUntil is { } uv && uv <= now;
         if (start is { } s && end is { } e && fromPassed && untilPassed)
