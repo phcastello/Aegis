@@ -373,12 +373,24 @@ public sealed class MemoryMapGroupsTests
     public void Portuguese_and_english_type_words_share_one_type_group()
     {
         var w = new World();
-        for (var i = 0; i < 3; i++) w.Add($"Game {i}", "GAME");
+        for (var i = 0; i < 3; i++) w.Add($"Game {i}", "VIDEO_GAME");
         for (var i = 0; i < 3; i++) w.Add($"Jogo {i}", "Jogo");
         var result = w.Run();
-        var group = Assert.Single(result.Groups, g => g.Key == "t:GAME");
+        var group = Assert.Single(result.Groups, g => g.Key == "t:THING");
+        Assert.Equal("Coisas", group.Label);
         Assert.Equal(6, group.Members.Count);
         Assert.DoesNotContain(result.Groups, g => g.Key == "t:JOGO");
+    }
+
+    // An unknown kind works: it keeps its own words and its caption is the kind in title case, without a guessed plural.
+    [Fact]
+    public void An_unknown_kind_forms_its_own_group_captioned_by_its_words()
+    {
+        var w = new World();
+        for (var i = 0; i < 6; i++) w.Add($"Cultivar {i}", "Garden Plant");
+        var group = Assert.Single(w.Run().Groups, g => g.Kind == "type");
+        Assert.Equal("t:GARDEN_PLANT", group.Key);
+        Assert.Equal("Garden Plant", group.Label);
     }
 
     // A scene: people of several kinds who share claims among themselves, one claim per day, seeded and invented.
@@ -648,5 +660,7 @@ public sealed class MemoryMapGroupsTests
         ScaleReport.Line($"[MEMGROUPS-SCALE] builder claims={claimCount} entities={entityCount} ms={sw.ElapsedMilliseconds} groups={result.Groups.Count} groupsJsonBytes={json.Length}");
         Assert.True(result.Groups.Count(g => g.Kind == "entity") <= 8);
         Assert.True(result.Groups.Count(g => g.Kind == "type") <= 6);
+        // Not a target: a bound that catches a return of the quadratic work (it took 5 s at 30,000 before the work was cut).
+        Assert.True(sw.ElapsedMilliseconds < 30_000);
     }
 }

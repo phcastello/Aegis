@@ -89,13 +89,13 @@ export const FAMILY_ORDER: Family[] = ['people', 'places', 'things', 'events'];
 
 // Words the server or the owner may use for each look; compared in lower case, letters only.
 const KIND_WORDS: Record<KindKey, string[]> = {
-  pessoa: ['pessoa', 'person', 'people', 'human', 'man', 'woman', 'child', 'user', 'contact', 'friend', 'family', 'relative', 'colleague', 'voce'],
-  animal: ['animal', 'pet', 'dog', 'cat', 'bird', 'horse', 'fish', 'creature'],
-  projeto: ['projeto', 'project', 'task', 'goal', 'plan', 'idea', 'repository', 'repo', 'course', 'study'],
-  lugar: ['lugar', 'place', 'location', 'city', 'town', 'country', 'region', 'state', 'address', 'venue', 'home', 'house', 'building', 'street', 'store', 'shop', 'restaurant', 'park', 'school', 'office', 'geo', 'gpe', 'loc', 'fac'],
-  coisa: ['coisa', 'thing', 'object', 'item', 'device', 'software', 'app', 'application', 'service', 'tool', 'product', 'vehicle', 'car', 'book', 'document', 'file', 'account', 'game', 'food', 'drink', 'medication', 'medicine', 'brand', 'website', 'concept', 'topic', 'skill', 'hobby', 'music', 'movie', 'song', 'artwork', 'media', 'work', 'misc'],
-  evento: ['evento', 'event', 'meeting', 'trip', 'travel', 'party', 'appointment', 'holiday', 'birthday', 'occasion', 'celebration'],
-  organizacao: ['organizacao', 'organization', 'organisation', 'org', 'company', 'team', 'group', 'club', 'band', 'institution', 'business', 'employer', 'community', 'corporation', 'agency', 'union']
+  pessoa: ['pessoa', 'person', 'people', 'human', 'man', 'woman', 'child', 'user', 'contact', 'friend', 'family', 'relative', 'colleague', 'voce', 'pessoas'],
+  animal: ['animal', 'pet', 'dog', 'cat', 'bird', 'horse', 'fish', 'creature', 'animais'],
+  projeto: ['projeto', 'project', 'task', 'goal', 'plan', 'idea', 'repository', 'repo', 'course', 'study', 'projetos'],
+  lugar: ['lugar', 'place', 'location', 'city', 'town', 'country', 'region', 'state', 'address', 'venue', 'home', 'house', 'building', 'street', 'store', 'shop', 'restaurant', 'park', 'school', 'office', 'geo', 'gpe', 'loc', 'fac', 'lugares'],
+  coisa: ['coisa', 'thing', 'object', 'item', 'device', 'software', 'app', 'application', 'service', 'tool', 'product', 'vehicle', 'car', 'book', 'document', 'file', 'account', 'game', 'food', 'drink', 'medication', 'medicine', 'brand', 'website', 'concept', 'topic', 'skill', 'hobby', 'music', 'movie', 'song', 'artwork', 'media', 'work', 'misc', 'coisas', 'jogo', 'jogos', 'games', 'videogame', 'videogames'],
+  evento: ['evento', 'event', 'meeting', 'trip', 'travel', 'party', 'appointment', 'holiday', 'birthday', 'occasion', 'celebration', 'eventos'],
+  organizacao: ['organizacao', 'organization', 'organisation', 'org', 'company', 'team', 'group', 'club', 'band', 'institution', 'business', 'employer', 'community', 'corporation', 'agency', 'union', 'organizacoes']
 };
 const KIND_LOOKUP = new Map<string, KindKey>();
 for (const key of Object.keys(KIND_WORDS) as KindKey[]) for (const word of KIND_WORDS[key]) KIND_LOOKUP.set(word, key);

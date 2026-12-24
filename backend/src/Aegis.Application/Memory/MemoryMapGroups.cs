@@ -20,6 +20,8 @@ public static class MemoryMapGroups
     // A claim with more participants than this makes no pairs (3 000 people would be 4.5 million); it still counts as a fact of each.
     public const int MaxPairParticipants = 12;
     public const int MinThemeMembers = 5;
+    // An entity linked to fewer people than this is never a hub, whatever the median: removing a far-away entity must not change it.
+    public const int MinHubDegree = 12;
     // Share of a community's weight that must stay inside it; a theme that already existed at the checkpoint keeps a lower bar.
     public const double ThemeInside = 0.6;
     public const double ThemeInsideLow = 0.5;
@@ -38,13 +40,17 @@ public static class MemoryMapGroups
 
     // Told = LastConfirmedAt ?? CreatedAt. Key = claim identity, so repeated evidence of one claim counts once.
     // Weight: 1 for Actual, Firm or Stated (or legacy), 0.5 for Intended, Tentative, Impression or Reported.
-    // FirstTold is the earliest evidence (when the claim was first told); days and the checkpoint read it, Told is the last time.
-    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants, double Weight = 1.0, DateTimeOffset? FirstTold = null)
+    // FirstTold is the earliest evidence (when the claim was first told, whatever day it was imported); days read it, Told is the
+    // last time. Created is when this memory recorded the claim: only the monthly checkpoint reads it.
+    public sealed record Claim(Guid Id, string Key, DateTimeOffset Told, bool Current, IReadOnlyList<(Guid Entity, string Role)> Participants,
+        double Weight = 1.0, DateTimeOffset? FirstTold = null, DateTimeOffset? Created = null)
     {
         public DateTimeOffset First => FirstTold ?? Told;
+        public DateTimeOffset Recorded => Created ?? First;
     }
     public sealed record Bond(Guid Subject, Guid Object, string Predicate, DateTimeOffset CreatedAt, bool Current, double Weight = 1.0);
-    public sealed record Entity(Guid Id, string Name, string? Type);
+    // Kind is the type's group key (filled by Build, one lookup per distinct type).
+    public sealed record Entity(Guid Id, string Name, string? Type, string? Kind = null);
     public sealed record Result(IReadOnlyList<MemoryMapGroup> Groups, IReadOnlyDictionary<Guid, string> PrimaryKey);
 
     private sealed record Theme(string Key, string Label, List<Guid> Members);
@@ -65,7 +71,7 @@ public static class MemoryMapGroups
     private static readonly Dictionary<string, string> TypeLabels = new(StringComparer.Ordinal)
     {
         ["PERSON"] = "Pessoas", ["PLACE"] = "Lugares", ["THING"] = "Coisas", ["PROJECT"] = "Projetos",
-        ["EVENT"] = "Eventos", ["PET"] = "Animais",
+        ["EVENT"] = "Eventos", ["PET"] = "Animais", ["ORGANIZATION"] = "Organizações",
     };
 
     public static Result Build(IReadOnlyList<Claim> claimInput, IReadOnlyList<Bond> bondInput, IReadOnlyList<Entity> entityInput,
@@ -76,12 +82,15 @@ public static class MemoryMapGroups
             .Select(g => g.OrderBy(c => c.First).ThenBy(c => c.Id).First())
             .OrderBy(c => c.Id).ToArray();
         var bonds = bondInput.OrderBy(b => b.Subject).ThenBy(b => b.Object).ThenBy(b => b.Predicate, StringComparer.Ordinal).ToArray();
-        var entities = entityInput.Where(e => !owners.Contains(e.Id)).OrderBy(e => e.Id).ToArray();
+        var kinds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var entities = entityInput.Where(e => !owners.Contains(e.Id)).OrderBy(e => e.Id)
+            .Select(e => e.Type is null ? e : e with { Kind = kinds.TryGetValue(e.Type, out var k) ? k : kinds[e.Type] = TypeKey(e.Type) }).ToArray();
         var byId = entities.ToDictionary(e => e.Id);
 
-        // What the map knew at the checkpoint (first day of the month): the same rules on the data told before it.
+        // What the map knew at the checkpoint (first day of the month): the same rules on the claims recorded before it.
+        // So a history imported today does not rewrite the checkpoint, however old its evidence.
         var checkpoint = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var known = Analyse(claims.Where(c => c.First < checkpoint).ToArray(), bonds.Where(b => b.CreatedAt < checkpoint).ToArray(),
+        var known = Analyse(claims.Where(c => c.Recorded < checkpoint).ToArray(), bonds.Where(b => b.CreatedAt < checkpoint).ToArray(),
             entities, byId, owners, themeMethod, resolution, null);
         return Analyse(claims, bonds, entities, byId, owners, themeMethod, resolution, known).Result;
     }
@@ -126,6 +135,8 @@ public static class MemoryMapGroups
 
         // Bond groups: people with the same kind of current bond with the owner.
         var kindOf = new Dictionary<Guid, string>();
+        var kindWords = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? KindCached(string text) => kindWords.TryGetValue(text, out var k) ? k : kindWords[text] = KindOf(text);
         void Record(Guid person, string? kind)
         {
             if (kind is null || !byId.ContainsKey(person)) return;
@@ -134,13 +145,13 @@ public static class MemoryMapGroups
         foreach (var bond in bonds)
         {
             if (!bond.Current || bond.Weight < 1 || owners.Contains(bond.Subject) == owners.Contains(bond.Object)) continue;
-            Record(owners.Contains(bond.Subject) ? bond.Object : bond.Subject, KindOf(bond.Predicate));
+            Record(owners.Contains(bond.Subject) ? bond.Object : bond.Subject, KindCached(bond.Predicate));
         }
         // A bond from a claim counts only when the claim has exactly two people: the owner and that person.
         foreach (var claim in claims.Where(c => c.Current && c.Weight >= 1 && c.Participants.Select(p => p.Entity).Distinct().Count() == 2))
             if (claim.Participants.Any(p => owners.Contains(p.Entity)))
                 foreach (var (entity, role) in claim.Participants)
-                    if (!owners.Contains(entity)) Record(entity, KindOf(role));
+                    if (!owners.Contains(entity)) Record(entity, KindCached(role));
         var relationGroups = kindOf.Values.Distinct().ToList()
             .Select(kind => (Kind: kind, Members: entities.Where(e => kindOf.TryGetValue(e.Id, out var k) && k == kind).Select(e => e.Id).ToList()))
             .Where(r => r.Members.Count >= MinRelationMembers)
@@ -149,7 +160,7 @@ public static class MemoryMapGroups
         // Type groups: the same kind, counted among the entities that are not anchors (anchors keep their own group).
         var anchorSet = anchors.ToHashSet();
         var typeGroups = entities.Where(e => e.Type is not null && !anchorSet.Contains(e.Id))
-            .GroupBy(e => TypeKey(e.Type!), StringComparer.Ordinal)
+            .GroupBy(e => e.Kind!, StringComparer.Ordinal)
             .Where(g => g.Count() >= MinTypeMembers)
             .Select(g => (Type: g.Key, Members: g.Select(e => e.Id).ToList()))
             .OrderByDescending(g => g.Members.Count).ThenBy(g => g.Type, StringComparer.Ordinal).ToList();
@@ -170,25 +181,32 @@ public static class MemoryMapGroups
             groups.Add(new($"t:{t.Type}", "type", null, TypeLabel(t.Type), t.Members));
 
         // Each other entity sits where most of its weight goes among the entity groups and themes it belongs to, else bond, else type.
+        // Candidates are listed once per entity (entity groups first, then themes), so no entity is compared with every group.
+        var candidates = new Dictionary<Guid, List<(string Key, ISet<Guid> Set)>>();
+        void Candidate(Guid id, string key, ISet<Guid> set)
+        {
+            if (!candidates.TryGetValue(id, out var list)) candidates[id] = list = [];
+            list.Add((key, set));
+        }
+        for (var g = 0; g < anchors.Count; g++)
+            foreach (var id in members[g]) Candidate(id, $"e:{anchors[g]:D}", members[g]);
+        for (var t = 0; t < themes.Count; t++)
+            foreach (var id in themeSets[t]) Candidate(id, themes[t].Key, themeSets[t]);
+        var bondKinds = relationGroups.Select(r => r.Kind).ToHashSet();
+        var typeKeys = typeGroups.Select(t => t.Type).ToHashSet();
         foreach (var entity in entities)
         {
             if (primary.ContainsKey(entity.Id)) continue;
             var best = (Key: (string?)null, Share: -1.0);
-            for (var g = 0; g < anchors.Count; g++)
-            {
-                if (!members[g].Contains(entity.Id)) continue;
-                var share = current.Share(entity.Id, members[g]);
-                if (share > best.Share) best = ($"e:{anchors[g]:D}", share);
-            }
-            for (var t = 0; t < themes.Count; t++)
-            {
-                if (!themeSets[t].Contains(entity.Id)) continue;
-                var share = current.Share(entity.Id, themeSets[t]);
-                if (share > best.Share) best = (themes[t].Key, share);
-            }
+            if (candidates.TryGetValue(entity.Id, out var list))
+                foreach (var (key, set) in list)
+                {
+                    var share = current.Share(entity.Id, set);
+                    if (share > best.Share) best = (key, share);
+                }
             if (best.Key is not null) { primary[entity.Id] = best.Key; continue; }
-            if (kindOf.TryGetValue(entity.Id, out var kind) && relationGroups.Any(r => r.Kind == kind)) { primary[entity.Id] = $"b:{kind}"; continue; }
-            if (entity.Type is { } type && typeGroups.Any(t => t.Type == TypeKey(type))) primary[entity.Id] = $"t:{TypeKey(type)}";
+            if (kindOf.TryGetValue(entity.Id, out var kind) && bondKinds.Contains(kind)) { primary[entity.Id] = $"b:{kind}"; continue; }
+            if (entity.Kind is { } type && typeKeys.Contains(type)) primary[entity.Id] = $"t:{type}";
         }
 
         var featured = FeaturedKeys(groups, claims, owners, known?.Featured ?? new List<string>());
@@ -201,11 +219,24 @@ public static class MemoryMapGroups
     // to the strongest; the twelfth is kept by the checkpoint holder unless a challenger wins by FeaturedMargin.
     private static HashSet<string> FeaturedKeys(List<MemoryMapGroup> groups, Claim[] claims, IReadOnlySet<Guid> owners, IReadOnlyList<string> previousFeatured)
     {
-        var facts = groups.ToDictionary(g => g.Key, g =>
+        // One pass over the claims: each current claim counts once for every group that holds one of its non-owner participants.
+        var groupsOf = new Dictionary<Guid, List<string>>();
+        foreach (var g in groups)
+            foreach (var id in g.Members)
+            {
+                if (!groupsOf.TryGetValue(id, out var list)) groupsOf[id] = list = [];
+                list.Add(g.Key);
+            }
+        var facts = groups.ToDictionary(g => g.Key, _ => 0);
+        var touched = new HashSet<string>();
+        foreach (var claim in claims)
         {
-            var set = g.Members.ToHashSet();
-            return claims.Count(c => c.Current && c.Participants.Any(p => set.Contains(p.Entity) && !owners.Contains(p.Entity)));
-        });
+            if (!claim.Current) continue;
+            touched.Clear();
+            foreach (var (entity, _) in claim.Participants)
+                if (!owners.Contains(entity) && groupsOf.TryGetValue(entity, out var keys)) touched.UnionWith(keys);
+            foreach (var key in touched) facts[key]++;
+        }
         var ranked = groups.Select(g => g.Key).OrderByDescending(k => facts[k]).ThenBy(k => k, StringComparer.Ordinal).ToList();
         var top = ranked.Take(MaxFeatured - 1).ToHashSet();
         var challenger = ranked.Skip(MaxFeatured - 1).FirstOrDefault();
@@ -247,8 +278,10 @@ public static class MemoryMapGroups
         // partition and joins afterwards the community where most of its weight goes. Its overlap then lists it where it reaches.
         var neighbours = new int[nodes.Length];
         foreach (var (a, b, _) in edges) { neighbours[a]++; neighbours[b]++; }
-        var median = neighbours.OrderBy(x => x).ElementAt(nodes.Length / 2);
-        var hub = neighbours.Select(count => count >= 2 * Math.Max(median, 1)).ToArray();
+        // The median reads only entities with two or more links: leaves (the students of a class) must not make everyone a hub.
+        var linked = neighbours.Where(x => x >= 2).OrderBy(x => x).ToArray();
+        var median = linked.Length == 0 ? 1 : linked[linked.Length / 2];
+        var hub = neighbours.Select(count => count >= Math.Max(MinHubDegree, 2 * median)).ToArray();
         var core = edges.Where(e => !hub[e.Item1] && !hub[e.Item2]).ToList();
         var found = method == ThemeMethod.Louvain
             ? Communities.Louvain(nodes.Length, core, resolution)
@@ -271,17 +304,28 @@ public static class MemoryMapGroups
                 list.Add(i);
             }
 
+        var entityGroupsOf = new Dictionary<Guid, List<int>>();
+        for (var g = 0; g < entityGroups.Count; g++)
+            foreach (var id in entityGroups[g])
+            {
+                if (!entityGroupsOf.TryGetValue(id, out var list)) entityGroupsOf[id] = list = [];
+                list.Add(g);
+            }
         var themes = new List<Theme>();
         foreach (var members in communities)
         {
             if (members.Count < MinThemeMembers) continue;
             var set = members.ToHashSet();
-            var kinds = members.Select(id => byId[id].Type).Where(t => t is not null).Select(t => TypeKey(t!)).Distinct().Count();
+            var kinds = members.Select(id => byId[id].Kind).Where(t => t is not null).Distinct().Count();
             if (kinds < 2) continue;
             var inner = members.ToDictionary(id => id, id => graph.Neighbours(id).Where(n => set.Contains(n.Neighbour) && !hubIds.Contains(n.Neighbour)).Sum(n => n.Weight));
             var total = members.Sum(id => graph.Neighbours(id).Where(n => !hubIds.Contains(n.Neighbour)).Sum(n => n.Weight));
             var ratio = total == 0 ? 0 : inner.Values.Sum() / total;
-            var largestGroup = entityGroups.Count == 0 ? 0 : entityGroups.Max(g => members.Count(id => g.Contains(id)));
+            var perGroup = new Dictionary<int, int>();
+            foreach (var id in members)
+                if (entityGroupsOf.TryGetValue(id, out var inGroups))
+                    foreach (var g in inGroups) perGroup[g] = perGroup.GetValueOrDefault(g) + 1;
+            var largestGroup = perGroup.Count == 0 ? 0 : perGroup.Values.Max();
             if (largestGroup >= ThemeLargestEntityShare * members.Count) continue;
             var days = members.SelectMany(id => claimsOfPerson.TryGetValue(id, out var list) ? list : [])
                 .Distinct().Where(i => claimPeople[i].People.All(set.Contains)).Select(i => claimPeople[i].Day).Distinct().Count();
@@ -299,17 +343,29 @@ public static class MemoryMapGroups
         // Overlap: an entity with a quarter of its weight inside another theme is listed there too.
         // Hubs do not carry overlap: otherwise a language would pull into one theme every member linked to it.
         var sets = themes.Select(t => t.Members.ToHashSet()).ToList();
-        foreach (var node in nodes)
-        {
-            var total = graph.Neighbours(node).Where(n => !hubIds.Contains(n.Neighbour)).Sum(n => n.Weight);
-            if (total == 0) continue;
-            for (var t = 0; t < themes.Count; t++)
+        var themesOf = new Dictionary<Guid, List<int>>();
+        for (var t = 0; t < sets.Count; t++)
+            foreach (var id in sets[t])
             {
-                if (sets[t].Contains(node)) continue;
-                var share = graph.Neighbours(node).Where(n => sets[t].Contains(n.Neighbour) && !hubIds.Contains(n.Neighbour)).Sum(n => n.Weight) / total;
-                if (share >= 0.25) themes[t].Members.Add(node);
+                if (!themesOf.TryGetValue(id, out var list)) themesOf[id] = list = [];
+                list.Add(t);
             }
-        }
+        if (themes.Count > 0)
+            foreach (var node in nodes)
+            {
+                var total = 0.0;
+                var inside = new double[themes.Count];
+                foreach (var (neighbour, weight) in graph.Neighbours(node))
+                {
+                    if (hubIds.Contains(neighbour)) continue;
+                    total += weight;
+                    if (themesOf.TryGetValue(neighbour, out var inThemes))
+                        foreach (var t in inThemes) inside[t] += weight;
+                }
+                if (total == 0) continue;
+                for (var t = 0; t < themes.Count; t++)
+                    if (!sets[t].Contains(node) && inside[t] / total >= 0.25) themes[t].Members.Add(node);
+            }
         foreach (var theme in themes) theme.Members.Sort();
         return themes;
     }
@@ -350,22 +406,31 @@ public static class MemoryMapGroups
         ("care", "Cuidado", new HashSet<string>(StringComparer.Ordinal) { "CUIDADOR", "CUIDADORA", "MEDICO", "MEDICA", "TERAPEUTA", "PSICOLOGO", "PSICOLOGA", "CARE", "CAREGIVER", "DOCTOR", "THERAPIST" }),
     ];
 
-    // Type words written in two ways (Portuguese, English, plural) share one key, so they fall in one group.
-    private static readonly Dictionary<string, string> TypeSynonyms = new(StringComparer.Ordinal)
+    // Kind words of the client (KIND_WORDS in memoryMapLabels.ts): the same kind written in Portuguese or English, singular or
+    // plural, falls in one type group. A test reads the client file and fails when the two lists differ.
+    public static readonly IReadOnlyDictionary<string, string[]> KindFamilies = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["JOGO"] = "GAME", ["JOGOS"] = "GAME", ["GAMES"] = "GAME", ["VIDEO_GAME"] = "GAME", ["VIDEOGAME"] = "GAME",
-        ["PESSOA"] = "PERSON", ["PESSOAS"] = "PERSON", ["PEOPLE"] = "PERSON", ["HUMAN"] = "PERSON",
-        ["LUGAR"] = "PLACE", ["LUGARES"] = "PLACE",
-        ["COISA"] = "THING", ["COISAS"] = "THING", ["OBJECT"] = "THING", ["OBJETO"] = "THING",
-        ["PROJETO"] = "PROJECT", ["PROJETOS"] = "PROJECT",
-        ["EVENTO"] = "EVENT", ["EVENTOS"] = "EVENT",
-        ["ANIMAL"] = "PET", ["ANIMAIS"] = "PET",
+        ["pessoa"] = ["pessoa", "person", "people", "human", "man", "woman", "child", "user", "contact", "friend", "family", "relative", "colleague", "voce", "pessoas"],
+        ["animal"] = ["animal", "pet", "dog", "cat", "bird", "horse", "fish", "creature", "animais"],
+        ["projeto"] = ["projeto", "project", "task", "goal", "plan", "idea", "repository", "repo", "course", "study", "projetos"],
+        ["lugar"] = ["lugar", "place", "location", "city", "town", "country", "region", "state", "address", "venue", "home", "house", "building", "street", "store", "shop", "restaurant", "park", "school", "office", "geo", "gpe", "loc", "fac", "lugares"],
+        ["coisa"] = ["coisa", "thing", "object", "item", "device", "software", "app", "application", "service", "tool", "product", "vehicle", "car", "book", "document", "file", "account", "game", "food", "drink", "medication", "medicine", "brand", "website", "concept", "topic", "skill", "hobby", "music", "movie", "song", "artwork", "media", "work", "misc", "coisas", "jogo", "jogos", "games", "videogame", "videogames"],
+        ["evento"] = ["evento", "event", "meeting", "trip", "travel", "party", "appointment", "holiday", "birthday", "occasion", "celebration", "eventos"],
+        ["organizacao"] = ["organizacao", "organization", "organisation", "org", "company", "team", "group", "club", "band", "institution", "business", "employer", "community", "corporation", "agency", "union", "organizacoes"],
     };
-
-    private static string TypeKey(string type)
+    public static readonly IReadOnlyDictionary<string, string> KindGroupKeys = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        var key = string.Join('_', Words(type));
-        return TypeSynonyms.GetValueOrDefault(key, key);
+["pessoa"] = "PERSON", ["animal"] = "PET", ["projeto"] = "PROJECT", ["lugar"] = "PLACE", ["coisa"] = "THING", ["evento"] = "EVENT", ["organizacao"] = "ORGANIZATION"
+    };
+    private static readonly Dictionary<string, string> KindLookup = KindFamilies
+        .SelectMany(f => f.Value.Select(word => (word, Key: KindGroupKeys[f.Key]))).ToDictionary(x => x.word, x => x.Key, StringComparer.Ordinal);
+
+    // Same fold as the client's normalizeKind: accents out, lower case, letters only. A known word gives its family's key;
+    // an unknown kind keeps its own words ("PLANT", "VIDEO_GAME" stays apart unless the list names it).
+    public static string TypeKey(string type)
+    {
+        var folded = new string(string.Concat(Words(type)).ToLowerInvariant().Where(c => c is >= 'a' and <= 'z').ToArray());
+        return KindLookup.TryGetValue(folded, out var key) ? key : string.Join('_', Words(type));
     }
 
     private static string BondCaption(string kind)
@@ -457,34 +522,66 @@ public static class MemoryMapGroups
             return adj;
         }
 
-        // One Louvain level: local moving until no node improves the gain.
+        // Adjacency in flat arrays: the neighbours of node i are To[Start[i]..Start[i + 1]] with weights W (self-loops left out).
+        private sealed record Csr(int[] Start, int[] To, double[] W)
+        {
+            public static Csr From(int n, IReadOnlyList<(int A, int B, double W)> edges)
+            {
+                var start = new int[n + 1];
+                foreach (var (a, b, _) in edges)
+                    if (a != b) { start[a + 1]++; start[b + 1]++; }
+                for (var i = 0; i < n; i++) start[i + 1] += start[i];
+                var fill = (int[])start.Clone();
+                var to = new int[start[n]];
+                var w = new double[start[n]];
+                foreach (var (a, b, weight) in edges)
+                {
+                    if (a == b) continue;
+                    to[fill[a]] = b; w[fill[a]++] = weight;
+                    to[fill[b]] = a; w[fill[b]++] = weight;
+                }
+                return new(start, to, w);
+            }
+        }
+
+        // One Louvain level: local moving until no node improves the gain. Ties go to the smallest community id.
         private static int[] Move(int n, IReadOnlyList<(int A, int B, double W)> edges, double resolution)
         {
-            var adj = Adjacency(n, edges);
+            var adj = Csr.From(n, edges);
             var k = new double[n];
-            for (var i = 0; i < n; i++) k[i] = adj[i].Sum(x => x.W);
+            for (var i = 0; i < n; i++)
+                for (var e = adj.Start[i]; e < adj.Start[i + 1]; e++) k[i] += adj.W[e];
             foreach (var (a, b, w) in edges)
                 if (a == b) k[a] += 2 * w;
             var m2 = k.Sum();
             var community = Enumerable.Range(0, n).ToArray();
             if (m2 == 0) return community;
             var total = (double[])k.Clone();
+            var links = new double[n];
+            var touched = new List<int>();
             for (var pass = 0; pass < MaxPasses; pass++)
             {
                 var moved = false;
                 for (var i = 0; i < n; i++)
                 {
                     var current = community[i];
-                    var links = new Dictionary<int, double>();
-                    foreach (var (j, w) in adj[i]) links[community[j]] = links.GetValueOrDefault(community[j]) + w;
+                    touched.Clear();
+                    for (var e = adj.Start[i]; e < adj.Start[i + 1]; e++)
+                    {
+                        var c = community[adj.To[e]];
+                        if (links[c] == 0) touched.Add(c);
+                        links[c] += adj.W[e];
+                    }
                     total[current] -= k[i];
                     var best = current;
-                    var bestGain = links.GetValueOrDefault(current) - resolution * k[i] * total[current] / m2;
-                    foreach (var c in links.Keys.OrderBy(c => c))
+                    var bestGain = links[current] - resolution * k[i] * total[current] / m2;
+                    touched.Sort();
+                    foreach (var c in touched)
                     {
                         var gain = links[c] - resolution * k[i] * total[c] / m2;
                         if (gain > bestGain + 1e-12) { best = c; bestGain = gain; }
                     }
+                    foreach (var c in touched) links[c] = 0;
                     total[best] += k[i];
                     community[i] = best;
                     moved |= best != current;
@@ -496,20 +593,23 @@ public static class MemoryMapGroups
 
         private static int[] Split(int n, IReadOnlyList<(int A, int B, double W)> edges, int[] community)
         {
-            var adj = Adjacency(n, edges);
+            var adj = Csr.From(n, edges);
             var part = Enumerable.Repeat(-1, n).ToArray();
             var next = 0;
+            var queue = new Queue<int>();
             for (var start = 0; start < n; start++)
             {
                 if (part[start] >= 0) continue;
-                var queue = new Queue<int>();
                 part[start] = next;
                 queue.Enqueue(start);
                 while (queue.Count > 0)
                 {
                     var u = queue.Dequeue();
-                    foreach (var (v, _) in adj[u])
+                    for (var e = adj.Start[u]; e < adj.Start[u + 1]; e++)
+                    {
+                        var v = adj.To[e];
                         if (part[v] < 0 && community[v] == community[u]) { part[v] = next; queue.Enqueue(v); }
+                    }
                 }
                 next++;
             }
