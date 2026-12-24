@@ -172,7 +172,7 @@ const messagesContainer = ref<HTMLElement | null>(null);
 const messagesContent = ref<HTMLElement | null>(null);
 const composerInput = ref<HTMLTextAreaElement | null>(null);
 const isComposerScrollable = ref(false);
-const isComposerStacked = ref(false);
+const isComposerStacked = ref(!window.matchMedia('(pointer: coarse)').matches);
 const feedbackTarget = ref<{ message: LocalChatMessage; rating: FeedbackRating } | null>(null);
 const feedbackStatusByMessageId = ref<Record<string, string>>({});
 const feedbackErrorMessage = ref<string | null>(null);
@@ -626,6 +626,25 @@ function handleMessagesLayout(): void {
   lastScrollTop = container.scrollTop;
 }
 
+// One row at rest. While writing, choosing a model or holding a draft, the text goes on top and the buttons below it.
+// A computer has no on-screen keyboard to wait for, so it always shows the two rows.
+const composerTouch = window.matchMedia('(pointer: coarse)').matches;
+const isWriting = ref(false);
+const isPickingModel = ref(false);
+let composerMotion: Animation[] = [];
+// A textarea cuts a long placeholder without an ellipsis, so the longest one that fits is used (narrow screens, large system text).
+const COMPOSER_HINTS = ['Escreva para a Aegis', 'Falar com a Aegis', 'Mensagem', ''];
+const composerHint = ref(COMPOSER_HINTS[0]);
+
+function fitComposerHint(input: HTMLTextAreaElement): void {
+  const pen = document.createElement('canvas').getContext('2d');
+  if (!pen || !input.clientWidth) return;
+  const style = getComputedStyle(input);
+  pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1;
+  composerHint.value = COMPOSER_HINTS.find(hint => pen.measureText(hint).width <= room) ?? '';
+}
+
 function resizeComposer(): void {
   nextTick(() => {
     const input = composerInput.value;
@@ -634,18 +653,57 @@ function resizeComposer(): void {
       return;
     }
 
-    // Decide from the single-row layout, which does not depend on the current layout:
-    // no flicker and no oscillation between the two layouts. Nothing paints in between.
-    field.classList.remove('composer-field--stacked');
-    input.style.height = 'auto';
-    const style = getComputedStyle(input);
-    const oneLineHeight = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const stacked = input.value.includes('\n') || input.scrollHeight > oneLineHeight + 1;
+    // Measured before anything changes, so an animation in progress continues from where it is.
+    const before = field.getBoundingClientRect();
+    const textBefore = input.getBoundingClientRect();
+    const wasStacked = field.classList.contains('composer-field--stacked');
+    composerMotion.forEach(motion => motion.cancel());
+    composerMotion = [];
+
+    const stacked = !composerTouch || isWriting.value || isPickingModel.value || !!draft.value;
     field.classList.toggle('composer-field--stacked', stacked);
     isComposerStacked.value = stacked;
+    fitComposerHint(input);
     input.style.height = 'auto';
     isComposerScrollable.value = input.scrollHeight > COMPOSER_MAX_HEIGHT;
     input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
+
+    const after = field.getBoundingClientRect();
+    if (!before.height || Math.abs(before.height - after.height) < 1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // The bottom edge stays still and the buttons with it: only the top edge moves, and the text goes along.
+    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+    composerMotion.push(field.animate([{ height: `${before.height}px` }, { height: `${after.height}px` }], timing));
+    if (wasStacked === stacked) return;
+    const text = input.getBoundingClientRect();
+    composerMotion.push(input.animate([
+      { transform: `translate(${textBefore.left - text.left}px, ${(textBefore.top - before.bottom) - (text.top - after.bottom)}px)` },
+      { transform: 'none' },
+    ], timing));
+    const picker = field.querySelector('.chat-model-picker');
+    if (stacked && picker) composerMotion.push(picker.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+  });
+}
+
+function setPickingModel(active: boolean): void {
+  isPickingModel.value = active;
+  if (!active) isWriting.value = document.activeElement === composerInput.value;
+  resizeComposer();
+}
+
+// Moving to another button of the bar keeps the rows until its click is done; the button must not leave from under the finger.
+function leaveComposer(event: FocusEvent): void {
+  if ((event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) return;
+  isWriting.value = false;
+  resizeComposer();
+}
+
+function settleComposer(): void {
+  if (!composerTouch) return;
+  void nextTick(() => {
+    const writing = document.activeElement === composerInput.value;
+    if (writing === isWriting.value) return;
+    isWriting.value = writing;
+    resizeComposer();
   });
 }
 
@@ -707,7 +765,18 @@ function syncViewportHeight(): void {
   const height = viewport?.height ?? window.innerHeight;
 
   document.documentElement.style.setProperty('--app-viewport-height', `${height}px`);
+
+  // Android's back gesture hides the keyboard and leaves the text focused. Without a keyboard the bar rests.
+  if (tallest.width && tallest.width !== window.innerWidth) resizeComposer();
+  if (tallest.width !== window.innerWidth) tallest = { width: window.innerWidth, height };
+  if (!composerTouch) return;
+  tallest.height = Math.max(tallest.height, height);
+  const shown = tallest.height - height > 120;
+  if (keyboardShown && !shown && document.activeElement === composerInput.value) composerInput.value?.blur();
+  keyboardShown = shown;
 }
+let tallest = { width: 0, height: 0 };
+let keyboardShown = false;
 
 async function confirmEmailConnection(): Promise<void> {
   emailConnectionAbortController?.abort();
@@ -2421,17 +2490,18 @@ onBeforeUnmount(() => {
           <template v-if="!nativeComposerActive">
             <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
               @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
-            <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }">
+            <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }" @focusout="leaveComposer" @click="settleComposer">
               <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" />
-              <ChatModelPicker @layout="resizeComposer" />
+              <ChatModelPicker @layout="resizeComposer" @active="setPickingModel" />
               <textarea
                 v-model="draft"
                 rows="1"
-                placeholder="Escreva para a Aegis..."
+                :placeholder="composerHint"
                 aria-label="Mensagem"
                 :class="{ 'composer-input--scrollable': isComposerScrollable, 'composer-input--empty': !draft }"
                 ref="composerInput"
                 @input="resizeComposer"
+                @focus="isWriting = true; resizeComposer()"
                 @paste="pasteFiles"
                 enterkeyhint="enter"
                 @keydown="handleKeydown"
