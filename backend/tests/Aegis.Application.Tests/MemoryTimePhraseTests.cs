@@ -108,11 +108,11 @@ public sealed class MemoryTimePhraseTests
     }
 
     [Fact]
-    public void RealizedExactPlanGivesItsDay()
+    public void RealizedExactPlanNeverGivesThePlannedDayAsTheDayItHappened()
     {
         var record = Planned(new DateTimeOffset(2026, 12, 1, 3, 0, 0, TimeSpan.Zero), new DateTimeOffset(2027, 1, 1, 3, 0, 0, TimeSpan.Zero));
-        Assert.Equal("realizado em 2026-12-31", Model(record, MemoryClaimEffect.Realizes));
-        Assert.Equal("Realizado em 31 dez 2026", Map(record, MemoryClaimEffect.Realizes));
+        Assert.Equal("realizado; data do fato desconhecida", Model(record, MemoryClaimEffect.Realizes));
+        Assert.Equal("Realizado", Map(record, MemoryClaimEffect.Realizes));
     }
 
     [Fact]
@@ -121,6 +121,13 @@ public sealed class MemoryTimePhraseTests
         var record = Planned(new DateTimeOffset(2026, 12, 1, 3, 0, 0, TimeSpan.Zero), null, MemoryTimePrecision.Unknown);
         Assert.Equal("realizado; data do fato desconhecida", Model(record, MemoryClaimEffect.Realizes));
         Assert.Equal("Realizado", Map(record, MemoryClaimEffect.Realizes));
+    }
+
+    [Fact]
+    public void AnApproximateMonthIsSaidOnce()
+    {
+        var record = Planned(new DateTimeOffset(2028, 3, 1, 3, 0, 0, TimeSpan.Zero), new DateTimeOffset(2028, 4, 1, 3, 0, 0, TimeSpan.Zero), MemoryTimePrecision.Approximate);
+        Assert.Equal("planejado; previsto em março de 2028", Model(record, null));
     }
 
     [Fact]
