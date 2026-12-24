@@ -104,6 +104,34 @@ public sealed class MemoryClaimRetrievalTests
         Assert.Contains("até " + Dec1.UtcDateTime.ToString("yyyy-MM-dd"), line);
     }
 
+    // Story: a history of years about one person. The question brings the fact that answers it, however old, before the newest ones.
+    [NodePostgresTests.PostgresFact]
+    public Task ALongHistoryAnswersWithTheFactThatWasAskedAndNotWithTheNewest() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var store = new MemoryClaimStore(db);
+        var bento = await PersonAsync(db, "Bento");
+        var asked = await ClaimAsync(store, "Rute é a mãe de Bento", Dec1, [bento]);
+        for (var i = 0; i < 60; i++) await ClaimAsync(store, $"Bento correu {i + 3} km no parque", Dec10.AddMinutes(i), [bento]);
+
+        var result = await Retriever(db).SearchAsync(Query("Quem é a mãe de Bento?", validAt: Dec20), CancellationToken.None);
+        Assert.Equal(asked.Id, result.Items[0].Id);
+    }, null);
+
+    // Story: one ordinary word shared with many claims says nothing about the question; the same word in a few claims does.
+    [NodePostgresTests.PostgresFact]
+    public Task ASingleSharedWordOnlyCountsWhenItIsSelective() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var store = new MemoryClaimStore(db);
+        var bento = await PersonAsync(db, "Bento");
+        for (var i = 0; i < 40; i++) await ClaimAsync(store, $"Bento treinou uma hora na semana {i + 1}", Dec1.AddMinutes(i), [bento]);
+        var tattoo = await ClaimAsync(store, "Bento fez uma tatuagem de farol", Dec10, [bento]);
+
+        Assert.Empty((await Retriever(db).SearchAsync(Query("Que horas são?", validAt: Dec20), CancellationToken.None)).Items);
+        Assert.Equal(tattoo.Id, Assert.Single((await Retriever(db).SearchAsync(Query("E as tatuagens?", validAt: Dec20), CancellationToken.None)).Items).Id);
+    }, null);
+
     // Story: an intention that a later claim says happened reads as done, with its day unknown, never as still planned.
     [NodePostgresTests.PostgresFact]
     public Task ARealizedIntentionReadsAsDoneWithUnknownDay() => NodePostgresTests.WithDatabase(async create =>

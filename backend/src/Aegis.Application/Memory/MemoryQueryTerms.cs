@@ -15,7 +15,9 @@ public static class MemoryQueryTerms
         "A", "AS", "O", "OS", "DE", "DA", "DAS", "DO", "DOS", "E", "EU", "MEU", "MINHA",
         "MEUS", "MINHAS", "UM", "UMA", "QUE", "QUAL", "QUAIS", "COM", "PARA", "POR", "NO",
         "NA", "NOS", "NAS", "EM", "SE", "ELE", "ELA", "SER", "ERA", "FOI", "TEM", "HOJE",
-        "MAIS", "SOBRE", "SABE", "SABER", "DEPOIS", "DIZIA", "GOSTO", "GOSTAR", "TIRANDO"
+        "MAIS", "SOBRE", "SABE", "SABER", "DEPOIS", "DIZIA", "GOSTO", "GOSTAR", "TIRANDO",
+        // Question words ask for something, they never describe it.
+        "QUEM", "COMO", "ONDE", "QUANDO", "QUANTO", "QUANTA", "QUANTOS", "QUANTAS", "VOCE", "SAO", "ESTA", "ME", "MIM", "ISSO", "AO", "AOS"
     };
 
     public static bool IsHistorical(string query) => Regex.IsMatch(Fold(query),
@@ -29,7 +31,12 @@ public static class MemoryQueryTerms
         .Select(x => Stem(Fold(x.Value))).Where(x => x.Length >= 2 && !StopWords.Contains(x))
         .ToHashSet(StringComparer.Ordinal);
 
-    private static string Stem(string value) => value.Length > 5 && "AEIOU".Contains(value[^1]) ? value[..^1] : value;
+    // "irmãs" finds "irmã" and "tatuagens" finds "tatuagem": the plural goes first, then the final vowel of longer words.
+    private static string Stem(string value)
+    {
+        if (value.Length > 4 && value[^1] == 'S') value = value[^2] == 'N' ? value[..^2] + "M" : value[..^1];
+        return value.Length > 5 && "AEIOU".Contains(value[^1]) ? value[..^1] : value;
+    }
 
     private static string Fold(string value)
     {

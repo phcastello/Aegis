@@ -59,49 +59,41 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
         (await db.MemoryClaimLinks.AsNoTracking().Where(l => claimIds.Contains(l.TargetClaimId) && l.Effect == MemoryClaimEffect.Realizes)
             .Select(l => l.TargetClaimId).Distinct().ToArrayAsync(ct)).ToHashSet();
 
+    // Claims that sustain a current relation of one of these entities: they say who or what it is.
+    public async Task<IReadOnlySet<Guid>> FindRelationClaimIdsAsync(IReadOnlyList<Guid> entityIds, CancellationToken ct) =>
+        (await db.MemoryRelationEvidences.AsNoTracking().Where(e => db.MemoryRelations.Any(r => r.Id == e.RelationId && r.Status == MemoryStatus.Active &&
+                (entityIds.Contains(r.SubjectEntityId) || entityIds.Contains(r.ObjectEntityId))))
+            .Select(e => e.MemoryId).Distinct().ToArrayAsync(ct)).ToHashSet();
+
     private async Task<IReadOnlyList<MemoryRecord>> SearchCoreAsync(string query, int limit,
         DateTimeOffset now, bool historical, CancellationToken ct)
     {
-        var tokens = MemoryQueryTerms.SqlTokens(query);
-        if (tokens.Count == 0) return [];
-        List<MemoryRecord> candidates;
-        if (db.Database.IsNpgsql())
-        {
-            var tsQuery = string.Join(" | ", tokens);
-            candidates = await db.MemoryRecords.FromSqlInterpolated($"""
-                SELECT * FROM memory_records
-                WHERE "Status" = 'Active'
-                  AND ("ValidFrom" IS NULL OR "ValidFrom" <= {now} OR "Mode" = 'Intended')
-                  AND ({historical} OR "ValidUntil" IS NULL OR "ValidUntil" > {now})
-                  AND to_tsvector('portuguese', "Content") @@ to_tsquery('portuguese', {tsQuery})
-                ORDER BY ts_rank(to_tsvector('portuguese', "Content"), to_tsquery('portuguese', {tsQuery})) DESC,
-                         COALESCE("LastConfirmedAt", "CreatedAt") DESC, "Id"
-                LIMIT 500
-                """).AsNoTracking().ToListAsync(ct);
-        }
-        else
-        {
-            // Ranking needs every candidate's text, so this loads only ids, text and the date; full rows are read for the winners.
-            // shortcut: non-PostgreSQL providers scan all active rows in memory, upgrade by moving the ranking into the database.
-            var slim = await db.MemoryRecords.AsNoTracking()
-                .Where(x => x.Status == MemoryStatus.Active &&
-                    (x.ValidFrom == null || x.ValidFrom <= now || x.Mode == MemoryMode.Intended) &&
-                    (historical || x.ValidUntil == null || x.ValidUntil > now))
-                .Select(x => new { x.Id, x.Content, Stamp = x.LastConfirmedAt ?? x.CreatedAt }).ToListAsync(ct);
-            return await RankAndLoadAsync(slim.Select(x => (x.Id, x.Content, x.Stamp)).ToList(), query, limit, ct);
-        }
-        return await RankAndLoadAsync(candidates.Select(x => (x.Id, x.Content, Stamp: x.LastConfirmedAt ?? x.CreatedAt)).ToList(), query, limit, ct);
-    }
-
-    private async Task<IReadOnlyList<MemoryRecord>> RankAndLoadAsync(List<(Guid Id, string Content, DateTimeOffset Stamp)> candidates,
-        string query, int limit, CancellationToken ct)
-    {
         var terms = MemoryQueryTerms.Stems(query);
-        var documentTerms = candidates.ToDictionary(x => x.Id, x => MemoryQueryTerms.Stems(x.Content));
-        var frequency = terms.ToDictionary(x => x, x => candidates.Count(c => documentTerms[c.Id].Contains(x)));
-        var ids = candidates.Select(x => new { x.Id, x.Stamp, Matches = terms.Where(t => documentTerms[x.Id].Contains(t)).ToArray() })
-            .Where(x => x.Matches.Length >= 2 || x.Matches.Length == 1 &&
-                (terms.Count == 1 || x.Matches[0].Length >= 7 && frequency[x.Matches[0]] == 1))
+        if (terms.Count == 0) return [];
+        // Ids, text and date of the active claims only; the rank below needs all of them and full rows are read for the winners.
+        // PostgreSQL would have to rebuild the text vector of every claim on each question (no index holds it): about 70 µs per claim.
+        // shortcut: reads every active claim, a few ms per thousand; move to an indexed text column past some tens of thousands.
+        var candidates = await db.MemoryRecords.AsNoTracking()
+            .Where(x => x.Status == MemoryStatus.Active &&
+                (x.ValidFrom == null || x.ValidFrom <= now || x.Mode == MemoryMode.Intended) &&
+                (historical || x.ValidUntil == null || x.ValidUntil > now))
+            .Select(x => new { x.Id, x.Content, Stamp = x.LastConfirmedAt ?? x.CreatedAt }).ToListAsync(ct);
+        MemoryStemCache.KeepOnly(candidates.Select(x => x.Id).ToHashSet());
+        var frequency = terms.ToDictionary(x => x, _ => 0);
+        var matched = new List<(Guid Id, DateTimeOffset Stamp, string[] Matches)>();
+        foreach (var x in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stems = MemoryStemCache.Get(x.Id, x.Content);
+            var matches = terms.Where(stems.Contains).ToArray();
+            foreach (var term in matches) frequency[term]++;
+            if (matches.Length > 0) matched.Add((x.Id, x.Stamp, matches));
+        }
+        // One shared word is enough only when it singles something out: "hora" in a hundred claims says nothing about the question.
+        var selective = Math.Max(limit, candidates.Count / 50);
+        var ids = matched
+            .Where(x => x.Matches.Length >= 2 || terms.Count == 1 && frequency[x.Matches[0]] <= selective ||
+                x.Matches[0].Length >= 7 && frequency[x.Matches[0]] == 1)
             .OrderByDescending(x => x.Matches.Sum(t => 1.0 / frequency[t]))
             .ThenByDescending(x => x.Matches.Length)
             .ThenByDescending(x => x.Stamp)
@@ -292,9 +284,8 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
     public async Task<IReadOnlyList<(MemoryEntity Entity, string Name)>> ListEntityNamesAsync(CancellationToken ct)
     {
         var entities = await db.MemoryEntities.AsNoTracking().Where(x => x.RetiredAt == null).ToListAsync(ct);
-        var ids = entities.Select(x => x.Id).ToArray();
-        var aliases = await db.MemoryEntityAliases.AsNoTracking().Where(x => ids.Contains(x.EntityId)).ToListAsync(ct);
         var byId = entities.ToDictionary(x => x.Id);
+        var aliases = (await db.MemoryEntityAliases.AsNoTracking().ToListAsync(ct)).Where(x => byId.ContainsKey(x.EntityId));
         return entities.Select(x => (x, x.CanonicalName)).Concat(aliases.Select(x => (byId[x.EntityId], x.Alias))).ToArray();
     }
 

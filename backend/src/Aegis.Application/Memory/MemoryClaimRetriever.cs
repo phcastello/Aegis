@@ -13,6 +13,8 @@ public sealed class MemoryClaimRetrieverOptions
 {
     // Item and time budgets for expansion through shared claims. No fixed hop count.
     public int ItemBudget { get; set; } = 40;
+    // Claims of the entity in question that are compared with the words of the question. The newest forty would hide the rest of a long history.
+    public int FocusBudget { get; set; } = 2000;
     public int ExpansionTimeMs { get; set; } = 300;
     public int TimeoutMs { get; set; } = 2500;
     // Own deadline for the embedding step, so a slow provider cannot discard the local evidence already found.
@@ -67,7 +69,7 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
             var budget = options.ItemBudget;
             var claims = new Dictionary<Guid, (MemoryRecord Record, int Tier)>();
             if (focusIds.Length > 0)
-                foreach (var claim in await store.FindClaimsForEntitiesAsync(focusIds, validAt, query.KnownAt, budget, ct, withEnded))
+                foreach (var claim in await store.FindClaimsForEntitiesAsync(focusIds, validAt, query.KnownAt, options.FocusBudget, ct, withEnded))
                     claims.TryAdd(claim.Id, (claim, 0));
             // Expansion only while the local evidence is short of the limit. Owners never open their neighbourhood.
             var expanded = owners.Concat(focusIds).ToHashSet();
@@ -93,10 +95,19 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
                         textHits.Add(record.Id);
                         claims.TryAdd(record.Id, (record, 2));
                     }
-            // Embedding only when the local evidence is short of the limit (names may be partial or paraphrased).
+            // How much each fact of the entity in question answers the question itself: its words, without the entity's own name.
+            var asked = query.Texts.SelectMany(MemoryQueryTerms.Stems).Except(focus.SelectMany(x => MemoryQueryTerms.Stems(x.Name))).ToHashSet();
+            var ofFocus = claims.Where(x => x.Value.Tier == 0).ToDictionary(x => x.Key, x => MemoryStemCache.Get(x.Key, x.Value.Record.Content));
+            var frequency = asked.ToDictionary(t => t, t => ofFocus.Values.Count(stems => stems.Contains(t)));
+            var relevance = ofFocus.ToDictionary(x => x.Key, x => asked.Where(x.Value.Contains).Sum(t => 1.0 / frequency[t]));
+            var answered = relevance.Values.Count(x => x > 0) + claims.Values.Count(x => x.Tier == 2);
+            var saysWhoItIs = focusIds.Length > 0 ? await store.FindRelationClaimIdsAsync(focusIds, ct) : new HashSet<Guid>();
+            // Embedding only when the claims that share words with the question are short of the limit (names may be partial or paraphrased).
+            // The rest of a long history about the entity does not count: it is there whatever was asked.
             // Only when the caller allows it (voice before acceptance does not), with its own deadline: local evidence survives a slow provider.
             var semanticFailed = false;
-            if (semantic is not null && query.AllowEmbedding && query.KnownAt is null && query.ValidAt is null && claims.Count < query.Limit)
+            var semanticHits = new HashSet<Guid>();
+            if (semantic is not null && query.AllowEmbedding && query.KnownAt is null && query.ValidAt is null && answered < query.Limit)
                 foreach (var text in query.Texts.Where(t => t.Length > 0).Distinct())
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -105,13 +116,28 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
                     {
                         TurnLatencyProfile.Mark("memory.claims_semantic");
                         foreach (var record in (await semantic.SearchAsync(text, query.Limit, deadline.Token, withEnded)).Results)
+                        {
+                            semanticHits.Add(record.Id);
                             claims.TryAdd(record.Id, (record, 3));
+                        }
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                     catch (Exception) { semanticFailed = true; TurnLatencyProfile.Mark("memory.claims_semantic_failed"); }
                 }
-            // Among the facts of the person in focus, the ones that share words with the question come before the newest ones.
-            var candidates = claims.Values.OrderBy(x => x.Tier == 0 && !textHits.Contains(x.Record.Id) ? 1 : x.Tier * 2).ThenByDescending(x => x.Record.LastConfirmedAt ?? x.Record.CreatedAt).Select(x => x.Record).ToArray();
+            // First what answers the question about the entity, then who or what it is, then its other facts and what came from elsewhere.
+            int Order(MemoryRecord record, int tier) => tier switch
+            {
+                0 when relevance[record.Id] > 0 => 0,
+                0 when semanticHits.Contains(record.Id) => 1,
+                0 when saysWhoItIs.Contains(record.Id) => 2,
+                0 when textHits.Contains(record.Id) => 3,
+                0 => 4,
+                1 => 5,
+                _ => 4 + tier,
+            };
+            var candidates = claims.Values.OrderBy(x => Order(x.Record, x.Tier)).ThenByDescending(x => relevance.GetValueOrDefault(x.Record.Id))
+                .ThenByDescending(x => saysWhoItIs.Contains(x.Record.Id))
+                .ThenByDescending(x => x.Record.LastConfirmedAt ?? x.Record.CreatedAt).Select(x => x.Record).ToArray();
             if (silenced.Count > 0)
             {
                 var hidden = (await store.FindClaimParticipantEntitiesAsync(candidates.Select(x => x.Id).ToArray(), ct))
@@ -194,18 +220,26 @@ public sealed class MemoryClaimRetriever(IMemoryStore store, MemoryClaimRetrieve
         {
             var term = Fold(name);
             if (term.Length == 0) continue;
-            var patterns = new[] { term, BaseName(term) }.Where(x => x.Length > 0).Distinct()
-                .Select(x => new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(x) + @"(?![\p{L}\p{N}])", RegexOptions.CultureInvariant)).ToArray();
-            if (folded.Any(t => patterns.Any(p => p.IsMatch(t)))) found.Add((entity, name.Trim()));
+            if (folded.Any(t => HasWord(t, term) || HasWord(t, BaseName(term)))) found.Add((entity, name.Trim()));
         }
         return found;
     }
 
-    private static string BaseName(string folded) => Regex.Replace(folded, @"\s*\([^()]*\)$", "").Trim();
+    private static bool HasWord(string text, string word)
+    {
+        if (word.Length == 0) return false;
+        for (var at = text.IndexOf(word, StringComparison.Ordinal); at >= 0; at = text.IndexOf(word, at + 1, StringComparison.Ordinal))
+            if ((at == 0 || !char.IsLetterOrDigit(text[at - 1])) && (at + word.Length == text.Length || !char.IsLetterOrDigit(text[at + word.Length])))
+                return true;
+        return false;
+    }
+
+    private static string BaseName(string folded) => !folded.EndsWith(')') ? folded : Regex.Replace(folded, @"\s*\([^()]*\)$", "").Trim();
 
     // Accent- and case-insensitive form of a name. Only diacritics and case; no rule about any language or subject.
-    private static string Fold(string value) =>
-        new string(value.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray())
+    private static string Fold(string value) => Ascii.IsValid(value)
+        ? value.ToLowerInvariant().Trim()
+        : new string(value.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray())
             .ToLowerInvariant().Trim();
 
     // A homonym is named with its type and one fact of its own, so that the model can tell the two apart and ask.

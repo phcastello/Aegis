@@ -23,6 +23,8 @@ public interface IMemoryStore
     Task<IReadOnlySet<Guid>> FindClaimsWithProbableParticipantsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
     // Intentions (claim ids) that a later claim says were realized: they read as done, not as planned.
     Task<IReadOnlySet<Guid>> FindRealizedIntentionIdsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindRelationClaimIdsAsync(IReadOnlyList<Guid> entityIds, CancellationToken ct) =>
+        Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
     Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadHistoricalByIdsAsync(IReadOnlyList<Guid> ids,
         DateTimeOffset now, CancellationToken ct);
