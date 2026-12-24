@@ -2716,6 +2716,37 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("sentinel_decisions", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.SentinelNoticeLesson", b =>
+                {
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("SourceConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceKind")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("SourceMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("notice_lessons", (string)null);
+                });
             modelBuilder.Entity("Aegis.Domain.Entities.SentinelSourceState", b =>
                 {
                     b.Property<Guid>("SentinelId")
