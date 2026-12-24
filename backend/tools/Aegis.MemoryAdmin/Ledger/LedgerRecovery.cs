@@ -25,6 +25,7 @@ public static class LedgerRecovery
         var connection = db.Database.GetDbConnection();
         if (connection.State != ConnectionState.Open) await connection.OpenAsync(ct);
         var current = await MemorySnapshotReader.TakeAsync(connection, null, ct);
+        var identity = await LedgerIdentity.ReadAsync(connection, ct);
 
         var results = new List<(LedgerCheck Check, LedgerDocument? Doc)>();
         foreach (var (run, sequence, path) in ledgers)
@@ -36,7 +37,7 @@ public static class LedgerRecovery
                 results.Add((new LedgerCheck(run, sequence, "unknown", LedgerState.Inconsistent, error.Message), null));
                 continue;
             }
-            var (state, reason) = await ClassifyOneAsync(connection, doc, current, ct);
+            var (state, reason) = await ClassifyOneAsync(connection, doc, current, identity, ct);
             var hasDone = File.Exists(LedgerStore.DonePath(stateDir, run, sequence));
             if (state == LedgerState.Confirmed && !hasDone && writeMissingDone)
             {
@@ -62,9 +63,12 @@ public static class LedgerRecovery
     }
 
     private static async Task<(LedgerState State, string Reason)> ClassifyOneAsync(DbConnection connection, LedgerDocument doc,
-        MemorySnapshot current, CancellationToken ct)
+        MemorySnapshot current, (string? SystemIdentifier, string? DatabaseOid) identity, CancellationToken ct)
     {
-        if (doc.Xid is { } xid && ulong.TryParse(xid, out _))
+        // An id counts only when this very server and database wrote it (a restore elsewhere reuses ids for other transactions).
+        var sameServer = doc.Context is { SystemIdentifier: not null, DatabaseOid: not null } written &&
+            written.SystemIdentifier == identity.SystemIdentifier && written.DatabaseOid == identity.DatabaseOid;
+        if (sameServer && doc.Xid is { } xid && ulong.TryParse(xid, out _))
         {
             // pg_xact_status raises an error for an id at or beyond the next one: that id is unknown here, so the rows decide.
             var status = await ScalarTextOrNullAsync(connection,

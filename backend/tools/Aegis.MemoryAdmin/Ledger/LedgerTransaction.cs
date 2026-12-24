@@ -30,6 +30,9 @@ public static class LedgerTransaction
     // seen by the second snapshot, which is taken after SaveChanges. A dry run rolls back and writes no file.
     public static async Task<LedgerTxResult> ExecuteAsync(AegisDbContext db, LedgerBlock block, Func<MemorySnapshot, Task> work, CancellationToken ct)
     {
+        // Read outside the transaction: a refused catalog function would abort it.
+        await db.Database.OpenConnectionAsync(ct);
+        var (systemId, databaseOid) = await LedgerIdentity.ReadAsync(db.Database.GetDbConnection(), ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlRawAsync(Lock, ct);
         var connection = db.Database.GetDbConnection();
@@ -49,7 +52,8 @@ public static class LedgerTransaction
         }
 
         var xid = await ScalarTextAsync(connection, dbTransaction, "SELECT pg_current_xact_id()::text", ct);
-        LedgerStore.WritePrepared(block.StateDir, block.Run, block.Sequence, block.Kind, xid, block.Reverts, entries);
+        var context = new LedgerContext(systemId, databaseOid, KeysOf(before, "memory_restrictions"), KeysOf(before, "memory_context_exclusions"));
+        LedgerStore.WritePrepared(block.StateDir, block.Run, block.Sequence, block.Kind, xid, block.Reverts, entries, context);
         if (block.FailAt == LedgerFailPoint.AfterPreparedBeforeCommit) throw new SimulatedCrashException(block.FailAt);
         await transaction.CommitAsync(ct);
         if (block.FailAt == LedgerFailPoint.AfterCommitBeforeDone) throw new SimulatedCrashException(block.FailAt);
@@ -57,11 +61,34 @@ public static class LedgerTransaction
         return new LedgerTxResult(fingerprint, entries, xid, true);
     }
 
+    private static List<string> KeysOf(MemorySnapshot snapshot, string table) =>
+        snapshot.Rows.Keys.Where(r => r.Table == table).Select(r => r.Key).Order(StringComparer.Ordinal).ToList();
+
     private static async Task<string> ScalarTextAsync(DbConnection connection, DbTransaction? transaction, string sql, CancellationToken ct)
     {
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.Transaction = transaction;
         return (string?)await command.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Consulta sem resultado.");
+    }
+}
+
+// The server and database that own a transaction id. Both are null when the role may not read them: the id is then not trusted.
+public static class LedgerIdentity
+{
+    public static async Task<(string? SystemIdentifier, string? DatabaseOid)> ReadAsync(DbConnection connection, CancellationToken ct)
+    {
+        async Task<string?> One(string sql)
+        {
+            try
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                return (await command.ExecuteScalarAsync(ct))?.ToString();
+            }
+            catch (Npgsql.PostgresException) { return null; }
+        }
+        return (await One("SELECT system_identifier::text FROM pg_control_system()"),
+            await One("SELECT oid::text FROM pg_database WHERE datname = current_database()"));
     }
 }

@@ -10,8 +10,12 @@ namespace Aegis.MemoryAdmin;
 
 // One ledger file per committed block. "prepared" is written before COMMIT; ".done" only after it.
 // A file alone never proves a commit: recover asks PostgreSQL (pg_xact_status) or compares the rows.
+// Which server wrote the ledger (an xid means nothing on another one) and which restrictions and message exclusions
+// already existed when the block began: whatever is not in these lists was created after the run and revert respects it.
+public sealed record LedgerContext(string? SystemIdentifier, string? DatabaseOid, IReadOnlyList<string>? Restrictions, IReadOnlyList<string>? Exclusions);
+
 public sealed record LedgerDocument(string Run, int Sequence, string Kind, string State, string? Xid, string? Reverts,
-    string EntriesSha256, string Entries);
+    string EntriesSha256, string Entries, LedgerContext? Context = null);
 
 public static class LedgerStore
 {
@@ -19,7 +23,7 @@ public static class LedgerStore
 
     private sealed record EntryDto(string Table, string Key, string? Before, string? After);
     private sealed record FileDto(string Format, string Run, int Sequence, string Kind, string State, string? Xid, string? Reverts,
-        string EntriesSha256, string Entries);
+        string EntriesSha256, string Entries, LedgerContext? Context);
 
     public static string RunDirectory(string stateDir, string run) => Path.Combine(stateDir, "runs", run);
     public static string LedgerPath(string stateDir, string run, int sequence) =>
@@ -28,10 +32,10 @@ public static class LedgerStore
         Path.Combine(RunDirectory(stateDir, run), $"ledger-{sequence:0000}.done");
 
     public static void WritePrepared(string stateDir, string run, int sequence, string kind, string xid, string? reverts,
-        IReadOnlyList<LedgerEntry> entries)
+        IReadOnlyList<LedgerEntry> entries, LedgerContext? context = null)
     {
         var entriesJson = JsonSerializer.Serialize(entries.Select(e => new EntryDto(e.Table, e.Key, e.Before, e.After)));
-        var doc = new FileDto(Format, run, sequence, kind, "prepared", xid, reverts, Sha(entriesJson), entriesJson);
+        var doc = new FileDto(Format, run, sequence, kind, "prepared", xid, reverts, Sha(entriesJson), entriesJson, context);
         WriteAtomic(LedgerPath(stateDir, run, sequence), JsonSerializer.Serialize(doc));
     }
 
@@ -45,7 +49,7 @@ public static class LedgerStore
             ?? throw new InvalidDataException("Ledger ilegível: " + Path.GetFileName(path));
         if (dto.Format != Format) throw new InvalidDataException("Formato de ledger desconhecido.");
         if (Sha(dto.Entries) != dto.EntriesSha256) throw new InvalidDataException("Checksum do ledger não confere: " + Path.GetFileName(path));
-        return new LedgerDocument(dto.Run, dto.Sequence, dto.Kind, dto.State, dto.Xid, dto.Reverts, dto.EntriesSha256, dto.Entries);
+        return new LedgerDocument(dto.Run, dto.Sequence, dto.Kind, dto.State, dto.Xid, dto.Reverts, dto.EntriesSha256, dto.Entries, dto.Context);
     }
 
     public static IReadOnlyList<LedgerEntry> Entries(LedgerDocument document) =>

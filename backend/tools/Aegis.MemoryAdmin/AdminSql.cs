@@ -62,6 +62,14 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
         return await ScalarTextAsync(sql, values, ct) == "True";
     }
 
+    // Primary keys (same text as the snapshot's) of the rows of `table` whose `column` holds `jsonValue`.
+    public Task<List<string>> ReferrerKeysAsync(string table, string column, string jsonValue, CancellationToken ct)
+    {
+        var columns = string.Join(",", snapshot.PrimaryKeys[table].Select(MemorySnapshotReader.Literal));
+        return ColumnTextAsync($"SELECT (SELECT jsonb_agg(to_jsonb(t) -> k.c ORDER BY k.o) FROM unnest(ARRAY[{columns}]::text[]) WITH ORDINALITY AS k(c, o))::text " +
+            $"FROM {MemorySnapshotReader.Ident(table)} t WHERE to_jsonb(t) -> {MemorySnapshotReader.Literal(column)} = CAST(@p0 AS jsonb)", [jsonValue], ct);
+    }
+
     // Returns the number of rows changed.
     public async Task<int> ExecuteAsync(string sql, List<string> values, CancellationToken ct)
     {
@@ -107,7 +115,8 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
     {
         var (type, targets) = table switch
         {
-            "memory_records" => (MemoryAggregateType.MemoryRecord, new[] { MemoryProjectionTarget.Semantic, MemoryProjectionTarget.Graph }),
+            // The graph worker only claims entity and relation jobs; a graph job for a claim would wait forever.
+            "memory_records" => (MemoryAggregateType.MemoryRecord, new[] { MemoryProjectionTarget.Semantic }),
             "memory_entities" => (MemoryAggregateType.MemoryEntity, new[] { MemoryProjectionTarget.Graph }),
             "memory_relations" => (MemoryAggregateType.MemoryRelation, new[] { MemoryProjectionTarget.Graph }),
             _ => (MemoryAggregateType.MemoryRecord, Array.Empty<MemoryProjectionTarget>()),
