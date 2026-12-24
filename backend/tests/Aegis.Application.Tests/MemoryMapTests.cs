@@ -153,6 +153,7 @@ public sealed class MemoryMapTests
     {
         var g = new Graph();
         var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        owner.MarkOwner(Now);
         var lia = g.Entity("Lia Prado", "person");
         var bruno = g.Entity("Bruno Teles", "person");
         var fact = g.Memory("Lia e Bruno Teles vieram ao jantar.");
@@ -396,6 +397,7 @@ public sealed class MemoryMapTests
     {
         var g = new Graph();
         var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        owner.MarkOwner(Now);
         var ana = g.Entity("Ana Souza");
         g.Link(owner, "FRIEND_OF", ana, g.Memory("Ana é amiga de casa."));
         g.Memory($"Hoje {MemoryHybridRetriever.PersonalHubName} falou com Ana Souza.");
@@ -404,7 +406,6 @@ public sealed class MemoryMapTests
 
         var ownerNode = nodes.Single(n => n.Id == owner.Id);
         Assert.True(ownerNode.IsOwner);
-        Assert.Equal(MemoryHybridRetriever.IsPersonalHub(ownerNode.Name), ownerNode.IsOwner);
         Assert.Empty(ownerNode.Mentions);
         Assert.Single(nodes.Single(n => n.Id == ana.Id).Mentions);
         Assert.False(nodes.Single(n => n.Id == ana.Id).IsOwner);

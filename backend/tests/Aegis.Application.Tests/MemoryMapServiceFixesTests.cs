@@ -45,7 +45,7 @@ public sealed class MemoryMapServiceFixesTests
         }
 
         public MemoryMapSource Source() => new(Entities, [], Relations, Evidence, Memories, Participants);
-        public MemoryMapResponse Build() => MemoryMapService.Build(Source(), Now);
+        public MemoryMapResponse Build(string configuredOwner = "") => MemoryMapService.Build(Source(), Now, configuredOwner);
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class MemoryMapServiceFixesTests
     }
 
     [Fact]
-    public void Name_is_the_owner_only_when_nothing_is_marked()
+    public void Configured_name_is_the_owner_only_when_exactly_one_entity_has_it()
     {
         var data = new Data();
         var hub = data.Entity("Pedro");
@@ -73,9 +73,45 @@ public sealed class MemoryMapServiceFixesTests
         var support = data.Memory("Pedro conhece Lia Matos.");
         data.Link(hub, "KNOWS", other, support);
 
+        var unset = data.Build();
+        Assert.False(unset.HasOwner);
+        Assert.DoesNotContain(unset.Nodes, n => n.IsOwner);
+
+        var named = data.Build("Pedro");
+        Assert.True(named.HasOwner);
+        Assert.True(named.Nodes.Single(n => n.Id == hub.Id).IsOwner);
+
+        data.Entity("pedro");
+        var ambiguous = data.Build("Pedro");
+        Assert.False(ambiguous.HasOwner);
+    }
+
+    [Fact]
+    public void Missing_target_keeps_the_entity_and_a_cycle_is_won_by_its_smallest_id()
+    {
+        var data = new Data();
+        var owner = data.Entity("Dono Teste");
+        owner.MarkOwner(Now);
+        var kept = data.Entity("Caio Ramos");
+        kept.MergeInto(Guid.NewGuid(), Now);
+        var first = data.Entity("Dora Vale");
+        var second = data.Entity("Dani Vale");
+        first.MergeInto(second.Id, Now);
+        second.MergeInto(first.Id, Now);
+        var support = data.Memory("Caio conhece Dora Vale.");
+        data.Participate(support, kept, "amigo");
+        data.Participate(support, first, "amiga");
+        data.Link(kept, "KNOWS", first, support);
+        data.Link(first, "SAME_AS", second, support);
+
         var map = data.Build();
 
-        Assert.True(map.Nodes.Single(n => n.Id == hub.Id).IsOwner);
+        var winner = first.Id.CompareTo(second.Id) < 0 ? first : second;
+        var loser = winner == first ? second : first;
+        Assert.Contains(map.Nodes, n => n.Id == kept.Id);
+        Assert.Contains(map.Nodes, n => n.Id == winner.Id);
+        Assert.DoesNotContain(map.Nodes, n => n.Id == loser.Id);
+        Assert.DoesNotContain(map.Links, l => l.From == l.To);
     }
 
     [Fact]
