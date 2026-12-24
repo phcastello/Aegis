@@ -54,14 +54,17 @@ public sealed class MemoryRememberTool(MemoryService service) : MemoryToolBase(s
 {
     public override string Name => "memory_remember";
     public override string Description => "Guarda conhecimento persistente somente quando o usuário pede claramente para lembrar/guardar uma informação. Não use para declaração casual nem para comandos operacionais, lembretes temporais/geográficos, eventos do Calendar, RAM, cache ou memória virtual. Lembrar uma tarefa é criar um lembrete, não guardar um fato. Hábitos e preferências explicitamente solicitados como memória continuam elegíveis. Cria imediatamente, sem nova confirmação. content é uma frase canônica fiel ao pedido; pode tratar de qualquer pessoa, projeto ou entidade. Não forneça IDs de origem.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":2000},"validFrom":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."},"validUntil":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."}},"required":["content"],"additionalProperties":false}""");
+    public override JsonElement ParametersSchema => Service.ClaimsEnabled ? ClaimsSchema : LegacySchema;
+    private static readonly JsonElement ClaimsSchema = Schema("""{"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":2000},"mode":{"type":"string","enum":["actual","intended"],"description":"intended para plano ou acontecimento que ainda vai ocorrer; actual é o padrão."},"timeText":{"type":"string","maxLength":200,"description":"Quando, em palavras que se entendam daqui a um ano (março de 2027), se foi dito."},"validFrom":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."},"validUntil":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."}},"required":["content"],"additionalProperties":false}""");
+    private static readonly JsonElement LegacySchema = Schema("""{"type":"object","properties":{"content":{"type":"string","minLength":1,"maxLength":2000},"validFrom":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."},"validUntil":{"type":"string","description":"Opcional; RFC3339 com offset, apenas se o usuário explicitou validade."}},"required":["content"],"additionalProperties":false}""");
     protected override async Task<AegisToolResult> RunAsync(JsonElement args, ToolExecutionContext context, CancellationToken ct)
     {
         var a = args.Deserialize<Arguments>(JsonOptions)!;
-        var (record, deduplicated) = await Service.RememberAsync(a.Content, Instant(a.ValidFrom), Instant(a.ValidUntil), context, ct);
+        var (record, deduplicated) = await Service.RememberAsync(a.Content, Instant(a.ValidFrom), Instant(a.ValidUntil), context, ct,
+            a.Mode switch { null or "actual" => MemoryMode.Actual, "intended" => MemoryMode.Intended, _ => throw new ArgumentException("mode deve ser actual ou intended.") }, a.TimeText);
         return Ok(new { memory = View(record), deduplicated });
     }
-    private sealed record Arguments(string Content, string? ValidFrom = null, string? ValidUntil = null);
+    private sealed record Arguments(string Content, string? ValidFrom = null, string? ValidUntil = null, string? Mode = null, string? TimeText = null);
 }
 
 public sealed class MemorySearchTool(MemoryService service, MemoryClaimRetriever? claims = null, MemoryAutomaticOptions? automatic = null) : MemoryToolBase(service)

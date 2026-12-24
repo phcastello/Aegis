@@ -42,8 +42,8 @@ public interface IMemoryClaimStore
     Task<IReadOnlyList<MemoryParticipant>> ParticipantsOfAsync(Guid claimId, CancellationToken ct);
     // Active claims born from the same messages as the claim that still hold one of the entities or a pending mention.
     Task<IReadOnlyList<MemoryRecord>> RelatedClaimsAsync(Guid claimId, IReadOnlyList<Guid> entityIds, IReadOnlyList<string> mentions, int limit, CancellationToken ct);
-    // A version of this text was corrected away, and the message was its source.
-    Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, Guid messageId, CancellationToken ct);
+    // The owner corrected away a reading of this message that said the same text, or that was about one of these entities.
+    Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, IReadOnlyList<Guid> entityIds, Guid messageId, CancellationToken ct);
 }
 
 // What forgetting an entity would take: its active claims (every version goes with them), the links, and how many claims other people share.

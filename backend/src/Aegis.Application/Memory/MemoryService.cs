@@ -36,12 +36,14 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
                 MemoryActivityTargetType.MemoryRelation, id, now), ct);
     }
 
-    public async Task<(MemoryRecord Record, bool Deduplicated)> RememberAsync(string content, DateTimeOffset? validFrom, DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct)
+    public async Task<(MemoryRecord Record, bool Deduplicated)> RememberAsync(string content, DateTimeOffset? validFrom, DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct,
+        MemoryMode mode = MemoryMode.Actual, string? timeText = null)
     {
         MemorySecretGuard.RejectIfSecret(content);
+        if (timeText is not null) MemorySecretGuard.RejectIfSecret(timeText);
         // Flag on: the same claim path as extraction, with no model call (the owner stated it explicitly).
         if (automatic?.ClaimsEnabled == true && claims is not null)
-            return await claims.RememberExplicitAsync(content, validFrom, validUntil, context, ct);
+            return await claims.RememberExplicitAsync(content, validFrom, validUntil, context, ct, mode, timeText);
         var now = clock.GetUtcNow();
         var candidate = new MemoryRecord(content, validFrom, validUntil, now);
         var result = await store.WriteAsync(async s =>

@@ -200,12 +200,12 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
 
     // Explicit memory_remember with the flag on: the owner's own statement as a claim, with no model call.
     public async Task<(MemoryRecord Record, bool Deduplicated)> RememberExplicitAsync(string content, DateTimeOffset? validFrom,
-        DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct)
+        DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct, MemoryMode mode = MemoryMode.Actual, string? timeText = null)
     {
         var now = clock.GetUtcNow();
         var text = MemoryText.Clean(content, MemoryText.MaxContentLength);
-        var attributes = new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Firm, MemoryBasis.Stated,
-            null, null, null, null, MemoryTimePrecision.Unknown);
+        var attributes = new MemoryClaimAttributes(mode, MemoryCertainty.Firm, MemoryBasis.Stated,
+            null, null, null, string.IsNullOrWhiteSpace(timeText) ? null : MemoryText.Clean(timeText, 200), MemoryTimePrecision.Unknown);
         var result = await store.WriteAsync(async s =>
         {
             var owner = await OwnerAsync(s, now, ct);
@@ -540,6 +540,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         var keys = bound.Select(x => new MemoryClaimParticipantKey(x.EntityId, x.Participant.Role,
             x.Participant.Mention is null ? null : MemoryText.Normalize(x.Participant.Mention, 200))).ToArray();
         var hash = MemoryClaimIdentity.Hash(plan.Text, keys, attributes);
+        // A slow or repeated reading of a message never brings back what the owner has already corrected in it.
+        if (await claims.WasCorrectedAwayAsync(MemoryText.Hash(MemoryText.Normalize(plan.Text, MemoryText.MaxContentLength)), bound.Where(x => !x.Participant.Owner).Select(x => x.EntityId).OfType<Guid>().ToArray(), source.UserMessageId, ct))
+            return new Outcome("skip", "corrected_away");
 
         MemoryRecord claim;
         var action = "create";

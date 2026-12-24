@@ -383,8 +383,30 @@ public sealed class MemoryClaimCorrectionTests
         NewMemoryId(await Update(ServiceFor(db, metrics), story, new { memoryId = claim.Id, content = "Dora mora em Olinda" }));
         var store = new MemoryClaimStore(db);
 
-        Assert.True(await store.WasCorrectedAwayAsync(claim.ContentHash, story.Message.Id, Ct));
-        Assert.False(await store.WasCorrectedAwayAsync(claim.ContentHash, Guid.NewGuid(), Ct));
+        Assert.True(await store.WasCorrectedAwayAsync(claim.ContentHash, [], story.Message.Id, Ct));
+        Assert.False(await store.WasCorrectedAwayAsync(claim.ContentHash, [], Guid.NewGuid(), Ct));
+    });
+
+    // The first reading said the wrong person, the owner fixed it, and a slow or repeated reading of the same message arrives with other words.
+    [NodePostgresTests.PostgresFact]
+    public Task ALateReadingNeverBringsBackThePersonTheOwnerRemoved() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var dora = await EntityAsync(db, "Dora"); var nina = await EntityAsync(db, "Nina");
+        var story = await StoryAsync(db);
+        var claim = await ClaimAsync(db, story, "Dora mora em Recife", [(dora.Id, "pessoa", "ela", MemoryParticipantLink.Resolved)]);
+        await ObserveAsync(db, story, claim);
+        using var metrics = new AegisMetrics();
+        NewMemoryId(await Update(ServiceFor(db, metrics), story, new { memoryId = claim.Id, content = "Nina mora em Recife", people = new[] { new { name = "Nina" } } }));
+        db.ChangeTracker.Clear();
+        var message = story.Message;
+        var source = new MemoryExtractionSource(message.ConversationId, message.Id, message.Content, message.CreatedAt, []);
+        async Task<MemoryExtractionSummary> Read(MemoryEntity who, string text) => await MemoryClaimIngestionTests.Ingestion(db).ApplyAsync(source,
+            new("Teodora", message.Id, message.Content, message.CreatedAt, [], [], [new("e1", who, [])]),
+            new([new(text, message.Content, "new", null, "actual", "firm", "stated", null, null, null, new(null, null, null, "unknown"),
+                [new("a", "pessoa", who.CanonicalName, null, null, "known", "e1", message.Content, message.Id.ToString())], null, [])]), Ct);
+        Assert.Contains("corrected_away", (await Read(dora, "Dora está morando no Recife.")).SkipReasons!.Keys);
+        Assert.Equal(1, (await Read(nina, "Nina gosta de Recife.")).Created);
     });
 
     [NodePostgresTests.PostgresFact]

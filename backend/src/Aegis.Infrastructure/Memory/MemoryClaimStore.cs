@@ -312,9 +312,12 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
             .OrderBy(r => r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
 
-    public Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, Guid messageId, CancellationToken ct) =>
-        db.MemoryRecords.AsNoTracking().AnyAsync(x => x.ContentHash == normalizedContentHash && x.Status == MemoryStatus.Superseded &&
-            x.SupersessionKind == MemorySupersessionKind.Correction && db.MemoryEvidences.Any(e => e.MemoryId == x.Id && e.SourceMessageId == messageId), ct);
+    public Task<bool> WasCorrectedAwayAsync(string normalizedContentHash, IReadOnlyList<Guid> entityIds, Guid messageId, CancellationToken ct) =>
+        db.MemoryRecords.AsNoTracking().AnyAsync(x => x.Status == MemoryStatus.Superseded && x.SupersessionKind == MemorySupersessionKind.Correction &&
+            db.MemoryEvidences.Any(e => e.MemoryId == x.Id && e.SourceMessageId == messageId) &&
+            (x.ContentHash == normalizedContentHash || db.MemoryParticipants.Any(p => p.ClaimId == x.Id && p.EntityId != null && entityIds.Contains(p.EntityId.Value) &&
+                // Someone the correction kept is not someone it removed.
+                !db.MemoryParticipants.Any(k => k.EntityId == p.EntityId && db.MemoryRecords.Any(r => r.Id == k.ClaimId && r.Id != x.Id && r.LineageId == x.LineageId && r.Status == MemoryStatus.Active)))), ct);
 
     // Storage-level erasure of every version of the claim. Keeps ids, dates and status; removes texts, hashes and
     // the context copies of the texts. Keeps the reason code. Joins the caller's transaction when one is open.
