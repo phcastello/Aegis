@@ -288,7 +288,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         var stored = new[] { text, p.Quote, p.Condition, p.ReportedVia, p.Time?.Text }
             .Concat(participantsIn.SelectMany(x => new[] { x.Quote, x.Mention, x.Name, x.Alias }));
         if (stored.Any(MemorySecretGuard.ContainsSecret)) return (null, "secret");
-        if (!TryTime(p.Time, out var from, out var until, out var precision)) return (null, "invalid_structure");
+        ReadTime(p.Time, out var from, out var until, out var precision);
         Guid? targetId = null;
         if (p.Operation is "revise" or "correct")
         {
@@ -308,9 +308,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             else if (!Enum.TryParse<MemoryClaimEffect>(effect.Effect, true, out var parsed)) extra.Add("invalid_structure");
             else effects.Add((target.Value, parsed));
         }
-        // What ends a plan is a fact of its own and the plan stays in the history: rewriting the plan into its outcome would lose one of them.
+        // What ends a plan is a fact of its own and the plan stays in the history: rewriting or repeating the plan would lose the outcome.
         var operation = p.Operation;
-        if (operation == "revise" && effects.Any(x => x.Target == targetId && Closes(x.Effect) &&
+        if (operation is "revise" or "reinforce" && effects.Any(x => x.Target == targetId && Closes(x.Effect) &&
                 (x.Effect is not (MemoryClaimEffect.Realizes or MemoryClaimEffect.RealizesOtherWay) || mode == MemoryMode.Actual && certainty == MemoryCertainty.Firm)))
             (operation, targetId) = ("new", null);
         // The new version already says what the message changed in its own target.
@@ -396,26 +396,27 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         return (cut > 0 ? clean[..cut] : clean[..max]).Trim();
     }
 
-    private static bool TryTime(MemoryClaimProposalTime? time, out DateTimeOffset? from, out DateTimeOffset? until, out MemoryTimePrecision precision)
+    // A date that cannot be read costs the date, never the fact: the owner's own expression stays in the text.
+    private static void ReadTime(MemoryClaimProposalTime? time, out DateTimeOffset? from, out DateTimeOffset? until, out MemoryTimePrecision precision)
     {
         from = null; until = null; precision = MemoryTimePrecision.Unknown;
-        if (time is null) return true;
-        if (time.From is not null)
-        {
-            if (!DateTimeOffset.TryParse(time.From, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
-            if (!HasOffset(time.From)) parsed = AtHome(parsed.DateTime);
-            from = parsed;
-        }
-        if (time.Until is not null)
-        {
-            if (!DateTimeOffset.TryParse(time.Until, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
-            if (!HasOffset(time.Until)) parsed = AtHome(parsed.DateTime);
-            until = parsed;
-        }
-        // A date without an hour names the whole day: "yesterday" comes as the same day at both ends.
-        if (until is not null && time.Until!.Trim().Length == 10) until = until.Value.AddDays(1);
-        if (from is not null && until is not null && until <= from) return false;
-        return time.Precision is null || Enum.TryParse(time.Precision, true, out precision);
+        if (time is null) return;
+        _ = Enum.TryParse(time.Precision, true, out precision);
+        from = Instant(time.From, false);
+        until = Instant(time.Until, true);
+        if (from is not null && until is not null && until <= from || time.From is not null && from is null || time.Until is not null && until is null)
+            (from, until, precision) = (null, null, MemoryTimePrecision.Unknown);
+    }
+
+    // "2018", "2018-03" and "2018-03-09" name the whole period: as an end, it is over when the next one starts.
+    private static DateTimeOffset? Instant(string? value, bool end)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        value = value.Trim();
+        foreach (var (format, next) in new (string, Func<DateTime, DateTime>)[] { ("yyyy", x => x.AddYears(1)), ("yyyy-MM", x => x.AddMonths(1)), ("yyyy-MM-dd", x => x.AddDays(1)) })
+            if (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var period)) return AtHome(end ? next(period) : period);
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return null;
+        return HasOffset(value) ? parsed : AtHome(parsed.DateTime);
     }
 
     // A date without an offset is a date where the owner lives, not where the server runs.

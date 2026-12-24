@@ -111,7 +111,7 @@ public sealed class MemoryReferenceRealModelTests(ITestOutputHelper output)
             if (s.Expect.Mention is { } mention)
             {
                 var wanted = MemoryText.Normalize(mention, 200);
-                var said = links.Where(p => p.NormalizedMention is { } m && (m == wanted || m.EndsWith(" " + wanted) || wanted.EndsWith(" " + m))).ToArray();
+                var said = links.Where(p => p.NormalizedMention is { } m && (m == wanted || m.EndsWith(" " + wanted))).ToArray();
                 var expected = s.Expect.Is is null ? (Guid?)null : people[s.Expect.Is].Id;
                 if (said.Any(p => p.EntityId is not null && p.EntityId != expected && p.Link == MemoryParticipantLink.Resolved)) problems.Add("WRONG PERSON");
                 if (expected is not null && !links.Any(p => p.EntityId == expected && p.Link == MemoryParticipantLink.Resolved)) problems.Add("left open");

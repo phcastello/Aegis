@@ -246,6 +246,19 @@ public sealed class MemoryReferenceTests
         Assert.Contains("Lia Beatriz (não confirmado)", (await w.Db.MemoryRecords.AsNoTracking().SingleAsync(x => x.Id == ids[2])).Content);
     });
 
+    [Theory]
+    [InlineData("2015", "2018", "2015-01-01T02:00Z", "2019-01-01T02:00Z")] // summer time still existed
+    [InlineData("2026-03", "2026-03", "2026-03-01T03:00Z", "2026-04-01T03:00Z")]
+    [InlineData("março", null, null, null)]
+    [InlineData("2027-05-01", "2027-02-01", null, null)]
+    public Task ADateCostsTheDateNeverTheFact(string from, string? until, string? starts, string? ends) => WithWorld(async w =>
+    {
+        var (source, input) = await w.SayAsync("a lia fernanda morou fora");
+        var claim = await w.LearnAsync(source, input, "Lia Fernanda morou fora.", "a lia fernanda", "known", w.Ref(input, w.Fernanda), null, time: new(from, until, "o que foi dito", "approximate"));
+        Assert.Equal((starts is null ? null : DateTimeOffset.Parse(starts), ends is null ? null : DateTimeOffset.Parse(ends)), (claim.ValidFrom, claim.ValidUntil));
+        Assert.Equal("o que foi dito", claim.TimeText);
+    });
+
     // "desistiu" written as a new version of the plan: the plan is closed in its own history and the outcome is another fact.
     [NodePostgresTests.PostgresFact]
     public Task WhatEndsAPlanIsAFactOfItsOwn() => WithWorld(async w =>
