@@ -29,7 +29,7 @@ public sealed class MemoryAutomaticOptions
 public sealed record MemoryRecentMessage(string Role, string Content, Guid? MessageId = null);
 public sealed record MemoryExtractionSource(Guid ConversationId, Guid UserMessageId, string Target,
     DateTimeOffset ObservedAt, IReadOnlyList<MemoryRecentMessage> Recent,
-    Guid? JobId = null, Guid? LeaseId = null);
+    Guid? JobId = null, Guid? LeaseId = null, IReadOnlyList<MemoryRecentMessage>? Later = null);
 public sealed record MemoryExtractionMemory(string Ref, MemoryRecord Record, string Source = "semantic");
 public sealed record MemoryExtractionRelation(string Ref, MemoryRelation Relation, string SubjectName, string ObjectName);
 public sealed record MemoryExtractionInput(string Target, IReadOnlyList<MemoryRecentMessage> Recent,
@@ -47,7 +47,14 @@ public sealed record MemoryExtractionRelationAction(string Action, string? Exist
     DateTimeOffset? ValidFrom, DateTimeOffset? ValidUntil, DateTimeOffset? CloseAt);
 public sealed record MemoryExtractionSummary(int Candidates, int Created, int Reinforced, int Corrected,
     int Transitioned, int GraphMutations, int Skipped,
-    IReadOnlyDictionary<string, int>? SkipReasons = null);
+    IReadOnlyDictionary<string, int>? SkipReasons = null, MemoryExtractionTrace? Trace = null);
+
+// Enough to explain a wrong link later, with ids only: never texts, prompts or answers.
+public sealed record MemoryExtractionTrace(string? Model, IReadOnlyList<Guid> OfferedEntities, IReadOnlyList<Guid> OfferedClaims,
+    int SecondReadings, IReadOnlyList<MemoryExtractionTraceClaim> Claims);
+public sealed record MemoryExtractionTraceClaim(Guid? ClaimId, string Outcome, IReadOnlyList<MemoryExtractionTraceLink> People, bool SentenceChanged);
+// First and Second: the entity each reading chose. Verdict: clear, ambiguous, none, failed, or null when no second reading was needed.
+public sealed record MemoryExtractionTraceLink(Guid? First, string FirstIdentity, string? Verdict, Guid? Second, Guid? EntityId, string Link);
 
 public interface IMemoryExtractionClient
 {

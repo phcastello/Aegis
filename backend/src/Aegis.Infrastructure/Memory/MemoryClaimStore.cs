@@ -376,23 +376,30 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         await db.SaveChangesAsync(ct);
     }
 
-    // A pending participant of an active claim is linked when its mention shows up with a known person.
-    public async Task<int> LinkPendingMentionAsync(string mention, Guid entityId, Guid? conversationId, DateTimeOffset now, CancellationToken ct)
+    // A name left open is tied, as probable, once that name belongs to one known entity. The caller proves the name is unique;
+    // a pronoun or a role is never tied afterwards: the same word points to someone else a few messages later.
+    public async Task<int> LinkPendingNameAsync(string name, Guid entityId, DateTimeOffset now, CancellationToken ct)
     {
-        // A mention already linked to different entities is ambiguous: it stays pending for the owner or the model to settle.
-        var linked = await db.MemoryParticipants.AsNoTracking().Where(p => p.NormalizedMention == mention && p.EntityId != null &&
-            p.Link != MemoryParticipantLink.Pending).Select(p => p.EntityId).Distinct().ToArrayAsync(ct);
-        if (linked.Length > 1) return 0;
-        var pending = await db.MemoryParticipants.AsNoTracking().Where(p => p.Link == MemoryParticipantLink.Pending && p.NormalizedMention == mention &&
-            (conversationId == null || db.ChatMessages.Any(m => m.Id == p.SupportMessageId && m.ConversationId == conversationId))).ToArrayAsync(ct);
-        var activeClaims = (await db.MemoryRecords.AsNoTracking()
-            .Where(r => r.Status == MemoryStatus.Active && pending.Select(p => p.ClaimId).Contains(r.Id))
-            .Select(r => r.Id).ToArrayAsync(ct)).ToHashSet();
-        var ids = pending.Where(p => activeClaims.Contains(p.ClaimId)).Select(p => p.Id).ToArray();
-        var tracked = await db.MemoryParticipants.Where(p => ids.Contains(p.Id)).ToArrayAsync(ct);
+        var tracked = await db.MemoryParticipants.Where(p => p.Link == MemoryParticipantLink.Pending && p.EntityId == null && p.NormalizedMention == name &&
+            db.MemoryRecords.Any(r => r.Id == p.ClaimId && r.Status == MemoryStatus.Active)).ToArrayAsync(ct);
         foreach (var participant in tracked) participant.Enrich(entityId, MemoryParticipantLink.Probable, now);
         await db.SaveChangesAsync(ct);
         return tracked.Length;
+    }
+
+    // What earlier messages of a conversation taught, newest first, and who each message was about (certain links only).
+    public async Task<IReadOnlyList<MemoryRecord>> ConversationClaimsAsync(Guid conversationId, DateTimeOffset until, int limit, CancellationToken ct) =>
+        await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active &&
+                db.MemoryEvidences.Any(e => e.MemoryId == r.Id && e.SourceConversationId == conversationId && e.ObservedAt <= until))
+            .OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
+
+    public async Task<IReadOnlyList<(Guid MessageId, Guid EntityId)>> MessageEntitiesAsync(IReadOnlyList<Guid> messageIds, CancellationToken ct)
+    {
+        var ids = messageIds.Select(x => (Guid?)x).ToArray();
+        var rows = await db.MemoryParticipants.AsNoTracking().Where(p => ids.Contains(p.SupportMessageId) && p.EntityId != null && p.Link == MemoryParticipantLink.Resolved &&
+                db.MemoryRecords.Any(r => r.Id == p.ClaimId && r.Status == MemoryStatus.Active))
+            .Select(p => new { p.SupportMessageId, p.EntityId }).Distinct().ToArrayAsync(ct);
+        return rows.Select(x => (x.SupportMessageId!.Value, x.EntityId!.Value)).ToArray();
     }
 
     public async Task AddEffectAsync(Guid sourceClaimId, Guid targetClaimId, MemoryClaimEffect effect, DateTimeOffset now, CancellationToken ct)

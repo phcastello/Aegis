@@ -24,37 +24,118 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             if (await claims.IsContextExcludedAsync(id, ct)) continue;
             recent.Add(new(id, message.Role, message.Content));
         }
-        // Focus: the people the message names, short names and homonyms included. The owner is never focus: their claims come by relevance.
-        var focus = (await MemoryEntityMentions.FindAllAsync(store, source.Target, 5, ct)).Where(x => !x.IsOwner).ToList();
         var owner = await claims.FindOwnerAsync(ct);
-        // Fair share per source, every query bounded: people and plans in focus (6), owner text matches (2),
-        // owner's open intentions (2), semantic matches (2).
-        var people = await claims.ActiveClaimsForEntitiesAsync(focus.Select(x => x.Id).ToArray(), source.ObservedAt, 6, ct);
+        var names = await NamesAsync(store, ct);
+        // Who the conversation is about, surest first: named now, tied to the recent messages by earlier claims, named in them, and
+        // everyone who could be meant by part of a name. The owner is never a candidate: their claims come by relevance.
+        var said = MemoryNameIndex.Words(source.Target);
+        var heard = recent.AsEnumerable().Reverse().Select(x => (Message: x, Words: MemoryNameIndex.Words(x.Content))).ToArray();
+        var taught = await claims.MessageEntitiesAsync(recent.Select(x => x.MessageId).ToArray(), ct);
+        var focusIds = names.Whole(said).SelectMany(x => x.Entities)
+            .Concat(names.Parts(said).SelectMany(x => x.Entities))
+            .Concat(heard.SelectMany(x => taught.Where(t => t.MessageId == x.Message.MessageId).Select(t => t.EntityId)))
+            .Concat(heard.SelectMany(x => names.Whole(x.Words).SelectMany(m => m.Entities)))
+            .Concat(heard.Where(x => x.Message.Role == "user").SelectMany(x => names.Parts(x.Words).SelectMany(m => m.Entities)))
+            .Where(names.Entities.ContainsKey).Distinct().Where(id => !names.Entities[id].IsOwner).Take(MaxEntities).ToList();
+        // Fair share per source, every query bounded: people and plans in focus (6), what this conversation already taught (4),
+        // owner text matches (2), owner's open intentions (2), semantic matches (2).
+        var people = await claims.ActiveClaimsForEntitiesAsync(names.Whole(said).SelectMany(x => x.Entities).Where(focusIds.Contains).Distinct().ToArray(), source.ObservedAt, 6, ct);
+        var conversation = await claims.ConversationClaimsAsync(source.ConversationId, source.ObservedAt, 4, ct);
         var textual = await store.SearchAsync(source.Target, 2, source.ObservedAt, ct);
         IReadOnlyList<MemoryRecord> intentions = owner is null ? Array.Empty<MemoryRecord>()
             : await claims.OpenIntentionsAsync([owner.Id], source.ObservedAt, 2, ct);
         var (ranked, _) = await semantic.SearchDetailedAsync(source.Target, 2, source.ObservedAt, 0.45, ct);
-        var records = people.Concat(textual).Concat(intentions).Concat(ranked.Select(x => x.Record)).DistinctBy(x => x.Id).ToArray();
+        var records = people.Concat(conversation).Concat(textual).Concat(intentions).Concat(ranked.Select(x => x.Record)).DistinctBy(x => x.Id).ToArray();
         var claimCandidates = records.Select((record, i) => new MemoryClaimCandidate($"m{i + 1}", record)).ToArray();
+        // Entities of the offered claims too: an indirect mention ("my cat") still reaches the one already stored.
+        var present = focusIds.ToHashSet();
+        foreach (var (_, id) in await store.FindClaimParticipantEntitiesAsync(records.Select(x => x.Id).ToArray(), ct))
+            if (names.Entities.TryGetValue(id, out var linked) && !linked.IsOwner && !focusIds.Contains(id) && focusIds.Count < MaxEntities) focusIds.Add(id);
+        // What says who someone is tells people apart; the newest facts often do not.
+        var defining = await store.FindRelationClaimIdsAsync(focusIds, ct);
         var entityCandidates = new List<MemoryClaimEntityCandidate>();
-        // Entities of the offered claims too: a partial or indirect mention still reaches the person already stored.
-        var viaClaims = (await store.FindClaimParticipantEntitiesAsync(records.Select(x => x.Id).ToArray(), ct))
-            .Select(x => x.EntityId).Where(id => focus.All(f => f.Id != id) && id != owner?.Id).Distinct().ToArray();
-        foreach (var id in viaClaims)
-            if (await store.FindEntityAsync(id, ct) is { } linked && !linked.IsOwner) focus.Add(linked);
-        foreach (var entity in focus.Take(6))
+        foreach (var id in focusIds)
         {
-            // Two most recent active claims tell homonyms apart.
-            var facts = (await claims.ActiveClaimsForEntitiesAsync([entity.Id], source.ObservedAt, 2, ct))
-                .Select(x => x.Content).ToArray();
-            entityCandidates.Add(new($"e{entityCandidates.Count + 1}", entity, facts));
+            var own = await claims.ActiveClaimsForEntitiesAsync([id], source.ObservedAt, 100, ct);
+            var facts = own.Where(x => defining.Contains(x.Id)).Take(2).Concat(own.Take(1)).Concat(own.Take(2)).DistinctBy(x => x.Id).Take(3)
+                .Select(x => x.Content.Length > 240 ? x.Content[..240] + "…" : x.Content).ToArray();
+            var entity = names.Entities[id];
+            entityCandidates.Add(new($"e{entityCandidates.Count + 1}", entity, facts,
+                names.NamesOf(id).Where(x => !x.Equals(entity.CanonicalName, StringComparison.OrdinalIgnoreCase)).ToArray(), present.Contains(id)));
         }
-        return new(options.OwnerName, source.UserMessageId, source.Target, source.ObservedAt, recent,
-            claimCandidates, entityCandidates);
+        var refs = entityCandidates.ToDictionary(x => x.Entity.Id, x => x.Ref);
+        var about = recent.Select(x => x with
+        {
+            About = taught.Where(t => t.MessageId == x.MessageId).Select(t => t.EntityId).Concat(names.Whole(MemoryNameIndex.Words(x.Content)).SelectMany(m => m.Entities))
+                .Distinct().Where(refs.ContainsKey).Select(id => refs[id]).ToArray()
+        }).ToArray();
+        var later = new List<MemoryClaimRecentMessage>();
+        foreach (var message in source.Later ?? [])
+            if (message.MessageId is { } id && !await claims.IsContextExcludedAsync(id, ct)) later.Add(new(id, message.Role, message.Content));
+        return new(options.OwnerName, source.UserMessageId, source.Target, source.ObservedAt, about, claimCandidates, entityCandidates, later);
+    }
+
+    // Enough for two circles of people at once; the facts of each are what costs.
+    private const int MaxEntities = 12;
+    private const int MaxReferences = 12;
+
+    // Merged entities answer by the one they were merged into.
+    private static async Task<MemoryNameIndex> NamesAsync(IMemoryStore s, CancellationToken ct)
+    {
+        var listed = await s.ListEntityNamesAsync(ct);
+        var byId = listed.Select(x => x.Entity).DistinctBy(x => x.Id).ToDictionary(x => x.Id);
+        MemoryEntity Canonical(MemoryEntity entity)
+        {
+            for (var steps = 0; steps < 10 && entity.MergedIntoId is { } next && byId.TryGetValue(next, out var target); steps++) entity = target;
+            return entity;
+        }
+        return new(listed.Select(x => (Canonical(x.Entity), x.Name)).ToArray());
+    }
+
+    // The quote proves what was said, not who it was about. Whoever is not said by a name of their own gets a second reading,
+    // unless the conversation holds a single candidate of that kind.
+    public async Task<MemoryReferenceReview> ReviewAsync(IMemoryClaimExtractionClient client, MemoryClaimExtractionInput input,
+        MemoryClaimExtractionOutput output, CancellationToken ct)
+    {
+        var names = await NamesAsync(store, ct);
+        var references = new Dictionary<string, MemoryClaimReference>(StringComparer.Ordinal);
+        var keys = new Dictionary<(int, string), string>();
+        for (var i = 0; i < Math.Min(output.Claims.Count, MemoryAutomaticOptions.MaxClaims); i++)
+            foreach (var x in output.Claims[i].Participants ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(x.Mention) || !NeedsReading(input, names, x)) continue;
+                var same = MemoryText.Normalize(x.Mention, 200) + "\n" + Fold(x.Quote);
+                if (!references.ContainsKey(same))
+                {
+                    if (references.Count == MaxReferences) continue;
+                    references[same] = new($"p{references.Count + 1}", MemoryText.Clean(x.Mention, 200), x.Quote);
+                }
+                keys[(i, x.Key)] = references[same].Key;
+            }
+        if (references.Count == 0) return new(keys, new Dictionary<string, MemoryReferenceVerdict>());
+        IReadOnlyList<MemoryReferenceVerdict> verdicts;
+        try { verdicts = await client.ReadReferencesAsync(input, references.Values.ToArray(), ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        // Without the second reading the claim is still learned, with the doubt written in it.
+        catch (Exception) { verdicts = []; }
+        var byKey = verdicts.GroupBy(x => x.Key).ToDictionary(x => x.Key, x => x.First());
+        return new(keys, references.Values.ToDictionary(x => x.Key, x => byKey.GetValueOrDefault(x.Key) ?? new(x.Key, "failed", null)));
+    }
+
+    private static bool NeedsReading(MemoryClaimExtractionInput input, MemoryNameIndex names, MemoryClaimProposalParticipant x)
+    {
+        if (x.Identity == "owner" || input.Entities.Count == 0) return false;
+        var words = MemoryNameIndex.Words(x.Mention);
+        if (x.Identity == "new") return names.Whole(words).Count > 0 || names.Parts(words).Count > 0;
+        var chosen = input.Entities.FirstOrDefault(e => e.Ref == x.Entity);
+        if (chosen is null) return true;
+        if (names.Proves(x.Mention, chosen.Entity.Id)) return false;
+        return x.Identity != "known" || !chosen.Present ||
+            input.Entities.Any(e => e.Present && e.Ref != chosen.Ref && string.Equals(e.Entity.EntityType, chosen.Entity.EntityType, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task<MemoryExtractionSummary> ApplyAsync(MemoryExtractionSource source, MemoryClaimExtractionInput input,
-        MemoryClaimExtractionOutput output, CancellationToken ct)
+        MemoryClaimExtractionOutput output, CancellationToken ct, MemoryReferenceReview? review = null)
     {
         // Not every provider enforces the bound in the schema: the extra claims are dropped and counted, the first ones stay.
         var excess = output.Claims.Count - MemoryAutomaticOptions.MaxClaims;
@@ -71,16 +152,29 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         var now = clock.GetUtcNow();
         // The same new person named by several claims of one message is one entity.
         var createdInBatch = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        foreach (var proposal in output.Claims)
+        var names = await NamesAsync(store, ct);
+        var traced = new List<MemoryExtractionTraceClaim>();
+        void Trace(int index, string outcome, Outcome? result) => traced.Add(new(result?.ClaimId, outcome, (output.Claims[index].Participants ?? [])
+            .Where(x => x.Identity != "owner").Select(x =>
+            {
+                var bound = result?.People?.FirstOrDefault(p => p.Key == x.Key);
+                var verdict = review?.For(index, x.Key);
+                return new MemoryExtractionTraceLink(input.Entities.FirstOrDefault(e => e.Ref == x.Entity)?.Entity.Id, x.Identity ?? "", verdict?.Verdict,
+                    input.Entities.FirstOrDefault(e => e.Ref == verdict?.Entity)?.Entity.Id, bound?.EntityId, bound?.Link.ToString() ?? "none");
+            }).ToArray(), result?.SentenceChanged ?? false));
+        var plans = output.Claims.Select((claim, at) => PlanClaim(input, claim, now, key => review?.For(at, key))).ToArray();
+        var spoken = SpokenOf(input, output, plans.Select(x => x.Item1), review);
+        for (var index = 0; index < output.Claims.Count; index++)
         {
             counters[0]++;
-            var (plan, reason) = PlanClaim(input, proposal, now);
-            if (plan is null) { Skip(reason!); continue; }
+            var (plan, reason) = plans[index];
+            if (plan is null) { Skip(reason!); Trace(index, reason!, null); continue; }
             try
             {
-                var outcome = await store.WriteAsync(s => WriteClaimAsync(s, source, plan, createdInBatch, now, ct), ct);
+                var outcome = await store.WriteAsync(s => WriteClaimAsync(s, source, input, names, spoken, plan, createdInBatch, now, ct), ct);
                 // Only after the commit: a rolled-back claim must not leave a phantom entity to reuse.
                 foreach (var (key, id) in outcome.NewEntities ?? []) createdInBatch[key] = id;
+                Trace(index, outcome.Skip ?? outcome.Action, outcome);
                 if (outcome.Action == "skip") { Skip(outcome.Skip ?? "candidate_conflict"); continue; }
                 foreach (var extra in outcome.Extras ?? []) Skip(extra);
                 counters[5] += outcome.Graph;
@@ -94,10 +188,14 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
                 }
             }
             catch (Exception e) when (e is MemoryException or ArgumentException or InvalidOperationException or KeyNotFoundException)
-            { Skip(e is MemoryException memory ? memory.Code : "candidate_conflict"); }
+            {
+                var code = e is MemoryException memory ? memory.Code : "candidate_conflict";
+                Skip(code); Trace(index, code, null);
+            }
         }
         metrics.MemoryExtractionCandidates.Record(counters[0]);
-        return new(counters[0], counters[1], counters[2], counters[3], counters[4], counters[5], counters[6], skipReasons);
+        return new(counters[0], counters[1], counters[2], counters[3], counters[4], counters[5], counters[6], skipReasons,
+            new(output.Model, input.Entities.Select(x => x.Entity.Id).ToArray(), input.Claims.Select(x => x.Record.Id).ToArray(), review?.Verdicts.Count ?? 0, traced));
     }
 
     // Explicit memory_remember with the flag on: the owner's own statement as a claim, with no model call.
@@ -173,7 +271,8 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         effect is MemoryClaimEffect.Realizes or MemoryClaimEffect.RealizesOtherWay or MemoryClaimEffect.Replaces or MemoryClaimEffect.Abandons;
 
     // Checks that need no database. A drop returns its counted reason.
-    private static (Plan? Plan, string? Reason) PlanClaim(MemoryClaimExtractionInput input, MemoryClaimProposal p, DateTimeOffset now)
+    private static (Plan? Plan, string? Reason) PlanClaim(MemoryClaimExtractionInput input, MemoryClaimProposal p, DateTimeOffset now,
+        Func<string, MemoryReferenceVerdict?> second)
     {
         var text = MemoryText.Clean(p.Text ?? "", MemoryText.MaxContentLength);
         // The model's lists may come back null when a field is omitted.
@@ -187,7 +286,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         if (!QuoteFound(input.Current, p.Quote)) return (null, "quote_not_found");
         // Every string that will be stored is checked, not only the claim text and its quote.
         var stored = new[] { text, p.Quote, p.Condition, p.ReportedVia, p.Time?.Text }
-            .Concat(participantsIn.SelectMany(x => new[] { x.Quote, x.Mention, x.Name }));
+            .Concat(participantsIn.SelectMany(x => new[] { x.Quote, x.Mention, x.Name, x.Alias }));
         if (stored.Any(MemorySecretGuard.ContainsSecret)) return (null, "secret");
         if (!TryTime(p.Time, out var from, out var until, out var precision)) return (null, "invalid_structure");
         Guid? targetId = null;
@@ -199,7 +298,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         // A reinforcement names the claim it repeats. A target that was not offered is ignored: identity matching decides.
         else if (p.Operation == "reinforce")
             targetId = input.Claims.FirstOrDefault(c => c.Ref == p.Target)?.Record.Id;
-        var participants = participantsIn.Select(x => PlanParticipantOf(input, x with { Role = ShortRole(x.Role) }, now)).ToArray();
+        var participants = participantsIn.Select(x => PlanParticipantOf(input, x with { Role = ShortRole(x.Role) }, now, second(x.Key))).ToArray();
         var extra = new List<string>();
         var effects = new List<(Guid Target, MemoryClaimEffect Effect)>();
         foreach (var effect in p.Effects ?? [])
@@ -209,14 +308,22 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             else if (!Enum.TryParse<MemoryClaimEffect>(effect.Effect, true, out var parsed)) extra.Add("invalid_structure");
             else effects.Add((target.Value, parsed));
         }
-        return (new Plan(p.Operation, text, mode, certainty, basis, p.ReportedBy,
+        // What ends a plan is a fact of its own and the plan stays in the history: rewriting the plan into its outcome would lose one of them.
+        var operation = p.Operation;
+        if (operation == "revise" && effects.Any(x => x.Target == targetId && Closes(x.Effect) &&
+                (x.Effect is not (MemoryClaimEffect.Realizes or MemoryClaimEffect.RealizesOtherWay) || mode == MemoryMode.Actual && certainty == MemoryCertainty.Firm)))
+            (operation, targetId) = ("new", null);
+        // The new version already says what the message changed in its own target.
+        if (operation is "revise" or "correct") effects.RemoveAll(x => x.Target == targetId);
+        return (new Plan(operation, text, mode, certainty, basis, p.ReportedBy,
             string.IsNullOrWhiteSpace(p.ReportedVia) ? null : MemoryText.Clean(p.ReportedVia, 200),
             string.IsNullOrWhiteSpace(p.Condition) ? null : MemoryText.Clean(p.Condition, 400),
             from, until, string.IsNullOrWhiteSpace(p.Time?.Text) ? null : MemoryText.Clean(p.Time!.Text!, 200), precision,
             targetId, participants, p.Label, effects, extra), null);
     }
 
-    private static PlanParticipant PlanParticipantOf(MemoryClaimExtractionInput input, MemoryClaimProposalParticipant x, DateTimeOffset now)
+    private static PlanParticipant PlanParticipantOf(MemoryClaimExtractionInput input, MemoryClaimProposalParticipant x, DateTimeOffset now,
+        MemoryReferenceVerdict? second)
     {
         // Support: the quote must be in the current message or in an earlier message of the owner.
         Guid? support = null;
@@ -227,21 +334,57 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
                 QuoteFound(owned.Content, x.Quote)) support = owned.MessageId;
         }
         var mention = string.IsNullOrWhiteSpace(x.Mention) ? null : MemoryText.Clean(x.Mention, 200);
+        // Whoever writes the message needs no quote to be recognised.
+        if (x.Identity == "owner")
+            return new(x.Key, x.Role, mention, support is null ? null : MemoryText.Clean(x.Quote, MemoryText.MaxContentLength), support, true, null, null, MemoryParticipantLink.Resolved);
         if (support is null || string.IsNullOrWhiteSpace(x.Quote))
             return new(x.Key, x.Role, mention, null, null, false, null, null, MemoryParticipantLink.Pending);
         var quote = MemoryText.Clean(x.Quote, MemoryText.MaxContentLength);
-        if (x.Identity == "owner") return new(x.Key, x.Role, mention, quote, support, true, null, null, MemoryParticipantLink.Resolved);
         var known = string.IsNullOrWhiteSpace(x.Entity) ? null : input.Entities.FirstOrDefault(e => e.Ref == x.Entity)?.Entity.Id;
         var name = string.IsNullOrWhiteSpace(x.Name) ? x.Mention : x.Name;
+        var alias = !string.IsNullOrWhiteSpace(x.Alias) && QuoteFound(input.Current, x.Alias) ? MemoryText.Clean(x.Alias, 200) : null;
+        if (second is not null)
+        {
+            var other = input.Entities.FirstOrDefault(e => e.Ref == second.Entity);
+            var (entity, link) = second.Verdict switch
+            {
+                // Two readings that agree, or one where the first could not decide about someone the conversation brings up.
+                "clear" when other is not null && (known == other.Entity.Id || known is null && other.Present) => (other.Entity.Id, MemoryParticipantLink.Resolved),
+                "clear" when other is not null && known is null => (other.Entity.Id, MemoryParticipantLink.Probable),
+                // The first reading stands alone only when the second one could not be made.
+                "failed" when known is not null => (known, MemoryParticipantLink.Probable),
+                // Different answers, or a real doubt: nobody is named.
+                _ => ((Guid?)null, MemoryParticipantLink.Pending),
+            };
+            if (entity is not null || x.Identity != "new" || second.Verdict == "ambiguous")
+                return new(x.Key, x.Role, mention, quote, support, false, entity, null, link, true, alias);
+        }
         return x.Identity switch
         {
-            "known" when known is not null => new(x.Key, x.Role, mention, quote, support, false, known, null, MemoryParticipantLink.Resolved),
+            "known" when known is not null => new(x.Key, x.Role, mention, quote, support, false, known, null, MemoryParticipantLink.Resolved, Alias: alias),
             "new" when name is { } n && n.Any(char.IsLetterOrDigit) => new(x.Key, x.Role, mention, quote, support, false, null,
-                new MemoryEntity(MemoryText.Clean(name, 200), x.Kind, now), MemoryParticipantLink.Resolved),
+                new MemoryEntity(MemoryText.Clean(name, 200), x.Kind, now), MemoryParticipantLink.Resolved, Alias: alias),
             "unsure" when known is not null => new(x.Key, x.Role, mention, quote, support, false, known, null, MemoryParticipantLink.Probable),
             _ => new(x.Key, x.Role, mention, quote, support, false, null, null, MemoryParticipantLink.Pending),
         };
     }
+
+    // Who this message was found to be about, and the kinds of whoever stayed in doubt.
+    private sealed record Spoken(IReadOnlyDictionary<Guid, MemoryParticipantLink> Decided, IReadOnlySet<string> OpenKinds);
+
+    private static Spoken SpokenOf(MemoryClaimExtractionInput input, MemoryClaimExtractionOutput output, IEnumerable<Plan?> plans, MemoryReferenceReview? review)
+    {
+        var decided = plans.OfType<Plan>().SelectMany(x => x.Participants).Where(x => x.EntityId is not null && x.Link != MemoryParticipantLink.Pending)
+            .GroupBy(x => x.EntityId!.Value).ToDictionary(g => g.Key, g => g.Any(x => x.Link == MemoryParticipantLink.Probable) ? MemoryParticipantLink.Probable : MemoryParticipantLink.Resolved);
+        var kinds = output.Claims.SelectMany((claim, at) => (claim.Participants ?? []).Select(x => (Said: x, Verdict: review?.For(at, x.Key)))
+                .Where(x => x.Verdict is not null || x.Said.Identity == "unsure"))
+            .Select(x => input.Entities.FirstOrDefault(e => e.Ref == x.Verdict?.Entity || e.Ref == x.Said.Entity)?.Entity.EntityType ?? (string.IsNullOrWhiteSpace(x.Said.Kind) ? null : MemoryText.Normalize(x.Said.Kind, 40)))
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        return new(decided, kinds);
+    }
+
+    private static bool SaysWhole(MemoryNameIndex names, string text, Guid id) =>
+        names.Whole(MemoryNameIndex.Words(text)).Any(x => x.Entities.Count == 1 && x.Entities.Contains(id));
 
     // The role is a label. A wordy one is shortened, never a reason to lose the fact.
     private static string ShortRole(string role)
@@ -260,11 +403,13 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         if (time.From is not null)
         {
             if (!DateTimeOffset.TryParse(time.From, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
+            if (!HasOffset(time.From)) parsed = AtHome(parsed.DateTime);
             from = parsed;
         }
         if (time.Until is not null)
         {
             if (!DateTimeOffset.TryParse(time.Until, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return false;
+            if (!HasOffset(time.Until)) parsed = AtHome(parsed.DateTime);
             until = parsed;
         }
         // A date without an hour names the whole day: "yesterday" comes as the same day at both ends.
@@ -272,6 +417,11 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         if (from is not null && until is not null && until <= from) return false;
         return time.Precision is null || Enum.TryParse(time.Precision, true, out precision);
     }
+
+    // A date without an offset is a date where the owner lives, not where the server runs.
+    private static readonly TimeZoneInfo Home = TimeZoneInfo.FindSystemTimeZoneById(Aegis.Application.Runtime.RuntimeContextProvider.ReferenceTimeZoneId);
+    private static bool HasOffset(string value) => System.Text.RegularExpressions.Regex.IsMatch(value.Trim(), @"T.*(Z|[+-]\d{2}:?\d{2})$");
+    private static DateTimeOffset AtHome(DateTime local) => new(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), Home.GetUtcOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified)));
 
     // The owner entity is created once, from configuration. Without configuration owner participants stay Pending.
     private async Task<MemoryEntity?> OwnerAsync(IMemoryStore s, DateTimeOffset now, CancellationToken ct)
@@ -294,7 +444,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         return owner;
     }
 
-    private async Task<Outcome> WriteClaimAsync(IMemoryStore s, MemoryExtractionSource source, Plan plan,
+    private async Task<Outcome> WriteClaimAsync(IMemoryStore s, MemoryExtractionSource source, MemoryClaimExtractionInput input, MemoryNameIndex names, Spoken spoken, Plan plan,
         Dictionary<string, Guid> createdInBatch, DateTimeOffset now, CancellationToken ct)
     {
         if (!await s.SourceIsAvailableAsync(source, ct)) return new Outcome("skip", "source_unavailable");
@@ -353,6 +503,36 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             s.Add(new MemoryProjectionJob(MemoryProjectionTarget.Graph, MemoryAggregateType.MemoryEntity, entity.Id, entity.Revision,
                 MemoryProjectionOperation.Upsert, now));
         }
+        // The sentence follows the links decided here, never the other way round.
+        var recentText = string.Join('\n', input.Recent.Select(x => x.Content));
+        (bool Reviewed, MemoryClaimTextPerson Person)[] People() => bound.Where(x => !x.Participant.Owner).Select(x => (x.Participant.Reviewed, new MemoryClaimTextPerson(
+            x.EntityId is { } id ? names.Entities.GetValueOrDefault(id)?.CanonicalName ?? x.Participant.NewEntity?.CanonicalName : null,
+            x.Participant.Mention, x.Link, x.EntityId is { } at ? names.Entities.GetValueOrDefault(at)?.EntityType : null))).ToArray();
+        string Sentence(string value) => MemoryClaimText.Reconcile(value, People().Select(x => x.Person).ToArray(), source.Target, recentText, input.OwnerName, names);
+        var text = Sentence(plan.Text);
+        // Someone the sentence names without listing them is tied with the certainty the rest of the message gives them.
+        // Alone of its kind in the conversation, it is the one; among others, or while one of its kind is in doubt, only probable. A name from nowhere stays plain text.
+        MemoryParticipantLink? Unsaid(MemoryEntity entity) =>
+            spoken.OpenKinds.Contains(entity.EntityType ?? "") ? MemoryParticipantLink.Probable
+            : !input.Entities.Any(x => x.Present && x.Entity.Id == entity.Id) ? null
+            : !input.Entities.Any(x => x.Present && x.Entity.Id != entity.Id && x.Entity.EntityType == entity.EntityType) ? MemoryParticipantLink.Resolved
+            : SaysWhole(names, recentText, entity.Id) ? MemoryParticipantLink.Probable : null;
+        var unlisted = names.Whole(MemoryNameIndex.Words(text)).Where(x => x.Entities.Count == 1).Select(x => x.Entities.First()).Distinct()
+            .Where(id => id != owner?.Id && bound.All(x => x.EntityId != id))
+            .Select(id => (Id: id, Link: SaysWhole(names, source.Target, id) ? MemoryParticipantLink.Resolved
+                : spoken.Decided.TryGetValue(id, out var decided) ? decided
+                : Unsaid(names.Entities[id])))
+            .Where(x => x.Link is not null).ToArray();
+        if (unlisted.Length > 0)
+        {
+            if (!await claims.MayLearnFromSourceAsync(unlisted.Select(x => x.Id).ToArray(), source.ObservedAt, ct)) return new Outcome("skip", "restricted");
+            bound = [.. bound, .. unlisted.Select(x => new Bound(new("", "mencionado", names.Entities[x.Id].CanonicalName, null, null, false, x.Id, null, x.Link!.Value), x.Id, x.Link!.Value))];
+            text = Sentence(text);
+        }
+        foreach (var (_, person) in People().Where(x => x.Reviewed)) text = MemoryClaimText.Name(text, person);
+        text = MemoryText.Clean(text, MemoryText.MaxContentLength);
+        var changed = text != plan.Text;
+        plan = plan with { Text = text, Condition = plan.Condition is null ? null : MemoryText.Clean(Sentence(plan.Condition), 400) };
         var reportedId = bound.FirstOrDefault(x => x.Participant.Key == plan.ReportedKey && x.Link == MemoryParticipantLink.Resolved)?.EntityId;
         var attributes = new MemoryClaimAttributes(plan.Mode, plan.Certainty, plan.Basis, reportedId, plan.ReportedVia,
             plan.Condition, plan.TimeText, plan.Precision);
@@ -429,30 +609,31 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
                 await activity.RecordAsync(new(source.ConversationId, source.UserMessageId, MemoryActivityKind.Updated,
                     MemoryActivitySource.AutomaticExtraction, MemoryActivityTargetType.MemoryRecord, next.Id, now), ct);
         }
-        foreach (var participant in bound.Where(x => x.Link == MemoryParticipantLink.Resolved && x.Participant.Mention is not null))
+        foreach (var participant in bound.Where(x => x.Link == MemoryParticipantLink.Resolved && x.EntityId is not null && !x.Participant.Owner))
         {
-            // A name or alias links pending mentions anywhere. A contextual reference (pronoun, role) links inside its own conversation.
-            var mention = MemoryText.Normalize(participant.Participant.Mention!, 200);
-            var namesEntity = await NamesEntityAsync(s, participant, mention, ct);
-            await claims.LinkPendingMentionAsync(mention, participant.EntityId!.Value, namesEntity ? null : (Guid?)source.ConversationId, now, ct);
+            var id = participant.EntityId!.Value;
+            if (participant.Participant.Alias is { } alias) await AddAliasAsync(s, id, alias, names, now, ct);
+            // Only a name that belongs to nobody else ties what was left open under it.
+            if (participant.Participant.Mention is { } mention && (names.Proves(mention, id) || participant.Participant.NewEntity?.NormalizedName == MemoryText.Normalize(mention, 200)))
+                await claims.LinkPendingNameAsync(MemoryText.Normalize(mention, 200), id, now, ct);
         }
-        return new Outcome(action, Extras: extra, Graph: graph, Closed: closed, NewEntities: newEntities);
+        return new Outcome(action, Extras: extra, Graph: graph, Closed: closed, NewEntities: newEntities, ClaimId: claim.Id,
+            People: bound.Select(x => new OutcomePerson(x.Participant.Key, x.EntityId, x.Link)).ToArray(), SentenceChanged: changed);
     }
 
+    // Another name the owner declared. A name someone else already carries is not taken: it would make two people one.
+    private static async Task AddAliasAsync(IMemoryStore s, Guid entityId, string alias, MemoryNameIndex names, DateTimeOffset now, CancellationToken ct)
+    {
+        var normalized = MemoryText.Normalize(alias, 200);
+        if ((await s.FindCanonicalEntitiesAsync(normalized, ct)).Concat(await s.FindAliasedEntitiesAsync(normalized, ct)).Any()) return;
+        if (names.Whole(MemoryNameIndex.Words(alias)).Any(x => x.Count == MemoryNameIndex.Words(alias).Count)) return;
+        s.Add(new MemoryEntityAlias(entityId, alias, now));
+    }
 
     private static async Task AddEvidenceAsync(IMemoryStore s, Guid claimId, MemoryExtractionSource source, DateTimeOffset now, CancellationToken ct)
     {
         if (!await s.HasEvidenceAsync(claimId, MemorySourceKind.UserStatement, source.UserMessageId, ct))
             s.Add(new MemoryEvidence(claimId, MemorySourceKind.UserStatement, source.ConversationId, source.UserMessageId, source.ObservedAt, now));
-    }
-
-    // The mention is the entity's own name or one of its aliases: judged on stored names, not on words.
-    private static async Task<bool> NamesEntityAsync(IMemoryStore s, Bound participant, string mention, CancellationToken ct)
-    {
-        if (participant.Participant.NewEntity is { } created) return created.NormalizedName == mention;
-        if (participant.EntityId is not { } id) return false;
-        if (await s.FindEntityAsync(id, ct) is { } entity && entity.NormalizedName == mention) return true;
-        return await s.FindAliasAsync(id, mention, ct) is not null;
     }
 
     private static MemoryParticipant[] Rows(IEnumerable<Bound> bound, Guid claimId, DateTimeOffset now) =>
@@ -469,8 +650,18 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         MemoryClaimProposalLabel? Label, IReadOnlyList<(Guid Target, MemoryClaimEffect Effect)> Effects, IReadOnlyList<string> Extra);
 
     private sealed record PlanParticipant(string Key, string Role, string? Mention, string? Quote, Guid? SupportMessageId,
-        bool Owner, Guid? EntityId, MemoryEntity? NewEntity, MemoryParticipantLink Link);
+        bool Owner, Guid? EntityId, MemoryEntity? NewEntity, MemoryParticipantLink Link, bool Reviewed = false, string? Alias = null);
 
     private sealed record Outcome(string Action, string? Skip = null, List<string>? Extras = null, int Graph = 0, int Closed = 0,
-        List<(string Key, Guid Id)>? NewEntities = null);
+        List<(string Key, Guid Id)>? NewEntities = null, Guid? ClaimId = null, IReadOnlyList<OutcomePerson>? People = null, bool SentenceChanged = false);
+
+    private sealed record OutcomePerson(string Key, Guid? EntityId, MemoryParticipantLink Link);
+}
+
+// Keys: which reading each participant of each claim took. Verdicts: the readings themselves, one per distinct reference.
+public sealed record MemoryReferenceReview(IReadOnlyDictionary<(int Claim, string Participant), string> Keys,
+    IReadOnlyDictionary<string, MemoryReferenceVerdict> Verdicts)
+{
+    public MemoryReferenceVerdict? For(int claim, string participant) =>
+        Keys.TryGetValue((claim, participant), out var key) ? Verdicts.GetValueOrDefault(key) : null;
 }

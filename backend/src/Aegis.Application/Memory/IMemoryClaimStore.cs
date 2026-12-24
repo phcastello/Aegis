@@ -28,7 +28,9 @@ public interface IMemoryClaimStore
     Task ConfirmByOwnerAsync(Guid claimId, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryParticipant>> FindPendingByMentionAsync(string mention, CancellationToken ct);
     // conversationId null: any conversation. Contextual references pass their own conversation only.
-    Task<int> LinkPendingMentionAsync(string mention, Guid entityId, Guid? conversationId, DateTimeOffset now, CancellationToken ct);
+    Task<int> LinkPendingNameAsync(string name, Guid entityId, DateTimeOffset now, CancellationToken ct);
+    Task<IReadOnlyList<MemoryRecord>> ConversationClaimsAsync(Guid conversationId, DateTimeOffset until, int limit, CancellationToken ct);
+    Task<IReadOnlyList<(Guid MessageId, Guid EntityId)>> MessageEntitiesAsync(IReadOnlyList<Guid> messageIds, CancellationToken ct);
     Task AddEffectAsync(Guid sourceClaimId, Guid targetClaimId, MemoryClaimEffect effect, DateTimeOffset now, CancellationToken ct);
     Task EraseLineageAsync(Guid recordId, MemoryForgetReason reason, DateTimeOffset now, CancellationToken ct);
     Task<bool> AddRelationAsync(Guid subjectId, string predicate, Guid objectId, DateTimeOffset? validFrom,

@@ -67,6 +67,21 @@ public sealed class MemoryClaimExtractionClientTests
         Assert.Contains($"\"maxItems\":{MemoryAutomaticOptions.MaxClaims}", handler.Body);
     }
 
+    [Fact]
+    public async Task SecondReadingIsParsedAndNeverShowsTheFirstAnswer()
+    {
+        var handler = new CaptureHandler("{\"references\":[{\"key\":\"p1\",\"reason\":\"r\",\"rival\":null,\"verdict\":\"clear\",\"entity\":\"e1\"}]}");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
+        using var metrics = new AegisMetrics();
+        var client = new OpenAiMemoryClaimExtractionClient(http,
+            new MemoryAutomaticOptions { ApiKey = "test_key", Model = "fake_extractor", OwnerName = "Teodora" }, metrics);
+        var input = new MemoryClaimExtractionInput("Teodora", Guid.NewGuid(), "Falei com ela.",
+            new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero), [], [], []);
+        var verdict = Assert.Single(await client.ReadReferencesAsync(input, [new("p1", "ela", "Falei com ela.")], default));
+        Assert.Equal(("p1", "clear", "e1"), (verdict.Key, verdict.Verdict, verdict.Entity));
+        Assert.DoesNotContain("identity", handler.Body);
+    }
+
     private sealed class CaptureHandler(string structuredOutput) : HttpMessageHandler
     {
         public string? Body { get; private set; }

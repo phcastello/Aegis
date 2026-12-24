@@ -12,10 +12,10 @@ namespace Aegis.Infrastructure.Models;
 
 internal sealed record AuxiliaryPrompt(string Instructions, string Input, int MaxTokens, string OpenAiModel,
     string OpenAiEffort, string? SchemaName = null, object? Schema = null, bool CacheInstructions = false,
-    bool RequireCompletedStatus = false);
+    bool RequireCompletedStatus = false, bool Careful = false);
 
 internal sealed record AuxiliaryResult(string? Text, long InputTokens = 0, long OutputTokens = 0,
-    long CachedTokens = 0, long CacheWriteTokens = 0);
+    long CachedTokens = 0, long CacheWriteTokens = 0, string? Model = null);
 
 // Titles, memory extraction and notification previews are single, tool-free requests.
 // Each caller keeps its OpenAI endpoint/key, deadline and validation of the final answer.
@@ -77,7 +77,8 @@ public sealed class AuxiliaryModelClient
             var written = useAnthropic ? Count(usage, "cache_creation_input_tokens") : Count(details, "cache_write_tokens");
             // Aegis metrics include both cache reads and writes in total input.
             var input = Count(usage, "input_tokens") + (useAnthropic ? cached + written : 0);
-            return new(text, input, Count(usage, "output_tokens"), cached, written);
+            return new(text, input, Count(usage, "output_tokens"), cached, written,
+                root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
         }
     }
 
@@ -108,7 +109,7 @@ public sealed class AuxiliaryModelClient
 
     private static HttpRequestMessage CreateAnthropicRequest(AuxiliaryPrompt prompt, string key, string model)
     {
-        var config = new Dictionary<string, object> { ["effort"] = "low" };
+        var config = new Dictionary<string, object> { ["effort"] = prompt.Careful ? "medium" : "low" };
         if (prompt.Schema is not null)
             config["format"] = new { type = "json_schema", schema = ForAnthropic(prompt.Schema) };
         var payload = new Dictionary<string, object>
@@ -122,7 +123,7 @@ public sealed class AuxiliaryModelClient
             ["output_config"] = config
         };
         // Keep small title/preview budgets available for output. Other models can require thinking.
-        if (model.StartsWith("claude-haiku-5-5", StringComparison.Ordinal))
+        if (!prompt.Careful && model.StartsWith("claude-haiku-5-5", StringComparison.Ordinal))
             payload["thinking"] = new { type = "disabled" };
         return AnthropicMessagesClient.CreateRequest(JsonSerializer.Serialize(payload), key);
     }
@@ -135,7 +136,7 @@ public sealed class AuxiliaryModelClient
         var payload = new Dictionary<string, object>
         {
             ["model"] = prompt.OpenAiModel,
-            ["reasoning"] = new { effort = prompt.OpenAiEffort },
+            ["reasoning"] = new { effort = prompt.Careful ? "medium" : prompt.OpenAiEffort },
             ["input"] = new object[] { new { role = "developer", content = developer }, new { role = "user", content = prompt.Input } },
             ["max_output_tokens"] = prompt.MaxTokens,
             ["store"] = false

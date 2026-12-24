@@ -67,18 +67,26 @@ public sealed class MemoryExtractionJobStore(AegisDbContext db) : IMemoryExtract
             SELECT * FROM chat_messages WHERE "ConversationId" = {conversationId}
               AND ("CreatedAt", "Id") < ({target.CreatedAt}, {target.Id})
               AND "Role" IN ('user', 'assistant')
-            ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT 6
+            ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT 10
+            """).AsNoTracking().ToListAsync(ct);
+        // A delayed job reads what was said since: the owner may already have explained or corrected it.
+        var later = await db.ChatMessages.FromSqlInterpolated($"""
+            SELECT * FROM chat_messages WHERE "ConversationId" = {conversationId}
+              AND ("CreatedAt", "Id") > ({target.CreatedAt}, {target.Id})
+              AND "Role" IN ('user', 'assistant')
+            ORDER BY "CreatedAt", "Id" LIMIT 4
             """).AsNoTracking().ToListAsync(ct);
         return new(conversationId, messageId, target.Content[..Math.Min(target.Content.Length, 12000)], target.CreatedAt,
             recent.AsEnumerable().Reverse().Select(x => new MemoryRecentMessage(x.Role,
-                x.Content[..Math.Min(x.Content.Length, 800)], x.Id)).ToArray(), job.Id, job.LeaseId);
+                x.Content[..Math.Min(x.Content.Length, 800)], x.Id)).ToArray(), job.Id, job.LeaseId,
+            later.Select(x => new MemoryRecentMessage(x.Role, x.Content[..Math.Min(x.Content.Length, 800)], x.Id)).ToArray());
     }
 
     public Task<bool> CompleteAsync(MemoryExtractionJob job, MemoryExtractionSummary summary, DateTimeOffset now, CancellationToken ct) =>
         UpdateAsync(job, x => x.Complete(job.LeaseId!.Value, now, summary.Candidates, summary.Created,
             summary.Reinforced, summary.Corrected, summary.Transitioned, summary.GraphMutations, summary.Skipped,
             System.Text.Json.JsonSerializer.Serialize(new { skipReasons = summary.SkipReasons ??
-                new Dictionary<string, int>() })), ct);
+                new Dictionary<string, int>(), trace = summary.Trace })), ct);
 
     public Task<bool> FailAsync(MemoryExtractionJob job, string code, DateTimeOffset now, TimeSpan? delay, CancellationToken ct) =>
         UpdateAsync(job, x => x.Fail(job.LeaseId!.Value, code, now, delay), ct);

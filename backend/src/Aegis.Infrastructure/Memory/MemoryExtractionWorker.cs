@@ -34,7 +34,8 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
             }
             // A secret value never reaches a model; the rest of the message is still extracted.
             source = source with { Target = MemorySecretGuard.Redact(source.Target),
-                Recent = source.Recent.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray() };
+                Recent = source.Recent.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray(),
+                Later = source.Later?.Select(x => x with { Content = MemorySecretGuard.Redact(x.Content) }).ToArray() };
             MemoryExtractionSummary summary;
             if (options.ClaimsEnabled)
             {
@@ -44,8 +45,10 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
                 if (claimInput is null) summary = new(0, 0, 0, 0, 0, 0, 0);
                 else
                 {
-                    var claimOutput = await scope.ServiceProvider.GetRequiredService<IMemoryClaimExtractionClient>().ExtractAsync(claimInput, ct);
-                    summary = await claimIngestion.ApplyAsync(source, claimInput, claimOutput, ct);
+                    var client = scope.ServiceProvider.GetRequiredService<IMemoryClaimExtractionClient>();
+                    var claimOutput = await client.ExtractAsync(claimInput, ct);
+                    var review = await claimIngestion.ReviewAsync(client, claimInput, claimOutput, ct);
+                    summary = await claimIngestion.ApplyAsync(source, claimInput, claimOutput, ct, review);
                 }
             }
             else

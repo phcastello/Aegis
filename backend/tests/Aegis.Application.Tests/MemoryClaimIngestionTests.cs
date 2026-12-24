@@ -431,9 +431,9 @@ public sealed class MemoryClaimIngestionTests
         Assert.Null(pending.EntityId);
     }, null);
 
-    // Story: the person's own name links a pending mention from another conversation; a pronoun links only inside its own conversation.
+    // Story: the person's own name links a pending mention from another conversation; a pronoun is never tied afterwards, not even inside its own conversation.
     [NodePostgresTests.PostgresFact]
-    public Task AMentionThatIsTheEntitysNameLinksAnywhereAndAPronounLinksInsideItsConversation() => NodePostgresTests.WithDatabase(async create =>
+    public Task AMentionThatIsTheEntitysNameLinksAnywhereAndAPronounIsNeverTiedAfterwards() => NodePostgresTests.WithDatabase(async create =>
     {
         await using var db = create();
         var ingestion = Ingestion(db);
@@ -482,8 +482,8 @@ public sealed class MemoryClaimIngestionTests
         ]), default);
         var vista = await db.MemoryParticipants.Where(x => x.Role == "vista" && x.NormalizedMention == "ELA").ToArrayAsync();
         Assert.Equal(2, vista.Length);
-        Assert.Single(vista, x => x.Link == MemoryParticipantLink.Probable && x.EntityId == joana.Id && x.SupportMessageId == asked.Id);
-        Assert.Single(vista, x => x.Link == MemoryParticipantLink.Pending && x.EntityId is null);
+        // The same word inside one conversation may be somebody else: only the reading of the later message can settle it, claim by claim.
+        Assert.All(vista, x => Assert.True(x.Link == MemoryParticipantLink.Pending && x.EntityId is null));
     }, null);
 
     // Story: a repeated statement with other wording, against a target offered to the model, adds evidence only.
@@ -644,13 +644,13 @@ public sealed class MemoryClaimIngestionTests
         Assert.DoesNotContain(texts, t => t.Contains($"número {MemoryAutomaticOptions.MaxClaims + 1} "));
     }, null);
 
-    private static MemoryClaimIngestionService Ingestion(AegisDbContext db)
+    internal static MemoryClaimIngestionService Ingestion(AegisDbContext db, string owner = Owner)
     {
         var store = new MemoryStore(db);
         var semantic = new MemorySemanticSearch(store, new NoEmbedding(), new NoVectors(),
             new MemorySemanticOptions { Enabled = false }, new FixedClock(Now), new AegisMetrics());
         return new(store, new MemoryClaimStore(db), semantic, new FixedClock(Now), new AegisMetrics(),
-            new MemoryAutomaticOptions { ClaimsEnabled = true, OwnerName = Owner });
+            new MemoryAutomaticOptions { ClaimsEnabled = true, OwnerName = owner });
     }
 
     private static async Task<(MemoryExtractionSource Source, ChatMessage Message)> SourceAsync(AegisDbContext db, string text)
