@@ -58,7 +58,7 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
     public async Task<bool> ExistsAsync(string table, string column, string jsonValue, CancellationToken ct)
     {
         var values = new List<string> { jsonValue };
-        var sql = $"SELECT EXISTS (SELECT 1 FROM {MemorySnapshotReader.Ident(table)} x WHERE to_jsonb(x) -> {MemorySnapshotReader.Literal(column)} = CAST(@p0 AS jsonb))";
+        var sql = $"SELECT EXISTS (SELECT 1 FROM {MemorySnapshotReader.Ident(table)} x WHERE {Matches(table, "x", column, 0)})";
         return await ScalarTextAsync(sql, values, ct) == "True";
     }
 
@@ -67,7 +67,7 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
     {
         var columns = string.Join(",", snapshot.PrimaryKeys[table].Select(MemorySnapshotReader.Literal));
         return ColumnTextAsync($"SELECT (SELECT jsonb_agg(to_jsonb(t) -> k.c ORDER BY k.o) FROM unnest(ARRAY[{columns}]::text[]) WITH ORDINALITY AS k(c, o))::text " +
-            $"FROM {MemorySnapshotReader.Ident(table)} t WHERE to_jsonb(t) -> {MemorySnapshotReader.Literal(column)} = CAST(@p0 AS jsonb)", [jsonValue], ct);
+            $"FROM {MemorySnapshotReader.Ident(table)} t WHERE {Matches(table, "t", column, 0)}", [jsonValue], ct);
     }
 
     // Returns the number of rows changed.
@@ -93,7 +93,12 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
         return result;
     }
 
-    // Builds "to_jsonb(alias) -> 'Col' = CAST(@pN AS jsonb) AND ..." from the primary key values of a snapshot key.
+    // Compares in the column's own type, so the table's indexes serve it: undoing a large import asks this once per row and per reference.
+    private static string Matches(string table, string alias, string column, int parameter) =>
+        $"{alias}.{MemorySnapshotReader.Ident(column)} = (jsonb_populate_record(CAST(NULL AS {MemorySnapshotReader.Ident(table)}), " +
+        $"jsonb_build_object({MemorySnapshotReader.Literal(column)}, CAST(@p{parameter} AS jsonb)))).{MemorySnapshotReader.Ident(column)}";
+
+    // Builds the condition "column = value AND ..." from the primary key values of a snapshot key.
     public string Predicate(string table, string key, string alias, List<string> values)
     {
         var columns = snapshot.PrimaryKeys[table];
@@ -104,7 +109,7 @@ public sealed class AdminSql(DbConnection connection, DbTransaction? transaction
         for (var i = 0; i < columns.Length; i++)
         {
             values.Add(raw[i]);
-            parts.Add($"to_jsonb({alias}) -> {MemorySnapshotReader.Literal(columns[i])} = CAST(@p{values.Count - 1} AS jsonb)");
+            parts.Add(Matches(table, alias, columns[i], values.Count - 1));
         }
         return string.Join(" AND ", parts);
     }

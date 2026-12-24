@@ -134,18 +134,31 @@ public static class MemoryRevert
     // restoring, the referrer first when deleting. Order inside the same table only; other tables are ordered by depth.
     private static List<LedgerEntry> SelfOrdered(List<LedgerEntry> rows, Func<LedgerEntry, string?> image, IReadOnlyList<ForeignKey> keys, bool referrerFirst)
     {
-        string? Id(LedgerEntry e) => image(e) is { } json ? AdminSql.ValueOf(json, "Id") : null;
-        bool Points(LedgerEntry from, LedgerEntry to) => from.Table == to.Table && image(from) is { } json && Id(to) is { } target &&
-            keys.Any(k => k.ChildTable == from.Table && k.ParentTable == from.Table && AdminSql.ValueOf(json, k.ChildColumn) == target) && from != to;
+        static string Key(string table, string id) => table + "|" + id;
+        var parents = keys.Where(k => k.ChildTable == k.ParentTable).ToLookup(k => k.ChildTable, k => k.ChildColumn);
+        var byId = new Dictionary<string, LedgerEntry>(StringComparer.Ordinal);
+        foreach (var e in rows)
+            if (parents.Contains(e.Table) && image(e) is { } json && AdminSql.ValueOf(json, "Id") is { } id) byId[Key(e.Table, id)] = e;
         var result = new List<LedgerEntry>();
-        var left = rows.ToList();
-        while (left.Count > 0)
+        var seen = new HashSet<LedgerEntry>(ReferenceEqualityComparer.Instance);
+        void Visit(LedgerEntry first)
         {
-            // Restore: nothing left that this row points to. Delete: nothing left that points to this row.
-            var next = left.FirstOrDefault(e => !left.Any(o => referrerFirst ? Points(o, e) : Points(e, o))) ?? left[0];
-            result.Add(next);
-            left.Remove(next);
+            // Explicit stack: a long chain of versions must not exhaust the call stack. A cycle stops at the row already seen.
+            var stack = new Stack<(LedgerEntry Row, bool Ready)>([(first, false)]);
+            while (stack.TryPop(out var top))
+            {
+                if (top.Ready) { result.Add(top.Row); continue; }
+                if (!seen.Add(top.Row)) continue;
+                stack.Push((top.Row, true));
+                if (image(top.Row) is { } json)
+                    foreach (var column in parents[top.Row.Table])
+                        if (AdminSql.ValueOf(json, column) is { } target && byId.TryGetValue(Key(top.Row.Table, target), out var parent) && !seen.Contains(parent))
+                            stack.Push((parent, false));
+            }
         }
+        // Referenced rows first; the deletion order is that same walk, backwards.
+        foreach (var e in referrerFirst ? Enumerable.Reverse(rows) : rows) Visit(e);
+        if (referrerFirst) result.Reverse();
         return result;
     }
 
@@ -187,8 +200,8 @@ public static class MemoryRevert
         if (table == "memory_records" && ValueOfRaw(rowJson, "LineageId") is { } lineage)
         {
             var values = new List<string> { lineage };
-            var forgotten = await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE to_jsonb(x) -> 'LineageId' = CAST(@p0 AS jsonb) " +
-                "AND to_jsonb(x) ->> 'ForgottenAt' IS NOT NULL)", values, ct);
+            var forgotten = await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE x.\"LineageId\" = CAST(CAST(@p0 AS jsonb) #>> '{}' AS uuid) " +
+                "AND x.\"ForgottenAt\" IS NOT NULL)", values, ct);
             if (forgotten == "True") return "lineage_forgotten";
         }
         foreach (var fk in sql.ForeignKeys.Where(f => f.ChildTable == table))
@@ -204,8 +217,8 @@ public static class MemoryRevert
     private static async Task<bool> ForgottenRecordAsync(AdminSql sql, string jsonId, CancellationToken ct)
     {
         var values = new List<string> { jsonId };
-        return await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE to_jsonb(x) -> 'Id' = CAST(@p0 AS jsonb) " +
-            "AND to_jsonb(x) ->> 'ForgottenAt' IS NOT NULL)", values, ct) == "True";
+        return await sql.ScalarTextAsync("SELECT EXISTS (SELECT 1 FROM memory_records x WHERE x.\"Id\" = CAST(CAST(@p0 AS jsonb) #>> '{}' AS uuid) " +
+            "AND x.\"ForgottenAt\" IS NOT NULL)", values, ct) == "True";
     }
 
     private static string? ValueOfRaw(string rowJson, string column)
