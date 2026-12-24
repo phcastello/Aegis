@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Aegis.Application.Memory;
 using Aegis.Application.Models;
 using Aegis.Application.Sentinels;
 using Microsoft.Extensions.Logging;
@@ -22,7 +23,9 @@ public interface ITechnologyNewsSelector
         IReadOnlyList<SentinelKnownFact> previous, DateTimeOffset now, int maximum, CancellationToken ct);
 }
 
-public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILogger<TechnologyNewsSelector>? log = null) : ITechnologyNewsSelector
+// The owner's notice lessons for this source and the common memory (about the interests) are data for the selection.
+public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILogger<TechnologyNewsSelector>? log = null,
+    INoticeLessons? lessons = null, MemoryClaimRetriever? claims = null, MemoryAutomaticOptions? automatic = null) : ITechnologyNewsSelector
 {
     // shortcut: 90 articles measured 34 to 39 thousand input tokens, so 70 stay near 26 to 30 thousand, upgrade by token count when the feeds grow.
     private const int MaximumArticles = 70;
@@ -60,6 +63,15 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILog
     private sealed record Selection(SelectedStory?[]? Stories);
     private sealed record SelectedStory(string? FactKey, string? MaterialKey, string? Title, string? Summary, int?[]? Sources);
 
+    // A failure to read the lessons never blocks the selection.
+    private async Task<IReadOnlyList<NoticeLesson>> ReadLessonsAsync(CancellationToken ct)
+    {
+        if (lessons is null) return [];
+        try { return await lessons.ReadAsync(TechnologyNewsSource.SourceKind, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return []; }
+    }
+
     public async Task<TechnologyNewsSelection> SelectAsync(string interests,
         IReadOnlyList<TechnologyNewsArticle> articles, IReadOnlyList<SentinelKnownFact> previous, DateTimeOffset now,
         int maximum, CancellationToken ct)
@@ -70,12 +82,16 @@ public sealed partial class TechnologyNewsSelector(IAegisModelClient model, ILog
             .OrderByDescending(article => article.PublishedAt).ThenBy(article => article.Url, StringComparer.Ordinal)
             .DistinctBy(article => article.Url, StringComparer.Ordinal).Take(MaximumArticles).ToArray();
 
-        var rules = Message("developer", Policy);
+        var rules = Message("developer", Policy + SentinelEvaluator.NoticeContextPolicy);
+        var memory = automatic?.ClaimsEnabled == true && claims is not null
+            ? (await claims.BuildAutomaticContextResultAsync(interests, [], ct)).Text : null;
         var evidence = Message("user", JsonSerializer.Serialize(new
         {
             interests,
             now,
             maximum,
+            memory,
+            noticeLessons = (await ReadLessonsAsync(ct)).Select(x => new { x.Text, x.SourceKind }),
             articles = available.Select((article, index) => new
             {
                 source = index + 1, article.Publisher, article.Organization, article.PublishedAt, article.Url,

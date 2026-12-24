@@ -318,13 +318,13 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         if (kind == CalendarChangeSource.SourceKind)
         {
             // The source already chose the change; the preview is written from the model's summary without another model call.
-            var calendarAssessment = await evaluator.AssessCalendarAsync(observation, history, now, run);
+            var calendarAssessment = await evaluator.AssessCalendarAsync(observation, history, now, run, kind);
             if (calendarAssessment is not { Outcome: "notify", Summary: { } calendarSummary }) return new(observation, calendarAssessment);
             return new(observation, calendarAssessment, Preview: SentinelNotificationPreview.FromSummary(calendarSummary));
         }
-        var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run, waitedMinutes) :
-            kind == GitHubNotificationSource.SourceKind ? await evaluator.AssessNotificationAsync(claim.Objective, observation, history, now, run) :
-            await evaluator.AssessAsync(claim.Objective, observation, history, now, run);
+        var assessment = claim.IsGeneral ? await evaluator.AssessGeneralAsync(observation, history, now, run, waitedMinutes, kind) :
+            kind == GitHubNotificationSource.SourceKind ? await evaluator.AssessNotificationAsync(claim.Objective, observation, history, now, run, kind) :
+            await evaluator.AssessAsync(claim.Objective, observation, history, now, run, kind);
         if (assessment is not { Outcome: "notify", Summary: { } summary }) return new(observation, assessment);
         // Bills and parcels are not summarized again: no digest and no preview model call.
         if (claim.IsGeneral && kind == "gmail" && !assessment.IsUrgent && assessment.Structured is null) return new(observation, assessment);

@@ -18,11 +18,14 @@ public sealed record SentinelContextItem(string Source, string Text, DateTimeOff
 
 public interface ISentinelPersonalContext
 {
-    Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now, CancellationToken ct);
+    // memoryOnly: only the common memory (claims flag on), for decisions that do not get the owner's instructions or activity.
+    Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now, CancellationToken ct,
+        bool memoryOnly = false);
 }
 
 public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstructions ownerInstructions,
-    IMemoryStore memories, MemoryAutoContextOptions memoryOptions) : ISentinelPersonalContext
+    IMemoryStore memories, MemoryAutoContextOptions memoryOptions, MemoryClaimRetriever? claims = null,
+    MemoryAutomaticOptions? automatic = null) : ISentinelPersonalContext
 {
     private const int MemoryLimit = 3;
 
@@ -32,12 +35,15 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
     private SentinelContextItem[]? activity;
 
     public async Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now,
-        CancellationToken ct)
+        CancellationToken ct, bool memoryOnly = false)
     {
-        instructions ??= await ownerInstructions.ReadAsync(ct);
         var context = new List<SentinelContextItem>();
-        if (!string.IsNullOrWhiteSpace(instructions.Text))
-            context.Add(new("owner_instructions", Limit(instructions.Text, 800)));
+        if (!memoryOnly)
+        {
+            instructions ??= await ownerInstructions.ReadAsync(ct);
+            if (!string.IsNullOrWhiteSpace(instructions.Text))
+                context.Add(new("owner_instructions", Limit(instructions.Text, 800)));
+        }
 
         var subject = Limit(observation.Subject, 240);
         var snippet = Limit(observation.Text, 900);
@@ -45,7 +51,13 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
         var terms = MemoryQueryTerms.Stems(query).Where(IsUsefulTerm).ToHashSet(StringComparer.Ordinal);
         if (terms.Count == 0) return context;
 
-        if (memoryOptions.Enabled)
+        // Claims flag on: the common memory is the claim retriever's qualified lines (automatic recall, so "do not bring up" holds).
+        if (automatic?.ClaimsEnabled == true && claims is not null)
+        {
+            var memory = await claims.BuildAutomaticContextResultAsync(query, [], ct);
+            if (!string.IsNullOrEmpty(memory.Text)) context.Add(new("common_memory", memory.Text, now));
+        }
+        else if (!memoryOnly && memoryOptions.Enabled)
         {
             var search = string.Join(" ", MemoryQueryTerms.SqlTokens(query).Where(IsUsefulTerm));
             if (search.Length > 0)
@@ -64,6 +76,8 @@ public sealed class SentinelPersonalContext(AegisDbContext db, IOwnerInstruction
                     new SentinelContextItem("valid_memory", Limit(m.Content, 400), m.ValidFrom ?? m.CreatedAt)));
             }
         }
+
+        if (memoryOnly) return context;
 
         activity ??= await ReadRecentActivityAsync(now, ct);
         var subjectTerms = MemoryQueryTerms.Stems(subject);

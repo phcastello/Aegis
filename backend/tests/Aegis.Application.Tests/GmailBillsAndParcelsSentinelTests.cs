@@ -433,6 +433,6 @@ public sealed class GmailBillsAndParcelsSentinelTests
     private sealed class TestContext(params SentinelContextItem[] items) : ISentinelPersonalContext
     {
         public Task<IReadOnlyList<SentinelContextItem>> ReadAsync(SentinelObservation observation, DateTimeOffset now,
-            CancellationToken ct) => Task.FromResult<IReadOnlyList<SentinelContextItem>>(items);
+            CancellationToken ct, bool memoryOnly = false) => Task.FromResult<IReadOnlyList<SentinelContextItem>>(items);
     }
 }
