@@ -142,6 +142,8 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
                         continue;
                     }
                     var matches = MemoryClaimCorrection.Matching(names, person.Name);
+                    // The owner's own rows are always kept: naming him again never makes a second person.
+                    if (matches.Count == 0 && owner is not null && names.Any(x => x.Entity.Id == owner.Id && MemoryText.Normalize(x.Name, 200) == MemoryText.Normalize(person.Name, 200))) continue;
                     if (matches.Count > 1) ambiguous.AddRange(matches);
                     else chosen.Add((person, matches.FirstOrDefault()));
                 }
@@ -161,8 +163,9 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
                     if (kept.Any(p => p.EntityId == entity.Id) || added.Any(a => a.Entity.Id == entity.Id)) continue;
                     var previous = nonOwner.FirstOrDefault(p => p.EntityId == entity.Id);
                     if (previous is null) { added.Add((entity, person.Role)); continue; }
-                    if (person.Role is null || person.Role == previous.Role) kept.Add(previous);
-                    else kept.Add(new MemoryParticipant(Guid.Empty, entity.Id, person.Role, previous.Mention, previous.Quote, previous.SupportMessageId, previous.Link, now));
+                    // Naming someone is the owner's own word on who it is: a probable link stops being a guess.
+                    if ((person.Role is null || person.Role == previous.Role) && previous.Link == MemoryParticipantLink.Resolved) kept.Add(previous);
+                    else kept.Add(new MemoryParticipant(Guid.Empty, entity.Id, person.Role ?? previous.Role, previous.Mention, previous.Quote, previous.SupportMessageId, MemoryParticipantLink.Resolved, now));
                 }
                 var keptIds = kept.Select(p => p.EntityId).ToHashSet();
                 dropped = nonOwner.Where(p => p.EntityId is not { } eid || !keptIds.Contains(eid)).ToList();
@@ -193,15 +196,21 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
                 reporter = found.Count == 1 ? found[0] : null;
             }
             var oldAttributes = old.ToAttributes();
+            // A plan that was ended is open again when the owner says it is a plan or gives it a new date.
+            var reopened = old.Mode == MemoryMode.Intended && (input.Mode == MemoryMode.Intended || input.ValidFrom is not null || input.ValidUntil is not null) &&
+                (await s.FindIntentionOutcomesAsync([old.Id], ct)).TryGetValue(old.Id, out var ending) && ending is not MemoryClaimEffect.Postpones;
+            var validFrom = input.ValidFrom ?? old.ValidFrom;
+            var validUntil = input.ValidUntil ?? (reopened || old.ValidUntil <= validFrom ? null : old.ValidUntil);
+            // An expression said for other dates does not describe the new ones. The end of a fact leaves its expression as it was.
+            var restated = input.TimeText is null && (validFrom != old.ValidFrom || old.Mode == MemoryMode.Intended && input.ValidUntil is not null && validUntil != old.ValidUntil);
             var attributes = new MemoryClaimAttributes(input.Mode ?? oldAttributes.Mode, input.Certainty ?? oldAttributes.Certainty,
                 input.Basis ?? (input.ReportedBy is not null ? MemoryBasis.Reported : oldAttributes.Basis),
                 input.ReportedBy is null ? oldAttributes.AttributedEntityId : reporter?.Id,
                 input.ReportedBy is null ? oldAttributes.AttributedText : reporter is null ? input.ReportedBy.Trim() : null,
-                input.Condition?.Trim() ?? oldAttributes.Condition, input.TimeText?.Trim() ?? oldAttributes.TimeText,
-                input.TimeText is null ? oldAttributes.TimePrecision : MemoryTimePrecision.Unknown);
+                input.Condition?.Trim() ?? oldAttributes.Condition, input.TimeText?.Trim() ?? (restated ? null : oldAttributes.TimeText),
+                input.TimeText is null && !restated ? oldAttributes.TimePrecision
+                    : restated && validUntil - validFrom == TimeSpan.FromDays(1) ? MemoryTimePrecision.Exact : MemoryTimePrecision.Unknown);
             var text = MemoryText.Clean(content, MemoryText.MaxContentLength);
-            var validFrom = input.ValidFrom ?? old.ValidFrom;
-            var validUntil = input.ValidUntil ?? old.ValidUntil;
             var changed = new List<string>();
             if (text != old.Content) changed.Add("content");
             if (PeopleKey(nonOwner) != PeopleKey(rows.Where(p => !IsOwnerRow(p)))) changed.Add("people");
@@ -260,7 +269,7 @@ public sealed class MemoryService(IMemoryStore store, TimeProvider clock, AegisM
         rows.Select(p => new MemoryClaimPersonView(p.EntityId is { } id && names.TryGetValue(id, out var name) ? name : p.Mention ?? "", p.Link.ToString(), p.Role)).ToArray();
 
     private static string PeopleKey(IEnumerable<MemoryParticipant> rows) =>
-        string.Join("\u001f", rows.Select(p => $"{p.EntityId}|{p.Role}|{(p.EntityId is null ? p.NormalizedMention : "")}").Order(StringComparer.Ordinal));
+        string.Join("\u001f", rows.Select(p => $"{p.EntityId}|{p.Role}|{p.Link}|{(p.EntityId is null ? p.NormalizedMention : "")}").Order(StringComparer.Ordinal));
 
     public async Task<MemoryRecord> UpdateAsync(Guid id, string content, DateTimeOffset? validFrom, DateTimeOffset? validUntil, ToolExecutionContext context, CancellationToken ct)
     {

@@ -277,6 +277,104 @@ public sealed class MemoryReferenceTests
         Assert.Equal(MemoryClaimEffect.Abandons, (await w.Db.MemoryClaimLinks.AsNoTracking().SingleAsync()).Effect);
     });
 
+    // An outcome told days later: neither the planned day nor the day it was told becomes the day it happened.
+    [NodePostgresTests.PostgresFact]
+    public Task ARealizedPlanDoesNotTakeTheDayItWasTold() => WithWorld(async w =>
+    {
+        var plan = await w.PlanAsync("Lia Fernanda vai ao dentista.", Now.AddDays(-10), Now.AddDays(-9), MemoryTimePrecision.Exact);
+        var (source, input) = await w.SayAsync("a lia fernanda foi ao dentista");
+        Assert.Equal(0, (await w.EffectAsync(source, input, plan, "Lia Fernanda foi ao dentista.", "realizes")).Skipped);
+        var (closed, outcome) = await w.StandingAsync(plan);
+        Assert.Equal(MemoryClaimEffect.Realizes, outcome);
+        Assert.Equal("realizado; data do fato desconhecida", MemoryTimePhrase.ForModel(closed, Now, outcome));
+        Assert.Equal("Realizado", MemoryTimePhrase.ForMap(closed, Now, outcome));
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task APlanTakenUpAgainIsOpenEvenAfterItsNewDatePasses() => WithWorld(async w =>
+    {
+        var plan = await w.PlanAsync("Lia Fernanda vai viajar.", null, null, MemoryTimePrecision.Unknown);
+        var (source, input) = await w.SayAsync("a lia fernanda vai viajar", "que bom", "a lia fernanda desistiu de viajar");
+        // The plan had been told in this conversation, so its ended version is still offered in it.
+        w.Db.MemoryEvidences.Add(new(plan.Id, MemorySourceKind.UserStatement, source.ConversationId, source.Recent[0].MessageId, Now.AddDays(-30), Now.AddDays(-30)));
+        await w.Db.SaveChangesAsync();
+        await w.EffectAsync(source, input, plan, "Lia Fernanda desistiu de viajar.", "abandons");
+        var (closed, outcome) = await w.StandingAsync(plan);
+        Assert.Equal(MemoryClaimEffect.Abandons, outcome);
+        Assert.Empty(await w.Claims.OpenIntentionsAsync([w.Fernanda.Id], Now.AddDays(1), 10, default));
+
+        var (again, next) = await w.NextAsync(source, "a lia fernanda voltou atrás, vai viajar em março");
+        var known = next.Claims.Single(x => x.Record.Id == closed.Id).Ref;
+        var summary = await MemoryClaimIngestionTests.Ingestion(w.Db, Owner, again.ObservedAt.AddMinutes(1)).ApplyAsync(again, next, new([new("Lia Fernanda vai viajar em março.", next.Current, "revise", known, "intended", "firm", "stated", null, null, null,
+            new("2027-03", "2027-03", null, "approximate"), [new("a", "sujeito", "lia fernanda", null, null, "known", w.Ref(next, w.Fernanda), "lia fernanda", next.CurrentMessageId.ToString())], null, [])]), default);
+        Assert.Equal(0, summary.Skipped);
+        (var open, outcome) = await w.StandingAsync(plan);
+        Assert.Null(outcome);
+        Assert.StartsWith("planejado", MemoryTimePhrase.ForModel(open, Now, outcome));
+        var later = new DateTimeOffset(2028, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        Assert.Contains(await w.Claims.OpenIntentionsAsync([w.Fernanda.Id], later, 10, default), x => x.Id == open.Id);
+        Assert.Contains(await w.Claims.ActiveClaimsForEntitiesAsync([w.Fernanda.Id], later, default), x => x.Id == open.Id);
+        Assert.Contains(await w.Claims.ClaimsForEntitiesAsync([w.Fernanda.Id], later, null, 10, default), x => x.Id == open.Id);
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task AnOutcomeIsGoneWithTheClaimThatToldIt() => WithWorld(async w =>
+    {
+        var plan = await w.PlanAsync("Lia Fernanda vai viajar.", null, null, MemoryTimePrecision.Unknown);
+        var (source, input) = await w.SayAsync("a lia fernanda desistiu de viajar");
+        await w.EffectAsync(source, input, plan, "Lia Fernanda desistiu de viajar.", "abandons");
+        var told = (await w.Db.MemoryClaimLinks.AsNoTracking().SingleAsync()).SourceClaimId;
+        await w.Claims.EraseLineageAsync(told, MemoryForgetReason.OwnerRequest, Now, default);
+        await w.Db.SaveChangesAsync();
+        Assert.Null((await w.StandingAsync(plan)).Outcome);
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task AnOldMessageDoesNotEndAPlanRestatedLater() => WithWorld(async w =>
+    {
+        var plan = await w.PlanAsync("Lia Fernanda vai viajar.", null, null, MemoryTimePrecision.Unknown);
+        var (source, input) = await w.SayAsync("a lia fernanda desistiu de viajar");
+        w.Db.MemoryEvidences.Add(new(plan.Id, MemorySourceKind.UserStatement, source.ConversationId, source.UserMessageId, Now.AddDays(1), Now.AddDays(1)));
+        await w.Db.SaveChangesAsync();
+        await w.EffectAsync(source, input, plan, "Lia Fernanda desistiu de viajar.", "abandons");
+        Assert.Empty(await w.Db.MemoryClaimLinks.AsNoTracking().ToArrayAsync());
+        Assert.Null((await w.StandingAsync(plan)).Outcome);
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task APrecisionNobodyGaveIsUnknown() => WithWorld(async w =>
+    {
+        var (source, input) = await w.SayAsync("a lia fernanda morou fora no começo do ano");
+        var claim = await w.LearnAsync(source, input, "Lia Fernanda morou fora.", "lia fernanda", "known", w.Ref(input, w.Fernanda), null, time: new("2026-01", "2026-03", null, null));
+        Assert.Equal(MemoryTimePrecision.Unknown, claim.TimePrecision);
+    });
+
+    // The doubt between two people never opens a way around "do not learn about her".
+    [Theory]
+    [InlineData("ambiguous")]
+    [InlineData("clear")]
+    public Task ARestrictedPersonInDoubtIsStillRestricted(string verdict) => WithWorld(async w =>
+    {
+        await w.Claims.SetRestrictionAsync(MemoryRestrictionKind.DoNotLearn, w.Fernanda.Id, Now.AddDays(-1), default);
+        var (source, input) = await w.SayAsync("a lia fernanda chegou", "a lia beatriz também", "a lia foi demitida");
+        w.Client.Verdict = new("p1", verdict, verdict == "clear" ? w.Ref(input, w.Beatriz) : null);
+        var output = new MemoryClaimExtractionOutput([new("Lia Fernanda foi demitida.", input.Current, "new", null, "actual", "firm", "stated", null, null, null, new(null, null, null, "unknown"),
+            [new("a", "sujeito", "lia", null, null, "known", w.Ref(input, w.Fernanda), "lia", input.CurrentMessageId.ToString())], null, [])]);
+        var summary = await w.Ingestion.ApplyAsync(source, input, output, default, await w.Ingestion.ReviewAsync(w.Client, input, output, default));
+        Assert.Equal((0, 1), (summary.Created, summary.SkipReasons!.GetValueOrDefault("restricted")));
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task AClaimThatCannotBeReadIsDroppedAlone() => WithWorld(async w =>
+    {
+        var (source, input) = await w.SayAsync("a lia fernanda adora teatro");
+        MemoryClaimProposal Claim(string text, string mention, string? until) => new(text, input.Current, "new", null, "actual", "firm", "stated", null, null, null, new(null, until, null, "exact"),
+            [new("a", "sujeito", mention, null, null, "known", w.Ref(input, w.Fernanda), "lia fernanda", input.CurrentMessageId.ToString())], null, []);
+        var summary = await w.Ingestion.ApplyAsync(source, input, new([Claim("Lia Fernanda adora teatro.", "lia fernanda", "9999-12-31"),
+            Claim("Lia Fernanda gosta de peças.", new string('x', 201), null)]), default);
+        Assert.Equal((1, 1), (summary.Created, summary.SkipReasons!.GetValueOrDefault("invalid_structure")));
+    });
+
     internal static Task WithWorld(Func<World, Task> run, bool seedPeople = true) => NodePostgresTests.WithDatabase(async create =>
     {
         await using var db = create();
@@ -317,6 +415,24 @@ public sealed class MemoryReferenceTests
             await Claims.ConfirmByOwnerAsync(claim.Id, told, default);
             if (relation is not null) await Claims.AddRelationAsync(about.Id, relation, other!.Id, null, null, claim.Id, told, default);
             return claim;
+        }
+
+        public async Task<MemoryRecord> PlanAsync(string text, DateTimeOffset? from, DateTimeOffset? until, MemoryTimePrecision precision)
+        {
+            var told = Now.AddDays(-30);
+            var plan = new MemoryRecord(text, from, until, told, new(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, precision));
+            await Claims.CreateClaimAsync(plan, [new(plan.Id, Fernanda.Id, "sujeito", "Lia Fernanda", null, null, MemoryParticipantLink.Resolved, told)], told, default);
+            return plan;
+        }
+        public Task<MemoryExtractionSummary> EffectAsync(MemoryExtractionSource source, MemoryClaimExtractionInput input, MemoryRecord plan, string text, string effect) =>
+            Ingestion.ApplyAsync(source, input, new([new(text, input.Current, "new", null, "actual", "firm", "stated", null, null, null, new(null, null, null, "unknown"),
+                [new("a", "sujeito", "lia fernanda", null, null, "known", Ref(input, Fernanda), "lia fernanda", input.CurrentMessageId.ToString())], null,
+                [new(input.Claims.Single(x => x.Record.Id == plan.Id).Ref, effect)])]), default);
+        // The version of the plan that stands now, and what is said to have become of it.
+        public async Task<(MemoryRecord Record, MemoryClaimEffect? Outcome)> StandingAsync(MemoryRecord plan)
+        {
+            var now = await Db.MemoryRecords.AsNoTracking().SingleAsync(x => x.Status == MemoryStatus.Active && (x.LineageId ?? x.Id) == (plan.LineageId ?? plan.Id));
+            return (now, (await Claims.IntentionOutcomesAsync([now.Id], default)).TryGetValue(now.Id, out var effect) ? effect : null);
         }
 
         // Every turn but the last is earlier talk, owner and assistant alternating.

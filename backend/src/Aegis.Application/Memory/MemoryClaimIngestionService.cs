@@ -162,7 +162,13 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
                 return new MemoryExtractionTraceLink(input.Entities.FirstOrDefault(e => e.Ref == x.Entity)?.Entity.Id, x.Identity ?? "", verdict?.Verdict,
                     input.Entities.FirstOrDefault(e => e.Ref == verdict?.Entity)?.Entity.Id, bound?.EntityId, bound?.Link.ToString() ?? "none");
             }).ToArray(), result?.SentenceChanged ?? false));
-        var plans = output.Claims.Select((claim, at) => PlanClaim(input, claim, now, key => review?.For(at, key))).ToArray();
+        // One claim that cannot be read is dropped alone, never with the others of the message.
+        (Plan? Plan, string? Reason) Planned(MemoryClaimProposal claim, int at)
+        {
+            try { return PlanClaim(input, claim, now, key => review?.For(at, key)); }
+            catch (ArgumentException) { return (null, "invalid_structure"); }
+        }
+        var plans = output.Claims.Select(Planned).ToArray();
         var spoken = SpokenOf(input, output, plans.Select(x => x.Item1), review);
         for (var index = 0; index < output.Claims.Count; index++)
         {
@@ -299,6 +305,9 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         else if (p.Operation == "reinforce")
             targetId = input.Claims.FirstOrDefault(c => c.Ref == p.Target)?.Record.Id;
         var participants = participantsIn.Select(x => PlanParticipantOf(input, x with { Role = ShortRole(x.Role) }, now, second(x.Key))).ToArray();
+        // Whoever a reading named counts for "do not learn" and "forget" even when the doubt left nobody linked.
+        var heard = participantsIn.SelectMany(x => new[] { x.Entity, second(x.Key)?.Entity, second(x.Key)?.Rival })
+            .Select(x => input.Entities.FirstOrDefault(e => e.Ref == x)?.Entity.Id).OfType<Guid>().Distinct().ToArray();
         var extra = new List<string>();
         var effects = new List<(Guid Target, MemoryClaimEffect Effect)>();
         foreach (var effect in p.Effects ?? [])
@@ -319,7 +328,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             string.IsNullOrWhiteSpace(p.ReportedVia) ? null : MemoryText.Clean(p.ReportedVia, 200),
             string.IsNullOrWhiteSpace(p.Condition) ? null : MemoryText.Clean(p.Condition, 400),
             from, until, string.IsNullOrWhiteSpace(p.Time?.Text) ? null : MemoryText.Clean(p.Time!.Text!, 200), precision,
-            targetId, participants, p.Label, effects, extra), null);
+            targetId, participants, p.Label, effects, extra, heard), null);
     }
 
     private static PlanParticipant PlanParticipantOf(MemoryClaimExtractionInput input, MemoryClaimProposalParticipant x, DateTimeOffset now,
@@ -401,7 +410,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
     {
         from = null; until = null; precision = MemoryTimePrecision.Unknown;
         if (time is null) return;
-        _ = Enum.TryParse(time.Precision, true, out precision);
+        if (!Enum.TryParse(time.Precision, true, out precision)) precision = MemoryTimePrecision.Unknown;
         from = Instant(time.From, false);
         until = Instant(time.Until, true);
         if (from is not null && until is not null && until <= from || time.From is not null && from is null || time.Until is not null && until is null)
@@ -414,7 +423,12 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
         if (string.IsNullOrWhiteSpace(value)) return null;
         value = value.Trim();
         foreach (var (format, next) in new (string, Func<DateTime, DateTime>)[] { ("yyyy", x => x.AddYears(1)), ("yyyy-MM", x => x.AddMonths(1)), ("yyyy-MM-dd", x => x.AddDays(1)) })
-            if (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var period)) return AtHome(end ? next(period) : period);
+            if (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var period))
+            {
+                // The last year a date can hold has no next one.
+                try { return AtHome(end ? next(period) : period); }
+                catch (ArgumentOutOfRangeException) { return null; }
+            }
         if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return null;
         return HasOffset(value) ? parsed : AtHome(parsed.DateTime);
     }
@@ -494,7 +508,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             sameName.AddRange((await s.FindCanonicalEntitiesAsync(entity.NormalizedName, ct)).Select(e => e.Id));
             sameName.AddRange((await s.FindAliasedEntitiesAsync(entity.NormalizedName, ct)).Select(e => e.Id));
         }
-        if (!await claims.MayLearnFromSourceAsync(existingIds.Concat(sameName).ToArray(), source.ObservedAt, ct)) return new Outcome("skip", "restricted");
+        if (!await claims.MayLearnFromSourceAsync(existingIds.Concat(sameName).Concat(plan.Heard).ToArray(), source.ObservedAt, ct)) return new Outcome("skip", "restricted");
         var newEntities = new List<(string, Guid)>();
         foreach (var entity in bound.Select(x => x.Participant.NewEntity).OfType<MemoryEntity>()
                      .Where(x => !known.ContainsKey(NewKey(x)) && !taken.ContainsKey(NewKey(x))).DistinctBy(NewKey))
@@ -599,11 +613,13 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
             // Only something that happened, said without doubt, realizes a plan: a new plan or a guess leaves it open and unlinked.
             if (effect is MemoryClaimEffect.Realizes or MemoryClaimEffect.RealizesOtherWay && (plan.Mode != MemoryMode.Actual || plan.Certainty != MemoryCertainty.Firm))
             { extra.Add("effect_unsupported"); continue; }
-            await claims.AddEffectAsync(claim.Id, targetId, effect, now, ct);
             // A closing effect ends an intention as a new version, whether its start is past or still ahead.
-            if (!Closes(effect) || target.Mode != MemoryMode.Intended) continue;
+            var closes = Closes(effect) && target.Mode == MemoryMode.Intended;
             // An older message does not end an intention that a later statement has already moved on.
-            if (await claims.LatestStatementAsync(target.Id, ct) is { } latestTarget && latestTarget > source.ObservedAt) continue;
+            if (closes && await claims.LatestStatementAsync(target.Id, ct) is { } latestTarget && latestTarget > source.ObservedAt)
+            { extra.Add("stale_target"); continue; }
+            await claims.AddEffectAsync(claim.Id, targetId, effect, now, ct);
+            if (!closes) continue;
             // A future start cannot stay as a period ending before it begins: the intention ends now without one.
             var from = target.ValidFrom is { } start && start < source.ObservedAt ? start : (DateTimeOffset?)null;
             var next = await claims.ReviseAsync(target.Id, MemorySupersessionKind.Revision, null, from, source.ObservedAt, now, ct);
@@ -651,7 +667,7 @@ public sealed class MemoryClaimIngestionService(IMemoryStore store, IMemoryClaim
     private sealed record Plan(string Operation, string Text, MemoryMode Mode, MemoryCertainty Certainty, MemoryBasis Basis,
         string? ReportedKey, string? ReportedVia, string? Condition, DateTimeOffset? From, DateTimeOffset? Until, string? TimeText,
         MemoryTimePrecision Precision, Guid? TargetId, IReadOnlyList<PlanParticipant> Participants,
-        MemoryClaimProposalLabel? Label, IReadOnlyList<(Guid Target, MemoryClaimEffect Effect)> Effects, IReadOnlyList<string> Extra);
+        MemoryClaimProposalLabel? Label, IReadOnlyList<(Guid Target, MemoryClaimEffect Effect)> Effects, IReadOnlyList<string> Extra, IReadOnlyList<Guid> Heard);
 
     private sealed record PlanParticipant(string Key, string Role, string? Mention, string? Quote, Guid? SupportMessageId,
         bool Owner, Guid? EntityId, MemoryEntity? NewEntity, MemoryParticipantLink Link, bool Reviewed = false, string? Alias = null);

@@ -644,12 +644,13 @@ public sealed class MemoryClaimIngestionTests
         Assert.DoesNotContain(texts, t => t.Contains($"número {MemoryAutomaticOptions.MaxClaims + 1} "));
     }, null);
 
-    internal static MemoryClaimIngestionService Ingestion(AegisDbContext db, string owner = Owner)
+    internal static MemoryClaimIngestionService Ingestion(AegisDbContext db, string owner = Owner, DateTimeOffset? at = null)
     {
+        var clock = new FixedClock(at ?? Now);
         var store = new MemoryStore(db);
         var semantic = new MemorySemanticSearch(store, new NoEmbedding(), new NoVectors(),
-            new MemorySemanticOptions { Enabled = false }, new FixedClock(Now), new AegisMetrics());
-        return new(store, new MemoryClaimStore(db), semantic, new FixedClock(Now), new AegisMetrics(),
+            new MemorySemanticOptions { Enabled = false }, clock, new AegisMetrics());
+        return new(store, new MemoryClaimStore(db), semantic, clock, new AegisMetrics(),
             new MemoryAutomaticOptions { ClaimsEnabled = true, OwnerName = owner });
     }
 

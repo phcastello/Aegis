@@ -64,8 +64,8 @@ public static class MemoryTimePhrase
         switch (outcome)
         {
             case MemoryClaimEffect.Realizes:
-                if (!map) return exact && last is { } day ? "realizado em " + Show(day, true, false) : "realizado; data do fato desconhecida";
-                return exact && last is { } mapDay ? "Realizado em " + Show(mapDay, true, true) : "Realizado";
+                // The plan holds when it was to happen or when that was told, never the day it happened: the fact that realized it does.
+                return Was(map ? "Realizado" : "realizado; data do fato desconhecida", text, map);
             case MemoryClaimEffect.RealizesOtherWay: return Was(map ? "Realizado de outro jeito" : "realizado de outro jeito", text, map);
             case MemoryClaimEffect.Abandons: return Was(map ? "Cancelado" : "cancelado", text, map);
             case MemoryClaimEffect.Replaces: return Was(map ? "Substituído por outro plano" : "substituído por outro plano", text, map);
@@ -90,7 +90,7 @@ public static class MemoryTimePhrase
 
     // "de A a B", "em A" (same day), "a partir de A", "até B". The end is inclusive.
     private static string Period(DateTimeOffset start, DateTimeOffset end, bool exact, bool map) =>
-        start.Date == end.Date ? "em " + Show(start, exact, map) : "de " + Show(start, exact, map) + " a " + Show(end, exact, map);
+        start.Date == end.Date || !exact && (start.Year, start.Month) == (end.Year, end.Month) ? "em " + Show(start, exact, map) : "de " + Show(start, exact, map) + " a " + Show(end, exact, map);
 
     private static string Period(DateTimeOffset? start, DateTimeOffset? end, bool exact, bool map)
     {

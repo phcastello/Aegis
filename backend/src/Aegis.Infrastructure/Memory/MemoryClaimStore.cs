@@ -17,6 +17,29 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
     internal static readonly MemoryClaimEffect[] EndingEffects = [MemoryClaimEffect.Realizes, MemoryClaimEffect.RealizesOtherWay,
         MemoryClaimEffect.Replaces, MemoryClaimEffect.Abandons];
 
+    // What a claim did to each version of a plan. It counts while the claim that told it still stands, and until a later version
+    // of the plan opens it again: a version made after the effect stays ended only if it kept a period that was already over.
+    internal static IQueryable<PlanOutcome> PlanOutcomes(AegisDbContext db) =>
+        from l in db.MemoryClaimLinks.AsNoTracking()
+        where EndingEffects.Contains(l.Effect) || l.Effect == MemoryClaimEffect.Postpones
+        join t in db.MemoryRecords.AsNoTracking() on l.TargetClaimId equals t.Id
+        join s in db.MemoryRecords.AsNoTracking() on l.SourceClaimId equals s.Id
+        join r in db.MemoryRecords.AsNoTracking() on t.LineageId ?? t.Id equals r.LineageId ?? r.Id
+        where r.Mode == MemoryMode.Intended &&
+            (l.Effect == MemoryClaimEffect.Postpones || r.CreatedAt <= l.CreatedAt || (r.ValidUntil != null && r.ValidUntil <= l.CreatedAt)) &&
+            db.MemoryRecords.Any(a => a.Status == MemoryStatus.Active && (a.LineageId ?? a.Id) == (s.LineageId ?? s.Id))
+        select new PlanOutcome { PlanId = r.Id, Effect = l.Effect, At = l.CreatedAt };
+
+    internal static IQueryable<Guid> EndedPlanIds(AegisDbContext db) =>
+        PlanOutcomes(db).Where(x => EndingEffects.Contains(x.Effect)).Select(x => x.PlanId);
+
+    internal sealed class PlanOutcome
+    {
+        public Guid PlanId { get; init; }
+        public MemoryClaimEffect Effect { get; init; }
+        public DateTimeOffset At { get; init; }
+    }
+
     // Entities that the given ones stand for: the canonical end of each merge chain and every entity merged into it.
     public async Task<IReadOnlySet<Guid>> ResolveEntityGroupAsync(IReadOnlyList<Guid> entityIds, CancellationToken ct)
     {
@@ -48,11 +71,11 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
     public async Task<IReadOnlyList<MemoryRecord>> ActiveClaimsForEntitiesAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset now, int limit, CancellationToken ct)
     {
         var group = (await ResolveEntityGroupAsync(entityIds, ct)).Select(x => (Guid?)x).ToArray();
+        var ended = EndedPlanIds(db);
         // An open intention stays listed past its planned end: passing time never ends a plan (see OpenIntentionsAsync).
         return await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active &&
                 (r.Mode == MemoryMode.Intended || r.ValidFrom == null || r.ValidFrom <= now) &&
-                (r.ValidUntil == null || r.ValidUntil > now || (r.Mode == MemoryMode.Intended && !db.MemoryClaimLinks.Any(l => EndingEffects.Contains(l.Effect) &&
-                    db.MemoryRecords.Any(t => t.Id == l.TargetClaimId && (t.LineageId ?? t.Id) == (r.LineageId ?? r.Id))))) &&
+                (r.ValidUntil == null || r.ValidUntil > now || (r.Mode == MemoryMode.Intended && !ended.Contains(r.Id))) &&
                 db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link != MemoryParticipantLink.Pending && group.Contains(p.EntityId)))
             .OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
@@ -61,34 +84,18 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
     public async Task<IReadOnlyList<MemoryRecord>> OpenIntentionsAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset now, int limit, CancellationToken ct)
     {
         var group = (await ResolveEntityGroupAsync(entityIds, ct)).Select(x => (Guid?)x).ToArray();
+        var ended = EndedPlanIds(db);
         // Open means no link of the lineage ends it. A planned period that passed without an outcome stays open: it is not confirmed.
         return await db.MemoryRecords.AsNoTracking().Where(r => r.Status == MemoryStatus.Active && r.Mode == MemoryMode.Intended &&
-                (r.ValidUntil == null || r.ValidUntil > now || !db.MemoryClaimLinks.Any(l => EndingEffects.Contains(l.Effect) &&
-                    db.MemoryRecords.Any(t => t.Id == l.TargetClaimId && (t.LineageId ?? t.Id) == (r.LineageId ?? r.Id)))) &&
+                !ended.Contains(r.Id) &&
                 db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link != MemoryParticipantLink.Pending && group.Contains(p.EntityId)))
             .OrderByDescending(r => r.LastConfirmedAt ?? r.CreatedAt).Take(limit).ToArrayAsync(ct);
     }
 
-    // Effect that ended each intention, found by lineage: the latest ending link of any version wins; Postpones only when nothing ended it.
-    public async Task<IReadOnlyDictionary<Guid, MemoryClaimEffect>> IntentionOutcomesAsync(IReadOnlyList<Guid> intentionIds, CancellationToken ct)
-    {
-        var seeds = (await db.MemoryRecords.AsNoTracking().Where(r => r.Mode == MemoryMode.Intended && intentionIds.Contains(r.Id))
-            .Select(r => new { r.Id, Lineage = r.LineageId ?? r.Id }).ToArrayAsync(ct)).DistinctBy(x => x.Id).ToArray();
-        if (seeds.Length == 0) return new Dictionary<Guid, MemoryClaimEffect>();
-        var lineages = seeds.Select(x => x.Lineage).Distinct().ToArray();
-        var links = await (from l in db.MemoryClaimLinks.AsNoTracking()
-                join t in db.MemoryRecords.AsNoTracking() on l.TargetClaimId equals t.Id
-                where lineages.Contains(t.LineageId ?? t.Id) && (EndingEffects.Contains(l.Effect) || l.Effect == MemoryClaimEffect.Postpones)
-                select new { Lineage = t.LineageId ?? t.Id, l.Effect, l.CreatedAt }).ToArrayAsync(ct);
-        var byLineage = new Dictionary<Guid, MemoryClaimEffect>();
-        foreach (var lineage in lineages)
-        {
-            var mine = links.Where(x => x.Lineage == lineage).OrderByDescending(x => x.CreatedAt).ToArray();
-            var effect = mine.FirstOrDefault(x => EndingEffects.Contains(x.Effect)) ?? mine.FirstOrDefault(x => x.Effect == MemoryClaimEffect.Postpones);
-            if (effect is not null) byLineage[lineage] = effect.Effect;
-        }
-        return seeds.Where(x => byLineage.ContainsKey(x.Lineage)).ToDictionary(x => x.Id, x => byLineage[x.Lineage]);
-    }
+    // Effect that ended each intention: the latest one wins; Postpones only when nothing ended it.
+    public async Task<IReadOnlyDictionary<Guid, MemoryClaimEffect>> IntentionOutcomesAsync(IReadOnlyList<Guid> intentionIds, CancellationToken ct) =>
+        (await PlanOutcomes(db).Where(x => intentionIds.Contains(x.PlanId)).ToArrayAsync(ct)).GroupBy(x => x.PlanId).ToDictionary(g => g.Key,
+            g => g.OrderBy(x => x.Effect == MemoryClaimEffect.Postpones).ThenByDescending(x => x.At).First().Effect);
 
     // When the owner last stated this claim: the latest message among its evidence. Copies keep the message instant.
     public async Task<DateTimeOffset?> LatestStatementAsync(Guid claimId, CancellationToken ct) =>
@@ -109,10 +116,10 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
         DateTimeOffset? knownAt, int limit, CancellationToken ct, bool withEnded = false)
     {
         var group = (await ResolveEntityGroupAsync(entityIds, ct)).Select(x => (Guid?)x).ToArray();
+        var ended = EndedPlanIds(db);
         var query = db.MemoryRecords.AsNoTracking().Where(r => r.Status != MemoryStatus.Forgotten &&
                 (r.Mode == MemoryMode.Intended || r.ValidFrom == null || r.ValidFrom <= validAt) &&
-                (withEnded || r.ValidUntil == null || r.ValidUntil > validAt || (r.Mode == MemoryMode.Intended && !db.MemoryClaimLinks.Any(l => EndingEffects.Contains(l.Effect) &&
-                    db.MemoryRecords.Any(t => t.Id == l.TargetClaimId && (t.LineageId ?? t.Id) == (r.LineageId ?? r.Id))))) &&
+                (withEnded || r.ValidUntil == null || r.ValidUntil > validAt || (r.Mode == MemoryMode.Intended && !ended.Contains(r.Id))) &&
                 db.MemoryParticipants.Any(p => p.ClaimId == r.Id && p.Link != MemoryParticipantLink.Pending && group.Contains(p.EntityId)));
         query = knownAt is null
             ? query.Where(r => r.Status == MemoryStatus.Active)

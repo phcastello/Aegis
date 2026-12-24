@@ -71,12 +71,12 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
         if (terms.Count == 0) return [];
         // Ids, text and date of the active claims only; the rank below needs all of them and full rows are read for the winners.
         // PostgreSQL would have to rebuild the text vector of every claim on each question (no index holds it): about 70 µs per claim.
+        var ended = MemoryClaimStore.EndedPlanIds(db);
         // shortcut: reads every active claim, a few ms per thousand; move to an indexed text column past some tens of thousands.
         var candidates = await db.MemoryRecords.AsNoTracking()
             .Where(x => x.Status == MemoryStatus.Active &&
                 (x.ValidFrom == null || x.ValidFrom <= now || x.Mode == MemoryMode.Intended) &&
-                (historical || x.ValidUntil == null || x.ValidUntil > now || (x.Mode == MemoryMode.Intended && !db.MemoryClaimLinks.Any(l =>
-                    MemoryClaimStore.EndingEffects.Contains(l.Effect) && db.MemoryRecords.Any(t => t.Id == l.TargetClaimId && (t.LineageId ?? t.Id) == (x.LineageId ?? x.Id))))))
+                (historical || x.ValidUntil == null || x.ValidUntil > now || (x.Mode == MemoryMode.Intended && !ended.Contains(x.Id))))
             .Select(x => new { x.Id, x.Content, Stamp = x.LastConfirmedAt ?? x.CreatedAt }).ToListAsync(ct);
         MemoryStemCache.KeepOnly(candidates.Select(x => x.Id).ToHashSet());
         var frequency = terms.ToDictionary(x => x, _ => 0);

@@ -482,4 +482,65 @@ public sealed class MemoryClaimCorrectionTests
         db.ChangeTracker.Clear();
         Assert.Equal(1, await db.MemoryRecords.CountAsync(Ct));
     });
+
+    [NodePostgresTests.PostgresFact]
+    public Task ANewDateDropsTheExpressionOfTheOldOne() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var dora = await EntityAsync(db, "Dora");
+        var story = await StoryAsync(db);
+        var plan = await ClaimAsync(db, story, "Dora vai se mudar", [(dora.Id, "pessoa", "Dora", MemoryParticipantLink.Resolved)],
+            new(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, "março de 2027", MemoryTimePrecision.Approximate),
+            DateTimeOffset.Parse("2027-03-01T00:00:00-03:00"), DateTimeOffset.Parse("2027-04-01T00:00:00-03:00"));
+        await ObserveAsync(db, story, plan);
+        using var metrics = new AegisMetrics();
+        var id = NewMemoryId(await Update(ServiceFor(db, metrics), story, new { memoryId = plan.Id, content = "Dora vai se mudar",
+            validFrom = "2027-04-10T00:00:00-03:00", validUntil = "2027-04-11T00:00:00-03:00" }));
+        db.ChangeTracker.Clear();
+        var next = await db.MemoryRecords.AsNoTracking().SingleAsync(x => x.Id == id, Ct);
+        Assert.Equal("planejado; previsto em 2027-04-10", MemoryTimePhrase.ForModel(next, Dec10, null));
+        Assert.Equal("Previsto em 10 abr 2027", MemoryTimePhrase.ForMap(next, Dec10, null));
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task APlanEndedByMistakeIsOpenedAgain() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var dora = await EntityAsync(db, "Dora");
+        var story = await StoryAsync(db);
+        var store = new MemoryClaimStore(db);
+        var plan = await ClaimAsync(db, story, "Dora vai se mudar", [(dora.Id, "pessoa", "Dora", MemoryParticipantLink.Resolved)],
+            new(MemoryMode.Intended, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+        var told = await ClaimAsync(db, story, "Dora desistiu", [(dora.Id, "pessoa", "Dora", MemoryParticipantLink.Resolved)]);
+        await store.AddEffectAsync(told.Id, plan.Id, MemoryClaimEffect.Abandons, Dec10, Ct);
+        var closed = await store.ReviseAsync(plan.Id, MemorySupersessionKind.Revision, null, null, Dec10, Dec10, Ct);
+        await db.SaveChangesAsync(Ct);
+        Assert.Single(await store.IntentionOutcomesAsync([closed.Id], Ct));
+        await ObserveAsync(db, story, closed);
+        using var metrics = new AegisMetrics();
+        var id = NewMemoryId(await Update(ServiceFor(db, metrics), story, new { memoryId = closed.Id, content = "Dora vai se mudar", mode = "intended" }));
+        db.ChangeTracker.Clear();
+        Assert.Empty(await store.IntentionOutcomesAsync([id], Ct));
+        Assert.Null((await db.MemoryRecords.AsNoTracking().SingleAsync(x => x.Id == id, Ct)).ValidUntil);
+    });
+
+    [NodePostgresTests.PostgresFact]
+    public Task NamingAProbablePersonConfirmsHimAndNamingTheOwnerAddsNobody() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using var db = create();
+        var dora = await EntityAsync(db, "Dora");
+        var owner = await EntityAsync(db, "Otto");
+        owner.MarkOwner(Dec1);
+        var story = await StoryAsync(db);
+        var claim = await ClaimAsync(db, story, "Dora jantou com Otto", [(dora.Id, "pessoa", "Dora", MemoryParticipantLink.Probable), (owner.Id, "declarant", null, MemoryParticipantLink.Resolved)]);
+        await ObserveAsync(db, story, claim);
+        using var metrics = new AegisMetrics();
+        var id = NewMemoryId(await Update(ServiceFor(db, metrics), story, new { memoryId = claim.Id, content = "Dora jantou com Otto",
+            people = new[] { new { name = "Dora" }, new { name = "Otto" } } }));
+        db.ChangeTracker.Clear();
+        Assert.Equal(2, await db.MemoryEntities.CountAsync(Ct));
+        var rows = await db.MemoryParticipants.AsNoTracking().Where(x => x.ClaimId == id).ToArrayAsync(Ct);
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, x => Assert.Equal(MemoryParticipantLink.Resolved, x.Link));
+    });
 }

@@ -131,6 +131,19 @@ Para outro lote no mesmo formato, repita `import` com a pasta e as decisões del
 
 **Depois de gravar**, os workers normais projetam no Neo4j e geram os embeddings com o modelo configurado. Importar tem, portanto, o custo dos embeddings do lote.
 
+### 3.3. Correção pela conversa
+
+`memory_update` troca texto, pessoas, papéis, certeza, modo (fato ou plano), quem contou, condição e datas, sempre como versão nova da mesma linhagem.
+
+- **Pessoas:** `people` traz a lista completa, e quem saiu perde o vínculo. Sem `people`, só muda de vínculo quem o texto novo identifica sem dúvida. Nome de duas pessoas devolve as candidatas e nada é gravado. Nomear alguém ligado como provável confirma o vínculo.
+- **Datas:** data nova sem expressão nova apaga a expressão antiga ("março de 2027"), que descrevia outra data.
+- **Plano:** `mode: intended` ou uma data nova reabre um plano encerrado.
+- **Relações:** seguem para a versão nova só quando a frase é a mesma com os nomes trocados.
+- **Retorno:** `changed`, `before` e `after` dizem o que mudou de fato. `related` lista memórias da mesma conversa que podem ter o mesmo erro, sem corrigi-las.
+- **Leitura atrasada:** a mesma mensagem processada de novo não recria o texto nem o vínculo corrigido (`corrected_away`).
+
+`memory_remember` aceita `mode` e `timeText`, para um plano entrar como plano.
+
 ## 4. Relações e índices
 
 `memory_relations` continua sendo gravada a partir das afirmações, só para as que são `Actual`, `Firm` e `Stated`. Ela alimenta o Neo4j e mantém a volta possível. A conversa recebe afirmações, nunca a relação solta. O Neo4j é comparado com a consulta por `memory_participants` antes de qualquer decisão sobre ele.
@@ -148,6 +161,8 @@ Não há máquina de estados. Uma novidade aponta o efeito que teve sobre o que 
 Exemplo: "quero convidar quando ela voltar" e depois "ela me convidou para sábado". A segunda aproxima o objetivo e não realiza o convite. O encontro continua no futuro, com `Mode` `Intended`.
 
 O código só aplica efeito sobre afirmação oferecida ao modelo e só encerra uma `Intended`.
+
+O desfecho deixa de valer em dois casos: a afirmação que o contou foi esquecida, ou uma versão posterior do plano o reabriu. Mensagem antiga processada depois não encerra um plano que o proprietário já repetiu. "Realizado" nunca vem com o dia previsto nem com o dia em que foi contado: a data está no fato que realizou o plano.
 
 Plano aberto cujo período previsto passou aparece como "a data passou e não há confirmação do que aconteceu". Continua na busca e em `OpenIntentionsAsync`. `FindIntentionOutcomesAsync` devolve o efeito que encerrou cada intenção, por linhagem: o mais recente vence, e `Postpones` só conta quando nada encerrou.
 
