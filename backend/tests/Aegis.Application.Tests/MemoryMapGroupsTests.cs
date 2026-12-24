@@ -76,6 +76,48 @@ public sealed class MemoryMapGroupsTests
         Assert.DoesNotContain(oneDay.Run().Groups, g => g.Key == $"e:{lia:D}");
     }
 
+    // Synthetic set 17: a third person's family. Nobody becomes the owner's family because the bonds are not with the owner.
+    [Fact]
+    public void A_third_persons_family_does_not_become_the_owners_family()
+    {
+        var w = new World();
+        var mother = w.Add("Marina Dias");
+        var child = w.Add("Fernanda Dias");
+        var father = w.Add("Gil Dias");
+        for (var i = 0; i < 6; i++)
+        {
+            w.ClaimWithRoles((mother, "mãe"), (child, "filha"));
+            w.ClaimWithRoles((father, "pai"), (child, "filho"));
+        }
+
+        var result = w.Run();
+
+        Assert.DoesNotContain(result.Groups, g => g.Kind == "bond");
+        Assert.DoesNotContain(result.Groups, g => g.Members.Contains(mother) && g.Kind == "bond");
+    }
+
+    // Stability: an isolated entity arriving and an irrelevant fact between strangers leave existing groups as they were.
+    [Fact]
+    public void Isolated_entity_and_irrelevant_fact_leave_existing_groups_unchanged()
+    {
+        var w = new World();
+        var helena = w.Add("Helena Rocha");
+        for (var i = 0; i < 30; i++) w.Claim(w.Owner, helena);
+        var before = Snapshot(w.Run());
+        Assert.Contains(before, g => g.StartsWith($"e:{helena:D}: "));
+
+        w.Add("Ilha Isolada", "place");
+        Assert.Equal(before, Snapshot(w.Run()));
+
+        var stranger = w.Add("Teo Campos");
+        var other = w.Add("Vera Pires");
+        w.Claim(stranger, other);
+        Assert.Equal(before, Snapshot(w.Run()));
+    }
+
+    private static List<string> Snapshot(MemoryMapGroups.Result result) =>
+        result.Groups.Where(g => g.Kind == "entity").Select(g => $"{g.Key}: {string.Join(',', g.Members)}").ToList();
+
     // 1) A gardener with 300 plant facts: plants are things, not groups of their own.
     [Fact]
     public void Gardener_plants_do_not_form_entity_groups()
