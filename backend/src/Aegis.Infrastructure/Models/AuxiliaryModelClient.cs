@@ -85,8 +85,9 @@ public sealed class AuxiliaryModelClient
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) ? count : 0;
 
-    // Messages answers 400 to array bounds other than minItems 0 or 1. Each caller checks its own limits on the answer.
-    private static JsonNode WithoutUnsupportedBounds(object schema)
+    // Messages answers 400 to array bounds other than minItems 0 or 1, and to an enum declared with a list of types.
+    // Each caller checks its own limits on the answer.
+    private static JsonNode ForAnthropic(object schema)
     {
         var root = JsonSerializer.SerializeToNode(schema)!;
         Strip(root);
@@ -99,6 +100,8 @@ public sealed class AuxiliaryModelClient
             // Only the bound of a schema is a number; a property that happens to have this name is an object.
             if (part["maxItems"] is JsonValue) part.Remove("maxItems");
             if (part["minItems"] is JsonValue least && least.TryGetValue<int>(out var count) && count > 1) part.Remove("minItems");
+            // The values already say which types are allowed.
+            if (part["enum"] is JsonArray && part["type"] is JsonArray) part.Remove("type");
             foreach (var (_, child) in part) Strip(child);
         }
     }
@@ -107,7 +110,7 @@ public sealed class AuxiliaryModelClient
     {
         var config = new Dictionary<string, object> { ["effort"] = "low" };
         if (prompt.Schema is not null)
-            config["format"] = new { type = "json_schema", schema = WithoutUnsupportedBounds(prompt.Schema) };
+            config["format"] = new { type = "json_schema", schema = ForAnthropic(prompt.Schema) };
         var payload = new Dictionary<string, object>
         {
             ["model"] = model,

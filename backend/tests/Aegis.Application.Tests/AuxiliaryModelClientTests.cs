@@ -154,11 +154,13 @@ public sealed class AuxiliaryModelClientTests
     }
 
     [Fact]
-    public async Task AnthropicSchemaDropsNumericBoundsAtEveryDepthAndKeepsAPropertyNamedMaxItems()
+    public async Task AnthropicSchemaDropsWhatMessagesRejectsAtEveryDepthAndOpenAiKeepsTheOriginal()
     {
         var schema = JsonSerializer.Deserialize<JsonElement>("""
             {"type":"object","properties":{"maxItems":{"type":"integer"},"claims":{"type":"array","maxItems":8,
-            "items":{"type":"object","properties":{"tags":{"type":"array","maxItems":3,"items":{"type":"string"}}}}}}}
+            "items":{"type":"object","properties":{"tags":{"type":"array","maxItems":3,"items":{"type":"string"}},
+            "size":{"type":["string","null"],"enum":["small","large",null]},"color":{"type":"string","enum":["red"]},
+            "note":{"type":["string","null"]}}}}}}
             """);
         var anthropicBodies = new List<JsonElement>();
         var openAiBodies = new List<JsonElement>();
@@ -176,6 +178,11 @@ public sealed class AuxiliaryModelClientTests
         var sent = Schema(anthropicBodies[0]);
         Assert.False(HasNumericMaxItems(sent));
         Assert.Equal("integer", sent.GetProperty("properties").GetProperty("maxItems").GetProperty("type").GetString());
+        var item = sent.GetProperty("properties").GetProperty("claims").GetProperty("items").GetProperty("properties");
+        Assert.False(item.GetProperty("size").TryGetProperty("type", out _));
+        Assert.Equal(3, item.GetProperty("size").GetProperty("enum").GetArrayLength());
+        Assert.Equal("string", item.GetProperty("color").GetProperty("type").GetString());
+        Assert.Equal(2, item.GetProperty("note").GetProperty("type").GetArrayLength());
         Assert.Equal(0, openAi.Count);
 
         await Router(claude, "openai").SendAsync(open, "legacy-key", prompt, default);
