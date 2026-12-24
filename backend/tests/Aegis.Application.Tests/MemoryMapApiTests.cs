@@ -68,4 +68,50 @@ public sealed class MemoryMapApiTests
         Assert.True(body.TryGetProperty("unlinked", out var unlinked) && unlinked.GetArrayLength() == 0);
         Assert.False(body.TryGetProperty("Nodes", out _), "names are camelCase");
     }
+
+    [Fact]
+    public async Task Entity_and_search_routes_answer_what_the_map_cut_and_404_for_an_unknown_entity()
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseTestServer();
+        var database = Guid.NewGuid().ToString();
+        builder.Services.AddControllers().AddApplicationPart(typeof(MemoryMapController).Assembly);
+        builder.Services.AddDbContext<AegisDbContext>(o => o.UseInMemoryDatabase(database));
+        builder.Services.AddSingleton<TimeProvider>(new Clock());
+        builder.Services.AddScoped<IMemoryStore, MemoryStore>();
+        builder.Services.AddScoped<MemoryMapService>();
+        await using var app = builder.Build(); app.MapControllers(); await app.StartAsync();
+        Guid anaId;
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var ana = new MemoryEntity("Ana Souza", "PERSON", Now.AddDays(-3));
+            var clinic = new MemoryEntity("Clínica Central", "PLACE", Now.AddDays(-2));
+            var fact = new MemoryRecord("Ana trabalha na Clínica Central.", null, null, Now.AddDays(-1));
+            var other = new MemoryRecord("O jardim tem rosas.", null, null, Now.AddDays(-1));
+            db.MemoryEntities.AddRange(ana, clinic); db.MemoryRecords.AddRange(fact, other);
+            db.MemoryParticipants.AddRange(
+                new MemoryParticipant(fact.Id, ana.Id, "pessoa", null, null, null, MemoryParticipantLink.Resolved, Now),
+                new MemoryParticipant(fact.Id, clinic.Id, "local", null, null, null, MemoryParticipantLink.Resolved, Now));
+            await db.SaveChangesAsync();
+            anaId = ana.Id;
+        }
+
+        using var client = app.GetTestClient();
+        var detail = await client.GetAsync($"/api/memory/map/entities/{anaId}");
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Contains("no-store", detail.Headers.CacheControl?.ToString());
+        var body = await detail.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, body.GetProperty("facts").GetArrayLength());
+        Assert.Equal(1, body.GetProperty("links").GetArrayLength());
+        Assert.Equal(JsonValueKind.False, body.GetProperty("truncated").ValueKind);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/memory/map/entities/{Guid.NewGuid()}")).StatusCode);
+
+        var byName = await (await client.GetAsync("/api/memory/map/search?q=clinica")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, byName.GetProperty("entities").GetArrayLength());
+        var byText = await (await client.GetAsync("/api/memory/map/search?q=ROSAS")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, byText.GetProperty("facts").GetArrayLength());
+        Assert.Equal(0, byText.GetProperty("facts")[0].GetProperty("entities").GetArrayLength());
+        var none = await (await client.GetAsync("/api/memory/map/search?q=x")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, none.GetProperty("entities").GetArrayLength());
+    }
 }

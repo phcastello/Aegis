@@ -13,6 +13,9 @@ export interface LayoutInput {
   edges: Array<[number, number]>;      // links between stars (any)
   dust: number;                        // unlinked facts: a faint cloud in a slot of its own
   aspect: number;                      // width / height
+  seed?: number[];                     // per star: seed from its id and group key; without it the array position seeds (old behaviour)
+  groupSeed?: number[];                // per group: seed from its key, for the order and depth of the slots
+  skip?: boolean[];                    // per star: not drawn (beyond the first 24 of a group until it is expanded); it takes no room
 }
 export interface Slot { cx: number; cy: number; r: number; z: number }
 export interface LayoutResult { x: Float64Array; y: Float64Array; z: Float64Array; slots: Slot[]; dust: Slot | null; dustPoints: Float32Array; bounds: { x0: number; y0: number; x1: number; y1: number } }
@@ -21,7 +24,7 @@ const SLOT_Z = [50, -60, 70, -40, 55, -70];
 const DEPTH = 1.0;
 
 export function layoutConstellations(input: LayoutInput): LayoutResult {
-  const { count, group, groupSize, edges, dust, aspect: asp } = input;
+  const { count, group, groupSize, edges, dust, aspect: asp, seed, groupSeed, skip } = input;
   const R = rng(5);
   const slots: Slot[] = groupSize.map(c => ({ r: (asp < 1 ? 38 : 27) * Math.sqrt(Math.max(c, 3)) + 18, cx: 0, cy: 0, z: 0 }));
   const dustSlot: Slot | null = dust > 0 ? { r: 15 * Math.sqrt(Math.max(dust, 6)) + 34, cx: 0, cy: 0, z: 0 } : null;
@@ -40,26 +43,31 @@ export function layoutConstellations(input: LayoutInput): LayoutResult {
       }
       placed += here; ring++;
     }
-  } else packSlots(all, asp);
+  } else packSlots(all, asp, groupSeed);
   const x = new Float64Array(count), y = new Float64Array(count), z = new Float64Array(count);
   const vx = new Float64Array(count), vy = new Float64Array(count);
   const members: number[] = [];
   for (let i = 0; i < count; i++) {
-    if (group[i] < 0) continue;
-    const G = slots[group[i]], a = R() * 6.283, d = Math.sqrt(R()) * G.r * .8;
+    if (group[i] < 0 || skip?.[i]) continue;
+    const SR = seed ? rng(seed[i]) : R;
+    const G = slots[group[i]], a = SR() * 6.283, d = Math.sqrt(SR()) * G.r * .8;
     x[i] = G.cx + Math.cos(a) * d; y[i] = G.cy + Math.sin(a) * d; members.push(i);
   }
   const rest = (asp < 1 ? 110 : 60);
-  const E = edges.filter(([a, b]) => group[a] >= 0 && group[a] === group[b]);
+  const E = edges.filter(([a, b]) => group[a] >= 0 && group[a] === group[b] && !skip?.[a] && !skip?.[b]);
   const big = members.length > 300;
-  const iterations = big ? 90 : members.length > 150 ? 180 : 320;
+  const byGroup: number[][] = groupSize.map(() => []), pos = new Int32Array(count); for (const m of members) { pos[m] = byGroup[group[m]].length; byGroup[group[m]].push(m); }
+  // a big sky relaxes for fewer rounds when its groups are big too: the work is the pairs inside each group, so it stays about the same
+  const pairs = byGroup.reduce((c, g) => c + g.length * (g.length - 1) / 2, 0);
+  const iterations = big ? Math.max(40, Math.min(90, Math.floor(2.5e6 / Math.max(1, pairs)))) : members.length > 150 ? 180 : 320;
   const repel = asp < 1 ? 5200 : 2600;
   for (let it = 0, al = 1; it < iterations; it++, al *= Math.pow(.988, 320 / iterations)) {
     for (let i = 0; i < members.length; i++) {
       const a = members[i];
-      for (let j = i + 1; j < members.length; j++) {
-        const b = members[j], same = group[a] === group[b];
-        if (!same && big) continue; // far apart by construction
+      // big skies: only stars of the same constellation push each other (the others are far apart by construction), so pairs are taken from the lists of each group
+      const pool = big ? byGroup[group[a]] : members;
+      for (let j = (big ? pos[a] : i) + 1; j < pool.length; j++) {
+        const b = pool[j], same = group[a] === group[b];
         const dx = x[a] - x[b], dy = y[a] - y[b], d2 = dx * dx + dy * dy + 60, d = Math.sqrt(d2), f = (same ? repel : 1800) * al / d2;
         const fx = dx / d * f, fy = dy / d * f; vx[a] += fx; vy[a] += fy; vx[b] -= fx; vy[b] -= fy;
       }
@@ -77,7 +85,7 @@ export function layoutConstellations(input: LayoutInput): LayoutResult {
     }
   }
   const zj = rng(11);
-  for (let i = 0; i < count; i++) z[i] = group[i] < 0 ? 0 : slots[group[i]].z + (zj() - .5) * 70;
+  for (let i = 0; i < count; i++) { const j = seed ? rng(seed[i] ^ 11)() : zj(); z[i] = group[i] < 0 ? 0 : slots[group[i]].z + (j - .5) * 70; }
   // dust: two scales of clustering, so the cloud has some grain
   const dustPoints = new Float32Array(dust * 2);
   if (dustSlot) {
@@ -98,18 +106,20 @@ export function layoutConstellations(input: LayoutInput): LayoutResult {
 
 // Many groups: biggest first, each on the first free spot of a spiral around the sun (round packing with dark gaps), then the whole
 // is stretched towards the screen shape so that it fills it. A ring of rings would send the outer groups far away.
-function packSlots(all: Slot[], asp: number) {
-  const order = all.map((_, i) => i).sort((p, q) => all[q].r - all[p].r);
+function packSlots(all: Slot[], asp: number, groupSeed?: number[]) {
+  const order = all.map((_, i) => i).sort((p, q) => all[q].r - all[p].r || (groupSeed ? (groupSeed[p] ?? 0) - (groupSeed[q] ?? 0) : 0) || p - q);
   const placed: Slot[] = [{ cx: 0, cy: 0, r: 70, z: 0 }]; // the sun keeps its place
   const gap = 46;
   for (const i of order) {
     const s = all[i];
-    for (let k = 0; k < 40000; k++) {
+    // nothing nearer than the sun's own clearance can be free, so the spiral starts there (same spot as starting at zero, much faster)
+    const near = 70 + s.r + gap;
+    for (let k = Math.floor(near * near / 25); k < 40000; k++) {
       const d = 5 * Math.sqrt(k), a = k * 2.399963;
       s.cx = Math.cos(a) * d; s.cy = Math.sin(a) * d;
-      if (placed.every(o => Math.hypot(o.cx - s.cx, o.cy - s.cy) >= o.r + s.r + gap)) break;
+      if (placed.every(o => { const dx = o.cx - s.cx, dy = o.cy - s.cy, need = o.r + s.r + gap; return dx * dx + dy * dy >= need * need; })) break;
     }
-    s.z = SLOT_Z[i % SLOT_Z.length] * DEPTH; placed.push(s);
+    s.z = SLOT_Z[(groupSeed?.[i] ?? i) % SLOT_Z.length] * DEPTH; placed.push(s);
   }
   let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
   for (const s of all) { x0 = Math.min(x0, s.cx - s.r); x1 = Math.max(x1, s.cx + s.r); y0 = Math.min(y0, s.cy - s.r); y1 = Math.max(y1, s.cy + s.r); }

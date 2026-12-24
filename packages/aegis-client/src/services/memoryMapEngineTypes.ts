@@ -7,7 +7,7 @@ import type { LookKey, SceneFact } from './memoryMapScene';
 
 export type Rgb = number[];
 export interface Star {
-  ix: number; id: string; n: string; al: string[]; k: LookKey; kindName: string | null; g: number; s: number; F: SceneFact[]; M: SceneFact[];
+  ix: number; id: string; n: string; al: string[]; k: LookKey; kindName: string | null; g: number; s: number; F: SceneFact[]; M: SceneFact[]; hid: boolean; gs: number[]; tf: number; tl: number;
   x: number; y: number; z: number; tx: number; ty: number; tz: number; dx: number; dy: number; dz: number; ph: number; zj: number;
   v: number; vT: number; a: number; aT: number; bn: number; bnT: number; fl: number; lab: number; labT: number; hv: number;
   sx: number; sy: number; sc: number; cr: number; cnt: number; rk: number; lead: boolean; lp: number; nw: number;

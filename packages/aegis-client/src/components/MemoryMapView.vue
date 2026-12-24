@@ -4,9 +4,9 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
-import { getMemoryMap } from '../services/memoryMapApi';
+import { getMemoryMap, getMemoryMapEntity } from '../services/memoryMapApi';
 import { buildMapModel } from '../services/memoryMapModel';
-import { buildScene } from '../services/memoryMapScene';
+import { buildScene, sceneExtra } from '../services/memoryMapScene';
 import { createMemoryMapEngine, type MapEngine } from '../services/memoryMapEngine';
 import { navigationLayer } from '../services/navigation';
 
@@ -52,15 +52,22 @@ async function load(): Promise<void> {
   errorMessage.value = '';
   engine.value?.dispose(); engine.value = null;
   try {
+    performance.mark('mm-open');
     const data = await getMemoryMap(controller.signal);
+    performance.mark('mm-data');
     const model = buildMapModel(data);
     truncated.value = model.truncated;
     if (!model.stars.length && !model.unlinked.length) { status.value = 'empty'; return; }
     const scene = buildScene(model);
+    performance.mark('mm-scene');
     status.value = 'ready';
     await Promise.resolve();
     if (!root.value) return;
-    engine.value = createMemoryMapEngine(root.value, scene);
+    const signal = controller.signal;
+    engine.value = createMemoryMapEngine(root.value, scene, {
+      loadEntity: async id => { const detail = await getMemoryMapEntity(id, signal); return detail ? sceneExtra(model, scene.base, detail, id) : null; }
+    });
+    performance.mark('mm-engine');
     root.value.querySelector<HTMLElement>('#txt')?.focus({ preventScroll: true });
   } catch (error) {
     if ((error as Error).name === 'AbortError') return;
@@ -248,6 +255,16 @@ onBeforeUnmount(() => {
 .mm-root .rel .tag.soft{color:var(--warm);border-style:dashed;border-color:rgba(220,202,160,.4)}
 .mm-root .rel .tag.ended{opacity:.7}
 .mm-root .meta2{margin:8px 0 0;font-size:14px;color:var(--quiet)}
+.mm-root .also{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 2px}
+.mm-root .also span{font-size:11px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--quiet);margin-right:2px}
+.mm-root .chip{min-height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--edge2);background:rgba(157,180,245,.08);font-size:13px;color:var(--accent-strong)}
+.mm-root .chip:hover,.mm-root .chip:focus-visible{background:rgba(157,180,245,.2)}
+.mm-root .loadmore{min-height:36px;margin:6px 0 0;padding:0 14px;border-radius:18px;border:1px solid var(--edge2);font-size:13px;color:var(--accent-strong);display:block}
+.mm-root .loadmore:hover,.mm-root .loadmore:focus-visible{background:rgba(157,180,245,.16)}
+.mm-root .fact small.when{color:var(--accent-strong)}
+.mm-root .fact small.over{color:var(--quiet);font-style:italic}
+.mm-root .fact.past p{color:var(--muted)}
+.mm-root .fact.past::before{opacity:.35}
 .mm-root #more{position:fixed;z-index:6;min-width:44px;height:44px;padding:0 6px;background:none;opacity:0;transform:translateY(10px);visibility:hidden;pointer-events:none;transition:opacity .35s var(--ease) .35s,transform .45s var(--ease) .35s,visibility 0s .8s}
 .mm-root #more span{display:flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:16px;background:rgba(14,21,38,.72);border:1px solid var(--edge2);font-size:12.5px;font-weight:600;color:var(--accent-strong);backdrop-filter:blur(8px)}
 .mm-root #more:hover span{background:rgba(157,180,245,.18)}
@@ -306,8 +323,8 @@ onBeforeUnmount(() => {
 @keyframes mm-pillin{from{opacity:0;transform:translateX(-50%) translateY(16px)}to{opacity:1;transform:translateX(-50%)}}
 .mm-root #sbody.anim h3,.mm-root #sbody.anim li,.mm-root #sbody.anim .meta2{animation:mm-rise .42s var(--ease) both;animation-delay:calc(.12s + var(--i,0)*34ms)}
 .mm-root #sheet.anim .shead{animation:mm-fadein .35s var(--ease) both}
-.mm-root #list.on li,.mm-root #list.on .lg{animation:mm-rise .45s var(--ease) both;animation-delay:calc(.08s + var(--i,0)*24ms)}
-.mm-root #list.on h3{animation:mm-fadein .5s ease both;animation-delay:calc(.06s + var(--i,0)*24ms)}
+.mm-root #list.on .st:not(h3),.mm-root #list.on .lg{animation:mm-rise .45s var(--ease) both;animation-delay:calc(.08s + var(--i,0)*24ms)}
+.mm-root #list.on h3.st{animation:mm-fadein .5s ease both;animation-delay:calc(.06s + var(--i,0)*24ms)}
 .mm-root #res.in button,.mm-root #res.in .none{animation:mm-rise .3s var(--ease) both;animation-delay:calc(var(--i,0)*40ms)}
 .mm-root #res.in{animation:mm-rise .3s var(--ease)}
 .mm-root .sbox{animation:mm-fadein .3s ease .08s both}
@@ -333,6 +350,6 @@ onBeforeUnmount(() => {
 .mm-root #list .fact p{margin:0;font-size:15px;line-height:1.42}
 .mm-root #list .fact small{display:block;margin-top:2px;font-size:12.5px;color:var(--muted)}
 .mm-root #list .fact::before{content:"";position:absolute;left:-3px;top:17px;width:5px;height:5px;border-radius:50%;background:#8fa0c4;opacity:.8}
-.mm-root #list ul{list-style:none;margin:0;padding:0}
+.mm-root #list ul{list-style:none;margin:0;padding:0;content-visibility:auto;contain-intrinsic-size:auto 400px}
 .mm-root #list h3 b{font-weight:600;color:var(--accent);letter-spacing:.06em}
 </style>

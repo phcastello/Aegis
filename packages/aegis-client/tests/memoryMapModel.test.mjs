@@ -140,3 +140,54 @@ test('a node that only appears in a link is still a star, so its link is kept', 
   assert.equal(built.links.length, 1);
   assert.ok(!built.indexById.has('lonely'), 'a node with nothing at all stays out');
 });
+
+// Groups sent by the server: the star sits in its primary group, every group it belongs to is listed.
+const serverGroup = (key, kind, members, extra = {}) => ({ key, kind, entityId: null, label: key, featured: false, members, ...extra });
+test('server groups place each star in its primary group and list every membership', () => {
+  const data = memoryData({ count: 6 });
+  data.groups = [
+    serverGroup('e:n0', 'entity', ['n0', 'n1', 'n2'], { entityId: 'n0', label: 'Ana Exemplo', featured: true }),
+    serverGroup('t:jogo', 'type', ['n1', 'n3', 'n4', 'n5', 'owner', 'ghost'])
+  ];
+  data.nodes.find(node => node.id === 'n1').group = 'e:n0';
+  const built = model.buildMapModel(data);
+  const entity = built.groups.find(group => group.key === 'e:n0');
+  assert.equal(entity.caption, 'Ana Exemplo');
+  assert.equal(entity.featured, true);
+  assert.deepEqual(entity.members, [built.indexById.get('n0'), built.indexById.get('n1'), built.indexById.get('n2')]);
+  const star = built.stars[built.indexById.get('n1')];
+  assert.equal(built.groups[star.group].key, 'e:n0', 'primary group is the one the server names');
+  assert.deepEqual(star.groups.map(index => built.groups[index].key), ['e:n0', 't:jogo']);
+  assert.ok(built.groups.every(group => !group.members.includes(built.owner)), 'the owner is never a member');
+  assert.ok(!built.groups.some(group => group.members.length === 0), 'unknown members are dropped');
+});
+
+test('stars without a server primary group fall to the families, and a new kind still gets a group', () => {
+  const data = memoryData({ count: 5 });
+  data.groups = [serverGroup('t:lugar-novo', 'type', ['n0', 'n1'])];
+  const built = model.buildMapModel(data);
+  for (const star of built.stars) if (!star.isOwner) assert.ok(star.group >= 0, `${star.name} has a group`);
+  const family = built.groups[built.stars[built.indexById.get('n3')].group];
+  assert.equal(family.key.startsWith('f:'), true);
+  assert.equal(built.groups.find(group => group.key === 't:lugar-novo').kind, 'type');
+  assert.equal(built.groups.find(group => group.key === 't:lugar-novo').community, false);
+});
+
+test('a member listed twice is counted once and a missing groups field keeps today\'s families', () => {
+  const data = memoryData({ count: 4 });
+  data.groups = [serverGroup('b:amigo', 'bond', ['n0', 'n0', 'n1'])];
+  assert.equal(model.buildMapModel(data).groups.find(group => group.key === 'b:amigo').members.length, 2);
+  const plain = model.buildMapModel(memoryData({ count: 4 }));
+  assert.ok(plain.groups.every(group => group.featured === false));
+});
+
+test('searchGroups finds group names, featured first, and stays empty for a blank query', () => {
+  const data = memoryData({ count: 6 });
+  data.groups = [
+    serverGroup('b:amigo', 'bond', ['n0', 'n1'], { label: 'Amigos do dono' }),
+    serverGroup('t:amigo', 'type', ['n2', 'n3', 'n4'], { label: 'Amigo de viagem', featured: true })
+  ];
+  const built = model.buildMapModel(data);
+  assert.deepEqual(model.searchGroups(built, 'amig').map(group => group.key), ['t:amigo', 'b:amigo']);
+  assert.deepEqual(model.searchGroups(built, '   '), []);
+});

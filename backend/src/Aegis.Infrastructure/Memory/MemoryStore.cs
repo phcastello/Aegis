@@ -345,31 +345,64 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
         return withEvidence.Except(withValid).ToHashSet();
     }
 
-    // Six set-based reads, no per-node queries. Caps are applied by MemoryMapService.
-    public async Task<MemoryMapSource> LoadMapSourceAsync(CancellationToken ct)
+    // Set-based reads, no per-node queries. The capped form feeds the sentinels; the full form feeds the map, whose groups
+    // must read every active memory. Caps of what is drawn are applied by MemoryMapService.
+    public Task<MemoryMapSource> LoadMapSourceAsync(CancellationToken ct) => LoadMapAsync(false, ct);
+
+    public Task<MemoryMapSource> LoadFullMapSourceAsync(CancellationToken ct) => LoadMapAsync(true, ct);
+
+    private async Task<MemoryMapSource> LoadMapAsync(bool all, CancellationToken ct)
     {
         var entities = await db.MemoryEntities.AsNoTracking().Where(e => e.RetiredAt == null).ToListAsync(ct);
         var aliases = await db.MemoryEntityAliases.AsNoTracking()
             .Where(a => db.MemoryEntities.Any(e => e.Id == a.EntityId && e.RetiredAt == null)).ToListAsync(ct);
-        var relations = await db.MemoryRelations.AsNoTracking()
+        var relationQuery = db.MemoryRelations.AsNoTracking()
             .Where(r => r.Status == MemoryStatus.Active &&
                 db.MemoryEntities.Any(e => e.Id == r.SubjectEntityId && e.RetiredAt == null) &&
                 db.MemoryEntities.Any(e => e.Id == r.ObjectEntityId && e.RetiredAt == null) &&
                 db.MemoryRelationEvidences.Any(v => v.RelationId == r.Id &&
                     db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active)))
-            .OrderByDescending(r => r.CreatedAt).ThenBy(r => r.Id)
-            .Take(MemoryMapService.MaxLinks + 1).ToListAsync(ct);
-        var relationIds = relations.Select(r => r.Id).ToArray();
-        var evidence = await db.MemoryRelationEvidences.AsNoTracking()
-            .Where(v => relationIds.Contains(v.RelationId) &&
-                db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active)).ToListAsync(ct);
-        var memories = await db.MemoryRecords.AsNoTracking().Where(m => m.Status == MemoryStatus.Active)
-            .OrderByDescending(m => m.CreatedAt).ThenBy(m => m.Id)
-            .Take(MemoryMapService.MaxFacts + 1).ToListAsync(ct);
-        var memoryIds = memories.Select(m => m.Id).ToArray();
+            .OrderByDescending(r => r.CreatedAt).ThenBy(r => r.Id);
+        var relations = await (all ? relationQuery : relationQuery.Take(MemoryMapService.MaxLinks + 1)).ToListAsync(ct);
+        var evidenceQuery = db.MemoryRelationEvidences.AsNoTracking()
+            .Where(v => db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active));
+        if (!all)
+        {
+            var relationIds = relations.Select(r => r.Id).ToArray();
+            evidenceQuery = evidenceQuery.Where(v => relationIds.Contains(v.RelationId));
+        }
+        var evidence = await evidenceQuery.ToListAsync(ct);
+        var memoryQuery = db.MemoryRecords.AsNoTracking().Where(m => m.Status == MemoryStatus.Active)
+            .OrderByDescending(m => m.LastConfirmedAt ?? m.CreatedAt).ThenBy(m => m.Id);
+        var memories = await (all ? memoryQuery : memoryQuery.Take(MemoryMapService.MaxFacts + 1)).ToListAsync(ct);
+        var participantQuery = db.MemoryParticipants.AsNoTracking().Where(p => p.Link == MemoryParticipantLink.Resolved);
+        if (all) participantQuery = participantQuery.Where(p => db.MemoryRecords.Any(m => m.Id == p.ClaimId && m.Status == MemoryStatus.Active));
+        else
+        {
+            var memoryIds = memories.Select(m => m.Id).ToArray();
+            participantQuery = participantQuery.Where(p => memoryIds.Contains(p.ClaimId));
+        }
+        var participants = await participantQuery.OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).ToListAsync(ct);
+        // The first day a claim was told is the earliest of its evidence, read in one grouped query (the import day is not it).
+        var firstTold = await db.MemoryEvidences.AsNoTracking()
+            .Where(v => db.MemoryRecords.Any(m => m.Id == v.MemoryId && m.Status == MemoryStatus.Active))
+            .GroupBy(v => v.MemoryId).Select(g => new { Id = g.Key, First = g.Min(v => v.ObservedAt) })
+            .ToDictionaryAsync(x => x.Id, x => x.First, ct);
+        return new(entities, aliases, relations, evidence, memories, participants, firstTold);
+    }
+
+    // Names, aliases and merge links of every live entity, and the active claims whose text holds the query (cut at limit).
+    public async Task<MemoryMapSearchSource> SearchMapAsync(string query, int limit, CancellationToken ct)
+    {
+        var entities = await db.MemoryEntities.AsNoTracking().Where(e => e.RetiredAt == null).ToListAsync(ct);
+        var aliases = await db.MemoryEntityAliases.AsNoTracking()
+            .Where(a => db.MemoryEntities.Any(e => e.Id == a.EntityId && e.RetiredAt == null)).ToListAsync(ct);
+        var needle = query.ToLowerInvariant();
+        var memories = await db.MemoryRecords.AsNoTracking().Where(m => m.Status == MemoryStatus.Active && m.Content.ToLower().Contains(needle))
+            .OrderByDescending(m => m.LastConfirmedAt ?? m.CreatedAt).ThenBy(m => m.Id).Take(limit).ToListAsync(ct);
+        var ids = memories.Select(m => m.Id).ToArray();
         var participants = await db.MemoryParticipants.AsNoTracking()
-            .Where(p => p.Link == MemoryParticipantLink.Resolved && memoryIds.Contains(p.ClaimId))
-            .OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).ToListAsync(ct);
-        return new(entities, aliases, relations, evidence, memories, participants);
+            .Where(p => p.Link == MemoryParticipantLink.Resolved && ids.Contains(p.ClaimId)).ToListAsync(ct);
+        return new(entities, aliases, memories, participants);
     }
 }

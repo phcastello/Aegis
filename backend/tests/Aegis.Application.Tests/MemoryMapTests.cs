@@ -153,6 +153,7 @@ public sealed class MemoryMapTests
     {
         var g = new Graph();
         var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        owner.MarkOwner(Now);
         var lia = g.Entity("Lia Prado", "person");
         var bruno = g.Entity("Bruno Teles", "person");
         var fact = g.Memory("Lia e Bruno Teles vieram ao jantar.");
@@ -333,19 +334,19 @@ public sealed class MemoryMapTests
     }
 
     [Fact]
-    public void Node_cap_drops_links_and_marks_truncated()
+    public void Every_entity_is_a_node_and_only_the_links_are_capped()
     {
         var g = new Graph();
-        var people = Enumerable.Range(0, MemoryMapService.MaxNodes + 1).Select(i => g.Entity($"Pessoa {i:D4}")).ToArray();
+        var people = Enumerable.Range(0, 1001).Select(i => g.Entity($"Pessoa {i:D4}")).ToArray();
         for (var i = 0; i < people.Length - 1; i++)
             g.Link(people[i], "KNOWS", people[i + 1], g.Memory($"Pessoa {i:D4} conhece a Pessoa {i + 1:D4}"));
 
         var map = g.Build();
 
-        Assert.True(map.Truncated);
-        Assert.True(map.Nodes.Count <= MemoryMapService.MaxNodes);
-        var nodeIds = map.Nodes.Select(n => n.Id).ToHashSet();
-        Assert.All(map.Links, l => { Assert.Contains(l.From, nodeIds); Assert.Contains(l.To, nodeIds); });
+        Assert.False(map.Truncated);
+        Assert.Equal(people.Length, map.Nodes.Count);
+        Assert.Equal(people.Length - 1, map.Links.Count);
+        Assert.All(map.Links, l => Assert.Contains(l.From, map.Nodes.Select(n => n.Id)));
     }
 
     [Fact]
@@ -396,6 +397,7 @@ public sealed class MemoryMapTests
     {
         var g = new Graph();
         var owner = g.Entity(MemoryHybridRetriever.PersonalHubName, "person");
+        owner.MarkOwner(Now);
         var ana = g.Entity("Ana Souza");
         g.Link(owner, "FRIEND_OF", ana, g.Memory("Ana é amiga de casa."));
         g.Memory($"Hoje {MemoryHybridRetriever.PersonalHubName} falou com Ana Souza.");
@@ -404,7 +406,6 @@ public sealed class MemoryMapTests
 
         var ownerNode = nodes.Single(n => n.Id == owner.Id);
         Assert.True(ownerNode.IsOwner);
-        Assert.Equal(MemoryHybridRetriever.IsPersonalHub(ownerNode.Name), ownerNode.IsOwner);
         Assert.Empty(ownerNode.Mentions);
         Assert.Single(nodes.Single(n => n.Id == ana.Id).Mentions);
         Assert.False(nodes.Single(n => n.Id == ana.Id).IsOwner);
