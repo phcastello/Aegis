@@ -14,24 +14,28 @@ namespace Aegis.MemoryAdmin;
 public static class AdminCommands
 {
     public const string Usage = "Usage: Aegis.MemoryAdmin status|recover --state <dir> | edit <plan.json> --state <dir> [--apply] | " +
-        "revert <run id> --state <dir> [--apply]. import and ask are not available in this build.";
+        "import <batch-dir> --provider <name> --decisions <file> [--only <file>] --state <dir> [--apply] | " +
+        "revert <run id> --state <dir> [--apply]. ask is not available in this build.";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
     public static async Task<int> RunAsync(string[] args, string connectionString, TimeProvider clock, TextWriter output, CancellationToken ct)
     {
         var positional = new List<string>();
-        string? state = null;
+        string? state = null, provider = null, decisions = null, only = null;
         var apply = false;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--state" && i + 1 < args.Length) state = args[++i];
+            else if (args[i] == "--provider" && i + 1 < args.Length) provider = args[++i];
+            else if (args[i] == "--decisions" && i + 1 < args.Length) decisions = args[++i];
+            else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
             else if (args[i] == "--apply") apply = true;
             else if (args[i].StartsWith("--", StringComparison.Ordinal)) return Fail(output, "unknown option");
             else positional.Add(args[i]);
         }
         if (positional.Count == 0) return Fail(output, Usage);
-        if (positional[0] is "import" or "ask") return Fail(output, positional[0] + " is not available in this build");
+        if (positional[0] == "ask") return Fail(output, "ask is not available in this build");
         if (state is null || string.IsNullOrWhiteSpace(connectionString)) return Fail(output, Usage);
 
         var stateDir = Path.GetFullPath(state);
@@ -91,6 +95,31 @@ public static class AdminCommands
                 output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run = revertRun, committed = done.Committed,
                     removed = done.Removed, restored = done.Restored, changed = done.Changed, absent = done.Absent, kept = done.Kept,
                     counts = Counts(done.Entries) }, Json));
+                return 0;
+            }
+            case "import" when positional.Count == 2 && provider is not null && decisions is not null:
+            {
+                var input = new StagingInput(positional[1], provider, decisions, only);
+                var batchFiles = new[] { File.ReadAllBytes(Path.Combine(input.BatchDir, "lote.jsonl")),
+                    File.ReadAllBytes(Path.Combine(input.BatchDir, "manifesto.json")), File.ReadAllBytes(decisions), Encoding.UTF8.GetBytes(provider),
+                    only is null ? Array.Empty<byte>() : File.ReadAllBytes(only) };
+                var hash = DryRunGuard.InputHash("import", batchFiles);
+                if (!apply)
+                {
+                    var dry = await StagingImport.RunAsync(db, stateDir, input, "dry-" + Guid.NewGuid().ToString("N"), true, clock, null, ct);
+                    DryRunGuard.Save(stateDir, new DryRunRecord(hash, dry.Fingerprint, clock.GetUtcNow()));
+                    output.WriteLine(JsonSerializer.Serialize(new { mode = "dry-run", inputHash = hash, counts = dry.Counts }, Json));
+                    return 0;
+                }
+                var record = DryRunGuard.Load(stateDir, hash);
+                string? Gate(MemorySnapshot before) => DryRunGuard.CheckApply(record, MemoryFingerprint.Of(before));
+                // Apply runs the dry run again first: a pending decision or a changed state refuses the whole import.
+                var precheck = await StagingImport.RunAsync(db, stateDir, input, "dry-" + Guid.NewGuid().ToString("N"), true, clock, Gate, ct);
+                if (precheck.Counts.GetValueOrDefault("needs_decision") > 0)
+                    throw new AdminRefusedException("import refused: decisions are still needed");
+                var importRun = Guid.NewGuid().ToString("N");
+                var done = await StagingImport.RunAsync(db, stateDir, input, importRun, false, clock, Gate, ct);
+                output.WriteLine(JsonSerializer.Serialize(new { mode = "apply", run = importRun, committed = done.Committed, counts = done.Counts }, Json));
                 return 0;
             }
             default:
