@@ -277,3 +277,9 @@ Desligar a chave volta à leitura e ao extrator antigos sobre a mesma tabela. O 
 - Cenários classificados antes de rodar: memória indispensável, complementar, irrelevante, enganosa e evidência insuficiente.
 - Histórias contrafactuais: a mesma história com um só dado trocado, e a mesma pergunta.
 - Contagem separada: esperadas, propostas, aceitas, persistidas, integralmente corretas e indevidas.
+
+## Medição da lembrança local da voz (s6, sem mudança na recuperação)
+Máquina: Linux kernel 6.12, PostgreSQL 16 e SDK .NET 8 em contêineres descartáveis, 3 CPUs e 4 GB; dados inventados com 856 entidades (25 homônimas, 120 apelidos), 1.500 memórias e 4.062 participantes, sem relações semeadas. Medição opt-in com AEGIS_MEMORY_VOICE_PERF=1.
+Voz local sem limite, 200 chamadas após aquecimento: p50 501 ms, p95 900 ms, máximo 1.043 ms; 172 de 200 passariam de 250 ms; 14 consultas por chamada. Primeira chamada após iniciar: 2.100 ms e 22 consultas. Ninguém citado: cerca de 207 ms; nome homônimo: cerca de 790 ms.
+Listar os nomes (base de todas as buscas): p50 48 ms, p95 65 ms. Esquecer (alcance, caminho explícito): p50 1.345 ms, máximo 1.619 ms. Busca de nomes do memory_remember: p50 67 ms, máximo 96 ms.
+Nada foi alterado na recuperação. Pendente: achar o custo dominante (suspeitos: rotular homônimos e cerca de 14 consultas fixas por chamada) e corrigi-lo com o menor passo, comparando os ids devolvidos antes e depois.
