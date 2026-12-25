@@ -261,10 +261,10 @@ public sealed class MemoryRegressionTests
         Assert.Contains("planejado", Between(observed, "pintar a varanda", "}"));
 
         var lines = (await InitiativeSource.ReadContextAsync(store, db, Now, default)).Memories;
-        var initiativeDone = Assert.Single(lines, x => x.Contains("visitar o Farol"));
-        Assert.Contains("realizado", initiativeDone);
-        Assert.DoesNotContain("planejado", initiativeDone);
-        Assert.Contains("planejado", Assert.Single(lines, x => x.Contains("pintar a varanda")));
+        var initiativeDone = Assert.Single(lines, x => x.Line.Contains("visitar o Farol"));
+        Assert.Contains("realizado", initiativeDone.Line);
+        Assert.DoesNotContain("planejado", initiativeDone.Line);
+        Assert.Contains("planejado", Assert.Single(lines, x => x.Line.Contains("pintar a varanda")).Line);
     }, null);
 
     private static string Between(string text, string start, string end)

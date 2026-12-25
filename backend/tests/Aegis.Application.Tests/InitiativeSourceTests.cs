@@ -116,7 +116,7 @@ public sealed class InitiativeSourceTests
 
         Assert.Equal("Prazo da matrícula", Assert.Single(batch.Observations).Subject);
         using var ledger = JsonDocument.Parse(batch.Cursor!);
-        var failed = ledger.RootElement.EnumerateArray().Single(x => x.GetProperty("reason").GetString() == "research_failed");
+        var failed = ledger.RootElement.GetProperty("ledger").EnumerateArray().Single(x => x.GetProperty("reason").GetString() == "research_failed");
         Assert.Equal(DateOnly.FromDateTime(Now.UtcDateTime).AddDays(1).ToString("yyyy-MM-dd"), failed.GetProperty("next").GetString());
     }
 
@@ -136,13 +136,63 @@ public sealed class InitiativeSourceTests
 
     private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
         IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null) =>
-        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(memories ?? [], [], blockedNames ?? [])),
+        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories), [], blockedNames ?? [])),
             null, new FixedClock(clock ?? Now), null);
 
-    private static string Think(string subject, string question, int days) => JsonSerializer.Serialize(new
+    // Test memories are not near in time; the key keeps their order in the rotation.
+    private static List<InitiativeMemory> Memories(IReadOnlyList<string>? lines) =>
+        (lines ?? []).Select((line, index) => new InitiativeMemory(Guid.NewGuid(), line, index.ToString("D5"), false)).ToList();
+
+    private static string Think(string subject, string question, int days, int[]? supports = null) => JsonSerializer.Serialize(new
     {
-        items = new[] { new { subject, publicQuestion = question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = days } }
+        items = new[] { new { subject, publicQuestion = question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = days, supports = supports ?? [] } }
     });
+
+    [Fact]
+    public async Task EveryMemoryIsSentWithinTenRoundsAndNoRoundPassesTheBudget()
+    {
+        var lines = Enumerable.Range(0, 1500).Select(index => $"Memória fictícia {index:D4}: " + new string('x', 120)).ToList();
+        var seen = new HashSet<string>();
+        string? cursor = null;
+        var rounds = 0;
+        while (seen.Count < lines.Count && rounds < 10)
+        {
+            var model = new QueueModel("{\"items\":[]}");
+            var batch = await Source(model, new FakeResearcher(), memories: lines).ReadAsync(cursor, null, Context(), default);
+            cursor = batch.Cursor;
+            rounds++;
+            using var input = JsonDocument.Parse(model.Inputs.Single());
+            var sent = input.RootElement.GetProperty("memories").EnumerateArray().Select(item => item.GetProperty("text").GetString()!).ToList();
+            Assert.True(sent.Sum(text => text.Length) <= 40_000);
+            Assert.Equal(sent.Count, sent.Distinct().Count());
+            seen.UnionWith(sent);
+        }
+        Assert.Equal(lines.Count, seen.Count);
+        Assert.True(rounds <= 10);
+    }
+
+    [Fact]
+    public async Task AnOldLedgerCursorIsStillReadAndKeepsItsEntries()
+    {
+        const string old = """[{"subject":"Prazo da matrícula","question":null,"outcome":"silent","reason":"not_relevant","date":"2027-02-01","next":"2027-03-20"}]""";
+        var batch = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher())
+            .ReadAsync(old, null, Context(), default);
+
+        Assert.Equal("no_new_subject", batch.Round);
+        Assert.Contains("\"subject\":\"Prazo da matr", batch.Cursor);
+    }
+
+    [Fact]
+    public async Task TheJudgeGetsTheSupportingMemoryAndNotAnUnrelatedOne()
+    {
+        var model = new QueueModel(Think("Prazo da matrícula", Question, 30, [1]), Judge(notify: false, "not_relevant"));
+        await Source(model, new FakeResearcher(), memories: ["Vou fazer a matrícula do curso de enfermagem em fevereiro.",
+            "Comprei pão na padaria da esquina ontem."]).ReadAsync(null, null, Context(), default);
+
+        var judgeInput = model.Inputs[1];
+        Assert.Contains("enfermagem", judgeInput);
+        Assert.DoesNotContain("padaria", judgeInput);
+    }
 
     private static string Judge(bool notify, string reason, string? text = null) =>
         JsonSerializer.Serialize(new { notify, reason, text });
@@ -174,8 +224,12 @@ public sealed class InitiativeSourceTests
     {
         private readonly Queue<string> queue = new(responses);
 
+        // The evidence sent to each call, in order: think first, then judge.
+        public List<string> Inputs { get; } = [];
+
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         {
+            Inputs.Add(request.Request.InputItems![1].GetProperty("content").GetString()!);
             var content = queue.Dequeue();
             return Task.FromResult(new ModelToolResponse(content, "fixture", "fixture", ModelPurpose.Chat, [], [], null, null,
                 new("fixture", "fixture", true, 1, "{}", 200, null, null, null)));

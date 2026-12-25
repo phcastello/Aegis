@@ -285,7 +285,8 @@ public static class DependencyInjection
                 provider.GetRequiredService<Aegis.Application.Memory.IMemoryStore>(),
                 provider.GetRequiredService<Aegis.Infrastructure.Persistence.AegisDbContext>(), now, ct),
             provider.GetService<Aegis.Application.Sentinels.INoticeLessons>(), provider.GetService<TimeProvider>(),
-            provider.GetService<Microsoft.Extensions.Logging.ILogger<Aegis.Infrastructure.Sentinels.InitiativeSource>>()));
+            provider.GetService<Microsoft.Extensions.Logging.ILogger<Aegis.Infrastructure.Sentinels.InitiativeSource>>(),
+            provider.GetService<Aegis.Application.Memory.MemoryClaimRetriever>()));
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();
