@@ -103,6 +103,16 @@ public sealed class InitiativeSourceTests
     }
 
     [Fact]
+    public async Task AnAnswerWithASentenceAndAFenceAroundTheObjectIsRead()
+    {
+        var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
+        var model = new QueueModel("Pensei no que vence antes.\n```json\n" + Think("Prazo da matrícula", Question, 30) + "\n```",
+            "```json\n" + Judge(notify: true, "deadline_near", text) + "\n```");
+        var batch = await Source(model, new FakeResearcher()).ReadAsync(null, null, Context(), default);
+        Assert.Equal(text, Assert.Single(batch.Observations).Text);
+    }
+
+    [Fact]
     public async Task AFailedResearchIsTriedAgainTomorrowAndKeepsTheOtherQuestion()
     {
         var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";

@@ -48,8 +48,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private const int JudgeBudget = 6_000;
     private const int MaximumNoticeLength = 400;
     private const int LedgerLimit = 60;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private const string ThinkPolicy = """
         Você pensa sobre a vida do proprietário para decidir se vale pesquisar algo na internet pública por iniciativa própria.
@@ -312,7 +311,12 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
 
     private static T Read<T>(string content)
     {
-        try { return JsonSerializer.Deserialize<T>(content.Trim(), Json) ?? throw new SentinelSourceException("sentinel_invalid_task_output"); }
+        // As in the researcher, the model may write prose or a fence before the object. The object must end the reply.
+        content = content.Trim();
+        if (content.EndsWith("```", StringComparison.Ordinal)) content = content[..^3].TrimEnd();
+        var start = content.IndexOf('{');
+        if (start < 0) throw new SentinelSourceException("sentinel_invalid_task_output");
+        try { return JsonSerializer.Deserialize<T>(content[start..], Json) ?? throw new SentinelSourceException("sentinel_invalid_task_output"); }
         catch (JsonException) { throw new SentinelSourceException("sentinel_invalid_task_output"); }
     }
 
