@@ -93,8 +93,25 @@ public sealed class MemoryExtractionWorker(IServiceScopeFactory scopes, MemoryAu
         catch (Exception) { logger.LogWarning("Memory legacy linking stopped: memory_legacy_link_failed"); }
     }
 
+    // The first recall of a process takes about a second (query compilation) and hands-free drops it at 250 ms.
+    // One local search at start pays that cost before anyone speaks. The result is discarded.
+    internal async Task WarmRecallAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var names = await scope.ServiceProvider.GetRequiredService<IMemoryStore>().ListEntityNamesAsync(ct);
+            var text = names.FirstOrDefault(x => !x.Entity.IsOwner).Name ?? "memória";
+            await scope.ServiceProvider.GetRequiredService<MemoryClaimRetriever>().SearchAsync(
+                new([text], [], null, null, null, 12, 3500, AllowEmbedding: false, Automatic: true), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception) { logger.LogWarning("Memory recall warm-up skipped: memory_unavailable"); }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (options.ClaimsEnabled) await WarmRecallAsync(stoppingToken);
         if (options.ClaimsEnabled) await LinkLegacyAsync(stoppingToken);
         if (!options.Enabled) return;
         while (!stoppingToken.IsCancellationRequested)
