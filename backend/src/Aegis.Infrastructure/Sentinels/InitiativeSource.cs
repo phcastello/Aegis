@@ -48,7 +48,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private const int JudgeBudget = 6_000;
     private const int MaximumNoticeLength = 400;
     private const int LedgerLimit = 60;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }; // accents as letters: fewer tokens
 
     private const string ThinkPolicy = """
         Você pensa sobre a vida do proprietário para decidir se vale pesquisar algo na internet pública por iniciativa própria.

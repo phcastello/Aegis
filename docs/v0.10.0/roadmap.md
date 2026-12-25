@@ -8,7 +8,7 @@ Situação em 2026-12-23. "Em uso" quer dizer publicado no servidor do propriet�
 | 1 | Sentinels (Gmail, histórico, conversa contínua) | Em uso |
 | 2 | Lembretes falados | Corrigido: mostra por que não falou, tem teste na hora, e o celular fala quando nenhum outro aparelho está em uso. Falta homologar no aparelho |
 | 3 | Proatividade contextual | Implementada: lições pela conversa e memória nas decisões de aviso. Falta homologar |
-| 4 | Proatividade investigativa | Implementada: a iniciativa própria pensa, pesquisa só com pergunta pública e julga antes de avisar. Falta homologar |
+| 4 | Proatividade investigativa | Implementada: a iniciativa própria percorre a memória inteira ao longo dos dias, pesquisa só com pergunta pública e julga antes de avisar. Vem desligada. Falta homologar |
 | 5 | Novas fontes | Em uso: notícias, clima, agenda, GitHub, contas, encomendas e tarefas. WhatsApp não bloqueia a versão |
 | 6 | Calibração | Por fazer, com a [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
 
