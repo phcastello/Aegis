@@ -52,6 +52,19 @@ public sealed class ScheduledTaskSourceTests
         Assert.Null(offer.LoginHelp);
     }
 
+    // Story: the model named the source "Feira (página de avisos)" and a fact read on the page was thrown away with the name.
+    [Fact]
+    public async Task ASourceNameThatCannotBeShownGivesWayToTheSiteAndKeepsTheFact()
+    {
+        const string url = "https://six.example.test/calendario";
+        var output = $$"""{"facts":[{"factKey":"six-invitational","materialKey":"calendar","text":"O calendário foi publicado.","sources":[{"publisher":"Six (página do calendário)","url":"{{url}}"}]}],"loginHelp":null}""";
+        var round = await Researcher(new FixtureModel(output, Reached(url))).ResearchAsync(Objective, [], 3, default);
+
+        Assert.Equal(0, round.RejectedFacts);
+        var link = Assert.Single(Assert.Single(round.Facts).Links);
+        Assert.Equal(("six.example.test", url), (link.Publisher, link.Url));
+    }
+
     [Fact]
     public async Task InvalidStructuredOutputRecordsAReasonAndNotifiesNothing()
     {

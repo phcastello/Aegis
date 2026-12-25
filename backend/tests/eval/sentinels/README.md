@@ -36,3 +36,10 @@ Cada linha tem estes campos:
 `backend/tests/Aegis.Application.Tests/EvalCasesTests.cs` confere cada linha: JSON válido, campos obrigatórios, `esperado` permitido, `id` único, `sentinel` igual ao nome do arquivo e a contagem por arquivo. Roda sem modelo.
 
 A execução com o modelo real fica fora do repositório: `artifacts/live-eval/run-eval.sh`. Ela só roda com a chave do proprietário, que o coordenador fornece.
+
+## Rodada de 2026-12-24
+
+- `licoes.jsonl` (13 casos): pares em que só a lição do proprietário ou uma memória muda. Usa os campos `lessons` e `personalContext`.
+- Os outros conjuntos rodaram com oito memórias sem relação misturadas em cada caso. Resultado: 83 de 90, contra 80 na primeira rodada; `licoes`, 13 de 13. O conjunto `chat` não foi repetido.
+- A rodada achou dois defeitos nas tarefas, já corrigidos: o fato verificado se perdia quando o nome da fonte tinha parênteses, e o cancelamento do que era acompanhado não gerava aviso.
+- Casos que ainda divergem do gabarito e são questão de critério: `agenda-005`, `noticias-005`, `noticias-008`, `juncao-004`, `juncao-009` e `tarefas-004`.

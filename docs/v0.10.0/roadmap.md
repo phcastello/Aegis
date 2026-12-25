@@ -10,7 +10,7 @@ Situação em 2026-12-23. "Em uso" quer dizer publicado no servidor do propriet�
 | 3 | Proatividade contextual | Implementada: lições pela conversa e memória nas decisões de aviso. Falta homologar |
 | 4 | Proatividade investigativa | Implementada: a iniciativa própria percorre a memória inteira ao longo dos dias, pesquisa só com pergunta pública e julga antes de avisar. Vem desligada. Falta homologar |
 | 5 | Novas fontes | Em uso: notícias, clima, agenda, GitHub, contas, encomendas e tarefas. WhatsApp não bloqueia a versão |
-| 6 | Calibração | Por fazer, com a [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
+| 6 | Calibração | Avaliação com modelo feita em 2026-12-24 (83 de 90, mais 13 de 13 nos casos de lições e memória). Falta a parte física da [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
 
 Entraram durante o desenvolvimento: memória nova ([contrato](memoria.md)), [mapa da memória](mapa-da-memoria.md), seletor de modelo, troca de provedor, configurações novas e licença do projeto. Todas em uso.
 
