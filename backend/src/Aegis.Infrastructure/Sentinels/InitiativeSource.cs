@@ -230,7 +230,9 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private static (List<InitiativeMemory> Items, string? Position) Window(IReadOnlyList<InitiativeMemory> memories, int reminderCharacters, string? position)
     {
         var near = Fit(memories.Where(memory => memory.Near), memory => memory.Line, NearBudget);
-        var rest = memories.Where(memory => !memory.Near).OrderBy(memory => memory.Key, StringComparer.Ordinal).ToList();
+        var sent = near.Select(memory => memory.Id).ToHashSet();
+        // Near memories that did not fit the near budget stay in the rotation, so a bulk load told on one day is still seen.
+        var rest = memories.Where(memory => !sent.Contains(memory.Id)).OrderBy(memory => memory.Key, StringComparer.Ordinal).ToList();
         var start = Math.Max(0, rest.FindIndex(memory => position is not null && string.CompareOrdinal(memory.Key, position) > 0));
         var rotation = rest.Skip(start).Concat(rest.Take(start));
         var slice = Fit(rotation, memory => memory.Line, ThinkBudget - reminderCharacters - near.Sum(memory => memory.Line.Length));

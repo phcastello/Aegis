@@ -135,13 +135,13 @@ public sealed class InitiativeSourceTests
     private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
 
     private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
-        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null) =>
-        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories), [], blockedNames ?? [])),
+        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null, bool near = false) =>
+        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories, near), [], blockedNames ?? [])),
             null, new FixedClock(clock ?? Now), null);
 
     // Test memories are not near in time; the key keeps their order in the rotation.
-    private static List<InitiativeMemory> Memories(IReadOnlyList<string>? lines) =>
-        (lines ?? []).Select((line, index) => new InitiativeMemory(Guid.NewGuid(), line, index.ToString("D5"), false)).ToList();
+    private static List<InitiativeMemory> Memories(IReadOnlyList<string>? lines, bool near = false) =>
+        (lines ?? []).Select((line, index) => new InitiativeMemory(Guid.NewGuid(), line, index.ToString("D5"), near)).ToList();
 
     private static string Think(string subject, string question, int days, int[]? supports = null) => JsonSerializer.Serialize(new
     {
@@ -169,6 +169,24 @@ public sealed class InitiativeSourceTests
         }
         Assert.Equal(lines.Count, seen.Count);
         Assert.True(rounds <= 10);
+    }
+
+    [Fact]
+    public async Task NearMemoriesBeyondTheNearBudgetStillReachTheRotation()
+    {
+        // A bulk load told on one day is all near in time; what does not fit the near budget must not be lost.
+        var lines = Enumerable.Range(0, 600).Select(index => $"Memória próxima {index:D4}: " + new string('x', 120)).ToList();
+        var seen = new HashSet<string>();
+        string? cursor = null;
+        for (var round = 0; round < 6 && seen.Count < lines.Count; round++)
+        {
+            var model = new QueueModel("{\"items\":[]}");
+            var batch = await Source(model, new FakeResearcher(), memories: lines, near: true).ReadAsync(cursor, null, Context(), default);
+            cursor = batch.Cursor;
+            using var input = JsonDocument.Parse(model.Inputs.Single());
+            seen.UnionWith(input.RootElement.GetProperty("memories").EnumerateArray().Select(item => item.GetProperty("text").GetString()!));
+        }
+        Assert.Equal(lines.Count, seen.Count);
     }
 
     [Fact]
