@@ -142,12 +142,126 @@ public sealed class InitiativeSourceTests
         Assert.NotEqual(Assert.Single(first.Observations).Id, Assert.Single(second.Observations).Id);
     }
 
+    [Theory]
+    [InlineData("Qual é o prazo da matrícula segundo a lei numero 198 de 2026?")]
+    [InlineData("Quais são as regras da resolução 45/2020 para bolsas de estudo?")]
+    [InlineData("Qual a versão 10.2.1 do programa oficial de matrícula?")]
+    [InlineData("Quais editais foram publicados entre 2019-2026 para bolsas?")]
+    [InlineData("Quais datas valem: 25/12/2026 e 01/01/2027 para a matrícula?")]
+    [InlineData("Quanto custa a taxa de R$ 1.234.567,89 no edital de bolsas?")]
+    [InlineData("Qual o prazo da matrícula do curso de rua técnica de enfermagem?")]
+    public async Task AQuestionCitingALawDateOrPriceIsResearched(string question)
+    {
+        Assert.Null(await RefusalOf(question));
+    }
+
+    [Theory]
+    [InlineData("Qual o prazo de entrega na rua das Flores, 120 em Curitiba?", "contains_street_number")]
+    [InlineData("Como funciona a av. Paulista, 1000 para a entrega?", "contains_street_number")]
+    [InlineData("Qual o telefone (11) 98765-4321 da secretaria de matrícula?", "contains_phone")]
+    [InlineData("Qual o telefone +55 11 98765-4321 do posto de saúde?", "contains_phone")]
+    [InlineData("Qual o CEP 12345-678 da unidade de matrícula?", "contains_postal_code")]
+    public async Task AStreetPhoneOrPostalCodeIsRefused(string question, string reason)
+    {
+        Assert.Equal(reason, await RefusalOf(question));
+    }
+
+    [Fact]
+    public async Task AFirstNameAsACommonLowerCaseWordIsNotRefused()
+    {
+        Assert.Null(await RefusalOf("Qual é o prazo do exame de marta no calendário oficial de matrícula?"));
+    }
+
+    [Fact]
+    public async Task AFirstNameCapitalisedMidSentenceIsRefused()
+    {
+        Assert.Equal("contains_person_name", await RefusalOf("Qual é o prazo do exame para a Marta no calendário oficial?"));
+    }
+
+    [Fact]
+    public async Task AFullPersonNameIsRefusedEvenWhenWrittenLowerCase()
+    {
+        Assert.Equal("contains_person_name", await RefusalOf("Quais são as notas de beatriz campos no curso técnico?"));
+    }
+
+    [Theory]
+    [InlineData("pessoa", true)]
+    [InlineData("PESSOAS", true)]
+    [InlineData("Person", true)]
+    [InlineData("people", true)]
+    [InlineData("", true)]
+    [InlineData(null, true)]
+    [InlineData("personagem", false)]
+    [InlineData("pessoal", false)]
+    [InlineData("local", false)]
+    public void OnlyRealPeopleKindsCountAsPeople(string? kind, bool person) =>
+        Assert.Equal(person, InitiativeSource.IsPersonKind(kind));
+
+    [Fact]
+    public async Task ATechnicalFailureIsRetriedInAnHourAndMovesTheRotation()
+    {
+        var model = new QueueModel("resposta sem objeto", "outra resposta sem objeto");
+        var batch = await Source(model, new FakeResearcher(), memories: ["Memória um.", "Memória dois."])
+            .ReadAsync(null, null, Context(), default);
+
+        Assert.Equal("model_output_invalid", batch.Round);
+        Assert.Equal(Now.AddHours(1), batch.RecheckAt);
+        Assert.Empty(batch.Observations);
+        using var state = JsonDocument.Parse(batch.Cursor!);
+        Assert.Equal("00001", state.RootElement.GetProperty("position").GetString());
+    }
+
+    [Fact]
+    public async Task AFailingDayStopsRetryingAfterThreeTries()
+    {
+        var model = new QueueModel("x", "x", "x", "x");
+        var cursor = (string?)null;
+        var rechecks = new List<DateTimeOffset?>();
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: Now.AddMinutes(attempt))
+                .ReadAsync(cursor, null, Context(), default);
+            cursor = batch.Cursor;
+            rechecks.Add(batch.RecheckAt);
+        }
+        Assert.All(rechecks.Take(3), recheck => Assert.NotNull(recheck));
+        Assert.Null(rechecks[3]);
+    }
+
+    [Fact]
+    public async Task ThreeDaysWithoutASuccessfulRoundRaiseOneIncidentUntilItWorksAgain()
+    {
+        var incidents = new List<string?>();
+        string? cursor = null;
+        // Days 1 to 4 fail, day 5 works (nothing to ask), days 6 to 8 fail again.
+        var days = new[] { false, false, false, false, true, false, false, false };
+        for (var day = 0; day < days.Length; day++)
+        {
+            var model = new QueueModel(days[day] ? "{\"items\":[]}" : "x");
+            var clock = Now.AddDays(day);
+            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: clock)
+                .ReadAsync(cursor, null, Context(), default);
+            cursor = batch.Cursor;
+            incidents.Add(batch.Incident);
+        }
+        Assert.Equal(new string?[] { null, null, "model_output_invalid", null, null, null, null, "model_output_invalid" }, incidents);
+    }
+
     private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
 
     private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
-        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null, bool near = false) =>
-        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories, near), [], blockedNames ?? [])),
+        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null, bool near = false, IReadOnlyList<string>? blockedWords = null) =>
+        new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories, near), [], blockedNames ?? [], blockedWords ?? [])),
             null, new FixedClock(clock ?? Now), null);
+
+    // Asks one public question and returns what the round decided: the refusal code, or no refusal when the researcher was called.
+    private static async Task<string?> RefusalOf(string question)
+    {
+        var researcher = new FakeResearcher();
+        var batch = await Source(new QueueModel(Think("Assunto público", question, 30), Judge(notify: false, "not_relevant")), researcher,
+            blockedNames: ["Beatriz Campos"], blockedWords: ["Marta"]).ReadAsync(null, null, Context(), default);
+        return researcher.Calls.Count == 0 ? batch.Round : null;
+    }
 
     // Test memories are not near in time; the key keeps their order in the rotation.
     private static List<InitiativeMemory> Memories(IReadOnlyList<string>? lines, bool near = false) =>

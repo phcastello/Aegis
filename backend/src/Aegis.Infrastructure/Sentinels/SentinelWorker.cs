@@ -47,6 +47,8 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
     ILogger<SentinelProcessor>? log = null, GmailSenderRuleStore? senderRules = null, IEmailService? email = null)
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(3);
+    // The initiative thinks, researches and judges in one round: it gets a longer limit and a lease that outlasts it.
+    private static readonly TimeSpan InitiativeLease = InitiativeSource.RoundLimit + TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Retry = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan GmailDigestWindow = TimeSpan.FromMinutes(15);
     private const int MaximumDigestItems = 64;
@@ -76,7 +78,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var claim = await ClaimAsync(ct);
         if (claim is null) return false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        deadline.CancelAfter(claim.Sources.Any(s => s.Kind == InitiativeSource.SourceKind) ? InitiativeSource.RoundLimit : TimeSpan.FromMinutes(2));
         var polling = new List<SourceResult>();
         RecheckResult? recheck = null;
         var drafts = new List<DigestDraft>();
@@ -131,11 +133,11 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             if (pending?.Reason == SentinelEvaluator.AwaitingFollowUp && sentinel.NextRunAt <= now) pending = null;
             var poll = !flush && pending is null;
             if (poll) sentinel.NextRunAt = now.AddMinutes(sentinel.IntervalMinutes);
-            var token = Guid.NewGuid();
-            sentinel.LeaseToken = token;
-            sentinel.LeaseUntil = now + Lease;
             var rows = await db.SentinelSourceStates.AsNoTracking().Where(s => s.SentinelId == sentinel.Id)
                 .OrderBy(s => s.Kind).ToArrayAsync(ct);
+            var token = Guid.NewGuid();
+            sentinel.LeaseToken = token;
+            sentinel.LeaseUntil = now + (rows.Any(row => row.Kind == InitiativeSource.SourceKind) ? InitiativeLease : Lease);
             return new(sentinel.Id, token, sentinel.Objective, sentinel.IsGeneral, poll, flush, rows, pending);
         }, ct);
 
@@ -395,6 +397,7 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
                 foreach (var observation in result.Results)
                     newDecisions.Add(await SaveDecisionAsync(sentinel, result.Kind, observation, newDecisions, news, now, ct));
                 if (result.Batch?.Round is { } round) await RecordRoundAsync(sentinel.Id, result.Kind, round, now, ct);
+                if (result.Batch?.Incident is { } incident) await RecordIncidentAsync(sentinel, result.Kind, incident, now, ct);
                 if (result.Batch is not { } batch) continue;
                 var source = await db.SentinelSourceStates.SingleAsync(s => s.SentinelId == claim.Id && s.Kind == result.Kind, ct);
                 source.Cursor = batch.Cursor;
@@ -475,6 +478,18 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = failure.Kind, ObservationId = $"incident:{Guid.NewGuid():N}",
             ThreadKey = failure.Authentication is null ? "sync" : authenticationThread, ObservedAt = now, DecidedAt = now,
             Outcome = "source_incident", Reason = failure.Code, MessageId = message, ReferenceUrl = reconnectUrl,
+        });
+    }
+
+    // A source that cannot work tells the owner once in the conversation. The decision row keeps the reason for the history.
+    private async Task RecordIncidentAsync(Sentinel sentinel, string kind, string reason, DateTimeOffset now, CancellationToken ct)
+    {
+        var summary = InitiativeSource.Problem(reason);
+        var message = await NotifyAsync(sentinel, summary, SentinelNotificationPreview.FromSummary(summary), now, ct);
+        db.SentinelDecisions.Add(new()
+        {
+            Id = Guid.NewGuid(), SentinelId = sentinel.Id, SourceKind = kind, ObservationId = $"incident:{Guid.NewGuid():N}",
+            ThreadKey = "sync", ObservedAt = now, DecidedAt = now, Outcome = "source_incident", Reason = reason, MessageId = message,
         });
     }
 

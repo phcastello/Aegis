@@ -32,9 +32,10 @@ public sealed record SentinelSourceContext(string Objective, IReadOnlyList<Senti
     IReadOnlySet<string>? DecidedObservationIds = null);
 
 // Round is the recorded outcome of a source round (reason code), when the source reports one.
+// Incident is a reason the owner must hear once (the source is not working); the worker tells it in the conversation.
 public sealed record SentinelSourceBatch(string Cursor, IReadOnlyList<SentinelObservation> Observations,
     bool HasMore = false, bool Rebaselined = false, string? Round = null, IReadOnlyList<string>? SpamMessageIds = null,
-    DateTimeOffset? RecheckAt = null);
+    DateTimeOffset? RecheckAt = null, string? Incident = null);
 
 public interface ISentinelSource
 {

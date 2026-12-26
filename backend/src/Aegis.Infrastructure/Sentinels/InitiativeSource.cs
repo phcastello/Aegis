@@ -23,7 +23,9 @@ namespace Aegis.Infrastructure.Sentinels;
 public sealed record InitiativeMemory(Guid Id, string Line, string Key, bool Near);
 
 // What the owner's life says this round. BlockedNames are the owner's name and people known to memory: never public search terms.
-public sealed record InitiativeContext(IReadOnlyList<InitiativeMemory> Memories, IReadOnlyList<string> Reminders, IReadOnlyList<string> BlockedNames);
+// BlockedWords are single words of those names; they block only where the question writes them capitalised mid-sentence.
+public sealed record InitiativeContext(IReadOnlyList<InitiativeMemory> Memories, IReadOnlyList<string> Reminders, IReadOnlyList<string> BlockedNames,
+    IReadOnlyList<string>? BlockedWords = null);
 
 // One ledger entry per investigated subject. The question is kept only when it was researched, never for a refused one.
 public sealed record InitiativeEntry(string Subject, string? Question, string Outcome, string Reason, DateOnly Date, DateOnly Next);
@@ -47,7 +49,13 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private const int NearBudget = 15_000;
     private const int JudgeBudget = 6_000;
     private const int MaximumNoticeLength = 400;
+    private const int MaximumRetriesPerDay = 3;
+    // A round starts a new question only in its first minutes; the worker gives the whole round RoundLimit.
+    private static readonly TimeSpan NewQuestionUntil = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan RetryAfter = TimeSpan.FromHours(1);
+    public static readonly TimeSpan RoundLimit = TimeSpan.FromMinutes(6);
     private const int LedgerLimit = 60;
+    private static readonly HashSet<string> PersonKinds = new(StringComparer.OrdinalIgnoreCase) { "pessoa", "pessoas", "person", "people" };
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }; // accents as letters: fewer tokens
 
@@ -85,7 +93,9 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private sealed record ThinkOutput(List<ThinkItem>? Items);
     private sealed record ThinkItem(string? Subject, string? PublicQuestion, string? Why, int? RevisitDays, List<int>? Supports);
     // The cursor keeps the ledger and where the rotating slice stopped. A plain ledger array (older cursor) is still read.
-    private sealed record State(List<InitiativeEntry> Ledger, string? Position);
+    // Failure fields count technical failures of the day and of the streak; Covered and Pool measure the memory rotation.
+    private sealed record State(List<InitiativeEntry> Ledger, string? Position, DateOnly? Day = null, int Failures = 0,
+        DateOnly? FailingSince = null, bool Reported = false, string? LastFailure = null, int Covered = 0, int Pool = 0);
     private sealed record JudgeOutput(bool? Notify, string? Reason, string? Text);
 
     public string Kind => SourceKind;
@@ -97,24 +107,28 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         SentinelSourceContext context, CancellationToken ct)
     {
         if (context.AvailableNotices <= 0) return Silent(cursor, "daily_limit_reached");
+        var now = clock?.GetUtcNow() ?? DateTimeOffset.UtcNow;
+        var state = ReadState(cursor);
         try
         {
-            return await RunAsync(cursor, context.AvailableNotices, clock?.GetUtcNow() ?? DateTimeOffset.UtcNow, ct);
+            return await RunAsync(state, context.AvailableNotices, now, ct);
         }
-        catch (SentinelSourceException error) when (error.Message == "sentinel_invalid_task_output")
-        {
-            return Silent(cursor, "model_output_invalid");
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            return Silent(cursor, "evaluation_timeout");
-        }
-        catch (Exception error) when (error is not SentinelSourceException { Authentication: not null })
+        catch (Exception error) when (Technical(error, ct) is { } code)
         {
             log?.LogWarning("Initiative round failed: {Exception}.", error.GetType().Name);
-            return Silent(cursor, "evaluation_failed");
+            return Finish(state, code, [], "", DateOnly.FromDateTime(now.UtcDateTime), now);
         }
     }
+
+    // Technical failures are retried later. An authentication problem is not one: the worker reports it as it reports the other sources.
+    private static string? Technical(Exception error, CancellationToken ct) => error switch
+    {
+        SentinelSourceException { Authentication: not null } => null,
+        SentinelSourceException { Code: "sentinel_invalid_task_output" } => "model_output_invalid",
+        OperationCanceledException when ct.IsCancellationRequested => "evaluation_timeout",
+        OperationCanceledException => null,
+        _ => "evaluation_failed",
+    };
 
     // What the owner's life says now: active memories not silenced by the owner, reminders of the next 45 days, and the names no search may carry.
     public static async Task<InitiativeContext> ReadContextAsync(IMemoryStore store, AegisDbContext db, DateTimeOffset now, CancellationToken ct)
@@ -145,89 +159,158 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 reminder.DueAtUtc >= now && reminder.DueAtUtc <= now.AddDays(45))
             .OrderBy(reminder => reminder.DueAtUtc).ThenBy(reminder => reminder.Id).Take(40)
             .Select(reminder => new { reminder.Text, reminder.DueAtUtc }).ToArrayAsync(ct);
-        // Entity kinds are free text: an unknown kind counts as a person, because a wrong refusal costs less than a leaked name.
-        var people = source.Entities.Where(entity => entity.IsOwner || entity.EntityType is not { Length: > 0 } kind ||
-            kind.StartsWith("pess", StringComparison.OrdinalIgnoreCase) || kind.StartsWith("person", StringComparison.OrdinalIgnoreCase)).Select(entity => entity.Id).ToHashSet();
+        // Entity kinds are free text: an empty kind counts as a person, because a wrong refusal costs less than a leaked name.
+        // Other kinds count only when they name a person; "personagem" (a character) does not.
+        var people = source.Entities.Where(entity => entity.IsOwner || IsPersonKind(entity.EntityType)).Select(entity => entity.Id).ToHashSet();
         var blocked = people.Select(id => names[id]).Concat(source.Aliases.Where(alias => people.Contains(alias.EntityId)).Select(alias => alias.Alias))
-            .SelectMany(name => new[] { name }.Concat(name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(word => word.Length >= 3 && word.ToLowerInvariant() is not ("dos" or "das")))).Distinct().ToList();
-        return new(memories, reminders.Select(reminder => $"{reminder.DueAtUtc:yyyy-MM-dd}: {(reminder.Text.Length > 350 ? reminder.Text[..350] : reminder.Text)}").ToList(), blocked);
+            .Distinct().ToList();
+        var words = blocked.SelectMany(name => name.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Where(word => word.Length >= 3 && word.ToLowerInvariant() is not ("dos" or "das")).Distinct().ToList();
+        return new(memories, reminders.Select(reminder => $"{reminder.DueAtUtc:yyyy-MM-dd}: {(reminder.Text.Length > 350 ? reminder.Text[..350] : reminder.Text)}").ToList(),
+            blocked, words);
     }
+
+    // An empty kind counts as a person; other kinds only when they name one. "personagem" (a character) does not.
+    public static bool IsPersonKind(string? kind) => kind is not { Length: > 0 } || PersonKinds.Contains(kind);
 
     public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct) =>
         Task.FromResult<SentinelObservation?>(null);
 
-    private async Task<SentinelSourceBatch> RunAsync(string? cursor, int available, DateTimeOffset now, CancellationToken ct)
+    private async Task<SentinelSourceBatch> RunAsync(State state, int available, DateTimeOffset now, CancellationToken ct)
     {
         var today = DateOnly.FromDateTime(now.UtcDateTime);
-        var state = ReadState(cursor);
         var ledger = state.Ledger;
-        var personal = await readContext(now, ct);
-        var lessonTexts = lessons is null ? new List<string>() : (await lessons.ReadAsync(SourceKind, ct)).Select(lesson => lesson.Text).ToList();
+        InitiativeContext personal;
+        List<string> lessonTexts;
+        try
+        {
+            personal = await readContext(now, ct);
+            lessonTexts = lessons is null ? new List<string>() : (await lessons.ReadAsync(SourceKind, ct)).Select(lesson => lesson.Text).ToList();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            log?.LogWarning("Initiative memory read failed: {Exception}.", error.GetType().Name);
+            return Finish(state, "memory_read_failed", [], "", today, now);
+        }
         var reminders = Fit(personal.Reminders, reminder => reminder, RemindersBudget);
-        var (window, position) = Window(personal.Memories, reminders.Sum(reminder => reminder.Length), state.Position);
-        var questions = await ThinkAsync(window, reminders, lessonTexts, ledger, now, ct);
-        if (questions.Count == 0) return Silent(Serialize(ledger, position), "nothing_to_ask");
+        var (window, position, pool, shown) = Window(personal.Memories, reminders.Sum(reminder => reminder.Length), state.Position);
+        // Covered counts the rotation slices shown in this pass over the memories; a full pass starts a new one.
+        var covered = state.Covered + shown;
+        if (covered >= pool) covered = 0;
+        // A failed round still moves the position, so one bad slice cannot block the rotation forever.
+        var moved = state with { Position = position, Covered = covered, Pool = pool };
+        List<Question> questions;
+        try { questions = await ThinkAsync(window, reminders, lessonTexts, ledger, now, ct); }
+        catch (Exception error) when (Technical(error, ct) is { } code)
+        {
+            return Finish(moved, code, [], "", today, now);
+        }
+        if (questions.Count == 0) return Finish(moved, null, [], "nothing_to_ask", today, now);
 
         var observations = new List<SentinelObservation>();
         var round = "no_new_subject";
+        string? failure = null;
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         foreach (var question in questions)
         {
-            // The worker cuts a round at two minutes. A question that may not fit waits for tomorrow, so the first one is not lost.
-            if (elapsed.Elapsed > TimeSpan.FromSeconds(60)) break;
+            // The worker cuts a round at its limit. A question that may not fit waits for the next round, so the first one is not lost.
+            if (elapsed.Elapsed > NewQuestionUntil) break;
             var key = Fold(question.Subject);
             if (ledger.Any(entry => Fold(entry.Subject) == key && today < entry.Next)) continue;
-            if (Refusal(question.PublicQuestion, personal.BlockedNames) is { } refusal)
+            if (Refusal(question.PublicQuestion, personal.BlockedNames, personal.BlockedWords ?? []) is { } refusal)
             {
                 ledger = Record(ledger, question, null, "refused", refusal, today);
                 round = refusal;
                 continue;
             }
 
-            // The researcher gets only the public question: no history, no memory and none of the owner's own sentences about notices.
-            // One failed question is tried again tomorrow and does not cost the other one its turn.
-            SentinelTaskRound research;
             try
             {
-                try { research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false); }
-                // An unreadable answer is usually a one-off: one more try before leaving it for tomorrow.
-                catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_task_output")
+                // The researcher gets only the public question: no history, no memory and none of the owner's own sentences about notices.
+                // One failed question is tried again tomorrow and does not cost the other one its turn.
+                SentinelTaskRound research;
+                try
                 {
-                    research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false);
+                    try { research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false); }
+                    // An unreadable answer is usually a one-off: one more try before leaving it for the next round.
+                    catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_task_output")
+                    {
+                        research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false);
+                    }
                 }
-            }
-            catch (SentinelSourceException error) when (error.Authentication is null)
-            {
-                ledger = Record(ledger, question with { RevisitDays = 1 }, question.PublicQuestion, "silent", "research_failed", today);
-                round = "research_failed";
-                continue;
-            }
-            var facts = research.Facts.Where(fact => fact.Links.Count > 0).Take(MaximumFacts).ToList();
-            if (facts.Count == 0)
-            {
-                ledger = Record(ledger, question, question.PublicQuestion, "silent", "nothing_found", today);
-                round = "nothing_found";
-                continue;
-            }
+                catch (SentinelSourceException error) when (error.Authentication is null)
+                {
+                    ledger = Record(ledger, question with { RevisitDays = 1 }, question.PublicQuestion, "silent", "research_failed", today);
+                    failure = "research_failed";
+                    continue;
+                }
+                var facts = research.Facts.Where(fact => fact.Links.Count > 0).Take(MaximumFacts).ToList();
+                if (facts.Count == 0)
+                {
+                    ledger = Record(ledger, question, question.PublicQuestion, "silent", "nothing_found", today);
+                    round = "nothing_found";
+                    continue;
+                }
 
-            var verdict = await JudgeAsync(question, facts, personal, lessonTexts, ct);
-            var notify = verdict.Notify && verdict.Text is not null && observations.Count < available;
-            ledger = Record(ledger, question, question.PublicQuestion, notify ? "notified" : "silent", verdict.Reason, today);
-            if (!notify) { round = verdict.Reason; continue; }
+                var verdict = await JudgeAsync(question, facts, personal, lessonTexts, ct);
+                var notify = verdict.Notify && verdict.Text is not null && observations.Count < available;
+                ledger = Record(ledger, question, question.PublicQuestion, notify ? "notified" : "silent", verdict.Reason, today);
+                if (!notify) { round = verdict.Reason; continue; }
 
-            var links = facts.SelectMany(fact => fact.Links).DistinctBy(link => link.Url).ToList();
-            // The date keeps a later look at the same subject from being taken for the old notice.
-            var digest = Digest(Encoding.UTF8.GetBytes(question.Subject + "\n" + question.PublicQuestion + "\n" + today));
-            var factKey = "initiative-" + digest[..16].ToLowerInvariant();
-            observations.Add(new("initiative:" + digest, factKey, now, question.Subject, "",
-                verdict.Text!, null, links[0].Url, ConfirmedFact: new(factKey, "initiative", links)));
+                var links = facts.SelectMany(fact => fact.Links).DistinctBy(link => link.Url).ToList();
+                // The date keeps a later look at the same subject from being taken for the old notice.
+                var digest = Digest(Encoding.UTF8.GetBytes(question.Subject + "\n" + question.PublicQuestion + "\n" + today));
+                var factKey = "initiative-" + digest[..16].ToLowerInvariant();
+                observations.Add(new("initiative:" + digest, factKey, now, question.Subject, "",
+                    verdict.Text!, null, links[0].Url, ConfirmedFact: new(factKey, "initiative", links)));
+            }
+            catch (Exception error) when (Technical(error, ct) is { } code)
+            {
+                // Notices already found in this round are still delivered; the rest waits for the retry.
+                failure = code;
+                break;
+            }
         }
-        return new(Serialize(ledger, position), observations, Round: observations.Count > 0 ? InitiativeSelected : round);
+        return Finish(moved with { Ledger = ledger }, failure, observations, round, today, now);
     }
+
+    // Writes the round into the cursor and tells the worker when to come back. A technical failure is retried in an hour, at most
+    // three times a day. Three days in a row without a successful round raise one incident, again only after a success.
+    private static SentinelSourceBatch Finish(State state, string? failure, List<SentinelObservation> observations, string round,
+        DateOnly today, DateTimeOffset now)
+    {
+        var failures = state.Day == today ? state.Failures : 0;
+        DateOnly? since = failure is null ? null : state.FailingSince ?? today;
+        var reported = failure is not null && state.Reported;
+        string? incident = null;
+        if (failure is not null)
+        {
+            failures++;
+            if (!reported && since is { } start && today.DayNumber - start.DayNumber >= 2) { incident = failure; reported = true; }
+        }
+        var next = state with { Day = today, Failures = failures, FailingSince = since, Reported = reported, LastFailure = failure };
+        var recheck = failure is not null && failures <= MaximumRetriesPerDay ? now + RetryAfter : (DateTimeOffset?)null;
+        return new(Serialize(next), observations, Round: observations.Count > 0 ? InitiativeSelected : failure ?? round,
+            RecheckAt: recheck, Incident: incident);
+    }
+
+    // The owner's words for an incident: why the initiative has not been able to research.
+    public static string Problem(string code) =>
+        $"A iniciativa não conseguiu pesquisar nos últimos três dias: {PlainReason(code)}. Vou continuar tentando nas próximas rodadas.";
+
+    private static string PlainReason(string code) => code switch
+    {
+        "model_output_invalid" => "o modelo devolveu uma resposta que não pôde ser lida",
+        "evaluation_timeout" => "a rodada passou do tempo limite",
+        "research_failed" => "a pesquisa na internet falhou",
+        "memory_read_failed" => "não consegui ler a memória",
+        _ => "houve uma falha interna",
+    };
 
     // Near memories come first; the rest rotate by key from where the last round stopped, wrap at the end, and never repeat within a round.
     // A stored position that no longer exists is simply passed: the next key in order is the one that follows it.
-    private static (List<InitiativeMemory> Items, string? Position) Window(IReadOnlyList<InitiativeMemory> memories, int reminderCharacters, string? position)
+    private static (List<InitiativeMemory> Items, string? Position, int Pool, int Shown) Window(IReadOnlyList<InitiativeMemory> memories,
+        int reminderCharacters, string? position)
     {
         var near = Fit(memories.Where(memory => memory.Near), memory => memory.Line, NearBudget);
         var sent = near.Select(memory => memory.Id).ToHashSet();
@@ -236,7 +319,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var start = Math.Max(0, rest.FindIndex(memory => position is not null && string.CompareOrdinal(memory.Key, position) > 0));
         var rotation = rest.Skip(start).Concat(rest.Take(start));
         var slice = Fit(rotation, memory => memory.Line, ThinkBudget - reminderCharacters - near.Sum(memory => memory.Line.Length));
-        return (near.Concat(slice).ToList(), slice.Count > 0 ? slice[^1].Key : position);
+        return (near.Concat(slice).ToList(), slice.Count > 0 ? slice[^1].Key : position, rest.Count, slice.Count);
     }
 
     private async Task<List<Question>> ThinkAsync(List<InitiativeMemory> window, List<string> reminders, IReadOnlyList<string> lessonTexts,
@@ -322,7 +405,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     }
 
     // Returns the reason code when the public question carries personal data, otherwise null.
-    private static string? Refusal(string question, IReadOnlyList<string> blockedNames)
+    private static string? Refusal(string question, IReadOnlyList<string> blockedNames, IReadOnlyList<string> blockedWords)
     {
         if (EmailPattern().IsMatch(question)) return "contains_email";
         if (PhonePattern().IsMatch(question)) return "contains_phone";
@@ -335,6 +418,9 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             if (word.Length >= 2 && Regex.IsMatch(folded, @"(?<![\p{L}\p{N}])" + Regex.Escape(word) + @"(?![\p{L}\p{N}])"))
                 return "contains_person_name";
         }
+        // A first name that is also a common word ("Marta", a brand) blocks only when it is written capitalised mid-sentence.
+        var capitalised = MidSentenceWords().Matches(question).Where(match => char.IsUpper(match.Value[0])).Select(match => Fold(match.Value)).ToHashSet();
+        if (blockedWords.Any(word => capitalised.Contains(Fold(word)))) return "contains_person_name";
         return null;
     }
 
@@ -383,7 +469,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         return string.Join(' ', builder.ToString().ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static string Serialize(List<InitiativeEntry> ledger, string? position) => JsonSerializer.Serialize(new State(ledger, position), Json);
+    private static string Serialize(State state) => JsonSerializer.Serialize(state, Json);
 
     private static SentinelSourceBatch Silent(string? cursor, string reason) => new(cursor ?? Baseline, [], Round: reason);
 
@@ -392,14 +478,21 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     [GeneratedRegex(@"[\w.+-]+@[\w-]+(\.[\w-]+)+")]
     private static partial Regex EmailPattern();
 
-    [GeneratedRegex(@"(?<!\d)(?:\+?\d[\s().-]?){8,}\d(?!\d)")]
+    // Brazilian phone: DDD (two digits) then 8 or 9 digits, optionally with +55. Years, dates, laws and prices do not have that shape.
+    [GeneratedRegex(@"(?<![\d.,/:-])(?:\+\d{2}[\s.-]?)?\(?\d{2}\)?[\s.-]?\d{4,5}[\s.-]?\d{4}(?!\d)")]
     private static partial Regex PhonePattern();
 
-    [GeneratedRegex(@"(?<!\d)\d{5}-\d{3}(?!\d)|(?<!\d)\d{8}(?!\d)")]
+    // CEP is 12345-678, or eight digits only when the question names the CEP.
+    [GeneratedRegex(@"(?<![\d.,/:-])\d{5}-\d{3}(?!\d)|(?i)\bcep\b\D{0,5}\d{8}(?!\d)")]
     private static partial Regex PostalPattern();
 
-    [GeneratedRegex(@"\b(rua|avenida|av|alameda|travessa|praca|estrada|rodovia|numero|n)\b\.?\s*\d+")]
+    // A street word, a name and a number ("rua das Flores, 120"). Laws, resolutions, versions and years have no street word before them.
+    [GeneratedRegex(@"\b(rua|avenida|av|alameda|travessa|praca|estrada|rodovia)\.?\s+(?:(?:das?|dos?|de|do|e)\s+)*(?!(?:das?|dos?|de|do|e)\b)\p{L}{2,}(?:\s+\p{L}+){0,3}?,?\s*\d+\b")]
     private static partial Regex StreetPattern();
+
+    // Words that start with a capital letter in the middle of a sentence, with their original casing.
+    [GeneratedRegex(@"(?<=[^.!?\s]\s+)\p{L}[\p{L}\p{N}]*")]
+    private static partial Regex MidSentenceWords();
 
     [GeneratedRegex(@"^[a-z_]{3,40}$")]
     private static partial Regex ReasonCode();
