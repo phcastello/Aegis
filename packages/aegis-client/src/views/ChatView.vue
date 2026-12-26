@@ -1660,6 +1660,9 @@ async function handleSubmit(resendId?: string): Promise<void> {
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
   const localMessage = createLocalUserMessage(content, files);
+  // The server moves the files of a replaced message to the new one, after the new files; show them at once.
+  const keptFiles = replaceMessageId ? messagesBeforeEdit.find(message => (message.serverId ?? message.id) === replaceMessageId)?.attachments : undefined;
+  if (keptFiles?.length) localMessage.attachments = [...(localMessage.attachments ?? []), ...keptFiles];
   const assistantMessage = createLocalAssistantMessage();
   const controller = new AbortController();
   const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
@@ -1759,6 +1762,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
         await lastUserMessageIs(conversationId, content)) {
       // The earlier attempt was saved: show the saved prompt instead of sending it twice.
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      conversationChanged(conversationId);
       refreshHistoryAfterResponse(conversationId);
       return;
     }

@@ -91,7 +91,7 @@ function seedMessages() {
 }
 const brokenIds = new Set(['q1']);
 function createState() {
-  const state = { messages: seedMessages(), bodies: [], plans: [], held: null, seq: 0, uploads: new Map() };
+  const state = { messages: seedMessages(), bodies: [], plans: [], held: null, seq: 0, uploads: new Map(), queries: [] };
   state.accept = body => {
     const id = `u${++state.seq}`;
     const attachments = (body.attachmentUploadIds ?? []).map((uploadId, i) => {
@@ -152,6 +152,7 @@ async function openPage(browser, viewport, mobile, state) {
     if (/^\/api\/chat\/uploads\/[^/]+\/chunks\//.test(url.pathname)) return route.fulfill({ status: 204 });
     const attachment = /^\/api\/chat\/messages\/([^/]+)\/attachments\/([^/]+)$/.exec(url.pathname);
     if (attachment && method === 'GET') {
+      state.queries.push(url.search);
       const found = attachmentFor(state, decodeURIComponent(attachment[1]), decodeURIComponent(attachment[2]));
       if (!found || !found.isImage || brokenIds.has(found.id)) return route.fulfill({ status: 404 });
       // The contract sends no size yet: the bytes are a 3:2 picture either way.
@@ -198,6 +199,11 @@ const scenarios = {
     equal(await tiles(page, 'seis fotos').count(), 4, 'four tiles are rendered');
     equal((await tiles(page, 'seis fotos').nth(3).innerText()).trim(), '+2', 'the fourth tile says +2');
     if (name) await shot(page, `grid-more-${name}`);
+  },
+  async 'the list loads only previews, never originals'(page, state) {
+    await page.waitForTimeout(500);
+    ok(state.queries.length > 0, 'images were requested');
+    ok(state.queries.every(query => query === '?preview=1'), `every list request asks for the preview: ${[...new Set(state.queries)]}`);
   },
   async 'a broken preview falls back to the file chip'(page) {
     equal(await row(page, 'arquivo').locator('.image-gallery-open').count(), 0, 'no image tile for the broken preview');
