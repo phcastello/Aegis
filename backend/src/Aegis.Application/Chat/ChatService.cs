@@ -660,7 +660,7 @@ public sealed class ChatService(
         if (request.ReplaceMessageId is null) return;
         if (request.ReplaceMessageId == Guid.Empty || request.IsHandsFree || request.InterruptedGeneration is not null ||
             request.InterruptedPlayback is not null || request.InterruptionReceipt is not null ||
-            request.ResearchJobId is not null || request.ReplyToMessageId is not null)
+            request.ResearchJobId is not null)
             throw ChatMessageEdit.Invalid();
     }
 
