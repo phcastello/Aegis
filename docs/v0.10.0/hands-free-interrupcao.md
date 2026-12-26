@@ -72,3 +72,16 @@ O aviso de volume vai no rótulo sob o visualizador, que é região viva polida
 Nenhum aparelho real foi usado. Falta medir: duração real da captura com TV
 ligada, se a releitura soa natural, se o `USAGE_ALARM` passa pelo Não Perturbe
 como descrito em cada fabricante.
+
+## Só palavra interrompe (em implantação)
+Regra de texto em `HandsFreeInterruptionWords` (`NodeHandsFreeInterruptionWords.kt`),
+testada em `NodeHandsFreeInterruptionWordsTest`. Ainda não está ligada ao fluxo de
+interrupção: hoje qualquer voz detectada pausa a resposta.
+- Vazio, pontuação, descrição de som entre colchetes, parênteses ou asteriscos e
+  fragmento de uma letra são `NO_WORD`.
+- Só interjeições do conjunto fechado (aham, uhum, hum, hmm, mm...) são `ACKNOWLEDGEMENT`.
+- Palavras que já estão na fala dela são `ECHO`, salvo quando o cancelador de eco
+  marca o som como dele (`independentOfPlayback`): então a mesma palavra conta.
+- Qualquer outra palavra é `WORD`. Sem texto da fala dela, toda palavra conta.
+- shortcut: o eco é comparação exata de palavras sem acento; não tolera erro de
+  reconhecimento. Subir se eco real passar.
