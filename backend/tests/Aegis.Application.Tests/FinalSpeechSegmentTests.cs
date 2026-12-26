@@ -356,6 +356,31 @@ public sealed class FinalSpeechSegmentTests
     }
 
     [Fact]
+    public async Task AnswerHeldAtZeroVolumeIsDescribedToTheModelAsNotHeard()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var initial = new List<ChatStreamEvent>();
+        await foreach (var item in fixture.Chat.StreamMessageAsync(fixture.Request())) initial.Add(item);
+        var first = initial.Single(x => x.Type == "final_segment" && x.Sequence == 0);
+        var pointer = new VoicePlaybackInterruption(first.TurnId!.Value, first.AssistantMessageId!.Value,
+            first.SegmentId!.Value, 0, 0, null);
+        var request = new SendMessageRequest
+        {
+            TurnId = Guid.NewGuid(), ConversationId = first.ConversationId, Origin = "hands_free",
+            VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, Content = "O que você falou?",
+            InterruptedPlayback = pointer
+        };
+        await foreach (var _ in fixture.Chat.StreamMessageAsync(request)) { }
+        var context = fixture.Model.Requests[1].Request.InputItems!
+            .Select(x => x.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+                ? content.GetString() : null).Single(x => x?.Contains("milissegundosOuvidosNoTrecho") == true)!;
+        Assert.Contains("\"unidadesIntegralmenteOuvidas\":0", context);
+        Assert.Contains("\"milissegundosOuvidosNoTrecho\":0", context);
+        Assert.Contains("\"trechoIntegralmenteOuvido\":false", context);
+    }
+
+    [Fact]
     public async Task InterruptedPlaybackSurvivesAnInterveningQuestionInModelContext()
     {
         using var fixture = new Fixture();
