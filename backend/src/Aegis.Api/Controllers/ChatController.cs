@@ -222,6 +222,13 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             if (!AttachmentImagePreview.IsRaster(file.ContentType)) return StatusCode(StatusCodes.Status415UnsupportedMediaType);
             await using var source = await database.OpenAttachmentContentAsync(file, cancellationToken);
+            if (file.Width is null)
+            {
+                // Older images get their size the first time a preview is asked for.
+                if (await ImageSize.ReadAsync(source, file.SizeBytes, cancellationToken) is var (width, height))
+                    await database.SetAttachmentImageSizeAsync(file.Id, width, height, cancellationToken);
+                source.Position = 0;
+            }
             var bytes = await AttachmentImagePreview.CreateAsync(source, file.SizeBytes, cancellationToken);
             if (bytes is null) return NotFound();
             Response.Headers.CacheControl = "private, max-age=31536000, immutable";

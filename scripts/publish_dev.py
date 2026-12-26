@@ -110,6 +110,10 @@ SAFE_MIGRATIONS = {
     # hiding is done by the application query filter.
     "20261226120000_AddChatMessageSupersession":
         "a1d2e58cc1192da1d3f6eeabf568365206ce93a49185073b33ae83015ac9ac3f",
+    # Up adds three nullable columns (Width, Height, SourceUrl) to chat_attachments.
+    # No row changes; old images are measured on their first preview.
+    "20261226180000_AddChatAttachmentImageInfo":
+        "78dcfb5a5b232c81535d9de2b9261bf00451a7209f4b497cf38359684cac1f4b",
 }
 
 

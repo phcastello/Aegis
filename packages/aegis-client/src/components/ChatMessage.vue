@@ -14,7 +14,8 @@ import { clientEnvironment, openClientLink } from '../services/clientEnvironment
 import { attachmentLinkUrl, attachmentSize, chatAttachmentUrl } from '../services/chatAttachments';
 import { copyVideoCitationLabels, type VideoCitation } from '../services/chatVideo';
 import MemoryActivityDisclosure from './MemoryActivityDisclosure.vue';
-import type { ChatAttachment, FeedbackRating, LocalChatMessage } from '../types/chat';
+import ChatImageGallery from './ChatImageGallery.vue';
+import type { ChatAttachment, FeedbackRating, GalleryImage, LocalChatMessage } from '../types/chat';
 
 const props = defineProps<{
   message: LocalChatMessage;
@@ -49,6 +50,21 @@ function attachmentUrl(file: ChatAttachment): string | undefined {
   if (messageId.startsWith('local-') || id.startsWith('local-')) return;
   return chatAttachmentUrl(messageId, id);
 }
+// Images whose preview failed fall back to the file chip.
+const brokenImages = ref<string[]>([]);
+const galleryImages = computed<GalleryImage[]>(() => (props.message.attachments ?? [])
+  .filter(file => file.isImage && !file.linkUrl && !brokenImages.value.includes(file.id))
+  .map(file => {
+    const url = attachmentUrl(file);
+    const width = file.width && file.height ? Math.min(2, Math.max(0.5, file.width / file.height)) : 4 / 3;
+    return { id: file.id, name: file.fileName, ratio: width, src: url ? `${url}?preview=1` : undefined,
+      localSrc: file.localPreviewUrl, view: url ? `${url}?inline=1` : undefined, original: url,
+      source: file.sourceUrl && /^https?:\/\//i.test(file.sourceUrl) ? file.sourceUrl : undefined };
+  }));
+// One small link per distinct source page, under the pictures.
+const imageSources = computed(() => [...new Set(galleryImages.value.map(image => image.source).filter((url): url is string => !!url))]
+  .map(url => ({ url, host: new URL(url).hostname.replace(/^www\./, '') })));
+const chipFiles = computed(() => (props.message.attachments ?? []).filter(file => !galleryImages.value.some(image => image.id === file.id)));
 async function openAttachment(event: MouseEvent, file: ChatAttachment): Promise<void> {
   const url = attachmentUrl(file);
   if (!url || clientEnvironment().externalLinks !== 'system') return;
@@ -107,12 +123,17 @@ async function copy(): Promise<void> {
       </div>
       <MemoryActivityDisclosure v-if="message.role === 'assistant' && message.memoryActivity?.sections.length"
         :activity="message.memoryActivity" />
-      <div v-if="message.role === 'user' || message.content.trim() || message.attachments?.length || (message.streaming && !activityStatus)" class="message-bubble" :class="{ 'message-bubble--streaming': message.streaming }">
+      <div v-if="message.role === 'user' || message.content.trim() || message.attachments?.length || (message.streaming && !activityStatus)" class="message-bubble" :class="{ 'message-bubble--images': galleryImages.length > 0, 'message-bubble--streaming': message.streaming }">
         <MarkdownMessage v-if="message.role !== 'user'" :content="mail.content" :animate-changes="message.streaming"
           :web-research="message.streaming ? null : message.webResearch" :resolve-video="resolveVideo"
           @open-video="emit('openVideo', $event)" />
-        <ul v-if="message.attachments?.length" class="attachment-list" :aria-label="message.role === 'assistant' ? 'Arquivos gerados' : 'Anexos'">
-          <li v-for="file in message.attachments" :key="file.id" class="attachment-chip">
+        <ChatImageGallery v-if="galleryImages.length" :items="galleryImages" :label="message.role === 'assistant' ? 'Imagens geradas' : 'Imagens'"
+          @broken="brokenImages.push($event)" />
+        <p v-for="source in imageSources" :key="source.url" class="image-source">Fonte:
+          <a :href="source.url" target="_blank" rel="noopener noreferrer"
+            @click="followSource($event, source.url)" @auxclick="followSource($event, source.url)">{{ source.host }}</a></p>
+        <ul v-if="chipFiles.length" class="attachment-list" :aria-label="message.role === 'assistant' ? 'Arquivos gerados' : 'Anexos'">
+          <li v-for="file in chipFiles" :key="file.id" class="attachment-chip">
             <a v-if="attachmentUrl(file)" class="attachment-name" :href="attachmentUrl(file)" :download="file.linkUrl ? undefined : file.fileName"
               :target="file.linkUrl ? '_blank' : undefined" :rel="file.linkUrl ? 'noopener noreferrer' : undefined"
               @click="openAttachment($event, file)">{{ file.fileName }}</a>

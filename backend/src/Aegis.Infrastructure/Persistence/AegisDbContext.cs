@@ -131,11 +131,11 @@ public sealed class AegisDbContext(
     {
         var rows = await VisibleAttachments.Where(a => a.Message.ConversationId == conversationId)
             .OrderBy(a => a.Position)
-            .Select(a => new { a.MessageId, a.Id, a.FileName, a.ContentType, a.SizeBytes,
+            .Select(a => new { a.MessageId, a.Id, a.FileName, a.ContentType, a.SizeBytes, a.Width, a.Height, a.SourceUrl,
                 LinkData = a.ContentType == ChatLinkAttachment.ContentType ? a.Data : null })
             .ToListAsync(ct);
         return rows.ToLookup(a => a.MessageId, a => new ChatAttachmentResponse(a.Id, a.FileName, a.ContentType, a.SizeBytes,
-            ChatLinkAttachment.ReadUrl(a.LinkData)));
+            ChatLinkAttachment.ReadUrl(a.LinkData), a.Width, a.Height, a.SourceUrl));
     }
 
     public Task<List<ChatAttachment>> GetMessageAttachmentsAsync(Guid messageId, CancellationToken ct) =>
@@ -165,9 +165,26 @@ public sealed class AegisDbContext(
                 throw new ArgumentException("Um envio já foi utilizado ou expirou. Confira a conversa antes de enviar novamente.");
             if (received.GetValueOrDefault(id) != ChatUploadLimits.ChunkCount(upload.SizeBytes))
                 throw new ArgumentException("O envio do arquivo ainda está incompleto.");
-            files.Add(new ChatAttachment(messageId, files.Count, upload));
+            var file = new ChatAttachment(messageId, files.Count, upload);
+            if (upload.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                try
+                {
+                    // A header that cannot be read here is retried on the first preview.
+                    await using var stream = await OpenAttachmentContentAsync(file, ct);
+                    if (await ImageSize.ReadAsync(stream, upload.SizeBytes, ct) is var (width, height)) file.SetImageSize(width, height);
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { }
+            files.Add(file);
         }
         return files;
+    }
+
+    public async Task SetAttachmentImageSizeAsync(Guid attachmentId, int width, int height, CancellationToken ct)
+    {
+        var attachment = await ChatAttachments.SingleOrDefaultAsync(a => a.Id == attachmentId && a.Width == null, ct);
+        if (attachment is null) return;
+        attachment.SetImageSize(width, height);
+        await SaveChangesAsync(ct);
     }
 
     public Task<Stream> OpenAttachmentContentAsync(ChatAttachment attachment, CancellationToken ct) =>
@@ -844,6 +861,7 @@ public sealed class AegisDbContext(
             entity.HasKey(a => a.Id);
             entity.Property(a => a.FileName).HasMaxLength(255);
             entity.Property(a => a.ContentType).HasMaxLength(128);
+            entity.Property(a => a.SourceUrl).HasMaxLength(2048);
             entity.HasIndex(a => new { a.MessageId, a.Position }).IsUnique();
             entity.HasOne(a => a.Message).WithMany().HasForeignKey(a => a.MessageId).OnDelete(DeleteBehavior.Cascade);
         });

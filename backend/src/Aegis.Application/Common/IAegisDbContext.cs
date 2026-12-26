@@ -57,6 +57,8 @@ public interface IAegisDbContext
 
     Task<List<ChatAttachment>> ResolveChatUploadsAsync(Guid messageId, IReadOnlyList<Guid> uploadIds, CancellationToken ct);
 
+    Task SetAttachmentImageSizeAsync(Guid attachmentId, int width, int height, CancellationToken ct);
+
     Task<Stream> OpenAttachmentContentAsync(ChatAttachment attachment, CancellationToken ct);
 
     void AddMemoryExtractionJob(MemoryExtractionJob job);

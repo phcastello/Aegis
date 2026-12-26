@@ -61,6 +61,39 @@ public sealed class ChatMessageEditTests
     }
 
     [Fact]
+    public async Task EditKeepsAnImageAndTheModelSeesItInTheSameTurn()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, messages) = await h.SeedAsync(("user", "MENSAGEM-ANTIGA"));
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+        h.Db.ChatAttachments.Add(new ChatAttachment(messages[0].Id, 0, "foto.png", "image/png", png));
+        await h.Db.SaveChangesAsync();
+
+        await h.Chat.SendMessageAsync(h.Edit(conversationId, messages[0].Id, "NOVA"));
+
+        Assert.Contains("input_image", JsonSerializer.Serialize(h.Loop.Request));
+        Assert.NotEqual(messages[0].Id, (await h.Db.ChatAttachments.SingleAsync()).MessageId);
+    }
+
+    [Fact]
+    public async Task EditOfASpokenMessageHidesItsSpokenAnswerAndKeepsTheRest()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, messages) = await h.SeedAsync(("user", "PRIMEIRA"), ("assistant", "RESPOSTA-1"), ("user", "DITO-EM-VOZ"), ("assistant", "RESPOSTA-FALADA"));
+        messages[3].AttachAuditData(null, null, null, "{\"voiceSegments\":{\"version\":1,\"state\":\"complete\",\"segments\":[]}}");
+        await h.Db.SaveChangesAsync();
+
+        await h.Chat.SendMessageAsync(h.Edit(conversationId, messages[2].Id, "DIGITADO"));
+
+        var sent = JsonSerializer.Serialize(h.Loop.Request);
+        Assert.Contains("RESPOSTA-1", sent);
+        Assert.Contains("DIGITADO", sent);
+        Assert.DoesNotContain("DITO-EM-VOZ", sent);
+        Assert.DoesNotContain("RESPOSTA-FALADA", sent);
+        Assert.Equal(new[] { "PRIMEIRA", "RESPOSTA-1", "DIGITADO", "Certo." }, (await h.VisibleAsync(conversationId)).Select(m => m.Content));
+    }
+
+    [Fact]
     public async Task EditInTheMiddleHidesLaterAnswersButKeepsTheProactiveNotice()
     {
         await using var h = await ChatEditHarness.CreateAsync();

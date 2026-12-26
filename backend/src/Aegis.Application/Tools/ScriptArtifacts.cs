@@ -61,7 +61,7 @@ public sealed class ScriptArtifacts : IAsyncDisposable
         ScriptRecipeReferences.SaveDelivery(db, messageId, latestRecipe,
             attachments.Where(a => a.Upload is not null && recipes.ContainsKey(a.Upload.Id))
                 .Select(a => (a, recipes[a.Upload!.Id])));
-        return attachments.Select(a => new ChatAttachmentResponse(a.Id, a.FileName, a.ContentType, a.SizeBytes)).ToArray();
+        return attachments.Select(a => new ChatAttachmentResponse(a.Id, a.FileName, a.ContentType, a.SizeBytes, null, a.Width, a.Height, a.SourceUrl)).ToArray();
     }
 
     public async ValueTask DisposeAsync()

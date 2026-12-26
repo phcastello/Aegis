@@ -23,7 +23,7 @@ import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
-import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
@@ -904,8 +904,13 @@ function createLocalUserMessage(content: string, files: DraftAttachment[]): Loca
     conversationId: conversationId.value ?? 'pending',
     role: 'user',
     content,
-    attachments: attachments.map(file => ({ id: createLocalMessageId(), fileName: file.name, contentType: file.type,
-      sizeBytes: file.size, linkUrl: file.kind === 'link' ? file.url : undefined })),
+    attachments: attachments.map(file => {
+      const picked = file.kind === 'file' && isImageType(file.type) ? file : undefined;
+      // shortcut: the blob URL lives until reload; revoke it when the turn completes if sent images pile up.
+      const localPreviewUrl = picked && typeof picked.source !== 'string' ? URL.createObjectURL(picked.source) : undefined;
+      return { id: createLocalMessageId(), fileName: file.name, contentType: file.type, sizeBytes: file.size,
+        linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl };
+    }),
     createdAt: new Date().toISOString(),
     model: null,
     pending: true
@@ -1655,6 +1660,15 @@ async function handleSubmit(resendId?: string): Promise<void> {
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
   const localMessage = createLocalUserMessage(content, files);
+  // The server moves the files of a replaced message to the new one, after the new files; show them at once.
+  const keptFiles = replaceMessageId ? messagesBeforeEdit.find(message => (message.serverId ?? message.id) === replaceMessageId)?.attachments : undefined;
+  if (keptFiles?.length) {
+    // The kept pictures keep showing the preview already known from the replaced message until the server answers.
+    const oldId = replaceMessageId!;
+    const known = keptFiles.map(file => file.isImage && !file.localPreviewUrl && !file.linkUrl && !oldId.startsWith('local-') && !file.id.startsWith('local-')
+      ? { ...file, localPreviewUrl: chatAttachmentUrl(oldId, file.id, '?preview=1') } : file);
+    localMessage.attachments = [...(localMessage.attachments ?? []), ...known];
+  }
   const assistantMessage = createLocalAssistantMessage();
   const controller = new AbortController();
   const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
@@ -1754,6 +1768,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
         await lastUserMessageIs(conversationId, content)) {
       // The earlier attempt was saved: show the saved prompt instead of sending it twice.
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      conversationChanged(conversationId);
       refreshHistoryAfterResponse(conversationId);
       return;
     }

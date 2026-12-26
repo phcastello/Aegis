@@ -44,6 +44,7 @@ const equal = (actual, expected, label) => { assert.equal(actual, expected, labe
 const ok = (value, label) => { assert.ok(value, label); assertions++; };
 const errors = [];
 const TEXT_FAILED = 'Tive um problema para responder agora. Tenta de novo em alguns segundos.';
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const line = event => JSON.stringify(event) + '\n';
 const day = new Date('2026-12-26T12:00:00Z').toISOString();
 
@@ -63,11 +64,13 @@ function createState() {
   const state = { messages: seedMessages(), bodies: [], plans: [], held: null, seq: 0 };
   state.accept = body => {
     const id = `u${++state.seq}`;
+    // Files of the replaced message move to the new one, as the server does in one transaction.
+    const moved = state.messages.find(message => message.id === body.replaceMessageId)?.attachments;
     if (body.replaceMessageId) {
       const index = state.messages.findIndex(message => message.id === body.replaceMessageId);
       state.messages = state.messages.filter((message, i) => i < index || message.isProactive);
     }
-    state.messages.push({ id, conversationId: 'c1', role: 'user', content: body.content, createdAt: day, isProactive: false });
+    state.messages.push({ id, conversationId: 'c1', role: 'user', content: body.content, createdAt: day, isProactive: false, attachments: moved });
     return id;
   };
   state.answer = (route, body, userMessageId) => {
@@ -93,6 +96,11 @@ const plans = {
     ].map(line).join('') });
   },
   http502: (state, route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: TEXT_FAILED }) }),
+  // The earlier attempt reached the server: the prompt is saved, then the repeat is refused.
+  conflict409Saved: (state, route, body) => {
+    state.accept(body);
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Esta mensagem já foi enviada.', code: 'turn_already_used' }) });
+  },
   conflict409: (state, route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Esta mensagem já foi enviada.', code: 'turn_already_used' }) }),
   transport: (state, route) => route.abort('failed'),
   hold: (state, route, body) => { state.held = { route, body }; }
@@ -112,7 +120,7 @@ async function openPage(browser, viewport, mobile, state) {
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.pathname === '/api/health') return json({ status: 'ok' });
     if (url.pathname === '/api/chat/model-settings') return json({ model: 'claude-opus-5-6', reasoningEffort: 'high', saved: false, revision: 'r1', models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], efforts: [{ id: 'high', label: 'Alto' }] });
-    if (url.pathname === '/api/chat/conversations') return json({ items: [], hasMore: false });
+    if (url.pathname === '/api/chat/conversations') return json({ hasMore: false, items: [{ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: new Date(Date.parse(day) + state.messages.length * 1000).toISOString(), messageCount: state.messages.length }] });
     if (url.pathname === '/api/chat/conversations/primary') return json({ conversationId: 'c1' });
     if (url.pathname === '/api/chat/conversations/c1' && method === 'GET') return json({ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: day, titleSource: null, messages: state.messages });
     if (url.pathname === '/api/chat/proactive-activity') return json([]);
@@ -124,6 +132,7 @@ async function openPage(browser, viewport, mobile, state) {
       const plan = state.plans.shift() ?? 'success';
       return plans[plan](state, route, body);
     }
+    if (url.pathname.includes('/attachments/')) return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG, 'base64') });
     if (url.pathname.startsWith('/api/chat/turns/')) return route.fulfill({ status: 204 });
     return route.fulfill({ status: 204 });
   });
@@ -200,6 +209,45 @@ const scenarios = {
     await sendButton(page).click();
     await waitAnswer(page);
     ok(state.bodies[1].turnId !== state.bodies[0].turnId, 'a 409 forces a new turn ID');
+  },
+
+  async 'a 409 for a saved prompt shows it once instead of sending it again'(page, state) {
+    state.plans = ['conflict409Saved'];
+    await send(page, 'Turno salvo');
+    await page.waitForSelector('.message-row--user:has-text("Turno salvo")', { timeout: 15000 });
+    await page.waitForTimeout(4000);
+    equal(await userRow(page, 'Turno salvo').count(), 1, 'the saved prompt appears once after the reload');
+    equal(await page.locator('.composer-error').count(), 0, 'no error is shown for a prompt the server already has');
+    equal(await composer(page).inputValue(), '', 'the composer stays free');
+    equal(state.bodies.length, 1, 'the prompt is not sent twice');
+  },
+
+  async 'an edited message keeps its image and document before and after the answer'(page, state, shotName) {
+    state.messages[0].attachments = [
+      { id: 'f1', fileName: 'foto.png', contentType: 'image/png', sizeBytes: 70, isImage: true },
+      { id: 'f2', fileName: 'nota.pdf', contentType: 'application/pdf', sizeBytes: 900, isImage: false }
+    ];
+    await page.reload();
+    await page.waitForSelector('.message-row--user', { timeout: 15000 });
+    state.plans = ['hold'];
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    ok((await page.locator('.composer-edit').innerText()).includes('Os anexos continuam nesta mensagem.'), 'the edit line says the files stay');
+    await composer(page).fill('primeira pergunta corrigida');
+    await sendButton(page).click();
+    const row = userRow(page, 'primeira pergunta corrigida');
+    await row.waitFor({ timeout: 15000 });
+    equal(await row.locator('.image-gallery-tile').count(), 1, 'the image stays in the bubble while the turn runs');
+    equal(await row.locator('.attachment-chip').count(), 1, 'the document chip stays in the bubble while the turn runs');
+    await page.waitForFunction(() => [...document.querySelectorAll('.message-row--user img.attachment-image')].some(img => img.complete && img.naturalWidth > 0), null, { timeout: 5000 });
+    equal(await row.locator('img.attachment-image').count(), 1, 'the kept image shows its known preview, not an empty tile, before the server answers');
+    if (shotName) await shot(page, `edit-files-${shotName}`);
+    const { route, body } = state.held;
+    equal(body.replaceMessageId, 'm1', 'the edit names the replaced message');
+    await state.answer(route, body, state.accept(body));
+    await waitAnswer(page);
+    await page.waitForTimeout(500);
+    equal(await row.locator('.image-gallery-tile').count(), 1, 'the image is still there after the server copy arrives');
+    equal(await row.locator('.attachment-chip').count(), 1, 'the document is still there after the server copy arrives');
   },
 
   async 'edit in the middle keeps the notice and supersedes later prompts'(page, state, shotName) {

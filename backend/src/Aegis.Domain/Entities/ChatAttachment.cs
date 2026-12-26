@@ -44,4 +44,10 @@ public sealed class ChatAttachment
     public string ContentType { get; private set; } = "";
     public int SizeBytes { get; private set; }
     public byte[] Data { get; private set; } = [];
+    // Null until known: filled at upload for new images and on the first preview for older ones.
+    public int? Width { get; private set; }
+    public int? Height { get; private set; }
+    public string? SourceUrl { get; private set; }
+    public void SetImageSize(int width, int height) { Width = width; Height = height; }
+    public void SetSourceUrl(string? sourceUrl) => SourceUrl = sourceUrl;
 }

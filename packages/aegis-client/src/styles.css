@@ -803,6 +803,29 @@ button:disabled {
   min-width: 48px;
 }
 
+/* The bubble is as wide as its picture; the text wraps to that width instead of widening it. */
+.message-row--user .message-bubble--images > p {
+  width: 0;
+  min-width: 100%;
+}
+
+.markdown-message + .image-gallery {
+  margin-top: 10px;
+}
+
+.message-bubble > .image-source {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--quiet);
+}
+
+.image-source a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .message-actions {
   min-height: 30px;
   display: flex;

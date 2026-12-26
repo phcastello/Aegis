@@ -72,4 +72,37 @@ public sealed class AttachmentImagePreviewTests
         Assert.Equal("RIFF"u8.ToArray(), preview[..4]);
         Assert.Equal("WEBP"u8.ToArray(), preview[8..12]);
     }
+
+    // JPEG with an EXIF orientation entry, then a start-of-frame of 4 wide by 2 high.
+    private static byte[] Jpeg(int orientation)
+    {
+        var exif = new List<byte>("Exif\0\0MM\0*"u8.ToArray());
+        exif.AddRange(new byte[] { 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)orientation, 0, 0, 0, 0, 0, 0 });
+        var bytes = new List<byte> { 0xff, 0xd8, 0xff, 0xe1, 0, (byte)(exif.Count + 2) };
+        bytes.AddRange(exif);
+        bytes.AddRange(new byte[] { 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 4, 1, 1, 0x11, 0 });
+        return bytes.ToArray();
+    }
+
+    [Fact]
+    public void SizeIsReadFromTheHeaderWithOrientationApplied()
+    {
+        Assert.Equal((1, 1), ImageSize.Parse(Png));
+        Assert.Equal((3, 2), ImageSize.Parse("GIF89a\x03\0\x02\0"u8.ToArray()));
+        Assert.Equal((4, 2), ImageSize.Parse(Jpeg(1)));
+        Assert.Equal((2, 4), ImageSize.Parse(Jpeg(6)));
+        var webp = new byte[30];
+        "RIFF"u8.CopyTo(webp); "WEBP"u8.CopyTo(webp.AsSpan(8)); "VP8X"u8.CopyTo(webp.AsSpan(12));
+        webp[24] = 99; webp[27] = 49;
+        Assert.Equal((100, 50), ImageSize.Parse(webp));
+    }
+
+    [Fact]
+    public void NoSizeForTextTruncatedOrEmptyHeaders()
+    {
+        Assert.Null(ImageSize.Parse("texto que nao e imagem"u8));
+        Assert.Null(ImageSize.Parse(Png.AsSpan(0, 20)));
+        Assert.Null(ImageSize.Parse(Jpeg(1).AsSpan(0, 10)));
+        Assert.Null(ImageSize.Parse([]));
+    }
 }
