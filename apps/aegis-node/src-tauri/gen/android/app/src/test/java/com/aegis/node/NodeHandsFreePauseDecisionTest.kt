@@ -15,6 +15,8 @@ class NodeHandsFreePauseDecisionTest {
         var answer: VoiceInterruptionDecision? = VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
         var answerFails = false
         var ownedUntil = Long.MAX_VALUE
+        var endedAt = Long.MAX_VALUE
+        var classifyThrows = false
         val calls = mutableListOf<String>()
         val wav = ByteArray(8) { 1 }
         private val future = CompletableFuture<VoiceInterruptionDecision?>()
@@ -45,10 +47,11 @@ class NodeHandsFreePauseDecisionTest {
             override fun record(outcome: String, reason: String) { calls.add("record:$outcome:$reason") }
             override fun end() { calls.add("end@$now") }
             override fun rearm() { calls.add("rearm@$now") }
+            override fun answerEnded() = now >= endedAt
         }
 
         fun run() = HandsFreePauseDecision(
-            { now }, { now += it; tick() }, capture, { future }, host
+            { now }, { now += it; tick() }, capture, { if (classifyThrows) throw IllegalStateException("no thread") else future }, host
         ).run()
     }
 
@@ -107,6 +110,24 @@ class NodeHandsFreePauseDecisionTest {
         assertEquals(5_000L, rig.at("resume:decide_timeout"))
         assertEquals(8_000L, rig.at("stop:late_stop_requested"))
         assertNull(rig.at("rearm"))
+    }
+
+    @Test fun anUnexpectedFailureWhileDecidingStillResumesTheAnswer() {
+        val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; classifyThrows = true }
+        rig.run()
+        assertNotNull(rig.at("resume:decision_error"))
+        assertNotNull(rig.at("end@"))
+        assertNull(rig.at("rearm"))
+    }
+
+    @Test fun theTurnIsNotHeldForALateVerdictAfterTheAnswerHasEnded() {
+        val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; answerAt = 25_000; answer = stop; endedAt = 7_000 }
+        rig.run()
+        assertEquals(5_000L, rig.at("resume:decide_timeout"))
+        val end = checkNotNull(rig.at("end@"))
+        assertTrue("held until $end", end < 8_000)
+        assertTrue(rig.calls.contains("record:resume:answer_ended"))
+        assertNull(rig.at("stop:"))
     }
 
     @Test fun lateReplaceStillReplacesAndNeverRearms() {

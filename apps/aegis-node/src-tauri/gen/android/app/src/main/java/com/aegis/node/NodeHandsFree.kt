@@ -938,6 +938,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         @Volatile var native: HandsFreeConversationAudio? = null
         @Volatile var nativeFailed = false
         @Volatile var playing = false
+        @Volatile var drained = false
         @Volatile var processing = false
         @Volatile var processingStartup:CountDownLatch?=null
         @Volatile var processingReleaseFailed=false
@@ -1018,6 +1019,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     metricsEnd("replace","replaced")
                 }
                 override fun record(outcome: String, reason: String) = metricsEnd(outcome,reason)
+                override fun answerEnded() = response.drained
                 override fun end() {
                     synchronized(lock) { if(response.provisional===ready)response.provisional=null }
                     ready.countDown()
@@ -1440,6 +1442,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 "player_play_called" -> {response?.playing = true;answerHeard=true}
                                 "player_drained" -> {
                                     volumeOver.set(true)
+                                    response?.drained=true
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
