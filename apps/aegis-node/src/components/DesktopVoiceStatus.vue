@@ -15,6 +15,7 @@ const labels = new Map([
   ['capturing', 'Escutando'],
   ['processing', 'Preparando resposta'],
   ['speaking', 'Falando'],
+  ['volume_held', 'Volume zerado. Aumente para me ouvir.'],
   ['continuation', 'Aguardando você'],
 ]);
 const captureBarCount = 64;
@@ -172,7 +173,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="label" class="desktop-voice-status" data-expanded="active">
-    <div class="desktop-voice-indicator" :data-phase="status" role="status" aria-atomic="true" :style="{ '--voice-history-step': `${VOICE_HISTORY_STEP_MS}ms` }">
+    <div class="desktop-voice-indicator" :data-phase="status" role="status" aria-live="polite" aria-atomic="true" :style="{ '--voice-history-step': `${VOICE_HISTORY_STEP_MS}ms` }">
       <span class="sr-only">{{ label }}</span>
       <span ref="visualArea" class="desktop-voice-visual">
         <template v-if="meterPhase">
@@ -185,6 +186,7 @@ onBeforeUnmount(() => {
               :opacity="inputPhase ? 1 : level > 0.002 ? 0.4 + 0.6 * level : 0" />
           </svg>
         </template>
+        <span v-else-if="status === 'volume_held'" class="desktop-voice-volume-notice" aria-hidden="true">{{ label }}</span>
         <template v-else>
           <svg class="desktop-voice-state-icon" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <g class="desktop-voice-thoughts" fill="currentColor" stroke="none">
@@ -227,6 +229,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 64px;
 }
+.desktop-voice-volume-notice { color: var(--muted); font-size: .8125rem; line-height: 1.3; text-align: center; }
 .desktop-voice-state-icon { width: 34px; height: 34px; color: var(--accent-strong); }
 .desktop-voice-thoughts circle { animation: 10334ms linear infinite; }
 .desktop-voice-thoughts circle:nth-child(1) { animation-name: aegis-thought-dot-1; }
@@ -250,6 +253,7 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) { .desktop-voice-waveform rect, .desktop-voice-waveform[data-meter="input"] rect { transition: none; } }
 @media (forced-colors: active) {
   .desktop-voice-waveform { fill: CanvasText; }
+  .desktop-voice-volume-notice { color: CanvasText; }
   .desktop-voice-waveform rect { opacity: 1; }
   .desktop-voice-baseline { stroke: CanvasText; stroke-opacity: 1; }
 }
