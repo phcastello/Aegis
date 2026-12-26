@@ -212,6 +212,10 @@ internal class HandsFreeBargeInCapture internal constructor(
     private val keepForOnset: () -> Boolean = { false },
     private val outputMuteChanged: (Boolean) -> Unit = {},
     private val clearOnsetVotes: () -> Boolean = { false },
+    /** While the output is held by zero volume nothing plays, so there is no echo and the microphone is judged like before playback. */
+    private val outputHeld: () -> Boolean = { false },
+    /** A sound to ignore (the phone's own vibration): the listener keeps listening instead of ending. */
+    private val speechVeto: () -> Boolean = { false },
     private val commandNoiseFloor: () -> Double = { 8.0 },
     private val afterInterruption: (ShortArray) -> Unit = {},
     private val closeProcessor: () -> Unit = {},
@@ -238,7 +242,9 @@ internal class HandsFreeBargeInCapture internal constructor(
         onInputFailure: () -> Unit = {},
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
         sustainedSpeechFloor: Double? = null,
-        turnMarkLimit: Int = 36
+        turnMarkLimit: Int = 36,
+        outputHeld: () -> Boolean = { false },
+        speechVeto: () -> Boolean = { false }
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -255,6 +261,7 @@ internal class HandsFreeBargeInCapture internal constructor(
         keepForOnset = { processor.keepForOnset },
         outputMuteChanged = processor::setOutputMuted,
         clearOnsetVotes = { processor.clearOnsetVotes },
+        outputHeld = outputHeld, speechVeto = speechVeto,
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
         onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit)
@@ -270,7 +277,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         inputUsable: () -> Boolean = { true },
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
         sustainedSpeechFloor: Double? = null,
-        turnMarkLimit: Int = 36
+        turnMarkLimit: Int = 36,
+        speechVeto: () -> Boolean = { false }
     ):this(AndroidInput(audio,inputUsable,{audio.release()},onMediaFilterClosed),
         {_,_,_->HandsFreeBargeInEvidence.INDEPENDENT},{null},{0},{},
         stillCurrent,onSpeech,{
@@ -281,7 +289,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 override fun close()=native.close()
             }
         },onProbeResult=onProbeResult,onAvailabilityChanged=onAvailabilityChanged,voicePathReady={true},onCommandFrame=onCommandFrame,
-        onCaptureSummary=onCaptureSummary,beforePlayback=true,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit)
+        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit)
     private val lifecycle=AtomicInteger(0) // new, started, closing, released
     private val stopping=AtomicBoolean(false)
     private val accepted=AtomicBoolean(false)
@@ -439,6 +447,7 @@ internal class HandsFreeBargeInCapture internal constructor(
             readySucceeded=true;ready.countDown()
             var pending=0
             var consumedFrames = 0L
+            var wasHeld = false
             val timing = playbackClock?.let { HandsFreeBargeInTiming(it, input::timestamp, input::discontinuity) }
             while(current()) {
                 val count = try { input.read(frame,pending,frame.size-pending) } catch (_: Exception) { -1 }
@@ -458,7 +467,14 @@ internal class HandsFreeBargeInCapture internal constructor(
                 input.preprocessFrame(frame)
                 val now=clock()
                 if(!accepted.get()) {
-                    if(beforePlayback) {
+                    // Held by zero volume nothing is played: no echo, so the plain voice check is enough.
+                    val held=outputHeld()
+                    if(held!=wasHeld) {
+                        wasHeld=held
+                        resetEvidence();referenceTimeline.reset();onset.reset();clearAmbiguousRun()
+                    }
+                    val withoutReference=beforePlayback || held
+                    if(withoutReference) {
                         // The processing microphone is retired before any TTS
                         // device can play. Independence is not inferred from a
                         // missing playback timestamp during actual speech.
@@ -529,8 +545,8 @@ internal class HandsFreeBargeInCapture internal constructor(
                     try {
                         if(!current()) break
                         // Recheck at handoff so a recent gain change cannot reuse the old profile.
-                        val observedVolume=if(beforePlayback)volume else mediaVolume()
-                        if (!beforePlayback && observedVolume!=volume) {
+                        val observedVolume=if(withoutReference)volume else mediaVolume()
+                        if (!withoutReference && observedVolume!=volume) {
                             volume=observedVolume
                             outputMuteChanged(observedVolume == 0)
                             resetEvidence()
@@ -539,6 +555,11 @@ internal class HandsFreeBargeInCapture internal constructor(
                             clearAmbiguousRun()
                             framesUntilVolumeRead=VOLUME_READ_INTERVAL
                             publishAvailability(HandsFreeBargeInPanelAvailability.PREPARING)
+                            continue
+                        }
+                        if(speechVeto()) {
+                            // Not his voice (the phone's own buzz): ignore it and keep listening.
+                            onset.reset();clearAmbiguousRun()
                             continue
                         }
                         decisionAt=now
@@ -555,7 +576,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                         prefix.copyInto(pcm)
                         vad.reset()
                         state=HandsFreeCommandCapture(pcm,prefix.size,vad,initialSpeechConfirmed=true,
-                            initialNoiseRms=if(beforePlayback)levels.floorRms else commandNoiseFloor(),
+                            initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor)
                         trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         state.lastActiveEndSample?.let{lastActiveAt=now-(state.length-it)*1000L/16000}

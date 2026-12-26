@@ -62,10 +62,10 @@ class NodeHandsFreeBargeInCaptureTest {
         result: (String, Int, Int) -> Unit = { _, _, _ -> },
         onAvailabilityChanged: () -> Unit = {}, voicePathReady: () -> Boolean = { false },
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {}, beforePlayback:Boolean=false,
-        sustainedSpeechFloor:Double?=null) =
+        sustainedSpeechFloor:Double?=null, outputHeld:()->Boolean={false}, speechVeto:()->Boolean={false}) =
         HandsFreeBargeInCapture(input,inspect,head,volume,resetEvidence,current,speech,{classifier},{input.clock.get()},
             result,onAvailabilityChanged,voicePathReady,onCaptureSummary=onCaptureSummary,beforePlayback=beforePlayback,
-            sustainedSpeechFloor=sustainedSpeechFloor)
+            sustainedSpeechFloor=sustainedSpeechFloor,outputHeld=outputHeld,speechVeto=speechVeto)
     private fun pcm(wav:ByteArray):ShortArray {
         val b=ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);b.position(44)
         return ShortArray((wav.size-44)/2){b.short}
@@ -290,6 +290,32 @@ class NodeHandsFreeBargeInCaptureTest {
             assertTrue(floor in 275..400)
             assertEquals(2000,peak)
         } finally { capture.close();assertTrue(capture.awaitClosed(1000)) }
+    }
+
+    @Test fun heldByZeroVolumeHisVoiceIsHeardWithoutAnyPlaybackReference() {
+        // The device is paused: the head never advances and the reference is unavailable.
+        val frames=List(12){frame(0)}+List(30){frame(2200)}+List(40){frame(0)}
+        for(held in listOf(false,true)) {
+            val input=Input(flatten(frames),AtomicLong());val calls=AtomicInteger();val approved=CountDownLatch(1)
+            val capture=capture(input,head={null},inspect={_,_,_->UNAVAILABLE},volume={0},outputHeld={held},
+                speech={calls.incrementAndGet();approved.countDown();true})
+            assertTrue(capture.start());input.proceed.countDown()
+            if(held)await(approved) else await(input.exhausted)
+            assertEquals("held=$held",if(held)1 else 0,calls.get())
+            capture.close();assertTrue(capture.awaitClosed(1000))
+        }
+    }
+
+    @Test fun aVetoedSoundIsIgnoredAndTheListenerKeepsListeningForHisRealVoice() {
+        val buzz=List(30){frame(2200)};val gap=List(40){frame(0)};val voice=List(30){frame(2400)}
+        val input=Input(flatten(gap+buzz+gap+voice+List(40){frame(0)}),AtomicLong())
+        val calls=AtomicInteger();val approved=CountDownLatch(1)
+        val capture=capture(input,beforePlayback=true,speechVeto={input.offset<=(40+30+40)*320},
+            speech={calls.incrementAndGet();approved.countDown();true})
+        assertTrue(capture.start());input.proceed.countDown();await(approved)
+        assertEquals(1,calls.get())
+        assertTrue("accepted after the buzz, not on it",input.offset>(40+30+40)*320)
+        capture.close();assertTrue(capture.awaitClosed(1000))
     }
 
     @Test fun stalePlaybackHeadCannotSupplyConsecutiveIndependentEvidence() {

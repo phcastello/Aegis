@@ -1084,8 +1084,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                         stillCurrent={ownsSession(generation,session) && responseCapture===listener},
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
+                        speechVeto=::vibrationSuppressed,
                         onSpeech={
-                            val eligible=!vibrationSuppressed() && synchronized(lock) {
+                            val eligible=synchronized(lock) {
                                 val activation=continuityActivation
                                 response.processing && !response.playing && responseCapture===listener &&
                                     ownsTurn(generation,session,owner) && owner.processingInProgress() && activation!=null &&
@@ -1183,7 +1184,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         rearming: Boolean = false
     ) {
         if (!ownsTurn(generation,session,owner) || response.destination==null || diagnostic ||
-            (rearming && !response.playing)) return
+            (rearming && !response.playing && !volumeHeld)) return
         val model = response.model ?: return
         val native = response.native
         fun nativeUsable(): Boolean {
@@ -1213,14 +1214,14 @@ internal class HandsFreeRuntime(private val context:Context) {
         lateinit var listener: HandsFreeBargeInCapture
         var readyReported = false
         fun acceptInterruption(): Boolean {
-            if (vibrationSuppressed()) return false
             val accepted = synchronized(lock) {
                 val destination = response.destination
                 val activation = continuityActivation
-                val head = if (destination == null || activation == null || !response.playing ||
+                // Held by zero volume she is not playing, but he can still speak over her.
+                val head = if (destination == null || activation == null || !(response.playing || volumeHeld) ||
                     !ownsTurn(generation,session,owner) || responseCapture !== listener ||
                     activation.identity != currentIdentity() || !nativeUsable() ||
-                    microphoneBlocked(native?.isOwnedMode() == true)) null else playedFrames()
+                    microphoneBlocked(native?.isOwnedMode() == true)) null else playedFrames() ?: 0L
                 head != null && resolveVoiceInterruption(response,generation,session,owner,sink,listener,
                     head,playedFrames)
             }
@@ -1245,6 +1246,8 @@ internal class HandsFreeRuntime(private val context:Context) {
             },
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
+            outputHeld = { volumeHeld },
+            speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->
                 metrics.event("barge_in_detection", JSONObject()
                     .put("outcome", outcome)
