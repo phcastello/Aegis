@@ -58,11 +58,11 @@ public sealed class AttachmentImagePreviewTests
         Assert.Null(await AttachmentImagePreview.CreateAsync(new MemoryStream("texto"u8.ToArray()), 5, default));
 
     [AttachmentVideoMediaTests.FfmpegFact]
-    public async Task HugeDeclaredDimensionsAreRefusedBeforeDecoding() =>
-        {
+    public async Task HugeDeclaredDimensionsAreRefusedBeforeDecoding()
+    {
         var huge = HugePng();
         Assert.Null(await AttachmentImagePreview.CreateAsync(new MemoryStream(huge), huge.Length, default));
-        }
+    }
 
     [AttachmentVideoMediaTests.FfmpegFact]
     public async Task ValidPngGivesWebpPreview()
