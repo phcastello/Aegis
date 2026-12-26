@@ -17,6 +17,7 @@
     <!-- Explicit assistant permission and visible microphone foreground service. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Spoken reminders with the screen off: media foreground service, alarm-usage audio, and a full-screen fallback. -->

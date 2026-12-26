@@ -194,6 +194,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     }
     internal fun refresh(state:String) {
         if(!presentation.refresh(state))return
+        presentation.outputHeld = state=="speaking" && NodeHandsFree.runtime(context).outputHeld()
         if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
         displayedState=state
         updateErrorLabel();visualizer?.state(presentation.state)
@@ -219,8 +220,9 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
 
     private fun updateErrorLabel() {
         val error=presentation.state==HandsFreePanelState.ERROR
-        label?.text=if(error)presentation.state.label else ""
-        label?.visibility=if(error)View.VISIBLE else View.GONE
+        val notice=handsFreeVolumeNotice(presentation.state,presentation.outputHeld)
+        label?.text=if(error)presentation.state.label else notice ?: ""
+        label?.visibility=if(error||notice!=null)View.VISIBLE else View.GONE
     }
 
     internal fun showPartial(token:String,requestId:String,text:String) {

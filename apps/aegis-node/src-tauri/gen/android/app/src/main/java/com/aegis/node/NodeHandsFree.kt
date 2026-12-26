@@ -437,6 +437,16 @@ internal class HandsFreeRuntime(private val context:Context) {
         val startup=batteryCaptureStartup
         return if(startup?.audioEpoch==generation)startup.failure()==null else !batteryChanging
     }
+    @Volatile private var volumeHeld=false
+    // The motor's buzz must not be taken for her interruption; see docs/v0.8.0/android-vibration-barge-in.md.
+    @Volatile private var vibrationSuppressUntil=0L
+    private fun vibrationSuppressed()=SystemClock.elapsedRealtime()<vibrationSuppressUntil
+    /** True while the current answer is held because the output volume reads zero. */
+    internal fun outputHeld():Boolean=volumeHeld
+    private fun setOutputHeld(held:Boolean) {
+        volumeHeld=held
+        main.post{if(status=="speaking")NodeVoiceInteractionSession.current?.refresh("speaking")}
+    }
     private fun setState(value:String,text:String, recordMetrics:Boolean=true) {
         status=value;message=text
         if(recordMetrics)metrics.state(value,persistNow=value!="processing" && value!="speaking")
@@ -1068,7 +1078,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
                         onSpeech={
-                            val eligible=synchronized(lock) {
+                            val eligible=!vibrationSuppressed() && synchronized(lock) {
                                 val activation=continuityActivation
                                 response.processing && !response.playing && responseCapture===listener &&
                                     ownsTurn(generation,session,owner) && owner.processingInProgress() && activation!=null &&
@@ -1196,6 +1206,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         lateinit var listener: HandsFreeBargeInCapture
         var readyReported = false
         fun acceptInterruption(): Boolean {
+            if (vibrationSuppressed()) return false
             val accepted = synchronized(lock) {
                 val destination = response.destination
                 val activation = continuityActivation
@@ -1372,6 +1383,28 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                     var playbackCompletedAt:Long?=null
                     lateinit var sink: HandsFreePcmSink
+                    // Zero output holds her speech; the notice and the hold end with this answer.
+                    var volumeDrained = false
+                    val volumeHold = HandsFreeOutputHold(
+                        readZero = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
+                        now = { SystemClock.elapsedRealtime() },
+                        onHeld = { held -> sink.setVolumeHold(held); setOutputHeld(held) },
+                        onVibrate = {
+                            vibrationSuppressUntil=SystemClock.elapsedRealtime()+HANDSFREE_VIBRATION_SUPPRESS_MS
+                            HandsFreeHaptics.twoStrongPulses(context)
+                        },
+                        onGaveUp = { metrics.event("output_volume_hold_gave_up"); active.stopReading() }
+                    )
+                    val volumePoll = object : Runnable {
+                        override fun run() {
+                            if (volumeDrained || volumeHold.isOver || !ownsTurn(generation,session,active)) {
+                                if (volumeHold.isHeld) setOutputHeld(false)
+                                return
+                            }
+                            volumeHold.sample()
+                            main.postDelayed(this, HANDSFREE_VOLUME_POLL_MS)
+                        }
+                    }
                     sink=playback.openStream(
                         stillCurrent = { ownsTurn(generation,session,active) },
                         onPlaybackEvent = { event ->
@@ -1379,6 +1412,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             when(event) {
                                 "player_play_called" -> response?.playing = true
                                 "player_drained" -> {
+                                    volumeDrained=true
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
@@ -1440,7 +1474,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                             }
                         },
                         maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong(),
-                        onPlaybackStage = { trace?.mark(it) }
+                        onPlaybackStage = { trace?.mark(it) },
+                        // The first sound is checked synchronously so a silent device never starts.
+                        beforeFirstSound = { volumeHold.sample(firstSound = true); main.post(volumePoll) }
                     )
                     val startProcessing: () -> Unit = {
                         if (response != null) startProcessingCapture(response,generation,session,active,sink)
