@@ -222,8 +222,8 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  // Android photo picker (images and videos, no storage permission). Chosen files join the shared-file intake.
  @Command fun pickMedia(invoke:Invoke) {
    val intent=Intent("android.provider.action.PICK_IMAGES").putExtra("android.provider.extra.PICK_IMAGES_MAX",20)
-   if(intent.resolveActivity(activity.packageManager)==null){invoke.reject("Não foi possível abrir a galeria.");return}
-   startActivityForResult(invoke,intent,"pickMediaCallback")
+   // No resolveActivity check: package visibility on Android 11+ can hide the system picker from it.
+   try{startActivityForResult(invoke,intent,"pickMediaCallback")}catch(_:ActivityNotFoundException){invoke.reject("Não foi possível abrir a galeria.")}
  }
  @ActivityCallback private fun pickMediaCallback(invoke:Invoke,result:ActivityResult) {
    val data=result.data
