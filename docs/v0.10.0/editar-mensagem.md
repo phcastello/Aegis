@@ -9,11 +9,20 @@ Decisão: editar uma mensagem do próprio usuário substitui essa mensagem e tud
 - O modelo recebe o histórico até antes da mensagem substituída, depois a nova mensagem. A mensagem substituída, as respostas, os recibos de ferramentas, as pesquisas e os avisos que vieram depois dela não entram no contexto do modelo, do juiz de direção, do gerador de título nem da extração de memória.
 - Quando o turno é aceito, a mensagem substituída e as mensagens não proativas seguintes ficam ocultas (`SupersededAt`). Nada é apagado. Avisos proativos não são ocultados. Lembretes, e-mails e agendas criados antes não são desfeitos.
 - Os arquivos da mensagem substituída passam para a nova mensagem. Arquivos novos podem ser anexados na edição.
-- Extrações de memória pendentes ou em espera das mensagens ocultas são canceladas. Memórias já aprendidas permanecem. Pesquisas em segundo plano pendentes dessas mensagens são canceladas.
+- Extrações de memória pendentes ou em espera das mensagens ocultas são canceladas. Memórias já aprendidas permanecem. Pesquisas em segundo plano pendentes dessas mensagens são canceladas na mesma transação e mudam a revisão, então um trabalhador que termina no mesmo instante perde. Uma tarefa que ainda apontar para mensagem oculta é cancelada ao ser pega e nunca trava a fila.
+- Resultados de ferramentas vistos nas mensagens ocultas (referências de memória, listas de lembretes, agenda, e-mail) são aposentados na mesma transação e não entram no próximo prompt. Resultados anteriores à mensagem editada continuam.
+- Se a resposta do turno antigo for gravada depois da edição, ela e sua pesquisa são ocultadas logo após a gravação.
+- Opiniões dadas a respostas depois editadas continuam na lista de opiniões.
 - O evento `conversation` do stream traz `userMessageId`. Ele chega antes da chamada ao modelo e é o único sinal de que o turno foi aceito.
 - Falha do modelo depois da aceitação mantém a edição e grava a auditoria da chamada (status, motivo e tipo do erro, sem corpos).
 - Um `turnId` já usado responde HTTP 409, código `turn_already_used`, texto "Esta mensagem já foi enviada. Atualize a conversa e tente de novo.". O app deve gerar outro `turnId` para tentar de novo.
 - Duas edições simultâneas da mesma mensagem: uma é aceita e a outra recebe 400. A conversa fica válida.
+
+## No app
+
+- Reenviar manda só a mensagem que falhou: os arquivos e a resposta a aviso que estão na caixa de texto não vão junto. Se o reenvio for recusado, o texto volta para a caixa como edição da mesma mensagem, então enviar de novo substitui em vez de duplicar.
+- Depois de uma falha de resultado incerto (erro 5xx, 409, edição recusada ou conexão perdida), o app lê a conversa antes de mostrar o texto de volta: se a mensagem já foi gravada, mostra uma vez e não reenvia; se a mensagem editada não existe mais, fecha a edição e deixa o texto como rascunho comum.
+- Outro aparelho que receba o aviso de conversa alterada remove as mensagens que a edição ocultou.
 
 ## Memória de evidência
 
@@ -21,6 +30,6 @@ Diagnóstico de memória, "como você sabe disso" e a lista de contexto esquecid
 
 ## Limites
 
-- Nesta primeira versão, os arquivos da mensagem editada não são reenviados ao modelo na própria resposta da edição. Eles ficam com a nova mensagem.
+- Os arquivos da mensagem editada seguem com a nova mensagem e vão ao modelo na própria resposta da edição (ver [imagens](imagens.md)).
 - O título gerado não é recalculado quando a primeira mensagem é editada depois que o título já existe.
 - Não verificado em aparelho: o contrato é coberto por testes de servidor sobre PostgreSQL e memória.
