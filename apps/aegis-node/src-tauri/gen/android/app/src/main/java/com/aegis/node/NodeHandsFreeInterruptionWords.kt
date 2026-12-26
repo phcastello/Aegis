@@ -7,7 +7,8 @@ internal enum class HandsFreeHeard { WORD, NO_WORD, ECHO, ACKNOWLEDGEMENT }
 
 /**
  * Only a real word may pause her. Pure: no audio, no clock, no storage.
- * shortcut: echo is exact folded-word match, not fuzzy recognition-error tolerance; upgrade if real echo leaks through.
+ * Echo tolerates one wrong letter in words of 4+ letters (recognition errors); shorter words must match exactly.
+ * shortcut: a single repeated word under ambiguous echo evidence stays echo; upgrade if the measured "para" misses.
  */
 internal object HandsFreeInterruptionWords {
     /** Closed set of interjections that mean "I am listening", not "stop". */
@@ -26,9 +27,17 @@ internal object HandsFreeInterruptionWords {
         if (words.all { it in ACKNOWLEDGEMENTS }) return HandsFreeHeard.ACKNOWLEDGEMENT
         if (!independentOfPlayback) {
             val spoken = tokens(playing).toSet()
-            if (words.all { it in spoken }) return HandsFreeHeard.ECHO
+            if (words.all { w -> spoken.any { near(w, it) } }) return HandsFreeHeard.ECHO
         }
         return HandsFreeHeard.WORD
+    }
+
+    private fun near(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (a.length < 4 || b.length < 4 || kotlin.math.abs(a.length - b.length) > 1) return false
+        if (a.length == b.length) return a.indices.count { a[it] != b[it] } <= 1
+        val (long, short) = if (a.length > b.length) a to b else b to a
+        return long.indices.any { long.removeRange(it, it + 1) == short }
     }
 
     /** Letters only, lowercase, accents folded; one-letter fragments are noise. */

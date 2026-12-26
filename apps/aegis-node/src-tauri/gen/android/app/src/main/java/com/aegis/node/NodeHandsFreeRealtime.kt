@@ -11,6 +11,14 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/** What the word check needs from a transcription; a fake in tests. */
+internal interface HandsFreeWordSource : AutoCloseable {
+    fun append(samples: ShortArray, count: Int)
+    fun commit()
+    fun failed(): Boolean
+    fun awaitFinal(): String?
+}
+
 /** One capture attempt. Never exposes partial text as a command. No passive connection. */
 internal class HandsFreeRealtimeTranscription(
     private val transport: OkHttpClient,
@@ -20,8 +28,10 @@ internal class HandsFreeRealtimeTranscription(
     private val trace: HandsFreeTurnLatency? = null,
     private val finalTimeoutMilliseconds: Long = 12000,
     private val checkActive: () -> Unit = {},
-    private val onPartial: (String) -> Unit = {}
-) : AutoCloseable {
+    private val onPartial: (String) -> Unit = {},
+    /** Asks the server for partial text (opt-in) and gets it raw; the caller judges it and never keeps it. */
+    private val onRawPartial: ((String) -> Unit)? = null
+) : HandsFreeWordSource {
     private val lock = Any()
     private val completed = CountDownLatch(1)
     private var socket: WebSocket? = null
@@ -41,7 +51,8 @@ internal class HandsFreeRealtimeTranscription(
     init {
         checkIdentity()
         trace?.transcription(requestId); trace?.mark("stt_realtime_connect_started")
-        val request = Request.Builder().url(identity.origin + "/api/voice/transcriptions/realtime?transcriptionRequestId=" + requestId)
+        val request = Request.Builder().url(identity.origin + "/api/voice/transcriptions/realtime?transcriptionRequestId=" + requestId +
+            if (onRawPartial != null) "&partials=true" else "")
             .header("Authorization", "AegisNode ${identity.credential}")
             .header("Cache-Control", "no-store")
             .apply { trace?.let { header("X-Aegis-Turn-Id", it.turnId) } }.build()
@@ -63,7 +74,11 @@ internal class HandsFreeRealtimeTranscription(
                                 }
                                 if (committed) check(webSocket.send("{\"type\":\"commit\"}"))
                             }
-                            "partial" -> if(ready)partialDisplay.offer(event.getString("text"))?.let{displayPartial(it)}
+                            "partial" -> if(ready) {
+                                val text = event.getString("text")
+                                onRawPartial?.let { try { it(text) } catch (_: Exception) { /* The check cannot fail STT. */ } }
+                                partialDisplay.offer(text)?.let{displayPartial(it)}
+                            }
                             "final" -> {
                                 check(committed && finalText == null)
                                 finalText = event.getString("text")
@@ -84,7 +99,7 @@ internal class HandsFreeRealtimeTranscription(
         })
     }
 
-    fun append(samples: ShortArray, count: Int) {
+    override fun append(samples: ShortArray, count: Int) {
         require(count in 0..samples.size)
         synchronized(lock) {
             if (closed || failed) return
@@ -113,7 +128,7 @@ internal class HandsFreeRealtimeTranscription(
     }
 
     /** Called exactly at local endpoint; a provider segment cannot authorize this transition. */
-    fun commit() = synchronized(lock) {
+    override fun commit() = synchronized(lock) {
         if (closed || failed) return@synchronized
         try {
             checkIdentity(); check(!committed); committed = true
@@ -125,7 +140,8 @@ internal class HandsFreeRealtimeTranscription(
     }
 
     /** null authorizes one batch attempt using the already captured WAV, never a second chat. */
-    fun awaitFinal(): String? {
+    override fun failed(): Boolean = synchronized(lock) { failed }
+    override fun awaitFinal(): String? {
         if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail("final_timeout")
         checkIdentity()
         return synchronized(lock) { if (!committed || failed || closed) null else finalText }

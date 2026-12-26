@@ -75,22 +75,19 @@ como descrito em cada fabricante.
 
 ## Só palavra interrompe (em implantação)
 Regra de texto em `HandsFreeInterruptionWords` (`NodeHandsFreeInterruptionWords.kt`),
-testada em `NodeHandsFreeInterruptionWordsTest`. Ainda não está ligada ao fluxo de
-interrupção: hoje qualquer voz detectada pausa a resposta.
+testada em `NodeHandsFreeInterruptionWordsTest`. Está ligada ao fluxo no Android (ver `hands-free-palavras.md`).
 - Vazio, pontuação, descrição de som entre colchetes, parênteses ou asteriscos e
   fragmento de uma letra são `NO_WORD`.
 - Só interjeições do conjunto fechado (aham, uhum, hum, hmm, mm...) são `ACKNOWLEDGEMENT`.
 - Palavras que já estão na fala dela são `ECHO`, salvo quando o cancelador de eco
   marca o som como dele (`independentOfPlayback`): então a mesma palavra conta.
 - Qualquer outra palavra é `WORD`. Sem texto da fala dela, toda palavra conta.
-- shortcut: o eco é comparação exata de palavras sem acento; não tolera erro de
-  reconhecimento. Subir se eco real passar.
+- O eco tolera 1 letra errada em palavras de 4 ou mais letras.
 
-## Só palavra interrompe (portão, ainda não ligado)
+## Só palavra interrompe (portão)
 `HandsFreeWordGate` (`NodeHandsFreeWordGate.kt`) decide com relógio falso: um som
 que a detecção toma por voz, enquanto ela fala, abre uma checagem sem pausar. A
 pausa só vem com uma palavra (`HandsFreeInterruptionWords`). Sem palavra em
 2,5 s, a checagem fecha e os intervalos entre tentativas crescem de 250 ms até
 1,5 s, nunca mais. Sem transcrição disponível, vale o comportamento antigo. O
-volume zero não muda a regra. Ainda não ligado ao fluxo: a atenuação de volume,
-os parciais (`partials=true`) e as métricas por motivo ficam para a próxima etapa.
+volume zero não muda a regra. Ligado no Android com atenuação de 8 dB, parciais e métricas por motivo.

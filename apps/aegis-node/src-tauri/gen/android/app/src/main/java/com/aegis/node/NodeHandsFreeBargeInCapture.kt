@@ -224,7 +224,9 @@ internal class HandsFreeBargeInCapture internal constructor(
     // The ordinary VAD and calibrated level gate still have to qualify speech.
     private val beforePlayback: Boolean = false,
     private val sustainedSpeechFloor: Double? = null,
-    private val turnMarkLimit: Int = 36
+    private val turnMarkLimit: Int = 36,
+    /** When set, a voice-like sound does not pause her until a real word is heard; null keeps the old immediate pause. */
+    private val wordCheck: HandsFreeWordCheck? = null
 ):AutoCloseable {
     constructor(
         audio:AudioRecord,
@@ -244,7 +246,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         sustainedSpeechFloor: Double? = null,
         turnMarkLimit: Int = 36,
         outputHeld: () -> Boolean = { false },
-        speechVeto: () -> Boolean = { false }
+        speechVeto: () -> Boolean = { false },
+        wordCheck: HandsFreeWordCheck? = null
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -264,7 +267,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         outputHeld = outputHeld, speechVeto = speechVeto,
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
-        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit)
+        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit,
+        wordCheck = wordCheck)
 
     constructor(
         audio:AudioRecord,
@@ -278,7 +282,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
         sustainedSpeechFloor: Double? = null,
         turnMarkLimit: Int = 36,
-        speechVeto: () -> Boolean = { false }
+        speechVeto: () -> Boolean = { false },
+        wordCheck: HandsFreeWordCheck? = null
     ):this(AndroidInput(audio,inputUsable,{audio.release()},onMediaFilterClosed),
         {_,_,_->HandsFreeBargeInEvidence.INDEPENDENT},{null},{0},{},
         stillCurrent,onSpeech,{
@@ -289,7 +294,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 override fun close()=native.close()
             }
         },onProbeResult=onProbeResult,onAvailabilityChanged=onAvailabilityChanged,voicePathReady={true},onCommandFrame=onCommandFrame,
-        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit)
+        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit,wordCheck=wordCheck)
     private val lifecycle=AtomicInteger(0) // new, started, closing, released
     private val stopping=AtomicBoolean(false)
     private val accepted=AtomicBoolean(false)
@@ -370,14 +375,17 @@ internal class HandsFreeBargeInCapture internal constructor(
         },"AegisBargeInStop").apply{isDaemon=true;start()}
     }
     private fun current():Boolean=!stopping.get() && try{stillCurrent()}catch(_:Exception){false}
-    private fun reportDetection(reason: String, floorRms: Double, prefix: ShortArray) {
+    private fun reportDetection(reason: String, floorRms: Double, prefix: ShortArray) =
+        reportDetection(reason, floorRms, prefixPeak(prefix))
+
+    private fun prefixPeak(prefix: ShortArray): Double {
         val frameSamples = HandsFreeVad.FRAME_SAMPLES
         val start = (prefix.size - HandsFreeVad.ONSET_SAMPLES).coerceAtLeast(0)
         var peakRms = 0.0
         for (offset in start until prefix.size step frameSamples) {
             peakRms = maxOf(peakRms, HandsFreeBargeInLevelGate.rms(prefix, offset, frameSamples))
         }
-        reportDetection(reason, floorRms, peakRms)
+        return peakRms
     }
 
     private fun reportDetection(reason: String, floorRms: Double, peakRms: Double) {
@@ -410,6 +418,9 @@ internal class HandsFreeBargeInCapture internal constructor(
         var independentFrames = 0
         var levelRejectedFrames = 0
         var commandFrames = 0
+        // True while a voice-like sound is checked for a word: she keeps talking, the command audio is kept.
+        var checking = false
+        var checkPeak = 0.0
         fun clearAmbiguousRun() {
             ambiguousRun = 0
             ambiguousRunPeak = 0.0
@@ -533,6 +544,8 @@ internal class HandsFreeBargeInCapture internal constructor(
                         clearAmbiguousRun()
                     }
                     }
+                    // While a sound is checked for a word, the frame (now echo-cleaned) goes on to the command audio.
+                    if(!checking) {
                     if (clearOnsetVotes()) onset.clearVotes()
                     if (learnedEvidence && evidence == HandsFreeBargeInEvidence.INDEPENDENT) independentFrames++
                     val prefix=onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
@@ -563,15 +576,25 @@ internal class HandsFreeBargeInCapture internal constructor(
                             continue
                         }
                         decisionAt=now
-                        val approved=try{onSpeech()}catch(_:Exception){false}
-                        if(!approved) {
-                            outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
-                            reportDetection("stale",levels.floorRms,prefix)
-                            break
+                        val start=wordCheck?.begin(prefix,evidence==HandsFreeBargeInEvidence.INDEPENDENT)?:HandsFreeCheckStart.PAUSE
+                        if(start==HandsFreeCheckStart.IGNORE) {
+                            // Spaced out after noise: stay as quiet as before the sound.
+                            onset.reset();clearAmbiguousRun()
+                            continue
                         }
-                        accepted.set(true)
-                        publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
-                        reportDetection("confirmed",levels.floorRms,prefix)
+                        if(start==HandsFreeCheckStart.CHECKING) {
+                            checking=true;checkPeak=prefixPeak(prefix)
+                        } else {
+                            val approved=try{onSpeech()}catch(_:Exception){false}
+                            if(!approved) {
+                                outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
+                                reportDetection("stale",levels.floorRms,prefix)
+                                break
+                            }
+                            accepted.set(true)
+                            publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
+                            reportDetection("confirmed",levels.floorRms,prefix)
+                        }
                         val pcm=ShortArray(320000);command=pcm
                         prefix.copyInto(pcm)
                         vad.reset()
@@ -584,13 +607,40 @@ internal class HandsFreeBargeInCapture internal constructor(
                         prefix.fill(0)
                     }
                     continue
+                    }
                 }
                 val capture=checkNotNull(state)
-                afterInterruption(frame)
+                // While checking she still plays: the frame is already echo-cleaned by the evidence step above.
+                if(!checking)afterInterruption(frame)
                 commandFrames++
                 try { onCommandFrame(frame) } catch (_: Exception) { }
                 val ended=capture.append(frame,frame.size)
                 capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
+                if(checking) {
+                    val check=checkNotNull(wordCheck)
+                    check.feed(frame)
+                    // His sound ended before any word: the transcription gets its last say, never longer.
+                    val step=if(ended) check.settle() else check.poll()
+                    if(step.action==HandsFreeWordGate.Action.CLOSE) {
+                        checking=false;state=null;command?.fill(0);command=null;trace=null;lastActiveAt=null
+                        vad.reset();onset.reset();clearAmbiguousRun()
+                        reportDetection("no_word",levels.floorRms,checkPeak)
+                        continue
+                    }
+                    if(step.action==HandsFreeWordGate.Action.PAUSE) {
+                        checking=false
+                        val approved=try{onSpeech()}catch(_:Exception){false}
+                        if(!approved) {
+                            outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
+                            reportDetection("stale",levels.floorRms,checkPeak)
+                            break
+                        }
+                        accepted.set(true)
+                        decisionAt=now
+                        publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
+                        reportDetection("confirmed",levels.floorRms,checkPeak)
+                    } else continue
+                }
                 if(ended || now-checkNotNull(decisionAt)>=20000L) {
                     if(capture.hasUsefulAudio) {
                         val timing=checkNotNull(trace)
@@ -617,6 +667,7 @@ internal class HandsFreeBargeInCapture internal constructor(
             stopping.set(true);ready.countDown()
             publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
             try{classifier?.close()}catch(_:Exception){}
+            try{wordCheck?.close()}catch(_:Exception){}
             if (!accepted.get()) ambiguousDetection?.let { (floorRms, peakRms) ->
                 reportDetection("ambiguous", floorRms, peakRms)
             }

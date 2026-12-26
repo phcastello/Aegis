@@ -70,4 +70,22 @@ class NodeHandsFreeVolumeHoldSinkTest {
             sink.abort(); sink.close(); writer.shutdownNow()
         }
     }
+
+    @Test fun duckLowersOnlyWhatReachesTheDeviceAndLeavesTheCallersBytesAlone() {
+        val device = Device()
+        val sink = HandsFreeStreamingPcmSink({ device })
+        val loud = ByteArray(8000) { if (it % 2 == 0) 0x10 else 0x27 } // 10000 per sample
+        sink.write(loud, 0, loud.size)
+        sink.setDuck(true)
+        sink.write(loud, 0, loud.size)
+        assertTrue(loud.all { it == 0x10.toByte() || it == 0x27.toByte() })
+        val out = device.recorded.toByteArray()
+        fun at(i: Int) = (out[i * 2].toInt() and 255) or (out[i * 2 + 1].toInt() shl 8)
+        assertEquals(10000, at(0))
+        assertEquals(10000, at(3999))                      // the first write was before the duck
+        assertTrue("ducked to " + at(7999), at(7999) in 3900..4100)
+        sink.setDuck(false)
+        sink.write(loud, 0, loud.size)
+        sink.abort(); sink.close()
+    }
 }

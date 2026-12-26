@@ -260,6 +260,20 @@ class NodeHandsFreeBackend internal constructor(
     realtime?.close()
     return HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, trace = trace, checkActive = {if(cancelled.get())throw CancellationException()}, onPartial = onPartial).also { realtime = it }
   }
+  /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
+  internal fun spokenNear(playedFrames: Long): String {
+    val at = playbackProgress.at(playedFrames)?.sequence ?: 0
+    return (at - 1..at + 1).mapNotNull { segmentTexts[it] }.joinToString(" ")
+  }
+  private val segmentTexts = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+  /** A separate realtime transcription that returns partial text, for the word check. Null when it cannot open. */
+  internal fun openWordSource(onText: (String) -> Unit): HandsFreeWordSource? = try {
+    if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+    checkCurrent()
+    HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, finalTimeoutMilliseconds = 1200,
+      checkActive = { if (cancelled.get()) throw CancellationException() }, onRawPartial = onText)
+  } catch (_: Exception) { null }
   internal fun abortCapture() { realtime?.close(); realtime = null }
 
   /** Blocking: called only by the controller's bounded background executor. */
@@ -276,7 +290,7 @@ class NodeHandsFreeBackend internal constructor(
     check(executing.compareAndSet(false, true)) { "A voice turn is already running." }
     answerBegan=false
     readingStopped.set(false)
-    playbackProgress.reset()
+    playbackProgress.reset();segmentTexts.clear()
     generationSnapshot=null
     originalTranscription=java.util.concurrent.CountDownLatch(1)
     latencyTrace=trace
@@ -681,6 +695,7 @@ class NodeHandsFreeBackend internal constructor(
               val unit=SegmentDownload(event);segmentDownloads.add(unit);previous=unit
               val speech=UUID.randomUUID().toString();trace?.speech(speech)
               val unitSequence=sequence
+              segmentTexts[unitSequence]=event.getString("content")
               val body=JSONObject().put("turnId",id).put("speechRequestId",speech).put("assistantMessageId",messageId)
                 .put("conversationId",destination).put("segmentId",segmentId).put("sequence",sequence).toString().toByteArray(Charsets.UTF_8)
               unit.worker=Thread({

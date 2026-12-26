@@ -14,6 +14,8 @@ interface HandsFreePcmSink : AutoCloseable {
     fun resumePlayback(): Boolean = false
     /** Second pause reason, owned by the zero-volume hold. Audio plays only when neither reason is set. */
     fun setVolumeHold(held: Boolean) = Unit
+    /** Lowers her own audio a little while a sound is checked for a word; never the device volume. */
+    fun setDuck(on: Boolean) = Unit
     /** EOF is validated by the producer; this waits for actual playback, not merely queued writes. */
     fun finish()
     /** May run concurrently with write/finish; it must unblock them and discard pending samples. */
@@ -124,6 +126,8 @@ internal class HandsFreeStreamingPcmSink(
     private val creationLock = Any()
     private val playbackLock = java.lang.Object()
     private var paused = false
+    private val duck = HandsFreeDuck()
+    private val duckedPcm = ByteArray(WRITE_CHUNK_BYTES)
     private var heldByVolume = false
     private var firstWriteStarted = false
     private var pauseCount = 0L
@@ -178,10 +182,16 @@ internal class HandsFreeStreamingPcmSink(
             while (consumed < count) {
                 checkCurrent()
                 val chunk = minOf(WRITE_CHUNK_BYTES, count - consumed)
-                val outputBytes = boostedPcm ?: bytes
-                val outputOffset = if (boostedPcm == null) offset + consumed else 0
+                var outputBytes = boostedPcm ?: bytes
+                var outputOffset = if (boostedPcm == null) offset + consumed else 0
                 if (boostedPcm != null) {
                     HandsFreePlaybackLevel.amplify(bytes, offset + consumed, chunk, boostedPcm)
+                }
+                if (duck.engaged()) {
+                    // Copy first: the caller's bytes are borrowed. The echo reference gets the lowered PCM too.
+                    System.arraycopy(outputBytes, outputOffset, duckedPcm, 0, chunk)
+                    duck.apply(duckedPcm, 0, chunk)
+                    outputBytes = duckedPcm; outputOffset = 0
                 }
                 var chunkConsumed = 0
                 while (chunkConsumed < chunk) {
@@ -208,7 +218,7 @@ internal class HandsFreeStreamingPcmSink(
             }
             checkCurrent()
         } finally {
-            boostedPcm?.fill(0)
+            boostedPcm?.fill(0); duckedPcm.fill(0)
         }
     }
     override fun finish() {
@@ -275,6 +285,7 @@ internal class HandsFreeStreamingPcmSink(
         playbackLock.notifyAll()
         true
     }
+    override fun setDuck(on: Boolean) = duck.set(on)
     override fun setVolumeHold(held: Boolean) = synchronized(playbackLock) {
         if (closed.get() || cancelled.get() || drained || heldByVolume == held) return@synchronized
         heldByVolume = held

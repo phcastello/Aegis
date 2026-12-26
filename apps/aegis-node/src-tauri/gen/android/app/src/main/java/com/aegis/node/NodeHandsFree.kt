@@ -948,6 +948,17 @@ internal class HandsFreeRuntime(private val context:Context) {
         @Volatile var replacement: BargeInCommand? = null
     }
 
+    /** A voice-like sound only lowers her and opens a transcription; a real word pauses her (docs/v0.10.0/hands-free-palavras.md). */
+    private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,head:()->Long)=HandsFreeRealtimeWordCheck(
+        clock={SystemClock.elapsedRealtime()},
+        open={onText->owner.openWordSource(onText)},
+        spoken={owner.spokenNear(head())},
+        duck={sink.setDuck(it)},
+        record={reason,firstTextMs,decisionMs->
+            metrics.add("word_check_"+reason)
+            metrics.event("word_check",JSONObject().put("reason",reason).put("firstTextMs",firstTextMs).put("decisionMs",decisionMs))
+        })
+
     private fun resolveVoiceInterruption(
         response: ResponseBargeIn, generation: Int, session: String, owner: NodeHandsFreeBackend,
         sink: HandsFreePcmSink, listener: HandsFreeBargeInCapture,
@@ -1087,6 +1098,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
                         speechVeto=::vibrationSuppressed,
+                        wordCheck=wordCheckFor(owner,sink){0L},
                         onSpeech={
                             val eligible=synchronized(lock) {
                                 val activation=continuityActivation
@@ -1248,6 +1260,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             },
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
+            wordCheck = wordCheckFor(owner,sink){ playedFrames() ?: 0L },
             outputHeld = { volumeHeld },
             speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->

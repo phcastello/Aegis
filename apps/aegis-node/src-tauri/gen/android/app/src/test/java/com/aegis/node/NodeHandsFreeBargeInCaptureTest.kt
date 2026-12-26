@@ -62,10 +62,11 @@ class NodeHandsFreeBargeInCaptureTest {
         result: (String, Int, Int) -> Unit = { _, _, _ -> },
         onAvailabilityChanged: () -> Unit = {}, voicePathReady: () -> Boolean = { false },
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {}, beforePlayback:Boolean=false,
-        sustainedSpeechFloor:Double?=null, outputHeld:()->Boolean={false}, speechVeto:()->Boolean={false}) =
+        sustainedSpeechFloor:Double?=null, outputHeld:()->Boolean={false}, speechVeto:()->Boolean={false},
+        wordCheck:HandsFreeWordCheck?=null) =
         HandsFreeBargeInCapture(input,inspect,head,volume,resetEvidence,current,speech,{classifier},{input.clock.get()},
             result,onAvailabilityChanged,voicePathReady,onCaptureSummary=onCaptureSummary,beforePlayback=beforePlayback,
-            sustainedSpeechFloor=sustainedSpeechFloor,outputHeld=outputHeld,speechVeto=speechVeto)
+            sustainedSpeechFloor=sustainedSpeechFloor,outputHeld=outputHeld,speechVeto=speechVeto,wordCheck=wordCheck)
     private fun pcm(wav:ByteArray):ShortArray {
         val b=ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);b.position(44)
         return ShortArray((wav.size-44)/2){b.short}
@@ -90,6 +91,113 @@ class NodeHandsFreeBargeInCaptureTest {
             assertEquals((35+22+40)*320,input.offset)
         } finally {
             capture.close()
+        }
+    }
+
+    private class ScriptedCheck(val starts:List<HandsFreeCheckStart>,val polls:(Int)->HandsFreeWordGate.Step,
+        val settleStep:HandsFreeWordGate.Step=HandsFreeWordGate.Step(HandsFreeWordGate.Action.CLOSE,"no_word")):HandsFreeWordCheck {
+        val begins=AtomicInteger();val fed=AtomicInteger();val pollCount=AtomicInteger();val settles=AtomicInteger();val closes=AtomicInteger()
+        @Volatile var pollsSinceBegin=0
+        override fun begin(prefix:ShortArray,independent:Boolean):HandsFreeCheckStart {
+            pollsSinceBegin=0;return starts[minOf(begins.getAndIncrement(),starts.size-1)]
+        }
+        override fun feed(frame:ShortArray){fed.incrementAndGet()}
+        override fun poll():HandsFreeWordGate.Step{pollCount.incrementAndGet();return polls(++pollsSinceBegin)}
+        override fun settle():HandsFreeWordGate.Step{settles.incrementAndGet();return settleStep}
+        override fun close(){closes.incrementAndGet()}
+    }
+    private val none=HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+    private val pause=HandsFreeWordGate.Step(HandsFreeWordGate.Action.PAUSE,"word")
+    private val close=HandsFreeWordGate.Step(HandsFreeWordGate.Action.CLOSE,"no_word")
+    private fun burst(speakerFrames:Int,tail:Int=60)=flatten(List(35){frame(500)}+List(speakerFrames){frame(2200)}+List(tail){frame(500)})
+
+    @Test(timeout=5000) fun aVoiceLikeSoundDoesNotPauseHerUntilTheCheckSaysWordAndTheCommandKeepsTheAudioBeforeIt() {
+        val input=Input(burst(40),AtomicLong());val spokenAt=AtomicInteger(-1);val spoken=CountDownLatch(1)
+        val check=ScriptedCheck(listOf(HandsFreeCheckStart.CHECKING),{if(it<6)none else pause})
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,wordCheck=check,
+            speech={spokenAt.set(input.offset);spoken.countDown();true})
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(spoken)
+            val command=checkNotNull(capture.awaitCommand())
+            assertEquals(1,check.begins.get());assertEquals(6,check.pollCount.get())
+            // The pause came 5 frames after the sound was taken for a voice, not at the onset itself.
+            assertTrue(spokenAt.get()>=(35+3)*320)
+            assertEquals(40*320,pcm(command.wav).count{abs(it.toInt())==2200})
+            assertTrue(check.fed.get()>=6)
+        } finally { capture.close() }
+        assertEquals(1,check.closes.get())
+    }
+
+    @Test(timeout=5000) fun aCheckThatEndsWithoutAWordDiscardsTheSoundAndKeepsListeningForTheNextOne() {
+        val input=Input(burst(30),AtomicLong());val spoken=AtomicInteger();val done=CountDownLatch(1)
+        val check=ScriptedCheck(listOf(HandsFreeCheckStart.CHECKING,HandsFreeCheckStart.PAUSE),{close})
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,wordCheck=check,
+            speech={spoken.incrementAndGet();done.countDown();true})
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(done)
+            checkNotNull(capture.awaitCommand())
+            assertTrue(check.begins.get()>=2);assertEquals(1,spoken.get())
+        } finally { capture.close() }
+    }
+
+    @Test(timeout=5000) fun anIgnoredSoundNeverPausesAndTheListenerKeepsRunning() {
+        val input=Input(burst(30),AtomicLong());val spoken=AtomicInteger()
+        val check=ScriptedCheck(listOf(HandsFreeCheckStart.IGNORE),{none})
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,wordCheck=check,
+            speech={spoken.incrementAndGet();true})
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(input.exhausted)
+            assertTrue(check.begins.get()>=1);assertEquals(0,spoken.get());assertEquals(0,check.pollCount.get())
+        } finally { capture.close() }
+    }
+
+    @Test(timeout=5000) fun whenHisSoundEndsDuringTheCheckTheTranscriptionDecidesOnce() {
+        val input=Input(burst(22),AtomicLong());val spoken=CountDownLatch(1)
+        val check=ScriptedCheck(listOf(HandsFreeCheckStart.CHECKING),{none},settleStep=pause)
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,wordCheck=check,
+            speech={spoken.countDown();true})
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(spoken)
+            checkNotNull(capture.awaitCommand());assertEquals(1,check.settles.get())
+        } finally { capture.close() }
+    }
+
+    @Test(timeout=5000) fun withoutACheckTheOldImmediatePauseIsUnchanged() {
+        val input=Input(burst(22),AtomicLong());val spokenAt=AtomicInteger(-1);val spoken=CountDownLatch(1)
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,
+            speech={spokenAt.set(input.offset);spoken.countDown();true})
+        try { assertTrue(capture.start());input.proceed.countDown();await(spoken);assertTrue(spokenAt.get()<=(35+8)*320) }
+        finally { capture.close() }
+    }
+
+    private class WordSource(val onText:(String)->Unit,val wordAfter:Int,val word:String):HandsFreeWordSource {
+        var total=0;var closed=false
+        override fun append(samples:ShortArray,count:Int){val before=total;total+=count;if(before<wordAfter&&total>=wordAfter&&word.isNotEmpty())onText(word)}
+        override fun commit(){}
+        override fun failed()=false
+        override fun awaitFinal():String?=""
+        override fun close(){closed=true}
+    }
+    private fun realCheck(input:Input,word:String,records:MutableList<String>,ducks:MutableList<Boolean>,sources:MutableList<WordSource>)=
+        HandsFreeRealtimeWordCheck({input.offset*1000L/16000},{on->WordSource(on,4*320,word).also{sources.add(it)}},{"o tempo hoje vai ficar bom"},
+            {ducks.add(it)},{reason,_,_->records.add(reason)})
+
+    @Test(timeout=8000) fun throughTheRealCheckWindWithNoWordNeverPausesAndHerVolumeComesBack() {
+        val input=Input(burst(160),AtomicLong());val spoken=AtomicInteger();val records=mutableListOf<String>();val ducks=mutableListOf<Boolean>()
+        val sources=mutableListOf<WordSource>()
+        val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,wordCheck=realCheck(input,"",records,ducks,sources),
+            speech={spoken.incrementAndGet();true})
+        try { assertTrue(capture.start());input.proceed.countDown();await(input.exhausted) } finally { capture.close() }
+        assertEquals(0,spoken.get());assertEquals("no_word",records.first());assertEquals(listOf(true,false),ducks.take(2));assertTrue(sources.first().closed)
+    }
+
+    @Test(timeout=5000) fun throughTheRealCheckAWordPausesAtItsFirstPartial() {
+        for ((word,pauses) in listOf("Para" to 1)) {
+            val input=Input(burst(40),AtomicLong());val spoken=AtomicInteger();val records=mutableListOf<String>();val ducks=mutableListOf<Boolean>();val gate=CountDownLatch(1)
+            val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,
+                wordCheck=realCheck(input,word,records,ducks,mutableListOf()),speech={spoken.incrementAndGet();gate.countDown();true})
+            try { assertTrue(capture.start());input.proceed.countDown();if(pauses==1){await(gate);checkNotNull(capture.awaitCommand())} else await(input.exhausted) } finally { capture.close() }
+            assertEquals(word,pauses,spoken.get());assertEquals(if(pauses==1)"word" else "echo",records.first())
         }
     }
 

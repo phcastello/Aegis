@@ -63,6 +63,11 @@ class NodeHandsFreeInterruptionWordsTest {
         assertEquals(HandsFreeHeard.WORD, heard("farol", playing = ""))
     }
 
+    @Test fun oneWrongLetterInALongWordStillMatchesHerSentenceButShortWordsMustBeExact() {
+        assertEquals(HandsFreeHeard.ECHO, heard("proximo passa", "o próximo passo é este"))
+        assertEquals(HandsFreeHeard.WORD, heard("pasa", "o passo é este"))
+    }
+
     @Test fun accentsDoNotChangeTheMatch() {
         assertEquals(HandsFreeHeard.ECHO, heard("Sóbre", playing = "sobre o farol"))
         assertEquals(HandsFreeHeard.ACKNOWLEDGEMENT, heard("Ahã"))

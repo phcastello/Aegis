@@ -152,4 +152,25 @@ class NodeHandsFreeRealtimeTest {
             attempt.append(ShortArray(3200),3200);attempt.commit();assertEquals("não, 27, às 13h40, Ana",attempt.awaitFinal());attempt.close()
         }
     }
+
+    @Test fun partialTextIsRequestedOnlyByTheWordCheckAndArrivesRaw() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val heard=CopyOnWriteArrayList<String>();val got=CountDownLatch(1)
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){
+                    ws.send(ready(id));ws.send(JSONObject().put("type","partial").put("transcriptionRequestId",id).put("text","para").toString())
+                }
+            }))
+            // The id is only known after construction, so the server echoes the client's own id.
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onRawPartial={heard.add(it);got.countDown()})
+            val request=server.takeRequest(5,TimeUnit.SECONDS)!!
+            assertEquals("true",request.requestUrl!!.queryParameter("partials"))
+            assertTrue(got.await(5,TimeUnit.SECONDS));assertEquals(listOf("para"),heard);attempt.close()
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){}))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{})
+            assertNull(server.takeRequest(5,TimeUnit.SECONDS)!!.requestUrl!!.queryParameter("partials"));attempt.close()
+        }
+    }
 }

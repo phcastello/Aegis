@@ -1,6 +1,6 @@
 # Parciais do STT realtime para interrupção por palavra — v0.10.0
 
-Escopo deste trecho: somente o servidor. Ele encaminha transcrições parciais do
+Servidor e Android (Windows e Fedora ficam para depois). O servidor encaminha transcrições parciais do
 relay realtime para clientes que pedem, mantém o fluxo atual para clientes antigos
 e oferece um teste de medição. A decisão de quando pausar a fala fica no cliente
 (regras 1 a 5, 7 a 9 do plano em `artifacts/v010-plan/word-interruption-spec.md`).
@@ -21,8 +21,8 @@ e oferece um teste de medição. A decisão de quando pausar a fala fica no clie
   conclusão e não substitui o `final`, que continua sendo o único resultado.
 - Qualquer outro valor de `partials` (ou parâmetros extras) responde 400, como antes.
 - Cliente antigo com servidor novo: nunca envia `partials`. Servidor antigo com
-  cliente novo: responde 400 ao parâmetro extra; o cliente deve então repetir a
-  conexão sem `partials` e manter o comportamento atual (regra 6 e regra 10).
+  cliente novo: responde 400 ao parâmetro extra; a checagem falha e o celular volta
+  à pausa imediata de antes por 60 s (regra 6 e regra 10).
 
 ## Privacidade e métricas (regra 11)
 
@@ -83,9 +83,12 @@ nova tentativa automática: o cliente decide.
 - A cobrança do provedor é por tempo de áudio enviado. O preço depende da conta
   e não está no repositório. Se a conta cobrar parciais à parte, a referência não
   diz; confirmar na fatura antes de liberar.
-- Estimativa de ruído contínuo: se o cliente abrir uma tentativa a cada 10 s com
-  2,5 s de áudio cada, são 12 minutos de áudio enviado por hora. Isso é hipótese
-  do espaçamento do cliente, não garantia do servidor.
+- Só há checagem enquanto ela fala (ou pensa). Pior caso de ruído contínuo: 2,5 s de
+  áudio por tentativa e intervalo de até 1,5 s, ou seja 62% do tempo dela falando.
+  Se ela fala 20 min numa hora com vento constante, são cerca de 12 min de áudio
+  a mais; se falasse a hora toda, 37 min (teto teórico). Cachorro latindo a cada 2 s
+  (latido de 0,4 s): 30 tentativas por minuto, cerca de 12 s de áudio por minuto,
+  isto é, 12 min por hora de fala. Sem ruído, só as palavras dele (como antes).
 
 ## Orçamento de tempo e medição (pendente)
 
@@ -106,3 +109,48 @@ nova tentativa automática: o cliente decide.
   que envia um parcial antes do commit e exige que o próximo evento seja `final`.
 - Não há teste automatizado do log de `FirstPartialMilliseconds`. Está exposto no
   resultado e no log, mas só foi exercitado pela medição real.
+
+## Android: o que ele ouve e em quanto tempo (regras 1 a 8, 10 e 11)
+
+Caminho real: microfone, detector de voz (`HandsFreeBargeInCapture`), `HandsFreeRealtimeWordCheck`
+(porta `HandsFreeWordCheck`, com o portão `HandsFreeWordGate`), transcrição separada com
+`partials=true`, regra de texto `HandsFreeInterruptionWords`, e só então `onSpeech` e
+`HandsFreePauseDecision`. O volume do aparelho nunca muda: só o ganho do áudio dela
+(`HandsFreeDuck`, -8 dB, rampa de 100 ms, uma constante).
+
+| Cena | O que ele ouve | Depois de quanto tempo |
+|---|---|---|
+| Vento por 10 s | Ela abaixa 8 dB e volta; nunca para | Abaixa em 0,1 s; volta aos 2,5 s; nova tentativa após 0,25 s, depois 0,5 s e 1 s |
+| Cachorro a cada 2 s, 1 min | Abaixa e volta a cada latido; nunca para | 1 tentativa por latido, fecha ao fim do latido |
+| Celular vibrando, `[som]` | Nada além do abaixar | Fecha sem palavra |
+| "aham" | Nada (ela segue) | Fecha ao fim do som; só vale como fala se vier mais palavra |
+| "para" | Ela para | Primeiro parcial do provedor (medir; ver abaixo) |
+| "espera, não é isso" | Ela para na primeira palavra, sem esperar a frase | Primeiro parcial com "espera" |
+| Palavra que ela também diz | Para só se o cancelador marcar que o som é dele ou se vier outra palavra | Igual a "para" |
+| A própria voz dela (eco) | Nada | Fecha como `echo`; a regra tolera 1 letra errada em palavra de 4+ letras |
+| TV falando na sala | Ela para (é palavra, não é a fala dela) | Igual a "para"; limite conhecido |
+| Sem transcrição (offline, servidor antigo) | Ela para no primeiro som, como antes | Imediato; fica assim por 60 s |
+| Segunda interrupção logo depois | Checa de novo na hora | Sem espera, o intervalo zera com palavra |
+| Ruído enquanto ela pensa | Nada cancela nem reinicia; não há o que abaixar | Fecha em 2,5 s |
+| Volume zero | Só palavra conta, igual | Igual a "para" |
+
+Regra de eco (regra 3): compara as palavras ouvidas com o texto do trecho que toca e
+os vizinhos. Se todas existem nele (tolerando 1 letra errada), é eco, salvo quando o
+cancelador de eco marca o som como independente. Limite conhecido: uma única palavra
+igual a uma da fala dela, com evidência ambígua, não pausa sozinha; outra palavra
+ou a evidência independente pausa.
+
+Orçamento do "para" (estimado, não medido): detector 0,1 a 0,2 s, primeiro parcial do
+provedor mais rede 0,3 a 0,7 s, decisão em 20 ms por quadro, pausa quase imediata.
+Total estimado 0,5 a 0,9 s; antes era 0,15 a 0,3 s. O abaixar de 8 dB já ocorre aos 0,1 s.
+Medido: nada com o provedor real. A medição fica com o coordenador usando o teste
+`MeasureLiveProviderFromWavWhenConfigured`.
+
+Métricas (regra 11): `word_check_<motivo>` e o evento `word_check` com motivo, ms até o
+primeiro parcial e ms até a decisão. Motivos: word, no_word, echo, acknowledgement,
+transcription_unavailable, spaced_out. O texto é julgado e descartado: nunca guardado nem logado.
+
+Provas: `NodeHandsFreeWordCheckTest` (cenas, relógio e transcrição falsos),
+`NodeHandsFreeBargeInCaptureTest` (captura real com a checagem real: vento sem palavra
+nunca pausa, "Para" pausa), `NodeHandsFreeWordGateTest`, `NodeHandsFreeDuckTest`,
+`NodeHandsFreeVolumeHoldSinkTest`, `NodeHandsFreeRealtimeTest`.
