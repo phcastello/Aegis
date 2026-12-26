@@ -135,8 +135,9 @@ test('interruption availability uses accessibility rather than a separate visibl
   assert.match(panel, /visualizer\?\.contentDescription=if\(active\)/);
   assert.match(panel, /visualizer\?\.importantForAccessibility=if\(active\)View\.IMPORTANT_FOR_ACCESSIBILITY_YES/);
   assert.match(panel, /updateErrorLabel\(\);visualizer\?\.state\(presentation\.state\)/);
-  assert.match(panel, /label\?\.text=if\(error\)presentation\.state\.label else notice \?: ""/);
-  assert.match(panel, /label\?\.visibility=if\(error\|\|notice!=null\)View\.VISIBLE else View\.GONE/);
+  assert.match(panel, /val text=presentation\.label\(\)/);
+  assert.match(panel, /label\?\.text=text \?: ""/);
+  assert.match(panel, /label\?\.visibility=if\(text!=null\)View\.VISIBLE else View\.GONE/);
   const layout = panel.slice(panel.indexOf('override fun onCreateContentView('), panel.indexOf('override fun onShow('));
   assert.match(layout, /text="Aegis"[^\n]*gravity=Gravity\.CENTER/);
   assert.doesNotMatch(layout, /text=presentation\.state\.label|Button\(|text="×"|setMargins\(dp\(52\)/);
@@ -214,9 +215,9 @@ test('temporary transcription still rejects updates from a previous session or r
 test('terminal failure presentation is explicit and scoped to the still-bound session', () => {
   const panel = android('NodeVoiceInteractionSession');
   const close = panel.slice(panel.indexOf('internal fun finishIfSession('), panel.indexOf('internal fun finishQuietly('));
-  assert.ok(close.indexOf('if(boundSession!=token)return') < close.indexOf('presentation.delayClose(immediate,failed)'));
+  assert.ok(close.indexOf('if(boundSession!=token)return') < close.indexOf('presentation.delayClose(immediate,failed,why)'));
   const runtime = android('NodeHandsFree');
-  assert.match(runtime, /finishIfSession\(token,immediate,failed\)/);
+  assert.match(runtime, /finishIfSession\(token,immediate,failed,why\)/);
   assert.match(runtime, /closePanel\(session,failed=!cancelled\)/);
 });
 
@@ -252,7 +253,8 @@ test('the pause says what is happening, the volume notice is announced politely,
   assert.match(panel, /HANDSFREE_BARGE_IN_RESUMING = "Continuando…"/);
   const session = android('NodeVoiceInteractionSession');
   assert.match(session, /label=TextView\(context\)[\s\S]*?ACCESSIBILITY_LIVE_REGION_POLITE/);
-  assert.match(session, /label\?\.text=if\(error\)presentation\.state\.label else notice/);
+  assert.match(session, /label\?\.text=text \?: ""/);
+  assert.match(session, /presentation\.outputHeld = NodeHandsFree\.runtime\(context\)\.outputHeld\(\)/);
   const haptics = android('NodeHandsFreeOutputHold');
   assert.match(haptics, /USAGE_ALARM/);
   assert.doesNotMatch(haptics, /setRingerMode|setInterruptionFilter|setStreamVolume|adjustStreamVolume|setNotificationPolicy/);
