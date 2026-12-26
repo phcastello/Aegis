@@ -89,6 +89,7 @@ export interface SendMessageRequest {
   turnId?: string;
   conversationId?: string | null;
   replyToMessageId?: string;
+  replaceMessageId?: string;
   content: string;
   attachmentUploadIds?: string[];
   attachmentLinks?: string[];
@@ -112,7 +113,7 @@ export interface LocalChatMessage extends ChatMessage {
 }
 
 export interface ChatStreamHandlers {
-  onConversation: (turnId: string, conversationId: string) => void;
+  onConversation: (turnId: string, conversationId: string, userMessageId?: string) => void;
   onToken: (turnId: string, content: string) => void;
   onToolStatus?: (turnId: string, status: { category: string; state: 'started' | 'completed' | 'failed'; message: string }) => void;
   onWebResearchSources?: (turnId: string, sources: WebResearchSourceCount[]) => void;
