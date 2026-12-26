@@ -1379,6 +1379,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                     research?.voiceSessionId ?: prepared?.context?.voiceSessionId ?: session,research?.jobId,
                     if(research==null)capturedSpeechFloor else null) else null
                 var turnOutcome="failed"
+                var answerHeard=false
+                var turnBackend:NodeHandsFreeBackend?=null
                 // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
                 val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
                 try {
@@ -1386,7 +1388,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         check(current(generation) && !sessionCancelled)
                         panelReason=null
                         setState("processing","Processando pedido…")
-                        backend?:newBackend(generation,session).also{backend=it}
+                        (backend?:newBackend(generation,session).also{backend=it}).also{turnBackend=it}
                     }
                     var playbackCompletedAt:Long?=null
                     var playedClock:HandsFreePlaybackClock?=null
@@ -1424,7 +1426,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         onPlaybackEvent = { event ->
                             trace?.mark(event)
                             when(event) {
-                                "player_play_called" -> response?.playing = true
+                                "player_play_called" -> {response?.playing = true;answerHeard=true}
                                 "player_drained" -> {
                                     volumeOver.set(true)
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
@@ -1561,7 +1563,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 endConversationSession(session,releaseMediaFocus=false)
                             }
                         }
-                    } else if (HandsFreeReplacementRecovery.after(prepared,null,true,!current(generation) || sessionCancelled || error is CancellationException)
+                    } else if (HandsFreeReplacementRecovery.after(prepared,null,true,!current(generation) || sessionCancelled || error is CancellationException,
+                            answerBegan=answerHeard || turnBackend?.answerBegan==true)
                         .also { recoveryNext = it } != null) {
                         turnOutcome="failed"
                         metrics.event("barge_in_replacement_empty",JSONObject().put("reason","error"))
@@ -1569,6 +1572,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                         setState("processing","Não consegui entender o novo pedido. Continuando a resposta.")
                     } else {
                         val cancelled=!current(generation) || sessionCancelled || error is CancellationException
+                        // The new answer had begun and then failed: say so, never read the old one.
+                        if(!cancelled && prepared!=null)explain(HANDSFREE_REASON_FAILED)
                         turnOutcome=if(cancelled)"cancelled" else "failed"
                         synchronized(lock){finishEvent(turnOutcome,endReason?:if(cancelled)"operation_cancelled" else if(transcriptionStatus=="in_progress")"transcription_failed" else "session_processing_failed")}
                         metrics.addForIdentity(if(cancelled)"turns_cancelled" else "sessions_failed",1,turnIdentity);cancelBackend();endConversationSession(session,false,releaseMediaFocus=false)

@@ -121,6 +121,32 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  private fun failingReply(request:Request,storedText:Boolean):Reply {
+    val turn=JSONObject(request.text()).getString("turnId")
+    val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
+    val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
+      .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.").toString()+"\n"
+    val error=JSONObject().put("type","error").put("turnId",turn).toString()+"\n"
+    return Reply(bytes=(accepted+(if(storedText)first else "")+error).toByteArray())
+  }
+
+  @Test fun aFailureTellsWhetherTheNewAnswerHadBeenStoredSoTheOldOneIsNotReadOverIt() {
+    for(stored in listOf(false,true)) {
+      Fixture(respond={request,normal->
+        when(request.path) {
+          "/api/chat/messages/stream" -> failingReply(request,stored)
+          "/api/voice/speech/segments" -> segmentPcmReply()
+          else -> normal
+        }
+      }).use { fixture ->
+        val backend=fixture.backend()
+        assertFalse(backend.answerBegan)
+        assertThrows(Exception::class.java){backend.execute(wav(),session,conversation,RecordingSink(),null,incremental=true)}
+        assertEquals("stored=$stored",stored,backend.answerBegan)
+      }
+    }
+  }
+
   @Test fun stoppingSpeechWhileAnAnswerGeneratesDrainsConversationWithoutRequestingTts() {
     val researchJob=UUID.randomUUID().toString()
     val preserved=mutableListOf<String>()
