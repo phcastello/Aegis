@@ -16,6 +16,10 @@ use std::{
     io::{self, Read, Write},
     os::fd::AsFd,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -160,6 +164,8 @@ fn default_sink_is_zero() -> Option<bool> {
 struct VolumeGate {
     hold: VolumeHold,
     stop: CancellationToken,
+    /// True while his voice is being captured: the give-up waits so the reading is never ended under him.
+    capturing: Arc<AtomicBool>,
     notify: Box<dyn Fn(HoldEvent) + Send>,
 }
 
@@ -176,7 +182,7 @@ impl VolumeGate {
             }
             let now = Instant::now();
             if self.hold.due(now) {
-                match self.hold.sample(default_sink_is_zero(), now) {
+                match self.hold.sample_while(self.capturing.load(Ordering::Acquire), default_sink_is_zero(), now) {
                     Some(HoldEvent::Held) => {
                         signal(Signal::STOP);
                         (self.notify)(HoldEvent::Held);
@@ -206,6 +212,8 @@ pub(crate) struct Output {
     pipe: Option<ChildStdin>,
     process: AudioProcess,
     gate: Option<VolumeGate>,
+    /// Frames handed to pw-play; pw-play exposes no playback cursor, so this is the closest estimate.
+    written: Option<Arc<AtomicU64>>,
 }
 
 impl Output {
@@ -243,14 +251,25 @@ impl Output {
             pipe: Some(pipe),
             process,
             gate: None,
+            written: None,
         })
     }
 
+    pub fn count_frames(&mut self, counter: Arc<AtomicU64>) {
+        self.written = Some(counter);
+    }
+
     /// `stop` is cancelled when the hold gives up, so the turn also ends its continuation.
-    pub fn watch_volume(&mut self, stop: CancellationToken, notify: impl Fn(HoldEvent) + Send + 'static) {
+    pub fn watch_volume(
+        &mut self,
+        stop: CancellationToken,
+        capturing: Arc<AtomicBool>,
+        notify: impl Fn(HoldEvent) + Send + 'static,
+    ) {
         self.gate = Some(VolumeGate {
             hold: VolumeHold::default(),
             stop,
+            capturing,
             notify: Box::new(notify),
         });
     }
@@ -291,6 +310,9 @@ impl TurnAudio for Output {
                 }
                 Err(_) => return Err("speaker_unavailable"),
             }
+        }
+        if let Some(counter) = &self.written {
+            counter.fetch_add(samples.len() as u64, Ordering::Release);
         }
         Ok(())
     }
