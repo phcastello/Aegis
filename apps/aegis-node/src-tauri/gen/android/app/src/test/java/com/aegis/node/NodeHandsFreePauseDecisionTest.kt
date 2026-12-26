@@ -120,14 +120,13 @@ class NodeHandsFreePauseDecisionTest {
         assertNull(rig.at("rearm"))
     }
 
-    @Test fun theTurnIsNotHeldForALateVerdictAfterTheAnswerHasEnded() {
-        val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; answerAt = 25_000; answer = stop; endedAt = 7_000 }
+    @Test fun aLateReplaceStillCountsAfterTheAnswerHasEnded() {
+        // His new request must never vanish because a short answer finished while the verdict was slow.
+        val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; answerAt = 25_000; answer = replace; endedAt = 7_000 }
         rig.run()
         assertEquals(5_000L, rig.at("resume:decide_timeout"))
-        val end = checkNotNull(rig.at("end@"))
-        assertTrue("held until $end", end < 8_000)
-        assertTrue(rig.calls.contains("record:resume:answer_ended"))
-        assertNull(rig.at("stop:"))
+        assertEquals(25_000L, rig.at("replace"))
+        assertNull(rig.at("rearm"))
     }
 
     @Test fun lateReplaceStillReplacesAndNeverRearms() {

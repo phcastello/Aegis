@@ -73,8 +73,6 @@ internal class HandsFreePauseDecision(
                 val resumed = canResume
                 while (!pending.isDone && clock() - stopped < LATE_WAIT_MS) {
                     if (!host.owns()) return
-                    // The answer already ended: do not hold the turn for a verdict that has nothing left to act on.
-                    if (host.answerEnded()) break
                     sleep(POLL_MS)
                 }
                 // Only a stop or replace ends the answer; anything else leaves her playing and listening again.
