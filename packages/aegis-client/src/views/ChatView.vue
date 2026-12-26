@@ -23,7 +23,7 @@ import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
-import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
@@ -823,6 +823,7 @@ function stageFiles(owner: ConversationContext, files: DraftAttachment[]): void 
   try {
     checkAttachmentLimits([...owner.files, ...files]);
     owner.files.push(...files);
+    for (const file of files) if (file.kind === 'file') measureImage(file);
     owner.error = null;
   } catch (error) {
     files.forEach(file => releaseAttachment(file, true));
@@ -909,7 +910,8 @@ function createLocalUserMessage(content: string, files: DraftAttachment[]): Loca
       // shortcut: the blob URL lives until reload; revoke it when the turn completes if sent images pile up.
       const localPreviewUrl = picked && typeof picked.source !== 'string' ? URL.createObjectURL(picked.source) : undefined;
       return { id: createLocalMessageId(), fileName: file.name, contentType: file.type, sizeBytes: file.size,
-        linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl };
+        linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl,
+        width: picked?.width ?? null, height: picked?.height ?? null };
     }),
     createdAt: new Date().toISOString(),
     model: null,
@@ -1567,9 +1569,14 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
     lastMessagePreview: turn.user.content });
 }
 
-async function lastUserMessageIs(conversationId: string, content: string): Promise<boolean> {
+// After a failure whose outcome is unknown, ask the server what it holds: was this prompt stored, or is the edited message gone?
+async function readSavedOutcome(conversationId: string, content: string, before: LocalChatMessage[], replaceId: string | null): Promise<'saved' | 'gone' | 'unknown'> {
   const conversation = await getConversation(conversationId).catch(() => null);
-  return conversation?.messages.filter(message => message.role === 'user').at(-1)?.content.trim() === content;
+  if (!conversation) return 'unknown';
+  const known = new Set(before.map(message => message.serverId ?? message.id));
+  const last = conversation.messages.filter(message => message.role === 'user').at(-1);
+  if (last && !known.has(last.id) && last.content.trim() === content) return 'saved';
+  return replaceId && !conversation.messages.some(message => message.id === replaceId) ? 'gone' : 'unknown';
 }
 
 // Own prompts the server knows; editing or resending needs an idle conversation.
@@ -1632,7 +1639,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
     await submitSpokenAction(owner, spokenReply, reminderAction);
     return;
   }
-  try { checkAttachmentLimits(owner.files); }
+  try { checkAttachmentLimits(resendId ? [] : owner.files); }
   catch (error) { owner.error = (error as Error).message; return; }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
     owner.error = 'Já há três conversas respondendo. Aguarde uma terminar para enviar.';
@@ -1641,8 +1648,9 @@ async function handleSubmit(resendId?: string): Promise<void> {
   stopPlayback();
   owner.revision++;
   const content = owner.draft.trim();
-  const replyToMessageId = owner.replyToMessageId;
-  const files = owner.files.slice();
+  // Resend sends only what belongs to the failed message: the files stay with it on the server, and the composer's files and reply target are not its own.
+  const replyToMessageId = resendId ? null : owner.replyToMessageId;
+  const files = resendId ? [] : owner.files.slice();
   const messagesBeforeEdit = owner.messages;
   if (replaceMessageId) {
     // Hide the replaced prompt and what follows it; proactive notices stay.
@@ -1666,7 +1674,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
     // The kept pictures keep showing the preview already known from the replaced message until the server answers.
     const oldId = replaceMessageId!;
     const known = keptFiles.map(file => file.isImage && !file.localPreviewUrl && !file.linkUrl && !oldId.startsWith('local-') && !file.id.startsWith('local-')
-      ? { ...file, localPreviewUrl: chatAttachmentUrl(oldId, file.id, '?preview=1') } : file);
+      ? { ...file, localPreviewUrl: chatAttachmentUrl(oldId, file.id, '?preview=true') } : file);
     localMessage.attachments = [...(localMessage.attachments ?? []), ...known];
   }
   const assistantMessage = createLocalAssistantMessage();
@@ -1677,8 +1685,10 @@ async function handleSubmit(resendId?: string): Promise<void> {
   // Consume the submitted draft, including the unsaved-conversation slot.
   if (newConversation === owner) newConversation = createConversationContext();
   owner.draft = editing?.stash ?? '';
-  owner.replyToMessageId = null;
-  owner.files = [];
+  if (!resendId) {
+    owner.replyToMessageId = null;
+    owner.files = [];
+  }
   owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
   owner.error = null;
@@ -1764,12 +1774,18 @@ async function handleSubmit(resendId?: string): Promise<void> {
     // Only a transport failure leaves the outcome unknown; any server answer ends this turn ID.
     if (!(error instanceof TypeError)) owner.retry = null;
     const conversationId = owner.id;
-    if (!turn.accepted && error instanceof AegisApiError && error.status === 409 && conversationId &&
-        await lastUserMessageIs(conversationId, content)) {
+    // A 5xx, a 409, a refused edit or a lost connection can all happen after the server stored the prompt.
+    const maybeStored = !turn.accepted && !!conversationId && (error instanceof TypeError ||
+      (error instanceof AegisApiError && (error.status === 409 || error.status >= 500 || (!!replaceMessageId && error.status === 400))));
+    let outcome: 'saved' | 'gone' | 'unknown' = 'unknown';
+    if (maybeStored) outcome = await readSavedOutcome(conversationId!, content, messagesBeforeEdit, replaceMessageId);
+    if (outcome === 'saved') {
       // The earlier attempt was saved: show the saved prompt instead of sending it twice.
+      owner.retry = null;
+      owner.error = null;
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
-      conversationChanged(conversationId);
-      refreshHistoryAfterResponse(conversationId);
+      conversationChanged(conversationId!);
+      refreshHistoryAfterResponse(conversationId!);
       return;
     }
     // Confirm transport failures with the health endpoint; model/tool errors and
@@ -1784,11 +1800,20 @@ async function handleSubmit(resendId?: string): Promise<void> {
       // A transport failure keeps the turn ID; never automatically resend a possibly accepted turn.
       // An edit already holds the earlier draft in its stash; do not append it to the text.
       const typed = editing && owner.draft === editing.stash ? '' : owner.draft;
-      owner.draft = typed ? `${content}\n${typed}` : content;
+      // A refused resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
+      const resendAsEdit = !!resendId && outcome !== 'gone' && !owner.editing;
+      if (resendAsEdit) {
+        owner.editing = { messageId: resendId!, stash: owner.draft };
+        owner.draft = content;
+      } else owner.draft = typed ? `${content}\n${typed}` : content;
       owner.replyToMessageId ??= replyToMessageId;
       owner.files = [...files, ...owner.files];
-      owner.messages = replaceMessageId ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
-      if (editing) owner.editing = editing;
+      owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      if (outcome === 'gone') {
+        // The edited message no longer exists (another device changed it): keep the text as a normal draft.
+        owner.retry = null;
+        conversationChanged(conversationId!);
+      } else if (editing) owner.editing = editing;
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
       if (selected.value === owner) resizeComposer();
     } else {

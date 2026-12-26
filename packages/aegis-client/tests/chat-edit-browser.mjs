@@ -102,6 +102,17 @@ const plans = {
     return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Esta mensagem já foi enviada.', code: 'turn_already_used' }) });
   },
   conflict409: (state, route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Esta mensagem já foi enviada.', code: 'turn_already_used' }) }),
+  // The commit timed out after the row was saved: the server answers 500 and the prompt is stored anyway.
+  http500Saved: (state, route, body) => {
+    state.accept(body);
+    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: TEXT_FAILED, code: 'chat_failed' }) });
+  },
+  // The edit was committed but its answer was lost; the repeat is refused because the old message is hidden.
+  editRefusedSaved: (state, route, body) => {
+    state.accept(body);
+    return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Não foi possível editar esta mensagem.', code: 'invalid_message_edit' }) });
+  },
+  editRefused: (state, route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Não foi possível editar esta mensagem.', code: 'invalid_message_edit' }) }),
   transport: (state, route) => route.abort('failed'),
   hold: (state, route, body) => { state.held = { route, body }; }
 };
@@ -220,6 +231,78 @@ const scenarios = {
     equal(await page.locator('.composer-error').count(), 0, 'no error is shown for a prompt the server already has');
     equal(await composer(page).inputValue(), '', 'the composer stays free');
     equal(state.bodies.length, 1, 'the prompt is not sent twice');
+  },
+
+  async 'a 500 for a prompt the server saved shows it once and sends nothing again'(page, state) {
+    state.plans = ['http500Saved'];
+    await send(page, 'Salvo apesar do erro');
+    await page.waitForSelector('.message-row--user:has-text("Salvo apesar do erro")', { timeout: 15000 });
+    await page.waitForTimeout(3000);
+    equal(await userRow(page, 'Salvo apesar do erro').count(), 1, 'the saved prompt appears once');
+    equal(await composer(page).inputValue(), '', 'the composer does not get the text back');
+    equal(await page.locator('.composer-error').count(), 0, 'no error for a prompt the server has');
+    equal(state.bodies.length, 1, 'nothing is sent twice');
+  },
+
+  async 'an edit the server committed leaves no stuck edit when the repeat is refused'(page, state) {
+    state.plans = ['editRefusedSaved'];
+    await userRow(page, 'segunda pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('segunda corrigida');
+    await sendButton(page).click();
+    await page.waitForSelector('.message-row--user:has-text("segunda corrigida")', { timeout: 15000 });
+    await page.waitForTimeout(3000);
+    equal(await userRow(page, 'segunda corrigida').count(), 1, 'the edited prompt is shown once');
+    equal(await page.locator('.composer-edit').count(), 0, 'the edit is closed');
+    equal(await composer(page).inputValue(), '', 'the typed text is not left behind');
+    await send(page, 'seguinte');
+    await waitAnswer(page);
+    equal(state.bodies[1].replaceMessageId, undefined, 'the next message is a normal one, not another edit');
+  },
+
+  async 'an edit of a message that no longer exists closes the edit and keeps the text as a draft'(page, state) {
+    state.plans = ['editRefused'];
+    await userRow(page, 'segunda pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('texto digitado com cuidado');
+    state.messages = state.messages.filter(message => message.id !== 'm2' && message.id !== 'a2');
+    await sendButton(page).click();
+    await waitError(page);
+    await page.waitForTimeout(2500);
+    equal(await page.locator('.composer-edit').count(), 0, 'the edit is closed');
+    equal(await composer(page).inputValue(), 'texto digitado com cuidado', 'the typed text stays as a normal draft');
+    equal(await userRow(page, 'segunda pergunta').count(), 0, 'the vanished message is gone from the list');
+    await sendButton(page).click();
+    await waitAnswer(page);
+    equal(state.bodies[1].replaceMessageId, undefined, 'the draft goes out as a new message');
+  },
+
+  async 'resend sends only what belongs to the failed message'(page, state) {
+    state.plans = ['acceptedThenError', 'success'];
+    await send(page, 'Mensagem que falhou');
+    await waitError(page);
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'proxima.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') });
+    await page.waitForSelector('.attachment-preview', { timeout: 15000 });
+    await composer(page).fill('rascunho da próxima');
+    await resendButton(page).first().click();
+    await waitAnswer(page);
+    equal(state.bodies[1].content, 'Mensagem que falhou', 'the resend carries the failed text');
+    equal(state.bodies[1].attachmentUploadIds, undefined, 'the file waiting in the composer does not go with it');
+    equal(state.bodies[1].replyToMessageId, undefined, 'no reply target goes with it');
+    equal(await composer(page).inputValue(), 'rascunho da próxima', 'the typed text is still in the composer');
+    equal(await page.locator('.attachment-preview').count(), 1, 'the composer file is still attached');
+  },
+
+  async 'a refused resend keeps replacing instead of duplicating'(page, state) {
+    state.plans = ['acceptedThenError', 'http502', 'success'];
+    await send(page, 'Reenvio recusado');
+    await waitError(page);
+    await resendButton(page).first().click();
+    await page.waitForFunction(() => document.querySelector('.composer-edit'), null, { timeout: 15000 });
+    equal(await userRow(page, 'Reenvio recusado').count(), 1, 'the original bubble stays');
+    equal(await composer(page).inputValue(), 'Reenvio recusado', 'the text waits in the composer as an edit');
+    await sendButton(page).click();
+    await waitAnswer(page);
+    equal(state.bodies[2].replaceMessageId, 'u1', 'the next try still replaces the same message');
+    equal(await userRow(page, 'Reenvio recusado').count(), 1, 'the list has one copy');
   },
 
   async 'an edited message keeps its image and document before and after the answer'(page, state, shotName) {
