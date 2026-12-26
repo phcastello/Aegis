@@ -85,3 +85,12 @@ interrupção: hoje qualquer voz detectada pausa a resposta.
 - Qualquer outra palavra é `WORD`. Sem texto da fala dela, toda palavra conta.
 - shortcut: o eco é comparação exata de palavras sem acento; não tolera erro de
   reconhecimento. Subir se eco real passar.
+
+## Só palavra interrompe (portão, ainda não ligado)
+`HandsFreeWordGate` (`NodeHandsFreeWordGate.kt`) decide com relógio falso: um som
+que a detecção toma por voz, enquanto ela fala, abre uma checagem sem pausar. A
+pausa só vem com uma palavra (`HandsFreeInterruptionWords`). Sem palavra em
+2,5 s, a checagem fecha e os intervalos entre tentativas crescem de 250 ms até
+1,5 s, nunca mais. Sem transcrição disponível, vale o comportamento antigo. O
+volume zero não muda a regra. Ainda não ligado ao fluxo: a atenuação de volume,
+os parciais (`partials=true`) e as métricas por motivo ficam para a próxima etapa.
