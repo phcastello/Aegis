@@ -67,10 +67,12 @@ function ensureActive(signal: AbortSignal): void {
 
 const uploadPath = (id: string) => `/api/chat/uploads/${encodeURIComponent(id)}`;
 
-export function chatAttachmentUrl(messageId: string, attachmentId: string): string {
+export function chatAttachmentUrl(messageId: string, attachmentId: string, query = ''): string {
   const baseUrl = clientEnvironment().apiBaseUrl;
-  return `${baseUrl}/api/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return `${baseUrl}/api/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}${query}`;
 }
+export const isImageType = (type: string) => /^image\/(png|jpe?g|webp|gif|avif|bmp)$/i.test(type);
+
 
 async function startUpload(file: DraftFile, signal: AbortSignal): Promise<Upload> {
   const expiresAt = Date.now() + UPLOAD_LIFETIME;

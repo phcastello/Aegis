@@ -23,7 +23,7 @@ import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
-import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { attachmentSize, checkAttachmentLimits, draftLink, isImageType, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
@@ -904,8 +904,13 @@ function createLocalUserMessage(content: string, files: DraftAttachment[]): Loca
     conversationId: conversationId.value ?? 'pending',
     role: 'user',
     content,
-    attachments: attachments.map(file => ({ id: createLocalMessageId(), fileName: file.name, contentType: file.type,
-      sizeBytes: file.size, linkUrl: file.kind === 'link' ? file.url : undefined })),
+    attachments: attachments.map(file => {
+      const picked = file.kind === 'file' && isImageType(file.type) ? file : undefined;
+      // shortcut: the blob URL lives until reload; revoke it when the turn completes if sent images pile up.
+      const localPreviewUrl = picked && typeof picked.source !== 'string' ? URL.createObjectURL(picked.source) : undefined;
+      return { id: createLocalMessageId(), fileName: file.name, contentType: file.type, sizeBytes: file.size,
+        linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl };
+    }),
     createdAt: new Date().toISOString(),
     model: null,
     pending: true

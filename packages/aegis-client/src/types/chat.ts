@@ -45,6 +45,22 @@ export interface ChatAttachment {
   contentType: string;
   sizeBytes: number;
   linkUrl?: string;
+  isImage?: boolean;
+  width?: number | null;
+  height?: number | null;
+  // Just-sent image shown from the device until the server preview replaces it.
+  localPreviewUrl?: string;
+}
+
+export interface GalleryImage {
+  id: string;
+  name: string;
+  ratio: number;
+  // Preview (small, server) and device copy (just sent); view is the full-size URL the viewer uses.
+  src?: string;
+  localSrc?: string;
+  view?: string;
+  original?: string;
 }
 
 export interface ChatMessage {
