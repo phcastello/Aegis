@@ -318,6 +318,8 @@ public sealed class InitiativeRhythmTests
         var second = await CheckAt(asked.Cursor, new DateTimeOffset(2027, 2, 11, 0, 0, 0, TimeSpan.Zero), model, new FakeWatch(), new FakeResearcher(), draw: () => 1, interval: 720);
         Assert.Equal(2, model.Inputs.Count);
         Assert.Equal("quiet", LastLook(second.Cursor!));
+        // Two looks a day: even the latest draw puts tomorrow's first look in the first half of the window (14:15), so the second still fits.
+        Assert.Equal(new DateTimeOffset(2027, 2, 11, 17, 15, 0, TimeSpan.Zero), QuietAt(second.Cursor!));
     }
 
     [Fact]

@@ -279,12 +279,12 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var minutes = (int)period.TotalMinutes;
         // The stages that completed this round. A failure of a stage is cleared only when that stage completes.
         var worked = new HashSet<string>();
+        if (state.LookDay != localToday) state = state with { LookDay = localToday, DayLooks = 0, DaySpent = 0, DayDone = 0 };
         if (state.Watermark is null) state = Seed(state, fresh, minutes, localToday, now);
         // A new frequency takes effect at once: the routine looks of the day are drawn again.
         else if (state.Period is { } drawnFor && drawnFor != minutes)
             state = state with { Period = minutes, NextQuietAt = NextRoutine(state.DayDone, minutes, localToday, now) };
         else state = state with { Period = minutes };
-        if (state.LookDay != localToday) state = state with { LookDay = localToday, DayLooks = 0, DaySpent = 0, DayDone = 0 };
         if (InQuiet(now)) return Finish(state, null, null, worked, [], null, today, now, QuietEnd(now) + Jitter(QuietJitter));
 
         var since = state.LastLookAt ?? now;
@@ -522,7 +522,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
 
     // The routine looks of a local day: DayDone looks settled, so the rest are drawn in what remains of the waking hours, one for each
     // of the looks the frequency asks for (a day is 1440 minutes, at most five). Once the day is done, the next one is drawn
-    // uniformly in the whole window of the next day, so the look never settles at one hour.
+    // in the next day's window (the whole window for one look a day), so the look never settles at one hour.
     private DateTimeOffset NextRoutine(int done, int minutes, DateOnly localToday, DateTimeOffset notBefore)
     {
         var looks = Math.Clamp(1440 / Math.Max(1, minutes), 1, MaximumLooksPerDay);
@@ -530,7 +530,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var to = LocalAt(localToday, WindowEnd);
         if (done < looks && from < to) return from + (to - from) * (drawn() / (looks - done));
         var start = LocalAt(localToday.AddDays(1), WindowStart);
-        return start + (LocalAt(localToday.AddDays(1), WindowEnd) - start) * drawn();
+        // With several looks a day the first falls in the first part of the window, so the others still fit after it.
+        return start + (LocalAt(localToday.AddDays(1), WindowEnd) - start) * (drawn() / looks);
     }
 
     // A look that ended its work uses up its signals. A routine look, or the last look the day's frequency allows, draws the next one.
