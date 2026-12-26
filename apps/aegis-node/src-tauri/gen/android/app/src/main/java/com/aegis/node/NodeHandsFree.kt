@@ -1290,6 +1290,7 @@ internal class HandsFreeRuntime(private val context:Context) {
 
     private fun run(generation:Int,startup:HandsFreeCaptureStartup?=null) {
         var nextCommand: BargeInCommand? = null
+        var recoveryNext: HandsFreeRecovery? = null
         var detector=0L
         var modelPackage:HandsFreeModelPackage?=null
         var wakeVerifier:HandsFreeWakeVerifier?=null
@@ -1349,8 +1350,11 @@ internal class HandsFreeRuntime(private val context:Context) {
             while(current(generation)) {
                 val interrupted = nextCommand
                 nextCommand = null
+                val recover = recoveryNext
+                recoveryNext = null
                 var researchReply: ResearchReply? = null
                 val command=if(batteryMode=="capture_only")captureOnly(generation,startup,::measureBlock){profileWorker()}
+                    else if(recover!=null)ByteArray(0)
                     else interrupted?.wav ?: capture(generation,detector,continuation,wakeVerifier,batteryMode=="detection",startup,::measureBlock,
                         takeResearchReply = {
                             researchReply = beginResearchReply(generation)
@@ -1359,7 +1363,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val research = researchReply
                 if(command==null)break
                 if(!current(generation)){command.fill(0);break}
-                if(command.isEmpty() && research==null ){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
+                if(command.isEmpty() && research==null && recover==null){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 if(sessionCancelled){command.fill(0);synchronized(lock){finishEvent("cancelled",endReason?:"operation_cancelled")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 val session=sessionId?:UUID.randomUUID().toString().also{sessionId=it}
                 val turnIdentity=metrics.identityToken()
@@ -1480,6 +1484,10 @@ internal class HandsFreeRuntime(private val context:Context) {
                         response?.destination = research.conversationId
                         val played=active.speakResearch(research.jobId,research.voiceSessionId,sink,onProcessing = startProcessing)
                         HandsFreeTurn(research.conversationId,played,false,readingStopped=!played)
+                    } else if (recover != null) {
+                        response?.destination = conversationId
+                        active.speakExisting(UUID.randomUUID().toString(),recover.assistantMessageId,UUID.randomUUID().toString(),sink)
+                        HandsFreeTurn(conversationId,true,false)
                     } else active.execute(command,session,conversationId,sink,trace,incremental=true,
                         onProcessing=startProcessing,
                         preparedInterruption=prepared) { destination ->
@@ -1508,7 +1516,11 @@ internal class HandsFreeRuntime(private val context:Context) {
                             dataset.finishCommand(epoch, event, disposition)
                             heldDatasetCommand = null
                         }
-                        if(!continuation){
+                        recoveryNext=HandsFreeReplacementRecovery.after(prepared,turn,false,false)
+                        if(recoveryNext!=null) {
+                            metrics.event("barge_in_replacement_empty",JSONObject().put("reason",recoveryNext!!.reason))
+                            setState("processing","Não consegui entender o novo pedido. Continuando a resposta.")
+                        } else if(!continuation){
                             val reason=when {
                                 turn.readingStopped -> "barge_in_stop"
                                 turn.ignored -> "not_addressed"
@@ -1532,12 +1544,18 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 endConversationSession(session,releaseMediaFocus=false)
                             }
                         }
+                    } else if (HandsFreeReplacementRecovery.after(prepared,null,true,!current(generation) || sessionCancelled || error is CancellationException)
+                        .also { recoveryNext = it } != null) {
+                        turnOutcome="failed"
+                        metrics.event("barge_in_replacement_empty",JSONObject().put("reason","error"))
+                        cancelBackend()
+                        setState("processing","Não consegui entender o novo pedido. Continuando a resposta.")
                     } else {
                         val cancelled=!current(generation) || sessionCancelled || error is CancellationException
                         turnOutcome=if(cancelled)"cancelled" else "failed"
                         synchronized(lock){finishEvent(turnOutcome,endReason?:if(cancelled)"operation_cancelled" else if(transcriptionStatus=="in_progress")"transcription_failed" else "session_processing_failed")}
                         metrics.addForIdentity(if(cancelled)"turns_cancelled" else "sessions_failed",1,turnIdentity);cancelBackend();endConversationSession(session,false,releaseMediaFocus=false)
-                        if(current(generation) && !cancelled)setState("session_failed","Não foi possível concluir o pedido. Diga Aegis para tentar novamente.")
+                        if(current(generation) && !cancelled)setState("session_failed",if(recover!=null)"Não consegui retomar a resposta. Ela está na conversa." else "Não foi possível concluir o pedido. Diga Aegis para tentar novamente.")
                         closePanel(session,failed=!cancelled)
                     }
                 }finally {
