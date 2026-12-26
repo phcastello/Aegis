@@ -4,6 +4,7 @@
 
 //! Fedora voice capture and playback through the user's PipeWire session.
 use crate::{
+    desktop_volume_hold::{zero_from_wpctl, HoldEvent, VolumeHold},
     windows_voice_backend::{Result, TurnAudio},
     windows_voice_signal::{BLOCK, SPEECH_RATE},
 };
@@ -11,6 +12,7 @@ use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
     io::{ioctl_fionread, Errno},
+    process::{kill_process, Pid, Signal},
 };
 use std::{
     io::{self, Read, Write},
@@ -131,9 +133,81 @@ impl Input {
     }
 }
 
+/// Default sink only: the app's own PipeWire stream is not read.
+fn default_sink_is_zero() -> Option<bool> {
+    let mut query = Command::new("/usr/bin/wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while query.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = query.kill();
+            let _ = query.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut output = Vec::new();
+    query.stdout.take()?.take(64).read_to_end(&mut output).ok()?;
+    zero_from_wpctl(&output)
+}
+
+/// Holds the writer while the sink reads zero. pw-play is stopped with SIGSTOP so what it
+/// already buffered is not played unheard; if the signal fails, only new writes wait.
+struct VolumeGate {
+    hold: VolumeHold,
+    stop: CancellationToken,
+    notify: Box<dyn Fn(HoldEvent) + Send>,
+}
+
+impl VolumeGate {
+    fn pass(&mut self, process: &Child, cancel: &CancellationToken) -> Result<()> {
+        let signal = |signal| {
+            if let Some(pid) = Pid::from_raw(process.id() as i32) {
+                let _ = kill_process(pid, signal);
+            }
+        };
+        loop {
+            if cancel.is_cancelled() {
+                return Err("cancelled");
+            }
+            let now = Instant::now();
+            if self.hold.due(now) {
+                match self.hold.sample(default_sink_is_zero(), now) {
+                    Some(HoldEvent::Held) => {
+                        signal(Signal::STOP);
+                        (self.notify)(HoldEvent::Held);
+                    }
+                    Some(HoldEvent::Released) => {
+                        signal(Signal::CONT);
+                        (self.notify)(HoldEvent::Released);
+                    }
+                    Some(HoldEvent::GaveUp) => {
+                        signal(Signal::CONT);
+                        self.stop.cancel();
+                        (self.notify)(HoldEvent::GaveUp);
+                        return Err("playback_stopped");
+                    }
+                    None => {}
+                }
+            }
+            if !self.hold.is_held() {
+                return Ok(());
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
 pub(crate) struct Output {
     pipe: Option<ChildStdin>,
     process: AudioProcess,
+    gate: Option<VolumeGate>,
 }
 
 impl Output {
@@ -170,13 +244,26 @@ impl Output {
         Ok(Self {
             pipe: Some(pipe),
             process,
+            gate: None,
         })
+    }
+
+    /// `stop` is cancelled when the hold gives up, so the turn also ends its continuation.
+    pub fn watch_volume(&mut self, stop: CancellationToken, notify: impl Fn(HoldEvent) + Send + 'static) {
+        self.gate = Some(VolumeGate {
+            hold: VolumeHold::default(),
+            stop,
+            notify: Box::new(notify),
+        });
     }
 }
 
 impl TurnAudio for Output {
     fn write(&mut self, samples: &[i16], cancel: &CancellationToken) -> Result<()> {
         let pipe = self.pipe.as_mut().ok_or("speaker_unavailable")?;
+        if let Some(gate) = self.gate.as_mut() {
+            gate.pass(&self.process.0, cancel)?;
+        }
         let bytes: Vec<_> = samples
             .iter()
             .flat_map(|sample| sample.to_ne_bytes())
@@ -195,6 +282,10 @@ impl TurnAudio for Output {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if let Some(gate) = self.gate.as_mut() {
+                        gate.pass(&self.process.0, cancel)?;
+                        last_write = Instant::now();
+                    }
                     if last_write.elapsed() >= PLAYBACK_STALL {
                         return Err("speaker_unavailable");
                     }

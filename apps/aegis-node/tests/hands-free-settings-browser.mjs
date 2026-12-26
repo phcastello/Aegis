@@ -579,6 +579,7 @@ try {
     if (narrowPhaseBounds) assert.deepEqual(bounds, narrowPhaseBounds, 'all active phases share one bottom composer');
     narrowPhaseBounds = bounds;
   }
+  await checkVolumeNotice(desktop, 'windows', narrowPhaseBounds);
   const sample = Array.from({ length: 64 }, (_, i) =>
     Math.abs(Math.sin(i * .155) * Math.sin(i * .045)) * .92);
   const meter = indicator.locator('.desktop-voice-waveform');
@@ -947,8 +948,43 @@ try {
   const linuxIndicator = linux.locator('.composer .desktop-voice-indicator[data-phase="capturing"]');
   await linuxIndicator.waitFor();
   assert.equal((await linuxIndicator.locator('.sr-only').textContent()).trim(), 'Escutando');
+  await checkVolumeNotice(linux, 'linux');
   await linux.evaluate(() => window.hfFixture.voiceEvent('listening'));
   await linuxIndicator.waitFor({ state: 'detached' });
   console.log('Linux settings and voice indicator: private model, opt-in, local diagnostic and desktop events PASS (mock IPC)');
   await context.close();
 } finally { await browser.close(); await server.close(); }
+
+// The hold notice sits where the visualizer is drawn, is announced politely and never claims she is speaking.
+async function checkVolumeNotice(page, platform, phaseBounds) {
+  const indicator = page.locator('.composer .desktop-voice-indicator');
+  await page.evaluate(() => window.hfFixture.voiceEvent('speaking'));
+  await indicator.and(page.locator('[data-phase="speaking"]')).waitFor();
+  await page.evaluate(() => window.hfFixture.voiceEvent('volume_held'));
+  await indicator.and(page.locator('[data-phase="volume_held"]')).waitFor();
+  const text = 'Volume zerado. Aumente para me ouvir.';
+  assert.equal((await indicator.locator('.sr-only').textContent()).trim(), text);
+  assert.equal(await indicator.getAttribute('role'), 'status');
+  assert.equal(await indicator.getAttribute('aria-live'), 'polite');
+  const notice = indicator.locator('.desktop-voice-visual .desktop-voice-volume-notice');
+  assert.equal((await notice.textContent()).trim(), text);
+  assert.equal(await notice.getAttribute('aria-hidden'), 'true', 'the sr-only copy is the only announcement');
+  assert.equal(await indicator.locator('.desktop-voice-waveform').count(), 0, 'no meter while silent');
+  assert.equal(await page.getByText('Falando', { exact: true }).count(), 0);
+  const visual = await indicator.locator('.desktop-voice-visual').boundingBox();
+  const box = await notice.boundingBox();
+  assert.ok(box.x >= visual.x - 1 && box.x + box.width <= visual.x + visual.width + 1, 'notice stays inside the visualizer area');
+  if (phaseBounds) assert.deepEqual(await indicator.boundingBox(), phaseBounds, 'same card size as the other phases');
+  if (process.env.AEGIS_VOLUME_SHOTS)
+    await page.locator('.composer .desktop-voice-status').screenshot({ path: `${process.env.AEGIS_VOLUME_SHOTS}/${platform}-volume-held.png` });
+  // A narrow phone-sized column wraps the line inside the area instead of overflowing it.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: size?.height ?? 700 });
+  const narrowVisual = await indicator.locator('.desktop-voice-visual').boundingBox();
+  const narrow = await notice.boundingBox();
+  assert.ok(narrow.x >= narrowVisual.x - 1 && narrow.x + narrow.width <= narrowVisual.x + narrowVisual.width + 1, 'notice fits a narrow column');
+  await page.setViewportSize(size ?? { width: 1280, height: 720 });
+  await page.evaluate(() => window.hfFixture.voiceEvent('speaking'));
+  await indicator.and(page.locator('[data-phase="speaking"]')).waitFor();
+  assert.equal(await indicator.locator('.desktop-voice-volume-notice').count(), 0, 'the notice leaves with the hold');
+}

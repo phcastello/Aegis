@@ -5,6 +5,7 @@
 //! One opt-in listener per desktop installation. The worker owns the microphone,
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{
+    desktop_volume_hold::{HoldEvent, VolumeHold},
     desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     windows_barge_in_signal::{BargeInSignal, RenderReference},
     windows_voice_audio::{self, Input, Output, PlaybackControl},
@@ -102,6 +103,7 @@ fn message(status: &str) -> &'static str {
         "capturing" => "Escutando o pedido.",
         "processing" => "Preparando a resposta.",
         "speaking" => "Reproduzindo a resposta.",
+        "volume_held" => "Volume zerado. Aumente para me ouvir.",
         "continuation" => "Aguardando sua continuação.",
         "manual_audio" => "Áudio em uso pelo chat.",
         "pairing_required" => "Pareie e habilite este computador para usar a escuta.",
@@ -281,7 +283,7 @@ impl Shared {
         let state = self.state.lock().unwrap();
         json!({"enabled":state.settings.enabled,"diagnostic":state.settings.diagnostic,
             "assistantSelected":true,"permissionGranted":!matches!(state.status,"microphone_unavailable"|"microphone_disconnected"|"device_unavailable"),
-            "captureConfirmed":matches!(state.status,"listening"|"capturing"|"processing"|"speaking"|"continuation"),
+            "captureConfirmed":matches!(state.status,"listening"|"capturing"|"processing"|"speaking"|"volume_held"|"continuation"),
             "modelReady":installed,"modelName":installed.then_some("Aegis Open v2"),
             "status":state.status,"message":message(state.status),"generation":state.generation,
             "wakeSync":wake_sync})
@@ -1087,6 +1089,7 @@ fn listen_for_interruption(
     stop_playback: impl Fn(),
 ) -> Result<Option<AcceptedInterruption>> {
     let mut capture = None::<(Endpoint, Waveform, u64)>;
+    let mut volume = VolumeHold::default();
     loop {
         if capture.is_none() && work_finished() {
             return Ok(None);
@@ -1097,6 +1100,24 @@ fn listen_for_interruption(
             // reach history before another, independent wake.
             continue;
         }
+        if audio.has_output() && volume.due(Instant::now()) {
+            match volume.sample(windows_voice_audio::output_is_zero(), Instant::now()) {
+                Some(held @ (HoldEvent::Held | HoldEvent::Released)) => {
+                    audio.hold_volume(held == HoldEvent::Held)?;
+                    if capture.is_none() {
+                        shared.publish(resting_status(audio));
+                    }
+                }
+                Some(HoldEvent::GaveUp) => {
+                    // The answer stays in the chat; the reading ends as a stop.
+                    audio.stop();
+                    stop_playback();
+                    shared.publish("processing");
+                    continue;
+                }
+                None => {}
+            }
+        }
         if let Some((endpoint, waveform, generation)) = capture.as_mut() {
             signal.clean_tail(&mut block, reference, mic.pending());
             shared.publish_waveform(waveform, &block, "capturing", *generation, mic.pending());
@@ -1105,7 +1126,11 @@ fn listen_for_interruption(
                 Capture::Empty => InterruptionDecision::Resume,
                 Capture::Complete(samples) => {
                     shared.publish("processing");
-                    adjudicate_interruption(mic, backend, cancel, session, samples, &context)?
+                    adjudicate_interruption(mic, backend, cancel, session, samples, &context, || {
+                        audio.resume()?;
+                        shared.publish(resting_status(audio));
+                        Ok(())
+                    })?
                 }
             };
             match decision {
@@ -1118,11 +1143,7 @@ fn listen_for_interruption(
             }
             signal.rearm();
             capture = None;
-            shared.publish(if audio.has_output() {
-                "speaking"
-            } else {
-                "processing"
-            });
+            shared.publish(resting_status(audio));
         } else if let Some(prefix) = signal.push(&block, reference, mic.pending()) {
             audio.pause()?;
             let generation = shared.publish("capturing");
@@ -1136,6 +1157,19 @@ fn listen_for_interruption(
     }
 }
 
+fn resting_status(audio: &PlaybackControl) -> &'static str {
+    if audio.volume_held() {
+        "volume_held"
+    } else if audio.has_output() {
+        "speaking"
+    } else {
+        "processing"
+    }
+}
+
+/// She resumes this long after he stops speaking; a late stop or replace still counts.
+const DECISION_BUDGET: Duration = Duration::from_secs(4);
+
 fn adjudicate_interruption(
     mic: &mut Input,
     backend: &Backend,
@@ -1143,7 +1177,10 @@ fn adjudicate_interruption(
     session: Uuid,
     samples: Vec<i16>,
     context: &(impl Fn() -> InterruptionContext + Sync),
+    resume: impl Fn() -> Result<()>,
 ) -> Result<InterruptionDecision> {
+    let started = Instant::now();
+    let mut resumed = false;
     thread::scope(|scope| {
         let candidate = cancel.child_token();
         let probe = backend.fork(&candidate);
@@ -1180,6 +1217,13 @@ fn adjudicate_interruption(
             if let Err(error) = mic.read(cancel) {
                 candidate.cancel();
                 return Err(error);
+            }
+            if !resumed && started.elapsed() >= DECISION_BUDGET {
+                resumed = true;
+                if let Err(error) = resume() {
+                    candidate.cancel();
+                    return Err(error);
+                }
             }
         }
         let result = work.join().map_err(|_| "backend_response")?;
