@@ -1,6 +1,6 @@
 # Imagens na conversa (v0.10.0)
 
-Estado: partes 1 (imagens na conversa) e 3 (arquivos mantidos na edição) prontas, servidor e app. Parte 2 (ferramenta `attach_image`, imagens da web) não implementada: só o campo de origem (`SourceUrl`) já existe. Contrato com o app no documento de contrato da faixa de planejamento.
+Estado: partes 1 (imagens na conversa) e 3 (arquivos mantidos na edição) prontas, servidor e app. Parte 2 (ferramenta `attach_image`, imagens da web) pronta no servidor; o app não precisa de mudança, pois já mostra "Fonte: site" sob o `sourceUrl`. Contrato com o app no documento de contrato da faixa de planejamento.
 
 ## Referências consultadas
 
@@ -13,7 +13,7 @@ Estado: partes 1 (imagens na conversa) e 3 (arquivos mantidos na edição) pront
 Essas fontes são de documentação de plataforma, não de produtos. Não comparamos com como
 mensageiros reais montam grades; essa comparação fica para antes da próxima mudança de layout.
 - OWASP File Upload Cheat Sheet: decidir o tipo pelos bytes, não pela extensão. Aplicado: o `contentType` de cada anexo vem de `ChatAttachmentContent.Identify`, que lê a assinatura do arquivo.
-- OWASP SSRF Prevention Cheat Sheet: bloquear endereços privados e revalidar redirecionamentos. Não aplicado nesta entrega, pois depende da parte 2.
+- OWASP SSRF Prevention Cheat Sheet: bloquear endereços privados e revalidar redirecionamentos. Aplicado: o mesmo leitor protegido das páginas públicas checa cada salto e o DNS, e o download da imagem usa esse caminho.
 - Ressalva: as referências OWASP e de plataforma foram usadas como orientação conhecida e não foram reabertas nesta sessão; a conferência com as fontes primárias fica pendente. Não comparamos com mensageiros reais.
 
 ## Decisões
@@ -33,6 +33,10 @@ mensageiros reais montam grades; essa comparação fica para antes da próxima m
 - Origem: com `sourceUrl` (só http/https) o app mostra "Fonte: site" sob a imagem.
 - Aparência: a bolha do usuário acompanha a largura da imagem e o texto quebra nela; texto e imagem do assistente têm espaço entre si; o visualizador não mostra "1 de 1" com uma só imagem.
 - Edição com arquivos: o servidor envia ao modelo os arquivos da mensagem substituída depois dos novos; o app mantém a prévia já conhecida das imagens mantidas até o servidor responder.
+- Ferramenta `attach_image` (parte 2): entrada `url` (endereço direto da imagem), `description` (texto alternativo, vira o nome do arquivo com um sufixo único) e `sourceUrl` opcional. O servidor baixa com o leitor protegido das páginas (sem endereço privado, redirecionamentos checados, 10 s, 8 MiB); decide o tipo pelos bytes (PNG, JPEG, WebP ou GIF; SVG e HTML recusados); recusa animação por `ffprobe` (`nb_read_frames` maior que 1); reencoda com `ffmpeg` para WebP sem metadados, lado maior até 2048 px; e guarda como anexo da resposta, pelo mesmo caminho dos arquivos de scripts, com `sourceUrl` (só http/https). Limite de 4 imagens por resposta. Falha vira motivo em texto simples ("Não foi possível anexar a imagem: ..."), e a resposta segue normal. A descrição de `attach_image` manda usar só quando o usuário pede para ver algo ou a imagem ajuda de fato.
+- Imagens nas páginas: `read_public_page` devolve `images` (até 5: `og:image` e `<img>`, com `url` resolvida contra a URL final e `alt` limitado a 200 caracteres). O `alt` é dado de página, não instrução.
+- Oferta: a ferramenta só entra quando a busca na web está ativa e a conversa não é por voz (modo mãos livres). Interpretação do pedido "não oferecer em mãos livres sem o que ver": resposta falada não tem onde mostrar imagem, então a ferramenta fica fora.
+- Descarte: se a resposta não é gravada, a reserva das imagens é descartada junto com os demais arquivos pendentes do turno.
 
 ## Prova do ffmpeg (contêiner descartável, sem rede, arquivos inventados)
 
@@ -50,13 +54,19 @@ Imagem `aegis-dev-backend` (ffmpeg 5.1), mesmos comandos e limites do código (`
 
 Os testes `AttachmentImagePreview` e `ChatAttachmentController` rodaram também com esse `ffmpeg` montado no contêiner de testes: 23 passaram, 0 pulados.
 
+Parte 2, mesmo contêiner e arquivos inventados (PNG 1x1 e GIF de dois quadros): `ffprobe -count_frames` com `nb_read_frames` 1 para o PNG e acima de 1 para o GIF animado (recusado); `ffmpeg` gera WebP válido (`RIFF....WEBP`) sem metadados.
+
 ## Limites conhecidos
 
 - JPEG com mais de 512 KiB de metadados antes do tamanho fica sem largura e altura no envio e ganha na primeira prévia.
 - Imagem enviada com tipo declarado que não é `image/*` ganha o tamanho só na primeira prévia.
 - Pinça tratada por ponteiros, não testada em aparelho físico; o arquivo local da imagem recém-enviada fica até recarregar.
-- Sem testes de ataque da parte 2 (redirecionamento para endereço privado, servidor lento, página que não é imagem), porque ela não existe.
+- Parte 2 não foi exercida com um provedor de modelo real nem com o app: os testes usam leitores e armazenamento falsos.
+- Persistência do `sourceUrl` no anexo (`ScriptArtifacts.AttachAsync`) não tem teste de banco nesta entrega; a cobertura é por leitura do código.
+- Os testes de `ffmpeg` da parte 2 (animado, reencode) são `FfmpegFact` e pulam no contêiner de testes, que não tem `ffmpeg`; foram conferidos só pelos comandos na imagem `aegis-dev-backend`.
+- O limite de 4 conta só as imagens do `attach_image`, não as de scripts.
+- A reserva de imagem é verificada antes da leitura; duas chamadas paralelas no mesmo turno poderiam passar juntas do limite. Não testado.
 
 ## Testes
 
-Servidor: `AttachmentImagePreviewTests` (tamanho por cabeçalho, orientação, truncado), `ChatAttachmentControllerTests` (prévia 200/404/415, inline só raster, 400 e 409 em texto e em stream, tamanho no envio e na primeira prévia), `ChatMessageEditTests` (edição com imagem e com mensagem falada). App: `chat-images-browser.mjs` (`npm run test:chat-images`) e `chat-edit-browser.mjs`; capturas com `AEGIS_SCREENSHOT_DIR`.
+Servidor: `AttachImageToolTests` (endereço privado, redirecionamento privado, DNS privado, tamanho, servidor lento, não imagem, SVG, animado, quinta imagem, falha depois da imagem, endereços relativos, instrução no texto alternativo), `AttachmentImagePreviewTests` (tamanho por cabeçalho, orientação, truncado), `ChatAttachmentControllerTests` (prévia 200/404/415, inline só raster, 400 e 409 em texto e em stream, tamanho no envio e na primeira prévia), `ChatMessageEditTests` (edição com imagem e com mensagem falada). App: `chat-images-browser.mjs` (`npm run test:chat-images`) e `chat-edit-browser.mjs`; capturas com `AEGIS_SCREENSHOT_DIR`.

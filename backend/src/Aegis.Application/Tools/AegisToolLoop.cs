@@ -575,13 +575,15 @@ public sealed class AegisToolLoop(
             .Where(tool => tool is not PythonScriptTool { IsAvailable: false } &&
                 (tool is not AttachmentReadTool || context.AttachmentReader is { OffersReader: true }) &&
                 (tool is not AttachmentVideoTool || context.AttachmentReader is { OffersVideoReader: true }) &&
-                (tool is not PublicPageReadTool || webSearchOptions?.Enabled == true))
+                (tool is not PublicPageReadTool || webSearchOptions?.Enabled == true) &&
+                // A spoken reply has nowhere to show an image, so hands-free never gets the tool.
+                (tool is not AttachImageTool || webSearchOptions?.Enabled == true && context.Origin != HandsFreeReply.Origin))
             .OrderBy(tool => tool.Name, StringComparer.Ordinal)
             .Select(tool => new ModelToolDefinition(tool.Name, tool.Description, tool.ParametersSchema))
             .ToList();
 
     private IAegisTool? FindRoundTool(ModelToolRequest round, string name) =>
-        (name is PythonScriptTool.ToolName or AttachmentReadTool.ToolName or AttachmentVideoTool.ToolName or BackgroundWorkStatusTool.ToolName or PublicPageReadTool.ToolName) &&
+        (name is PythonScriptTool.ToolName or AttachmentReadTool.ToolName or AttachmentVideoTool.ToolName or BackgroundWorkStatusTool.ToolName or PublicPageReadTool.ToolName or AttachImageTool.ToolName) &&
             !round.Tools.Any(tool => tool.Name == name)
             ? null
             : toolRegistry.Find(name);

@@ -305,6 +305,9 @@ public static class DependencyInjection
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.GitHubNotificationSource>());
         services.AddHttpClient<Aegis.Application.Tools.IPublicPageReader, Aegis.Infrastructure.Chat.PublicPageReader>(client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(() => Aegis.Infrastructure.Chat.ResearchFaviconNetwork.CreateHandler()).RemoveAllLoggers();
+        // The same protected reader serves attach_image's downloads.
+        services.AddTransient<Aegis.Application.Tools.IPublicImageReader>(sp =>
+            (Aegis.Application.Tools.IPublicImageReader)sp.GetRequiredService<Aegis.Application.Tools.IPublicPageReader>());
         services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelService>();
         services.AddScoped<Aegis.Application.Sentinels.ISentinelService>(sp =>
             sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());

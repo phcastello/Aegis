@@ -23,6 +23,10 @@ public sealed class ScriptArtifacts : IAsyncDisposable
     private readonly List<Guid> reservations = [];
     private IScriptArtifactStore? store;
     private ScriptRecipeReference? latestRecipe;
+    private readonly Dictionary<Guid, string> sourceUrls = [];
+
+    /// <summary>Images published by attach_image this turn; the limit per answer is checked by the tool.</summary>
+    public int ImageCount { get; private set; }
 
     public void CheckFileCount(IEnumerable<string> names)
     {
@@ -41,6 +45,13 @@ public sealed class ScriptArtifacts : IAsyncDisposable
         foreach (var (name, id) in uploads) files[name] = id;
     }
 
+    public void PublishImage(string name, Guid uploadId, string? sourceUrl)
+    {
+        Publish(new Dictionary<string, Guid> { [name] = uploadId });
+        if (sourceUrl is not null) sourceUrls[uploadId] = sourceUrl;
+        ImageCount++;
+    }
+
     public void RecordRecipe(Guid conversationId, Guid executionId, IEnumerable<Guid> outputUploads)
     {
         var recipe = new ScriptRecipeReference(conversationId, executionId);
@@ -57,6 +68,8 @@ public sealed class ScriptArtifacts : IAsyncDisposable
             return null;
         }
         var attachments = await db.ResolveChatUploadsAsync(messageId, files.Values.ToArray(), ct);
+        foreach (var attachment in attachments)
+            if (attachment.Upload is not null && sourceUrls.TryGetValue(attachment.Upload.Id, out var source)) attachment.SetSourceUrl(source);
         db.AddChatAttachments(attachments);
         ScriptRecipeReferences.SaveDelivery(db, messageId, latestRecipe,
             attachments.Where(a => a.Upload is not null && recipes.ContainsKey(a.Upload.Id))

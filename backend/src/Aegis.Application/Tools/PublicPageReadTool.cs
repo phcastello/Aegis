@@ -43,7 +43,9 @@ public sealed class PublicPageReadTool(IPublicPageReader reader) : IAegisTool
             var json = JsonSerializer.Serialize(new
             {
                 status = "ok", final_url = page.FinalUrl.AbsoluteUri, title = page.Title, text = page.Text,
-                truncated = page.Truncated, conteudo = Untrusted
+                truncated = page.Truncated, conteudo = Untrusted,
+                // Image addresses for attach_image; alt text is page data, like the text above.
+                images = (page.Images ?? []).Select(image => new { url = image.Url, alt = image.Alt })
             });
             return new AegisToolResult(true, json);
         }
