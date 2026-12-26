@@ -30,7 +30,8 @@ public sealed class RealtimeTranscriptionException(string code) : Exception(code
     public string Code { get; } = code;
 }
 
-public sealed record RealtimeTranscriptionResult(long AudioBytes, long CommitMilliseconds, int ConfirmedSegments, bool DigitalSilence);
+/// <summary>FirstPartialMilliseconds is -1 when the provider sent no partial; it is a metric, never text.</summary>
+public sealed record RealtimeTranscriptionResult(long AudioBytes, long CommitMilliseconds, int ConfirmedSegments, bool DigitalSilence, long FirstPartialMilliseconds);
 
 /// <summary>
 /// One bounded local turn, manual commit only. This transport has no reference to chat or tools.
@@ -63,7 +64,7 @@ public sealed class ElevenLabsRealtimeTranscription(
     }
 
     public async Task<RealtimeTranscriptionResult> RunAsync(WebSocket client, Guid requestId,
-        Func<CancellationToken, Task> authorizeFinal, CancellationToken cancellationToken)
+        Func<CancellationToken, Task> authorizeFinal, CancellationToken cancellationToken, bool forwardPartials = false)
     {
         using var wholeTurn = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         using var commitDeadline = new CancellationTokenSource();
@@ -97,6 +98,8 @@ public sealed class ElevenLabsRealtimeTranscription(
             var hasSignal = false;
             var confirmedSilence = new TaskCompletionSource<(string Text, int Count)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var commitClock = new System.Diagnostics.Stopwatch();
+            var audioClock = new System.Diagnostics.Stopwatch();
+            long firstPartial = -1;
             using var commitGate = new SemaphoreSlim(1);
             var input = SendInput();
             var output = ReceiveOutput();
@@ -108,7 +111,7 @@ public sealed class ElevenLabsRealtimeTranscription(
                 var result = first == confirmedSilence.Task ? await confirmedSilence.Task : await output;
                 await authorizeFinal(session.Token);
                 await SendJson(client, new { type = "final", transcriptionRequestId = requestId, text = result.Text }, session.Token);
-                return new(audioBytes, commitClock.ElapsedMilliseconds, result.Count, !hasSignal);
+                return new(audioBytes, commitClock.ElapsedMilliseconds, result.Count, !hasSignal, firstPartial);
             }
             finally
             {
@@ -128,6 +131,7 @@ public sealed class ElevenLabsRealtimeTranscription(
                     if (kind == WebSocketMessageType.Binary)
                     {
                         if (payload.Length == 0 || payload.Length % 2 != 0) throw new RealtimeTranscriptionException("invalid_audio");
+                        if (audioBytes == 0) audioClock.Start();
                         audioBytes += payload.Length;
                         if (audioBytes > MaximumAudioBytes) throw new RealtimeTranscriptionException("audio_limit_exceeded");
                         // Only exact digital silence is unambiguously empty.
@@ -170,7 +174,14 @@ public sealed class ElevenLabsRealtimeTranscription(
                     using var message = await ReceiveJson(upstream, 65536, session.Token);
                     var root = message.RootElement;
                     var type = Type(root);
-                    if (type == "partial_transcript") continue;
+                    if (type == "partial_transcript")
+                    {
+                        if (firstPartial < 0) firstPartial = audioClock.ElapsedMilliseconds;
+                        // Partial text is a hypothesis for the client only: not appended, stored or logged.
+                        if (forwardPartials && root.TryGetProperty("text", out var partialText) && partialText.ValueKind == JsonValueKind.String)
+                            await SendJson(client, new { type = "partial", transcriptionRequestId = requestId, text = partialText.GetString() }, session.Token);
+                        continue;
+                    }
                     // The provider emits a second representation of each segment when timestamps
                     // are enabled. Never append both, and never deduplicate by text ("não, não").
                     if (type == "committed_transcript_with_timestamps") continue;

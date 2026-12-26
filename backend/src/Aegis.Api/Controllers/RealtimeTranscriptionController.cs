@@ -19,7 +19,9 @@ public sealed class RealtimeTranscriptionController(ElevenLabsRealtimeTranscript
     {
         Response.Headers.CacheControl = "no-store";
         if (!HttpContext.WebSockets.IsWebSocketRequest) { Response.StatusCode = 400; return; }
-        if (Request.Query.Count != 1 || !Guid.TryParse(Request.Query["transcriptionRequestId"], out var requestId) || requestId == Guid.Empty)
+        // Opt-in: old clients never send partials=true and keep receiving only ready/final/error.
+        var partials = Request.Query["partials"] == "true";
+        if (Request.Query.Count != (partials ? 2 : 1) || !Guid.TryParse(Request.Query["transcriptionRequestId"], out var requestId) || requestId == Guid.Empty)
             { Response.StatusCode = 400; return; }
         if (!relay.IsConfigured) { Response.StatusCode = 503; return; }
         var nodeId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -36,9 +38,9 @@ public sealed class RealtimeTranscriptionController(ElevenLabsRealtimeTranscript
                 var authentication = await scope.ServiceProvider.GetRequiredService<INodeRegistry>().AuthenticateAsync(credential, ct);
                 if (!authentication.Authenticated || authentication.Node!.Id != nodeId)
                     throw new RealtimeTranscriptionException("node_identity_changed");
-            }, cancellationToken);
-            logger.LogInformation("aegis_stt_realtime TranscriptionRequestId={TranscriptionRequestId} Model={Model} AudioBytes={AudioBytes} CommitMilliseconds={CommitMilliseconds} ConfirmedSegments={ConfirmedSegments} DigitalSilence={DigitalSilence}",
-                requestId, ElevenLabsRealtimeTranscription.Model, result.AudioBytes, result.CommitMilliseconds, result.ConfirmedSegments, result.DigitalSilence);
+            }, cancellationToken, partials);
+            logger.LogInformation("aegis_stt_realtime TranscriptionRequestId={TranscriptionRequestId} Model={Model} AudioBytes={AudioBytes} CommitMilliseconds={CommitMilliseconds} ConfirmedSegments={ConfirmedSegments} DigitalSilence={DigitalSilence} FirstPartialMilliseconds={FirstPartialMilliseconds}",
+                requestId, ElevenLabsRealtimeTranscription.Model, result.AudioBytes, result.CommitMilliseconds, result.ConfirmedSegments, result.DigitalSilence, result.FirstPartialMilliseconds);
         }
         catch (RealtimeTranscriptionException error) { reason = error.Code; }
         catch (OperationCanceledException) { reason = cancellationToken.IsCancellationRequested ? "cancelled" : "timeout"; }

@@ -53,11 +53,12 @@ public sealed class RealtimeTranscriptionTests
         public required NodeRegistry Nodes;
         public required string Credential;
         public required Guid NodeId;
-        public async Task<WebSocket> Connect(Guid? id = null)
+        public async Task<WebSocket> Connect(Guid? id = null, bool partials = false)
         {
             var client = App.GetTestServer().CreateWebSocketClient();
             client.ConfigureRequest = r => r.Headers.Authorization = "AegisNode " + Credential;
-            return await client.ConnectAsync(new Uri("ws://localhost/api/voice/transcriptions/realtime?transcriptionRequestId=" + (id ?? Guid.NewGuid())), default);
+            var query = "transcriptionRequestId=" + (id ?? Guid.NewGuid()) + (partials ? "&partials=true" : "");
+            return await client.ConnectAsync(new Uri("ws://localhost/api/voice/transcriptions/realtime?" + query), default);
         }
         public async ValueTask DisposeAsync() { await App.DisposeAsync(); await Provider.DisposeAsync(); }
     }
@@ -181,6 +182,29 @@ public sealed class RealtimeTranscriptionTests
         Assert.Equal("error", error.GetProperty("type").GetString());
         Assert.Equal(code, error.GetProperty("code").GetString());
         Assert.Equal(0, commits);
+    }
+
+    [Fact]
+    public async Task PartialTextIsForwardedOnlyToClientsThatAskForIt()
+    {
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await Send(socket, new { message_type = "partial_transcript", text = "às oito" });
+            var commit = await Read(socket);
+            Assert.True(commit.GetProperty("commit").GetBoolean());
+            await Send(socket, new { message_type = "committed_transcript", text = "Às oito." });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(partials: true);
+        Assert.Equal("ready", (await Read(client)).GetProperty("type").GetString());
+        await Audio(client);
+        var partial = await Read(client);
+        Assert.Equal("partial", partial.GetProperty("type").GetString());
+        Assert.Equal("às oito", partial.GetProperty("text").GetString());
+        await Send(client, new { type = "commit" });
+        var final = await Read(client);
+        Assert.Equal("final", final.GetProperty("type").GetString());
+        Assert.Equal("Às oito.", final.GetProperty("text").GetString());
     }
 
     [Fact]
@@ -319,6 +343,54 @@ public sealed class RealtimeTranscriptionTests
         await fixture.Nodes.RevokeAsync(fixture.NodeId, fixture.NodeId);
         await Send(client, new { type = "commit" });
         Assert.Equal("node_identity_changed", (await Read(client)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task MeasureLiveProviderFromWavWhenConfigured()
+    {
+        // Manual measurement, not CI: needs a live key and a 16 kHz mono PCM WAV (up to 23 s), both from the environment.
+        var wavPath = Environment.GetEnvironmentVariable("AEGIS_STT_MEASURE_WAV");
+        var key = Environment.GetEnvironmentVariable("AEGIS_STT_MEASURE_KEY");
+        if (string.IsNullOrWhiteSpace(wavPath) || string.IsNullOrWhiteSpace(key)) return;
+        var wav = await File.ReadAllBytesAsync(wavPath);
+        var pcm = wav.AsMemory(wav.AsSpan().IndexOf("data"u8) + 8).ToArray();
+        var relay = new ElevenLabsRealtimeTranscription(new RealtimeTranscriptionConnector(),
+            Options.Create(new ElevenLabsSttOptions { ApiKey = key }), Options.Create(new SttOptions()));
+        var done = new TaskCompletionSource<RealtimeTranscriptionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseTestServer();
+        await using var app = builder.Build(); app.UseWebSockets();
+        app.Run(async context => {
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            try { done.SetResult(await relay.RunAsync(socket, Guid.NewGuid(), _ => Task.CompletedTask, default, forwardPartials: true)); }
+            catch (Exception error) { done.SetException(error); }
+        });
+        await app.StartAsync();
+        using var client = await app.GetTestServer().CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/"), default);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long firstPartial = -1, final = -1;
+        var reader = Task.Run(async () => {
+            var buffer = new byte[100000];
+            while (true)
+            {
+                var part = await client.ReceiveAsync(new ArraySegment<byte>(buffer), default);
+                var type = JsonDocument.Parse(buffer.AsMemory(0, part.Count)).RootElement.GetProperty("type").GetString();
+                if (type == "partial" && firstPartial < 0) firstPartial = clock.ElapsedMilliseconds;
+                if (type == "error") throw new InvalidOperationException("relay_error");
+                if (type == "final") { final = clock.ElapsedMilliseconds; return; }
+            }
+        });
+        // Real-time pacing: 200 ms of PCM16 at 16 kHz per frame, like the native client.
+        for (var offset = 0; offset < pcm.Length; offset += 6400)
+        {
+            await client.SendAsync(pcm.AsMemory(offset, Math.Min(6400, pcm.Length - offset)).ToArray(), WebSocketMessageType.Binary, true, default);
+            await Task.Delay(200);
+        }
+        var commitAt = clock.ElapsedMilliseconds;
+        await client.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "commit" }), WebSocketMessageType.Text, true, default);
+        await reader.WaitAsync(TimeSpan.FromSeconds(60));
+        var server = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Times only: transcript text is never printed, stored or logged.
+        Console.WriteLine($"stt_measure first_partial_ms={firstPartial} commit_ms={commitAt} final_after_commit_ms={final - commitAt} server_first_partial_ms={server.FirstPartialMilliseconds} server_commit_ms={server.CommitMilliseconds}");
     }
 
     [Fact]
