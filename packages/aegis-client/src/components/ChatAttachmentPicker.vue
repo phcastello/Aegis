@@ -31,7 +31,7 @@ function place(): void {
   const bounds = trigger.value?.getBoundingClientRect();
   if (bounds && menu.value) position.value = {
     left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - menu.value.offsetWidth - 8))}px`,
-    top: `${Math.max(8, bounds.top - menu.value.offsetHeight - 8)}px`,
+    top: `${Math.max(8, bounds.top - menu.value.offsetHeight - 16)}px`,
   };
 }
 

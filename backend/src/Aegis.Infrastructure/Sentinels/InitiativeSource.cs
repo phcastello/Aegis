@@ -223,9 +223,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         }
         var reminders = Fit(personal.Reminders, reminder => reminder, RemindersBudget);
         var (window, position, pool, shown) = Window(personal.Memories, reminders.Sum(reminder => reminder.Length), state.Position);
-        // Covered counts the rotation slices shown in this pass over the memories; a full pass starts a new one.
-        var covered = state.Covered + shown;
-        if (covered >= pool) covered = 0;
+        // Covered counts the memories shown in this pass. A finished pass reads as complete until the next round starts a new one.
+        var covered = Math.Min(pool, (state.Covered >= state.Pool ? 0 : state.Covered) + shown);
         // A failed round still moves the position, so one bad slice cannot block the rotation forever.
         var moved = state with { Position = position, Covered = covered, Pool = pool };
         List<Question> questions;
@@ -269,6 +268,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 }
                 catch (SentinelSourceException error) when (error.Authentication is null)
                 {
+                    log?.LogWarning("Initiative research failed: {Code}", error.Code);
                     ledger = Record(ledger, question with { RevisitDays = 1 }, question.PublicQuestion, "silent", "research_failed", today);
                     failure = "research_failed";
                     continue;

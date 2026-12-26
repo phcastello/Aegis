@@ -293,6 +293,10 @@ public sealed class InitiativeSourceTests
         }
         Assert.Equal(lines.Count, seen.Count);
         Assert.True(rounds <= 10);
+        // A finished pass reads as complete, not as zero, and the next round starts a new pass.
+        Assert.Equal((lines.Count, lines.Count), (InitiativeSource.ReadStatus(cursor!, Now).Covered, InitiativeSource.ReadStatus(cursor!, Now).Pool));
+        var next = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), memories: lines).ReadAsync(cursor, null, Context(), default);
+        Assert.InRange(InitiativeSource.ReadStatus(next.Cursor!, Now).Covered, 1, lines.Count - 1);
     }
 
     [Fact]
