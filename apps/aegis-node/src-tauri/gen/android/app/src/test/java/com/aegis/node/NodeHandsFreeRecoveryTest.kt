@@ -16,6 +16,11 @@ class NodeHandsFreeRecoveryTest {
         assertEquals("m1", HandsFreeReplacementRecovery.after(prepared, null, true, false)?.assistantMessageId)
     }
 
+    @Test fun aNewAnswerThatHadBegunAndThenFailedNeverSendsHerBackToTheOldAnswer() {
+        assertNull(HandsFreeReplacementRecovery.after(prepared, null, failed = true, cancelled = false, answerBegan = true))
+        assertEquals("error", HandsFreeReplacementRecovery.after(prepared, null, failed = true, cancelled = false, answerBegan = false)?.reason)
+    }
+
     @Test fun replacementThatAnsweredStoppedOrWasCancelledDoesNotRecover() {
         assertNull(HandsFreeReplacementRecovery.after(prepared, HandsFreeTurn("c1", true, true), false, false))
         assertNull(HandsFreeReplacementRecovery.after(prepared, HandsFreeTurn("c1", false, false, readingStopped = true), false, false))
