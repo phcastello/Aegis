@@ -293,4 +293,45 @@ class NodeHandsFreePanelTest {
         assertFalse(presentation.isCurrent(captured))
     }
 
+
+    @Test fun volumeNoticeFollowsTheHoldAlsoBeforeTheFirstSoundWhileStillProcessing() {
+        val presentation=HandsFreePanelPresentation()
+        presentation.begin("s")
+        // The hold is set before the first sound: the status is still "processing".
+        presentation.refresh("processing");presentation.outputHeld=true
+        assertEquals(HANDSFREE_VOLUME_ZERO_NOTICE,presentation.label())
+        presentation.refresh("speaking")
+        assertEquals(HANDSFREE_VOLUME_ZERO_NOTICE,presentation.label())
+        presentation.outputHeld=false
+        assertNull(presentation.label())
+        assertEquals("processing",handsFreeHoldRefreshStatus("processing"))
+        assertEquals("speaking",handsFreeHoldRefreshStatus("speaking"))
+        assertNull(handsFreeHoldRefreshStatus("listening"))
+        // While he is being listened to the notice is not shown.
+        presentation.outputHeld=true;presentation.refresh("capturing")
+        assertNull(presentation.label())
+    }
+
+    @Test fun everyStopReasonStaysUnderTheVisualizerLongEnoughAndThenTheCloseIsQueued() {
+        for(why in listOf(HANDSFREE_REASON_STOPPED,HANDSFREE_REASON_NO_VOLUME,HANDSFREE_REASON_FAILED)) {
+            val presentation=HandsFreePanelPresentation()
+            presentation.begin("s");presentation.refresh("processing")
+            assertTrue(presentation.delayClose(immediate=false,failed=false,why=why))
+            assertEquals(why,presentation.label())
+            assertTrue(presentation.dismissDelayMs()>=5000)
+            // A queued return to listening cannot wipe the reason.
+            assertFalse(presentation.refresh("listening"))
+            assertEquals(why,presentation.label())
+            assertFalse(presentation.delayClose(immediate=true,failed=false,why=why))
+        }
+        val plain=HandsFreePanelPresentation();plain.begin("s");plain.refresh("processing")
+        assertFalse(plain.delayClose(immediate=false,failed=false))
+    }
+
+    @Test fun aFailureReasonReplacesTheGenericErrorLabel() {
+        val presentation=HandsFreePanelPresentation()
+        presentation.begin("s");presentation.refresh("processing")
+        assertTrue(presentation.delayClose(immediate=false,failed=true,why=HANDSFREE_REASON_FAILED))
+        assertEquals(HANDSFREE_REASON_FAILED,presentation.label())
+    }
 }

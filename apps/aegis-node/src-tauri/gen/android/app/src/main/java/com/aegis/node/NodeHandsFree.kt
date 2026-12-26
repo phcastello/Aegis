@@ -447,8 +447,12 @@ internal class HandsFreeRuntime(private val context:Context) {
     internal fun outputHeld():Boolean=volumeHeld
     private fun setOutputHeld(held:Boolean) {
         volumeHeld=held
-        main.post{if(status=="speaking")NodeVoiceInteractionSession.current?.refresh("speaking")}
+        // The hold can start before the first sound, while the status is still "processing".
+        main.post{handsFreeHoldRefreshStatus(status)?.let{NodeVoiceInteractionSession.current?.refresh(it)}}
     }
+    /** Why the answer stopped, shown under the visualizer when the panel closes. */
+    @Volatile private var panelReason:String?=null
+    private fun explain(text:String){panelReason=text}
     private fun setState(value:String,text:String, recordMetrics:Boolean=true) {
         status=value;message=text
         if(recordMetrics)metrics.state(value,persistNow=value!="processing" && value!="speaking")
@@ -875,7 +879,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         collection.finish(id,finalState,reason,transcription)
     }
-    private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed)}}}
+    private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);val why=panelReason;panelReason=null;main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed,why)}}}
     private fun beep(wakeLatency:HandsFreeWakeLatency?=null):HandsFreeCueCompletion {
         val identity=metrics.identityToken()
         return activationCue.play(
@@ -990,7 +994,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                     synchronized(lock) {
                         if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return
                         owner.stopReading()
-                        setState("processing","Parei porque você pediu.")
+                        explain(HANDSFREE_REASON_STOPPED)
+                        setState("processing",HANDSFREE_REASON_STOPPED)
                     }
                     metricsEnd("stop",reason)
                 }
@@ -1379,6 +1384,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 try {
                     val active=synchronized(lock){
                         check(current(generation) && !sessionCancelled)
+                        panelReason=null
                         setState("processing","Processando pedido…")
                         backend?:newBackend(generation,session).also{backend=it}
                     }
@@ -1398,7 +1404,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                             metrics.event("output_volume_hold_gave_up")
                             // The unheard position rides on his next message so the model does not assume he heard it.
                             unheard.keep(active.playbackInterruption(playedClock?.invoke() ?: 0L))
-                            setState("processing","Sem volume. A resposta está na conversa.")
+                            explain(HANDSFREE_REASON_NO_VOLUME)
+                            setState("processing",HANDSFREE_REASON_NO_VOLUME)
                             active.stopReading()
                         }
                     )
