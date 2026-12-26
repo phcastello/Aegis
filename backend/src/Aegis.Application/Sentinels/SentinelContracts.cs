@@ -91,6 +91,8 @@ public static class SentinelTasks
     public const int MaximumIntervalMinutes = 44_640;
     // Intervals below this are accepted, but the tool result asks the model to warn the owner.
     public const int QuietIntervalMinutes = 60;
+    // The initiative looks at most this many times a local day, whatever interval the owner asks for.
+    public const int InitiativeMaximumLooks = 5;
     public const int ActiveCountWarning = 10;
     public const int MaximumNoticesPerDay = 1000;
 }

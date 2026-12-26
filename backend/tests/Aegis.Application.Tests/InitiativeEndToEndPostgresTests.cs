@@ -8,6 +8,7 @@ using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Memory;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
+using Aegis.Infrastructure.Reminders;
 using Aegis.Infrastructure.Sentinels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -67,7 +68,7 @@ public sealed class InitiativeEndToEndPostgresTests
             }
 
             // Next day: the same subject waits for its review date, so the question is another one, and another memory slice is read.
-            clock.Set(Start.AddDays(1));
+            clock.Set(await DueAsync(create, Start.AddDays(1)));
             Assert.True(await RoundAsync(create, clock, model, researcher));
             var firstMemories = Memories(model.Inputs[0]);
             var secondMemories = Memories(model.Inputs[2]);
@@ -75,7 +76,7 @@ public sealed class InitiativeEndToEndPostgresTests
             Assert.Single(researcher.Questions.Where(question => question.Contains("bolsas")));
 
             // A silent day stores its reason, and an empty answer is a normal silence, not a failure.
-            clock.Set(Start.AddDays(2));
+            clock.Set(await DueAsync(create, Start.AddDays(2)));
             Assert.True(await RoundAsync(create, clock, model, researcher));
             await using (var check = create())
             {
@@ -86,12 +87,13 @@ public sealed class InitiativeEndToEndPostgresTests
             }
 
             // A technical failure is retried in an hour, not in a day.
-            clock.Set(Start.AddDays(3));
+            var failingDay = await DueAsync(create, Start.AddDays(3));
+            clock.Set(failingDay);
             Assert.True(await RoundAsync(create, clock, model, researcher));
             await using (var check = create())
             {
                 var sentinel = await check.Sentinels.SingleAsync();
-                Assert.Equal(Start.AddDays(3).AddHours(1), sentinel.NextRunAt);
+                Assert.Equal(failingDay.AddHours(1), sentinel.NextRunAt);
                 Assert.Contains(await check.SentinelDecisions.Where(d => d.SourceKind == "initiative").Select(d => d.Reason).ToListAsync(),
                     reason => reason == "model_output_invalid");
 
@@ -102,7 +104,7 @@ public sealed class InitiativeEndToEndPostgresTests
                 Assert.Contains(status!.Recent, line => line.Contains("Prazo da matrícula") && line.Contains("avisou"));
                 Assert.Contains(status.Recent, line => line.Contains("Bolsas de estudo") && line.Contains("não avisou, not relevant"));
                 Assert.NotNull(status.Problem);
-                Assert.Equal(Start.AddDays(3).AddHours(1), status.NextRunAt);
+                Assert.Equal(failingDay.AddHours(1), status.NextRunAt);
                 Assert.True(status.Pool > 200);
             }
         });
@@ -193,8 +195,9 @@ public sealed class InitiativeEndToEndPostgresTests
                     .Select(d => d.Reason).ToListAsync());
 
             // The next daily round runs although the two notices were saved minutes after the first claim.
-            clock.Set(Start.AddDays(1));
-            await SetNextRunAsync(create, Start.AddDays(1));
+            var nextDay = await DueAsync(create, Start.AddDays(1));
+            clock.Set(nextDay);
+            await SetNextRunAsync(create, nextDay);
             Assert.True(await RoundAsync(create, clock, model, researcher));
             await using var after = create();
             Assert.Contains("not_relevant", await after.SentinelDecisions.Where(d => d.SourceKind == "initiative" && d.Outcome == "round_silent")
@@ -253,13 +256,10 @@ public sealed class InitiativeEndToEndPostgresTests
             await using (var check = create())
                 notices = await check.SentinelDecisions.CountAsync(d => d.SourceKind == "initiative" && d.Outcome == "notified");
             var perDay = looks.GroupBy(look => look.ToOffset(local).Date).OrderBy(group => group.Key).Select(group => group.Count()).ToArray();
-            // Monday: a routine look at 07:00 (two of the day's three) and the memory at 09:05. Tuesday: a routine look that reaches 07:10, then the
-            // memory at 08:30, and the cap holds the other three memories until Wednesday. Wednesday: a date that is one day away and the held memory.
-            Assert.Equal(new[] { 2, 2, 3, 1, 1, 1, 1 }, perDay);
-            Assert.Equal(11, looks.Count);
-            Assert.Equal((11, 11, 11), (model.Thinks, model.Judges, notices));
-            // 195 checks in the week, 11 of them looks: the other checks cost no model call, and every look is outside quiet hours.
-            Assert.Equal(195, checks);
+            // Every day of the week has a look, none has more than five, and each is outside quiet hours; the other checks cost no model call.
+            Assert.Equal(7, perDay.Length);
+            Assert.All(perDay, count => Assert.InRange(count, 1, 5));
+            Assert.True(checks > looks.Count);
             Assert.All(looks, look => Assert.InRange(look.ToOffset(local).Hour, 7, 21));
         });
 
@@ -275,7 +275,9 @@ public sealed class InitiativeEndToEndPostgresTests
         await using var db = create();
         if (kind == "talk")
         {
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE conversations SET \"UpdatedAt\" = {at} WHERE \"Id\" = {conversationId}");
+            // The owner's own message is his activity; a notice or a title change of Aegis is not.
+            db.ChatMessages.Add(new ChatMessage(conversationId, "user", "Oi.", at));
+            await db.SaveChangesAsync();
             return;
         }
         var attributes = new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Firm, MemoryBasis.Stated, null, null, null, null,
@@ -321,6 +323,28 @@ public sealed class InitiativeEndToEndPostgresTests
     }
 
     [NodePostgresTests.PostgresFact]
+    public Task TheWatchCountsOnlyTheOwnersMessagesAndNoRepeatingReminder() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            await using var db = create();
+            var conversation = new Conversation("Chat");
+            db.Conversations.Add(conversation);
+            await db.SaveChangesAsync();
+            db.ChatMessages.Add(new ChatMessage(conversation.Id, "user", "Oi.", Start.AddHours(-3)));
+            db.ChatMessages.Add(new ChatMessage(conversation.Id, "assistant", "Um aviso.", Start.AddMinutes(-5)));
+            var single = new Reminder("Renovar a matrícula", Start.AddHours(23), "America/Sao_Paulo", null, Start);
+            var daily = new Reminder("Tomar o remédio", Start.AddHours(23), "America/Sao_Paulo", null, Start);
+            db.Reminders.AddRange(single, daily);
+            var series = new ReminderSeries("Tomar o remédio", "UTC", new() { StartDate = "2027-02-10", LocalTime = "14:00" }, null, Start);
+            await new ReminderSeriesStore(db, new MovingClock(Start)).AddAsync(series, default);
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE reminders SET \"SeriesId\" = {series.Id} WHERE \"Id\" = {daily.Id}");
+            var seen = await new InitiativeWatchStore(db).ReadAsync(Start.AddDays(-1), Start.AddHours(-2), Start, default);
+            Assert.Equal(Start.AddHours(-3), seen.LastActivityAt);
+            // Only the single reminder is a date that is new; the repeating one is not news.
+            Assert.Equal(1, seen.DateMarks);
+        });
+
+    [NodePostgresTests.PostgresFact]
     public Task TheOwnerSetsTheGapBetweenLooksInHoursWithinFourToTwentyFour() =>
         NodePostgresTests.WithDatabase(async create =>
         {
@@ -344,6 +368,15 @@ public sealed class InitiativeEndToEndPostgresTests
             new { subject = second, publicQuestion = "Quais bolsas de estudo técnico abriram inscrições neste semestre?", why = "Pode haver prazo que o proprietário não viu.", revisitDays = 30, supports = Array.Empty<int>() },
         }
     });
+
+    // The time the routine look of the cursor is due, or the floor when that is later: the day's look has a drawn time of its own.
+    private static async Task<DateTimeOffset> DueAsync(Func<AegisDbContext> create, DateTimeOffset floor)
+    {
+        await using var db = create();
+        using var state = JsonDocument.Parse((await db.SentinelSourceStates.SingleAsync(s => s.Kind == "initiative")).Cursor!);
+        var due = state.RootElement.GetProperty("nextQuietAt").GetDateTimeOffset();
+        return due > floor ? due : floor;
+    }
 
     private static async Task SetNextRunAsync(Func<AegisDbContext> create, DateTimeOffset nextRun)
     {

@@ -101,18 +101,17 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
-    public async Task AnUrgentDateIgnoresTheDistanceButNotTheCaps()
+    public async Task AnUrgentDateIgnoresTheDistanceBetweenLooks()
     {
-        var model = new QueueModel(Empty, Empty);
+        var model = new QueueModel(Empty, Empty, Empty);
         var watch = new FakeWatch();
         var first = await CheckAt(null, Now, model, watch, new FakeResearcher(), draw: () => 1);
         watch.Result = new(0, null, null, false, 1, true, 0, []);
         var urgent = await CheckAt(first.Cursor, Now.AddMinutes(5), model, watch, new FakeResearcher(), draw: () => 1);
         Assert.Equal(2, model.Inputs.Count);
         Assert.Equal("date", LastLook(urgent.Cursor!));
-        // The routine look cost two, the date look one: the day has three looks and the next one waits.
         await CheckAt(urgent.Cursor, Now.AddMinutes(10), model, watch, new FakeResearcher(), draw: () => 1);
-        Assert.Equal(2, model.Inputs.Count);
+        Assert.Equal(3, model.Inputs.Count);
     }
 
     [Fact]
@@ -174,14 +173,13 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
-    public async Task ARoutineLookIsDrawnBetweenSixtyAndHundredPercentOfThePeriod()
+    public async Task TheNextRoutineLookIsDrawnInsideTheWakingWindowOfTheNextDay()
     {
-        // Starts at 07:00 in the owner's zone, so the drawn times are not in quiet hours and are not moved.
-        var start = new DateTimeOffset(2027, 2, 10, 10, 0, 0, TimeSpan.Zero);
-        var early = await CheckAt(null, start, new QueueModel(Empty), new FakeWatch(), new FakeResearcher(), draw: () => 0);
-        var late = await CheckAt(null, start, new QueueModel(Empty), new FakeWatch(), new FakeResearcher(), draw: () => 1);
-        Assert.Equal(start.AddHours(14.4), QuietAt(early.Cursor!));
-        Assert.Equal(start.AddHours(24), QuietAt(late.Cursor!));
+        var early = await CheckAt(null, Now, new QueueModel(Empty), new FakeWatch(), new FakeResearcher(), draw: () => 0);
+        var late = await CheckAt(null, Now, new QueueModel(Empty), new FakeWatch(), new FakeResearcher(), draw: () => 1);
+        // 11 February from 07:30 to 21:00 in the owner's zone.
+        Assert.Equal(new DateTimeOffset(2027, 2, 11, 10, 30, 0, TimeSpan.Zero), QuietAt(early.Cursor!));
+        Assert.Equal(new DateTimeOffset(2027, 2, 12, 0, 0, 0, TimeSpan.Zero), QuietAt(late.Cursor!));
     }
 
     [Fact]
@@ -205,29 +203,24 @@ public sealed class InitiativeRhythmTests
         // Six complete owner's days, from the first look on 10 February to 15 February; the sixth day is not complete yet.
         var days = looks.Select(look => look.ToOffset(TimeSpan.FromHours(-3)).Date).Where(date => date < new DateTime(2027, 2, 16)).Distinct().Count();
         Assert.Equal(6, days);
-        Assert.All(looks.Zip(looks.Skip(1)), pair => Assert.True(pair.Second - pair.First <= TimeSpan.FromHours(25)));
     }
 
     [Fact]
-    public async Task ThreeLooksAndThreeQuestionsAreTheDayLimitAndTheCountsResetOnTheOwnerDay()
+    public async Task FiveLooksAreTheDayLimitAndTheCountsResetOnTheOwnerDay()
     {
-        var model = new QueueModel(
-            Think2("Prazo da matrícula", "Bolsas de estudo técnico", Question), Judge(notify: false, "not_relevant"), Judge(notify: false, "not_relevant"),
-            Think2("Calendário escolar", "Exame de proficiência", Question), Judge(notify: false, "not_relevant"),
-            Empty, Empty);
+        var model = new QueueModel(Enumerable.Repeat(Empty, 8).ToArray());
         var watch = new FakeWatch();
-        // 20:00 local: a routine look (two) and an urgent date (one). Two questions are used, one question is left.
+        // 20:00 local: a routine look, then four urgent dates, which ignore the distance between looks.
         var t0 = new DateTimeOffset(2027, 2, 10, 23, 0, 0, TimeSpan.Zero);
-        var first = await CheckAt(null, t0, model, watch, new FakeResearcher(), draw: () => 1);
+        var cursor = (await CheckAt(null, t0, model, watch, new FakeResearcher(), draw: () => 1)).Cursor;
         watch.Result = new(0, null, null, false, 1, true, 0, []);
-        var second = await CheckAt(first.Cursor, t0.AddMinutes(5), model, watch, new FakeResearcher(), draw: () => 1);
+        for (var step = 1; step <= 4; step++) cursor = (await CheckAt(cursor, t0.AddMinutes(5 * step), model, watch, new FakeResearcher(), draw: () => 1)).Cursor;
         Assert.Equal(5, model.Inputs.Count);
-        // 21:30 local is already the next UTC day, but the owner's day has not ended: the look is still refused.
-        var sameDay = await CheckAt(second.Cursor, new DateTimeOffset(2027, 2, 11, 0, 30, 0, TimeSpan.Zero), model, watch, new FakeResearcher(), draw: () => 1);
+        var refused = await CheckAt(cursor, t0.AddMinutes(25), model, watch, new FakeResearcher(), draw: () => 1);
         Assert.Equal(5, model.Inputs.Count);
-        Assert.Null(sameDay.Round);
+        Assert.Equal("daily_budget_reached", refused.Round);
         // 07:30 local the next day: the counts start again.
-        var nextDay = await CheckAt(sameDay.Cursor, new DateTimeOffset(2027, 2, 11, 10, 30, 0, TimeSpan.Zero), model, watch, new FakeResearcher(), draw: () => 1);
+        var nextDay = await CheckAt(refused.Cursor, new DateTimeOffset(2027, 2, 11, 10, 30, 0, TimeSpan.Zero), model, watch, new FakeResearcher(), draw: () => 1);
         Assert.Equal(6, model.Inputs.Count);
         Assert.Equal("date", LastLook(nextDay.Cursor!));
     }
@@ -265,7 +258,8 @@ public sealed class InitiativeRhythmTests
         var watch = new FakeWatch { Result = new(0, null, null, false, 0, false, 0, ["Relatório mensal do aplicativo de e-mail"]) };
         await CheckAt(null, Now, model, watch, new FakeResearcher(), draw: () => 1);
         using var input = JsonDocument.Parse(model.Inputs[0]);
-        Assert.Equal("Relatório mensal do aplicativo de e-mail", input.RootElement.GetProperty("followed")[0].GetString());
+        Assert.Equal(1, input.RootElement.GetProperty("followed")[0].GetProperty("n").GetInt32());
+        Assert.Equal("Relatório mensal do aplicativo de e-mail", input.RootElement.GetProperty("followed")[0].GetProperty("text").GetString());
         Assert.Equal("quiet", input.RootElement.GetProperty("lookReason").GetString());
     }
 
@@ -280,7 +274,8 @@ public sealed class InitiativeRhythmTests
         Assert.Equal(Now.AddMinutes(20), batch.RecheckAt);
         using var state = JsonDocument.Parse(batch.Cursor!);
         Assert.Equal("Prazo da matrícula", state.RootElement.GetProperty("ledger")[0].GetProperty("subject").GetString());
-        Assert.Equal(Now.AddHours(12), QuietAt(batch.Cursor!));
+        // Today at 21:00 local, the end of the window: the draw is 1.
+        Assert.Equal(new DateTimeOffset(2027, 2, 11, 0, 0, 0, TimeSpan.Zero), QuietAt(batch.Cursor!));
     }
 
     [Fact]
@@ -293,11 +288,12 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
-    public async Task TheDailyLimitWaitsForTheNextUtcMidnightOutsideQuietHours()
+    public async Task TheDailyLimitWaitsForTheOwnersNextMorning()
     {
         var batch = await CheckAt(null, Now, new QueueModel(), new FakeWatch(), new FakeResearcher(), available: 0);
         Assert.Equal("daily_limit_reached", batch.Round);
-        Assert.Equal(new DateTimeOffset(2027, 2, 11, 0, 0, 0, TimeSpan.Zero), batch.RecheckAt);
+        // The next local midnight is in quiet hours: the owner's morning, 07:00 plus the jitter.
+        Assert.Equal(new DateTimeOffset(2027, 2, 11, 10, 25, 0, TimeSpan.Zero), batch.RecheckAt);
     }
 
     [Fact]
@@ -307,15 +303,191 @@ public sealed class InitiativeRhythmTests
         var status = InitiativeSource.ReadStatus(batch.Cursor!, Now.AddMinutes(20));
         var look = Assert.Single(status.Looks!);
         Assert.Equal("10/02/2027 09:00 · olhada de rotina · 0 pergunta(s)", look);
-        Assert.Equal(Now.AddHours(24), status.NextRunAt);
+        Assert.Equal(new DateTimeOffset(2027, 2, 12, 0, 0, 0, TimeSpan.Zero), status.NextRunAt);
     }
 
     [Fact]
-    public async Task AShorterIntervalShortensTheRoutineLook()
+    public async Task ATwelveHourFrequencyGivesASecondLookTodayAtOnce()
     {
-        var batch = await CheckAt(null, Now, new QueueModel(Empty), new FakeWatch(), new FakeResearcher(), draw: () => 1, interval: 240);
-        Assert.Equal(Now.AddHours(4), QuietAt(batch.Cursor!));
+        var model = new QueueModel(Empty, Empty);
+        var first = await CheckAt(null, Now, model, new FakeWatch(), new FakeResearcher(), draw: () => 1);
+        Assert.Equal(new DateTimeOffset(2027, 2, 12, 0, 0, 0, TimeSpan.Zero), QuietAt(first.Cursor!));
+        // He asks for every 12 hours at 09:20: the next routine look moves to today, 21:00 at the latest.
+        var asked = await CheckAt(first.Cursor, Now.AddMinutes(20), model, new FakeWatch(), new FakeResearcher(), draw: () => 1, interval: 720);
+        Assert.Equal(new DateTimeOffset(2027, 2, 11, 0, 0, 0, TimeSpan.Zero), QuietAt(asked.Cursor!));
+        var second = await CheckAt(asked.Cursor, new DateTimeOffset(2027, 2, 11, 0, 0, 0, TimeSpan.Zero), model, new FakeWatch(), new FakeResearcher(), draw: () => 1, interval: 720);
+        Assert.Equal(2, model.Inputs.Count);
+        Assert.Equal("quiet", LastLook(second.Cursor!));
     }
+
+    [Fact]
+    public async Task AFailedQuestionStillSettlesTheLookAndBothQuestionsArePaid()
+    {
+        var model = new QueueModel(Think2("Prazo da matrícula", "Bolsas de estudo técnico", Question), Judge(notify: false, "not_relevant"));
+        var researcher = new FakeResearcher { FailCall = call => call == 2 };
+        var batch = await CheckAt(null, Now, model, new FakeWatch(), researcher, draw: () => 1);
+        Assert.Equal(2, researcher.Calls.Count);
+        // The question that worked settles the look: no retry in an hour, the routine look is drawn for another day.
+        Assert.Equal(Now.AddMinutes(20), batch.RecheckAt);
+        Assert.True(QuietAt(batch.Cursor!) > Now.AddHours(12));
+        using var state = JsonDocument.Parse(batch.Cursor!);
+        Assert.Equal(2 * InitiativeSource.QuestionCost, state.RootElement.GetProperty("daySpent").GetDouble() - ThinkCost(model.Inputs[0], model.Policies[0]), 6);
+        Assert.False(state.RootElement.GetProperty("looks")[0].GetProperty("failed").GetBoolean());
+        Assert.Contains(state.RootElement.GetProperty("ledger").EnumerateArray(), entry => entry.GetProperty("reason").GetString() == "research_failed");
+    }
+
+    [Fact]
+    public async Task AFailedLookIsRecordedAndTheDaysRetriesStayUnderTheCap()
+    {
+        var model = new QueueModel(Enumerable.Repeat(Think("Prazo da matrícula", Question, 30), 10).ToArray());
+        var researcher = new FakeResearcher { FailCall = _ => true };
+        var cursor = (string?)null;
+        var at = Now;
+        while (at < Now.AddHours(8))
+        {
+            var batch = await CheckAt(cursor, at, model, new FakeWatch(), researcher, draw: () => 1);
+            cursor = batch.Cursor;
+            // As the worker does: without a recheck the next run is a whole interval away.
+            at = batch.RecheckAt is { } recheck && recheck > at ? recheck : at.AddDays(1);
+        }
+        using var state = JsonDocument.Parse(cursor!);
+        Assert.True(state.RootElement.GetProperty("looks")[0].GetProperty("failed").GetBoolean());
+        Assert.InRange(model.Inputs.Count, 2, 4);
+        Assert.InRange(state.RootElement.GetProperty("daySpent").GetDouble(), 0.3, InitiativeSource.DayCap);
+        Assert.Equal(model.Inputs.Count, researcher.Calls.Count);
+    }
+
+    [Fact]
+    public async Task TheBudgetStopsTheRetriesOfAFailingThinkingStep()
+    {
+        var lines = Enumerable.Range(0, 1500).Select(index => $"Memória fictícia {index:D4}: " + new string('x', 120)).ToList();
+        var memories = lines.Select((line, index) => Mem(line, Now.AddYears(-1), index)).ToList();
+        var model = new QueueModel(Enumerable.Repeat("x", 6).ToArray());
+        var cursor = (string?)null;
+        for (var hour = 0; hour < 6; hour++)
+        {
+            var batch = await CheckAt(cursor, Now.AddHours(hour), model, new FakeWatch(), new FakeResearcher(), draw: () => 1, memories: memories);
+            cursor = batch.Cursor;
+        }
+        // About US$ 0.32 each: two looks fit under the cap, the third does not.
+        Assert.Equal(2, model.Inputs.Count);
+        using var state = JsonDocument.Parse(cursor!);
+        Assert.InRange(state.RootElement.GetProperty("daySpent").GetDouble(), 0.6, InitiativeSource.DayCap);
+    }
+
+    [Fact]
+    public async Task ASubjectNamedByTheThinkingStepAsFollowedIsRefusedWhateverItsWords()
+    {
+        var model = new QueueModel(Think("Calendário de feriados", "Quais feriados nacionais caem em dias úteis neste ano?", 30, followed: 1));
+        var researcher = new FakeResearcher();
+        var watch = new FakeWatch { Result = new(0, null, null, false, 0, false, 0, ["Datas de folgas do ano"]) };
+        var batch = await CheckAt(null, Now, model, watch, researcher, draw: () => 1);
+        Assert.Empty(researcher.Calls);
+        Assert.Equal("already_followed", batch.Round);
+    }
+
+    private const string FollowedTask = "Acompanhar o segundo lote de ingressos do The Town e avisar quando abrir";
+
+    [Theory]
+    [InlineData("Ingressos do festival", "Quando abre o segundo lote do The Town 2027 e qual o preço?")]
+    [InlineData("Venda de ingressos", "Quais são as datas de venda e os preços oficiais dos ingressos do The Town 2027?")]
+    [InlineData("Segundo lote", "O segundo lote de ingressos do The Town já abriu?")]
+    [InlineData("Festival", "The Town 2027: quando começa a venda do segundo lote?")]
+    public async Task TheOwnersFollowedSubjectIsCaughtByTheCodeInSeveralWordings(string subject, string question)
+    {
+        var researcher = new FakeResearcher();
+        var watch = new FakeWatch { Result = new(0, null, null, false, 0, false, 0, [FollowedTask]) };
+        var batch = await CheckAt(null, Now, new QueueModel(Think(subject, question, 30)), watch, researcher, draw: () => 1);
+        Assert.Empty(researcher.Calls);
+        Assert.Equal("already_followed", batch.Round);
+    }
+
+    [Theory]
+    [InlineData("Voos para Curitiba", "Quais são os horários dos voos para Curitiba durante o festival The Rock?")]
+    [InlineData("Vacinação", "Quando abre o segundo lote de vacinação da gripe na minha cidade?")]
+    public async Task ADifferentSubjectWithAWordInCommonIsResearched(string subject, string question)
+    {
+        var researcher = new FakeResearcher();
+        var watch = new FakeWatch { Result = new(0, null, null, false, 0, false, 0, [FollowedTask]) };
+        await CheckAt(null, Now, new QueueModel(Think(subject, question, 30), Judge(notify: false, "not_relevant")), watch, researcher, draw: () => 1);
+        Assert.Single(researcher.Calls);
+    }
+
+    [Fact]
+    public async Task ASubjectRefusedAsFollowedIsFreeAgainWhenTheTaskEnds()
+    {
+        const string cursor = """
+            {"ledger":[{"subject":"Prazo da matrícula","question":null,"outcome":"refused","reason":"already_followed","date":"2027-02-08","next":"2027-02-15"}],
+            "position":null,"watermark":"2027-02-10T10:00:00+00:00","lastLookAt":"2027-02-10T10:00:00+00:00","lastRevisitAt":"2027-02-10T10:00:00+00:00",
+            "nextQuietAt":"2027-02-10T11:00:00+00:00","period":1440}
+            """;
+        var model = new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant"));
+        var researcher = new FakeResearcher();
+        await CheckAt(cursor, Now, model, new FakeWatch(), researcher, draw: () => 1);
+        Assert.Single(researcher.Calls);
+    }
+
+    [Fact]
+    public async Task ADateLookDoesNotUseUpTheRevisitOfASubject()
+    {
+        const string cursor = """
+            {"ledger":[{"subject":"Prazo da matrícula","question":null,"outcome":"silent","reason":"not_relevant","date":"2027-02-01","next":"2027-02-10"}],
+            "position":null,"watermark":"2027-02-09T10:00:00+00:00","lastLookAt":"2027-02-09T10:00:00+00:00","lastRevisitAt":"2027-02-05T10:00:00+00:00",
+            "nextQuietAt":"2027-02-12T00:00:00+00:00","period":1440}
+            """;
+        var model = new QueueModel(Empty, Empty);
+        var watch = new FakeWatch { Result = new(0, null, null, false, 1, false, 0, []) };
+        var date = await CheckAt(cursor, Now, model, watch, new FakeResearcher(), draw: () => 1);
+        Assert.Equal("date", LastLook(date.Cursor!));
+        watch.Result = InitiativeWatch.None;
+        var revisit = await CheckAt(date.Cursor, Now.AddMinutes(61), model, watch, new FakeResearcher(), draw: () => 1);
+        Assert.Equal("revisit", LastLook(revisit.Cursor!));
+    }
+
+    [Fact]
+    public async Task ADayWithoutALookGetsOneInTheEveningDuringAConversationAndItsNoticeWaitsForTheMorning()
+    {
+        var model = new QueueModel(Empty, Think("Prazo da matrícula", Question, 30), Judge(notify: true, "deadline", "A escola publicou o prazo da matrícula."));
+        var watch = new FakeWatch();
+        var cursor = (await CheckAt(null, Now, model, watch, new FakeResearcher(), draw: () => 1)).Cursor;
+        // 11 February from 07:30 to 22:30 local: the owner writes all the time.
+        var at = new DateTimeOffset(2027, 2, 11, 10, 30, 0, TimeSpan.Zero);
+        var evening = new DateTimeOffset(2027, 2, 12, 0, 0, 0, TimeSpan.Zero);
+        SentinelSourceBatch? batch = null;
+        while (at < evening.AddMinutes(90))
+        {
+            watch.Result = new(0, null, at.AddMinutes(-1), false, 0, false, 0, []);
+            batch = await CheckAt(cursor, at, model, watch, new FakeResearcher(), draw: () => 1);
+            cursor = batch.Cursor;
+            if (at < evening) Assert.Single(model.Inputs);
+            at = batch.RecheckAt is { } recheck && recheck > at ? recheck : at.AddMinutes(20);
+        }
+        Assert.Equal(3, model.Inputs.Count);
+        Assert.Equal("quiet", LastLook(cursor!));
+        Assert.Empty(batch!.Observations);
+        using (var state = JsonDocument.Parse(cursor!)) Assert.Equal(1, state.RootElement.GetProperty("held").GetArrayLength());
+        // The next morning the owner is not talking: the notice is delivered.
+        watch.Result = InitiativeWatch.None;
+        var morning = await CheckAt(cursor, at, model, watch, new FakeResearcher(), draw: () => 1);
+        Assert.Single(morning.Observations);
+        Assert.Equal(InitiativeSource.InitiativeSelected, morning.Round);
+    }
+
+    [Fact]
+    public async Task ANoticeFoundWhileQuietHoursBeginIsHeldNotSent()
+    {
+        var model = new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: true, "deadline", "A escola publicou o prazo da matrícula."));
+        // The look starts at 21:55 local and ends ten minutes later, at 22:05.
+        var start = new DateTimeOffset(2027, 2, 11, 0, 55, 0, TimeSpan.Zero);
+        var source = new InitiativeSource(new FakeResearcher(), model, (_, _) => Task.FromResult(new InitiativeContext([], [], [], [])),
+            null, new SteppingClock(start, TimeSpan.FromMinutes(10)), null, watch: new FakeWatch(), draw: () => 1);
+        var batch = await source.ReadAsync(null, null, new SentinelSourceContext(InitiativeSource.Objective, [], 2, null, 1440), default);
+        Assert.Empty(batch.Observations);
+        Assert.Equal("notice_held", batch.Round);
+    }
+
+    private static double ThinkCost(string evidence, string policy) =>
+        InitiativeSource.ThinkBase + InitiativeSource.ThinkPerChar * (policy.Length + evidence.Length);
 
     private static async Task<SentinelSourceBatch> CheckAt(string? cursor, DateTimeOffset at, QueueModel model, FakeWatch watch,
         FakeResearcher researcher, Func<double>? draw = null, int interval = 1440, int available = 2, IReadOnlyList<InitiativeMemory>? memories = null)
@@ -347,9 +519,9 @@ public sealed class InitiativeRhythmTests
     private static InitiativeMemory Mem(string line, DateTimeOffset created, int key) =>
         new(Guid.NewGuid(), line, key.ToString("D5"), false, created);
 
-    private static string Think(string subject, string question, int days) => JsonSerializer.Serialize(new
+    private static string Think(string subject, string question, int days, int? followed = null) => JsonSerializer.Serialize(new
     {
-        items = new[] { new { subject, publicQuestion = question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = days, supports = Array.Empty<int>() } }
+        items = new[] { new { subject, publicQuestion = question, why = "Pode haver prazo que o proprietário não viu.", revisitDays = days, supports = Array.Empty<int>(), followed } }
     });
 
     private static string Think2(string first, string second, string question) => JsonSerializer.Serialize(new
@@ -368,6 +540,13 @@ public sealed class InitiativeRhythmTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
+    // The first reading is the start of the look; the later ones are after it, as a look takes minutes.
+    private sealed class SteppingClock(DateTimeOffset start, TimeSpan step) : TimeProvider
+    {
+        private int reads;
+        public override DateTimeOffset GetUtcNow() => start + (reads++ == 0 ? TimeSpan.Zero : step);
+    }
+
     private sealed class FakeWatch : IInitiativeWatch
     {
         public InitiativeWatch Result { get; set; } = InitiativeWatch.None;
@@ -379,11 +558,13 @@ public sealed class InitiativeRhythmTests
     private sealed class FakeResearcher : ISentinelTaskResearcher
     {
         public List<string> Calls { get; } = [];
+        public Func<int, bool>? FailCall { get; init; }
 
         public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
             CancellationToken ct, bool withLessons = true)
         {
             Calls.Add(objective);
+            if (FailCall?.Invoke(Calls.Count) == true) throw new SentinelSourceException("research_failed");
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
                 [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
             return Task.FromResult(new SentinelTaskRound(Now, [fact], null));
@@ -395,9 +576,11 @@ public sealed class InitiativeRhythmTests
     {
         private readonly Queue<string> queue = new(responses);
         public List<string> Inputs { get; } = [];
+        public List<string> Policies { get; } = [];
 
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         {
+            Policies.Add(request.Request.InputItems![0].GetProperty("content").GetString()!);
             Inputs.Add(request.Request.InputItems![1].GetProperty("content").GetString()!);
             var content = queue.Dequeue();
             return Task.FromResult(new ModelToolResponse(content, "fixture", "fixture", ModelPurpose.Chat, [], [], null, null,

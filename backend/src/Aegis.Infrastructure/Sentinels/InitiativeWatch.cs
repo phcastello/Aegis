@@ -1,5 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
+using Aegis.Domain;
 using Aegis.Domain.Entities;
 using Aegis.Application.Sentinels;
 using Aegis.Infrastructure.Persistence;
@@ -10,6 +11,8 @@ namespace Aegis.Infrastructure.Sentinels;
 // What a check sees of the owner's data: counts and dates only. A look loads the text it needs.
 // NewMemories: active memories created after the watermark. DateMarks: dates that crossed their 7-day or 1-day mark since the last look.
 // UrgentDate: a date crossed its 1-day mark. DueWithin48Hours: reminders and memories ending in the next 48 hours.
+// A repeating reminder (a series) is never a date mark: its next occurrence is not news. Reminders are not "followed" subjects either:
+// they are what the thinking step reads as dates, and a reminder is a moment, not a subject the owner asked to be researched.
 // Followed: the objectives of the other active sentinels, which the initiative must not ask about again.
 public sealed record InitiativeWatch(int NewMemories, DateTimeOffset? NewestMemoryAt, DateTimeOffset? LastActivityAt, bool ExtractionPending,
     int DateMarks, bool UrgentDate, int DueWithin48Hours, IReadOnlyList<string> Followed)
@@ -33,8 +36,10 @@ public sealed class InitiativeWatchStore(AegisDbContext db) : IInitiativeWatch
         var memories = db.MemoryRecords.AsNoTracking().Where(memory => memory.Status == MemoryStatus.Active);
         var newCount = await memories.CountAsync(memory => memory.CreatedAt > watermark, ct);
         var newest = await memories.MaxAsync(memory => (DateTimeOffset?)memory.CreatedAt, ct);
-        var activity = await db.Conversations.AsNoTracking().OrderByDescending(conversation => conversation.UpdatedAt)
-            .Select(conversation => (DateTimeOffset?)conversation.UpdatedAt).FirstOrDefaultAsync(ct);
+        // The owner's own messages only: notices, reminders and title changes of Aegis are not his activity. Two days are enough to look back.
+        var recent = now.AddDays(-2);
+        var activity = await db.ChatMessages.AsNoTracking().Where(message => message.Role == ChatRoles.User && message.CreatedAt > recent)
+            .MaxAsync(message => (DateTimeOffset?)message.CreatedAt, ct);
         // A job stuck for an hour is a failed extraction, not a conversation in progress: it must not hold the initiative forever.
         var extracting = await db.MemoryExtractionJobs.AnyAsync(job => job.UpdatedAt > now.AddHours(-1) && (job.Status == MemoryExtractionStatus.Pending ||
             job.Status == MemoryExtractionStatus.Processing), ct);
@@ -43,7 +48,7 @@ public sealed class InitiativeWatchStore(AegisDbContext db) : IInitiativeWatch
         var horizon = now.AddDays(7);
         var floor = since.AddDays(1);
         var reminders = await db.Reminders.AsNoTracking().Where(reminder => reminder.Status == ReminderStatus.Scheduled &&
-            reminder.DueAtUtc > floor && reminder.DueAtUtc <= horizon).Select(reminder => reminder.DueAtUtc).ToArrayAsync(ct);
+            reminder.SeriesId == null && reminder.DueAtUtc > floor && reminder.DueAtUtc <= horizon).Select(reminder => reminder.DueAtUtc).ToArrayAsync(ct);
         var dated = await memories.Where(memory => memory.ValidUntil != null && memory.ValidUntil > floor && memory.ValidUntil <= horizon)
             .Select(memory => (DateTimeOffset?)memory.ValidUntil).ToArrayAsync(ct);
         var dues = reminders.Concat(dated.Where(due => due is not null).Select(due => due!.Value)).ToList();
@@ -52,7 +57,7 @@ public sealed class InitiativeWatchStore(AegisDbContext db) : IInitiativeWatch
 
         var soon = now.AddHours(48);
         var dueSoon = await db.Reminders.CountAsync(reminder => reminder.Status == ReminderStatus.Scheduled &&
-            reminder.DueAtUtc > now && reminder.DueAtUtc <= soon, ct) +
+            reminder.SeriesId == null && reminder.DueAtUtc > now && reminder.DueAtUtc <= soon, ct) +
             await memories.CountAsync(memory => memory.ValidUntil > now && memory.ValidUntil <= soon, ct);
 
         // Scheduled tasks and the other sentinels: their objectives, never the initiative's own.

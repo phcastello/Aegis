@@ -353,9 +353,9 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
             ? (await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.MaxNoticesPerDay).SingleAsync(ct)) ?? int.MaxValue
             : TechnologyNewsSource.MaximumDailyNotices;
         var now = clock.GetUtcNow();
-        // The initiative counts its notices by the day of their round: saved minutes later, they would still fall in the next daily round's 24 h.
+        // The initiative counts its notices by the owner's local day, so two notices at night do not block the next morning.
         var countToday = kind == InitiativeSource.SourceKind
-            ? await sent.CountAsync(d => d.ObservedAt >= new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero), ct)
+            ? await sent.CountAsync(d => d.ObservedAt >= InitiativeSource.LocalDayStart(now), ct)
             : await sent.CountAsync(d => d.DecidedAt >= now.AddDays(-1), ct);
         // The initiative's routine look is drawn from its interval, so the worker passes it on.
         var interval = kind == InitiativeSource.SourceKind

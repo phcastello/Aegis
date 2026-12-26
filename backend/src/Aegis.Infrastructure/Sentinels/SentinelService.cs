@@ -35,7 +35,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         if (kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
         var initiative = kinds.Contains(InitiativeSource.SourceKind);
-        // The initiative has a fixed objective, runs once a day and exists once.
+        // The initiative has a fixed objective, looks at drawn times of the day and exists once.
         objective = initiative ? InitiativeSource.Objective : ValidateObjective(objective);
         if (initiative) RequireDaily(intervalMinutes);
         var task = kinds.Contains(SentinelTasks.SourceKind);

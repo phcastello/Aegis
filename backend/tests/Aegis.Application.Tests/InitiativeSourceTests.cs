@@ -51,7 +51,7 @@ public sealed class InitiativeSourceTests
         var researcher = new FakeResearcher();
         var first = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant")),
             researcher, clock: Now).ReadAsync(null, null, Context(), default);
-        var second = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), researcher, clock: Now.AddDays(1))
+        var second = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), researcher, clock: Due(first.Cursor, Now.AddDays(1)))
             .ReadAsync(first.Cursor, null, Context(), default);
 
         Assert.Single(researcher.Calls);
@@ -135,14 +135,14 @@ public sealed class InitiativeSourceTests
         var incidents = new List<string?>();
         for (var day = 0; day < 3; day++)
         {
-            // The retry an hour later settles the routine look; the next routine look is due 24 hours after that, so each day starts 25 hours later.
-            var clock = Now.AddHours(25 * day + 1);
-            var failed = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher { FailFirst = true }, clock: clock)
+            // The retry an hour later settles the routine look; the next one is drawn for the next day, so each day starts at its drawn time.
+            var clock = Due(cursor, Now.AddHours(25 * day + 1));
+            var failed = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher { FailFirst = true }, clock: clock, draw: () => 0)
                 .ReadAsync(cursor, null, Context(), default);
             Assert.Equal("research_failed", failed.Round);
             Assert.Equal(clock.AddHours(1), failed.RecheckAt);
             // The same-day retry asks nothing, so the research stage does not run and the streak stays.
-            var quiet = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), clock: clock.AddHours(1))
+            var quiet = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), clock: clock.AddHours(1), draw: () => 0)
                 .ReadAsync(failed.Cursor, null, Context(), default);
             Assert.Equal("nothing_to_ask", quiet.Round);
             Assert.NotNull(InitiativeSource.ReadStatus(quiet.Cursor!, Now).Problem);
@@ -160,7 +160,7 @@ public sealed class InitiativeSourceTests
         Assert.NotNull(InitiativeSource.ReadStatus(failed.Cursor!, Now).Problem);
 
         var worked = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant")),
-            new FakeResearcher(), clock: Now.AddDays(1)).ReadAsync(failed.Cursor, null, Context(), default);
+            new FakeResearcher(), clock: Due(failed.Cursor, Now.AddDays(1))).ReadAsync(failed.Cursor, null, Context(), default);
         Assert.Null(InitiativeSource.ReadStatus(worked.Cursor!, Now).Problem);
     }
 
@@ -264,22 +264,23 @@ public sealed class InitiativeSourceTests
     }
 
     [Fact]
-    public async Task AFailingDayStopsRetryingAfterThreeTries()
+    public async Task AFailingDayStopsRetryingAfterThreeRetries()
     {
-        var model = new QueueModel("x", "x", "x", "x");
+        var model = new QueueModel("x", "x", "x", "x", "x");
         var cursor = (string?)null;
-        var rechecks = new List<DateTimeOffset?>();
-        for (var attempt = 0; attempt < 4; attempt++)
+        DateTimeOffset? recheck = Now;
+        var attempts = 0;
+        // As the worker does: the next run is the recheck; with none, a whole interval away, which this test does not wait for.
+        while (recheck is { } at && attempts < 5)
         {
-            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: Now.AddHours(attempt))
-                .ReadAsync(cursor, null, Context(), default);
+            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: at).ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
-            rechecks.Add(batch.RecheckAt);
+            recheck = batch.RecheckAt;
+            attempts++;
         }
-        Assert.All(rechecks.Take(3), recheck => Assert.NotNull(recheck));
-        // The fourth look of the day is not run: the model is called three times, and the next check is later.
-        Assert.Equal(3, model.Inputs.Count);
-        Assert.True(rechecks[3] is null || rechecks[3] > Now.AddHours(3));
+        // The first look and three retries, an hour apart; then no more rechecks that day.
+        Assert.Equal(4, model.Inputs.Count);
+        Assert.Null(recheck);
     }
 
     [Fact]
@@ -292,13 +293,22 @@ public sealed class InitiativeSourceTests
         for (var day = 0; day < days.Length; day++)
         {
             var model = new QueueModel(days[day] ? "{\"items\":[]}" : "x");
-            var clock = Now.AddDays(day);
+            var clock = Due(cursor, Now.AddDays(day));
             var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: clock)
                 .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             incidents.Add(batch.Incident);
         }
         Assert.Equal(new string?[] { null, null, "model_output_invalid", null, null, null, null, "model_output_invalid" }, incidents);
+    }
+
+    // The time a routine look is next due, or the floor when that is later: the day's look has a drawn time of its own.
+    private static DateTimeOffset Due(string? cursor, DateTimeOffset floor)
+    {
+        if (cursor is null) return floor;
+        using var state = JsonDocument.Parse(cursor);
+        var due = state.RootElement.GetProperty("nextQuietAt").GetDateTimeOffset();
+        return due > floor ? due : floor;
     }
 
     private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
@@ -337,7 +347,7 @@ public sealed class InitiativeSourceTests
         while (seen.Count < lines.Count && rounds < 10)
         {
             var model = new QueueModel("{\"items\":[]}");
-            var batch = await Source(model, new FakeResearcher(), memories: lines, clock: Now.AddDays(rounds))
+            var batch = await Source(model, new FakeResearcher(), memories: lines, clock: Due(cursor, Now.AddDays(rounds)))
                 .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             rounds++;
@@ -351,7 +361,7 @@ public sealed class InitiativeSourceTests
         Assert.True(rounds <= 10);
         // A finished pass reads as complete, not as zero, and the next round starts a new pass.
         Assert.Equal((lines.Count, lines.Count), (InitiativeSource.ReadStatus(cursor!, Now).Covered, InitiativeSource.ReadStatus(cursor!, Now).Pool));
-        var next = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), memories: lines, clock: Now.AddDays(rounds))
+        var next = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), memories: lines, clock: Due(cursor, Now.AddDays(rounds)))
             .ReadAsync(cursor, null, Context(), default);
         Assert.InRange(InitiativeSource.ReadStatus(next.Cursor!, Now).Covered, 1, lines.Count - 1);
     }
@@ -366,7 +376,7 @@ public sealed class InitiativeSourceTests
         for (var round = 0; round < 6 && seen.Count < lines.Count; round++)
         {
             var model = new QueueModel("{\"items\":[]}");
-            var batch = await Source(model, new FakeResearcher(), memories: lines, near: true, clock: Now.AddDays(round))
+            var batch = await Source(model, new FakeResearcher(), memories: lines, near: true, clock: Due(cursor, Now.AddDays(round)))
                 .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             using var input = JsonDocument.Parse(model.Inputs.Single());
