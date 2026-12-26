@@ -245,3 +245,15 @@ test('Windows voice transitions update the current app and its tray icon without
   assert.doesNotMatch(publish + tooltip,
     /windows_voice_panel|CreateWindowEx|ShowWindow|WS_EX_TOPMOST|WebviewWindowBuilder|\.set_focus\(|\.unminimize\(|\.show\(|::open\(/);
 });
+
+test('the pause says what is happening, the volume notice is announced politely, and haptics never touch the ringer', () => {
+  const panel = android('NodeHandsFreePanel');
+  assert.match(panel, /HANDSFREE_BARGE_IN_LISTENING = "Ouvindo você…"/);
+  assert.match(panel, /HANDSFREE_BARGE_IN_RESUMING = "Continuando…"/);
+  const session = android('NodeVoiceInteractionSession');
+  assert.match(session, /label=TextView\(context\)[\s\S]*?ACCESSIBILITY_LIVE_REGION_POLITE/);
+  assert.match(session, /label\?\.text=if\(error\)presentation\.state\.label else notice/);
+  const haptics = android('NodeHandsFreeOutputHold');
+  assert.match(haptics, /USAGE_ALARM/);
+  assert.doesNotMatch(haptics, /setRingerMode|setInterruptionFilter|setStreamVolume|adjustStreamVolume|setNotificationPolicy/);
+});
