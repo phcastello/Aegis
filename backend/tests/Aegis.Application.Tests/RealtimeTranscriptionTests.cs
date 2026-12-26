@@ -522,7 +522,9 @@ public sealed class RealtimeTranscriptionTests
         using var client = await app.GetTestServer().CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/"), default);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var buffer = new byte[100000];
-        var times = new List<string>();
+        // The first message says that the session is ready; without reading it, every answer would be counted one commit late.
+        await client.ReceiveAsync(new ArraySegment<byte>(buffer), new CancellationTokenSource(TimeSpan.FromSeconds(20)).Token);
+        var times = new List<string> { $"ready_ms={clock.ElapsedMilliseconds}" };
         var sent = 0;
         // Real-time pacing like the native client: 100 ms of PCM16 at 16 kHz per frame, a commit at 500, 900, 1400 and 2000 ms of sound.
         foreach (var target in new[] { 500, 900, 1400, 2000 })
