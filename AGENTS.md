@@ -12,6 +12,8 @@ mais facilitadora.** Prefira soluções simples, eficientes e incrementais.
 ## Pesquisa antes de implementar uma funcionalidade
 
 - Estude como empresas ou projetos reconhecidos resolvem o mesmo problema em uso real. Priorize fontes primárias e aproveite a pesquisa existente quando ela cobrir a decisão atual.
+- Faça como quem já faz isso bem em grande escala: adote a abordagem comprovada antes de criar uma própria. Não reinvente a roda. Se uma solução própria for mesmo necessária, registre o que foi avaliado, por que não serviu e qual medição justifica a diferença.
+- Em mudança grande, como trocar a arquitetura de voz, conclua a pesquisa e o plano, com as fontes, antes de escrever código do produto. Protótipo descartável para responder a uma dúvida do plano é permitido.
 - Registre na documentação da funcionalidade as referências, as condições de uso e o motivo da abordagem escolhida. Valide na Aegis o comportamento que motivou a escolha.
 - Prefira uma solução que sirva aos dispositivos e cenários previstos na etapa da versão. Quando ela depender de uma capacidade específica, detecte sua disponibilidade, avalie uma alternativa para os demais dispositivos e documente os limites de suporte.
 
