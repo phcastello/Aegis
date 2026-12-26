@@ -53,11 +53,11 @@ public sealed class RealtimeTranscriptionTests
         public required NodeRegistry Nodes;
         public required string Credential;
         public required Guid NodeId;
-        public async Task<WebSocket> Connect(Guid? id = null, bool partials = false)
+        public async Task<WebSocket> Connect(Guid? id = null, bool check = false, string extra = "")
         {
             var client = App.GetTestServer().CreateWebSocketClient();
             client.ConfigureRequest = r => r.Headers.Authorization = "AegisNode " + Credential;
-            var query = "transcriptionRequestId=" + (id ?? Guid.NewGuid()) + (partials ? "&partials=true" : "");
+            var query = "transcriptionRequestId=" + (id ?? Guid.NewGuid()) + (check ? "&mode=check" : "") + extra;
             return await client.ConnectAsync(new Uri("ws://localhost/api/voice/transcriptions/realtime?" + query), default);
         }
         public async ValueTask DisposeAsync() { await App.DisposeAsync(); await Provider.DisposeAsync(); }
@@ -184,27 +184,179 @@ public sealed class RealtimeTranscriptionTests
         Assert.Equal(0, commits);
     }
 
-    [Fact]
-    public async Task PartialTextIsForwardedOnlyToClientsThatAskForIt()
+    // Reads what the relay sends upstream until it closes; records the commit flag of each chunk.
+    private static async Task Drain(WebSocket socket, List<bool> commits)
     {
+        var buffer = new byte[100000];
+        while (true)
+        {
+            var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), default);
+            if (part.MessageType == WebSocketMessageType.Close) return;
+            commits.Add(JsonDocument.Parse(buffer.AsMemory(0, part.Count)).RootElement.GetProperty("commit").GetBoolean());
+        }
+    }
+    private static async Task Commit(WebSocket client) => await Send(client, new { type = "commit" });
+    private static async Task<JsonElement> Text(WebSocket client, int commit, string text, string? skipped = null)
+    {
+        var answer = await Read(client);
+        Assert.Equal("text", answer.GetProperty("type").GetString());
+        Assert.Equal(commit, answer.GetProperty("commit").GetInt32());
+        Assert.Equal(text, answer.GetProperty("text").GetString());
+        Assert.Equal(skipped, answer.TryGetProperty("skipped", out var why) ? why.GetString() : null);
+        return answer;
+    }
+    private static async Task CloseNormally(WebSocket client)
+    {
+        await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", default);
+        var buffer = new byte[256];
+        var end = await client.ReceiveAsync(buffer, default);
+        Assert.Equal(WebSocketMessageType.Close, end.MessageType);
+        Assert.Equal(WebSocketCloseStatus.NormalClosure, client.CloseStatus);
+    }
+
+    [Fact]
+    public async Task CheckSessionIsLiteralAnswersEachCommitOnceNeverForwardsPartialsAndEndsWhenTheClientCloses()
+    {
+        var seen = new List<bool>();
         await using var fixture = await Host(async socket => {
             await Read(socket);
-            await Send(socket, new { message_type = "partial_transcript", text = "às oito" });
-            var commit = await Read(socket);
-            Assert.True(commit.GetProperty("commit").GetBoolean());
-            await Send(socket, new { message_type = "committed_transcript", text = "Às oito." });
-            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+            await Send(socket, new { message_type = "partial_transcript", text = "invented by noise" });
+            Assert.True((await Read(socket)).GetProperty("commit").GetBoolean());
+            await Send(socket, new { message_type = "committed_transcript", text = "Para." });
+            await Read(socket); await Read(socket);
+            await Send(socket, new { message_type = "committed_transcript", text = "" });
+            await Drain(socket, seen);
         });
-        using var client = await fixture.Connect(partials: true);
+        var id = Guid.NewGuid(); using var client = await fixture.Connect(id, check: true);
         Assert.Equal("ready", (await Read(client)).GetProperty("type").GetString());
-        await Audio(client);
-        var partial = await Read(client);
-        Assert.Equal("partial", partial.GetProperty("type").GetString());
-        Assert.Equal("às oito", partial.GetProperty("text").GetString());
-        await Send(client, new { type = "commit" });
-        var final = await Read(client);
-        Assert.Equal("final", final.GetProperty("type").GetString());
-        Assert.Equal("Às oito.", final.GetProperty("text").GetString());
+        Assert.Contains("no_verbatim=false", fixture.Connector.Uri!.Query);
+        await Audio(client, 16000); await Commit(client);
+        await Text(client, 1, "Para.");
+        await Audio(client, 16000); await Commit(client);
+        await Text(client, 2, "");
+        await CloseNormally(client);
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task CommandSessionKeepsTheVerbatimSettingAndOnlyCheckAsksForLiteralMode()
+    {
+        await using var fixture = await Host(async socket => { await Drain(socket, []); });
+        using var command = await fixture.Connect(); await Read(command);
+        Assert.Contains("no_verbatim=true", fixture.Connector.Uri!.Query);
+    }
+
+    [Theory]
+    [InlineData("&partials=true")]
+    [InlineData("&mode=command")]
+    public async Task OnlyTheDocumentedCheckModeIsAccepted(string extra)
+    {
+        await using var fixture = await Host(async socket => { await Drain(socket, []); });
+        await Assert.ThrowsAnyAsync<Exception>(() => fixture.Connect(extra: extra));
+        Assert.Equal(0, fixture.Connector.Connections);
+    }
+
+    [Theory]
+    [InlineData(9000, false, "too_little_audio")]
+    [InlineData(32000, true, "silence")]
+    public async Task CommitWithTooLittleNewAudioOrOnlySilenceIsAnsweredLocallyWithoutTheProvider(int bytes, bool silent, string why)
+    {
+        var seen = new List<bool>();
+        await using var fixture = await Host(async socket => { await Drain(socket, seen); });
+        using var client = await fixture.Connect(check: true); await Read(client);
+        await Audio(client, bytes, silent); await Commit(client);
+        await Text(client, 1, "", why);
+        await CloseNormally(client);
+        Assert.Empty(seen.Where(commit => commit));
+    }
+
+    [Fact]
+    public async Task NewAudioIsCountedFromTheLastProviderCommit()
+    {
+        var seen = new List<bool>();
+        await using var fixture = await Host(async socket => {
+            await Read(socket); await Read(socket);
+            await Send(socket, new { message_type = "committed_transcript", text = "Sim." });
+            await Drain(socket, seen);
+        });
+        using var client = await fixture.Connect(check: true); await Read(client);
+        await Audio(client, 16000); await Commit(client); await Text(client, 1, "Sim.");
+        await Audio(client, 9000); await Commit(client); await Text(client, 2, "", "too_little_audio");
+        await Audio(client, 1000); await Commit(client);
+        await CloseNormally(client);
+        Assert.Single(seen.Where(commit => commit));
+    }
+
+    [Fact]
+    public async Task ProviderThrottlingIsMappedToItsOwnSanitizedCode()
+    {
+        await using var fixture = await Host(async socket => {
+            await Read(socket); await Read(socket);
+            await Send(socket, new { message_type = "commit_throttled", error = "sensitive provider-secret" });
+            await Drain(socket, []);
+        });
+        using var client = await fixture.Connect(check: true); await Read(client);
+        await Audio(client, 16000); await Commit(client);
+        var error = await Read(client);
+        Assert.Equal("commit_throttled", error.GetProperty("code").GetString());
+        Assert.DoesNotContain("sensitive", error.ToString());
+    }
+
+    [Fact]
+    public async Task CommitBeforeTheAnswerOfTheLastOneIsRejected()
+    {
+        await using var fixture = await Host(async socket => { await Drain(socket, []); });
+        using var client = await fixture.Connect(check: true); await Read(client);
+        await Audio(client, 16000); await Commit(client); await Commit(client);
+        Assert.Equal("commit_overlap", (await Read(client)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task CheckSessionHasLimitsOnCommitsAndAudio()
+    {
+        await using var fixture = await Host(async socket => { await Drain(socket, []); });
+        using var client = await fixture.Connect(check: true); await Read(client);
+        for (var i = 1; i <= ElevenLabsRealtimeTranscription.MaximumCheckCommits; i++) { await Audio(client, 100); await Commit(client); await Text(client, i, "", "too_little_audio"); }
+        await Commit(client);
+        Assert.Equal("commit_limit_exceeded", (await Read(client)).GetProperty("code").GetString());
+        using var loud = await fixture.Connect(check: true); await Read(loud);
+        for (var i = 0; i < 4; i++) await Audio(loud, 64000);
+        await Audio(loud, 2);
+        Assert.Equal("audio_limit_exceeded", (await Read(loud)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task RevokedIdentityReceivesNoCheckText()
+    {
+        await using var fixture = await Host(async socket => { await Drain(socket, []); });
+        using var client = await fixture.Connect(check: true); await Read(client); await Audio(client, 16000);
+        await fixture.Nodes.RevokeAsync(fixture.NodeId, fixture.NodeId);
+        await Commit(client);
+        Assert.Equal("node_identity_changed", (await Read(client)).GetProperty("code").GetString());
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public long Ticks;
+        public override long GetTimestamp() => Ticks;
+        public override long TimestampFrequency => 1000;
+    }
+
+    [Fact]
+    public void CheckHasItsOwnSlotAndARateThatAllowsTheSpacingOfTheSpec()
+    {
+        var clock = new Clock(); var capacity = new RealtimeTranscriptionCapacity(clock); var node = Guid.NewGuid();
+        using var command = capacity.TryAcquire(node);
+        for (var i = 0; i < RealtimeTranscriptionCapacity.CheckStartsPerMinute; i++)
+        {
+            // One start every 0.6 s is faster than the spec's smallest spacing and still fits.
+            using var check = capacity.TryAcquire(node, check: true);
+            Assert.NotNull(check); clock.Ticks += 600;
+        }
+        Assert.Null(capacity.TryAcquire(node, check: true));
+        clock.Ticks += 60000;
+        Assert.NotNull(capacity.TryAcquire(node, check: true));
+        Assert.NotNull(command); Assert.Null(capacity.TryAcquire(node));
     }
 
     [Fact]
@@ -361,36 +513,34 @@ public sealed class RealtimeTranscriptionTests
         await using var app = builder.Build(); app.UseWebSockets();
         app.Run(async context => {
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            try { done.SetResult(await relay.RunAsync(socket, Guid.NewGuid(), _ => Task.CompletedTask, default, forwardPartials: true)); }
+            try { done.SetResult(await relay.RunAsync(socket, Guid.NewGuid(), _ => Task.CompletedTask, default, check: true)); }
             catch (Exception error) { done.SetException(error); }
         });
         await app.StartAsync();
         using var client = await app.GetTestServer().CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/"), default);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        long firstPartial = -1, final = -1;
-        var reader = Task.Run(async () => {
-            var buffer = new byte[100000];
-            while (true)
-            {
-                var part = await client.ReceiveAsync(new ArraySegment<byte>(buffer), default);
-                var type = JsonDocument.Parse(buffer.AsMemory(0, part.Count)).RootElement.GetProperty("type").GetString();
-                if (type == "partial" && firstPartial < 0) firstPartial = clock.ElapsedMilliseconds;
-                if (type == "error") throw new InvalidOperationException("relay_error");
-                if (type == "final") { final = clock.ElapsedMilliseconds; return; }
-            }
-        });
-        // Real-time pacing: 200 ms of PCM16 at 16 kHz per frame, like the native client.
-        for (var offset = 0; offset < pcm.Length; offset += 6400)
+        var buffer = new byte[100000];
+        var times = new List<string>();
+        var sent = 0;
+        // Real-time pacing like the native client: 100 ms of PCM16 at 16 kHz per frame, a commit at 500, 900, 1400 and 2000 ms of sound.
+        foreach (var target in new[] { 500, 900, 1400, 2000 })
         {
-            await client.SendAsync(pcm.AsMemory(offset, Math.Min(6400, pcm.Length - offset)).ToArray(), WebSocketMessageType.Binary, true, default);
-            await Task.Delay(200);
+            for (; sent < Math.Min(pcm.Length, target * 32); sent += 3200)
+            {
+                await client.SendAsync(pcm.AsMemory(sent, Math.Min(3200, pcm.Length - sent)).ToArray(), WebSocketMessageType.Binary, true, default);
+                await Task.Delay(100);
+            }
+            var commitAt = clock.ElapsedMilliseconds;
+            await client.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "commit" }), WebSocketMessageType.Text, true, default);
+            var part = await client.ReceiveAsync(new ArraySegment<byte>(buffer), new CancellationTokenSource(TimeSpan.FromSeconds(20)).Token);
+            var root = JsonDocument.Parse(buffer.AsMemory(0, part.Count)).RootElement;
+            // Times and the word flag only: transcript text is never printed, stored or logged.
+            times.Add($"commit_at_audio_ms={target} answer_after_commit_ms={clock.ElapsedMilliseconds - commitAt} type={root.GetProperty("type").GetString()} has_text={(root.TryGetProperty("text", out var t) && t.GetString()!.Length > 0)}");
+            if (root.GetProperty("type").GetString() == "error" || sent >= pcm.Length) break;
         }
-        var commitAt = clock.ElapsedMilliseconds;
-        await client.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "commit" }), WebSocketMessageType.Text, true, default);
-        await reader.WaitAsync(TimeSpan.FromSeconds(60));
+        await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", default);
         var server = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        // Times only: transcript text is never printed, stored or logged.
-        Console.WriteLine($"stt_measure first_partial_ms={firstPartial} commit_ms={commitAt} final_after_commit_ms={final - commitAt} server_first_partial_ms={server.FirstPartialMilliseconds} server_commit_ms={server.CommitMilliseconds}");
+        Console.WriteLine("stt_measure " + string.Join(" | ", times) + $" server_commits={server.Commits} server_audio_bytes={server.AudioBytes}");
     }
 
     [Fact]

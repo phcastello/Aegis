@@ -19,13 +19,13 @@ public sealed class RealtimeTranscriptionController(ElevenLabsRealtimeTranscript
     {
         Response.Headers.CacheControl = "no-store";
         if (!HttpContext.WebSockets.IsWebSocketRequest) { Response.StatusCode = 400; return; }
-        // Opt-in: old clients never send partials=true and keep receiving only ready/final/error.
-        var partials = Request.Query["partials"] == "true";
-        if (Request.Query.Count != (partials ? 2 : 1) || !Guid.TryParse(Request.Query["transcriptionRequestId"], out var requestId) || requestId == Guid.Empty)
+        // Opt-in: old clients never send mode and keep the command contract (ready, final, error).
+        var check = Request.Query["mode"] == "check";
+        if (Request.Query.Count != (check ? 2 : 1) || !Guid.TryParse(Request.Query["transcriptionRequestId"], out var requestId) || requestId == Guid.Empty)
             { Response.StatusCode = 400; return; }
         if (!relay.IsConfigured) { Response.StatusCode = 503; return; }
         var nodeId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        using var lease = capacity.TryAcquire(nodeId);
+        using var lease = capacity.TryAcquire(nodeId, check);
         if (lease is null) { Response.StatusCode = 429; return; }
         var credential = Request.Headers.Authorization.ToString()[ (NodeAuthenticationHandler.SchemeName.Length + 1).. ];
         using var socket = await HttpContext.WebSockets.AcceptWebSocketAsync();
@@ -38,9 +38,9 @@ public sealed class RealtimeTranscriptionController(ElevenLabsRealtimeTranscript
                 var authentication = await scope.ServiceProvider.GetRequiredService<INodeRegistry>().AuthenticateAsync(credential, ct);
                 if (!authentication.Authenticated || authentication.Node!.Id != nodeId)
                     throw new RealtimeTranscriptionException("node_identity_changed");
-            }, cancellationToken, partials);
-            logger.LogInformation("aegis_stt_realtime TranscriptionRequestId={TranscriptionRequestId} Model={Model} AudioBytes={AudioBytes} CommitMilliseconds={CommitMilliseconds} ConfirmedSegments={ConfirmedSegments} DigitalSilence={DigitalSilence} FirstPartialMilliseconds={FirstPartialMilliseconds}",
-                requestId, ElevenLabsRealtimeTranscription.Model, result.AudioBytes, result.CommitMilliseconds, result.ConfirmedSegments, result.DigitalSilence, result.FirstPartialMilliseconds);
+            }, cancellationToken, check);
+            logger.LogInformation("aegis_stt_realtime TranscriptionRequestId={TranscriptionRequestId} Model={Model} AudioBytes={AudioBytes} CommitMilliseconds={CommitMilliseconds} ConfirmedSegments={ConfirmedSegments} DigitalSilence={DigitalSilence} Mode={Mode} Commits={Commits}",
+                requestId, ElevenLabsRealtimeTranscription.Model, result.AudioBytes, result.CommitMilliseconds, result.ConfirmedSegments, result.DigitalSilence, check ? "check" : "command", result.Commits);
         }
         catch (RealtimeTranscriptionException error) { reason = error.Code; }
         catch (OperationCanceledException) { reason = cancellationToken.IsCancellationRequested ? "cancelled" : "timeout"; }
@@ -69,18 +69,40 @@ public sealed class RealtimeTranscriptionController(ElevenLabsRealtimeTranscript
     }
 }
 
-/// <summary>Paid sessions exist only inside active turns: one per native identity, four total.</summary>
-public sealed class RealtimeTranscriptionCapacity
+/// <summary>
+/// Paid sessions exist only inside active turns: one per native identity, four total. Checks (mode=check)
+/// have their own set, so a closing check never blocks the command that follows it, and a per-identity rate.
+/// </summary>
+public sealed class RealtimeTranscriptionCapacity(TimeProvider? time = null)
 {
+    // The spec spaces attempts from about 0.3 s up to 1.5 s; 90 a minute allows that with margin.
+    public const int CheckStartsPerMinute = 90;
+    private readonly TimeProvider clock = time ?? TimeProvider.System;
     private readonly HashSet<Guid> active = [];
-    public IDisposable? TryAcquire(Guid nodeId)
+    private readonly HashSet<Guid> checks = [];
+    private readonly Dictionary<Guid, Queue<long>> startsByNode = [];
+    public IDisposable? TryAcquire(Guid nodeId, bool check = false)
     {
-        lock (active) { if (active.Count >= 4 || !active.Add(nodeId)) return null; }
-        return new Lease(this, nodeId);
+        var set = check ? checks : active;
+        lock (active)
+        {
+            if (set.Count >= 4 || set.Contains(nodeId)) return null;
+            if (check)
+            {
+                var now = clock.GetTimestamp();
+                var window = clock.TimestampFrequency * 60;
+                if (!startsByNode.TryGetValue(nodeId, out var starts)) startsByNode[nodeId] = starts = [];
+                while (starts.Count > 0 && now - starts.Peek() >= window) starts.Dequeue();
+                if (starts.Count >= CheckStartsPerMinute) return null;
+                starts.Enqueue(now);
+            }
+            set.Add(nodeId);
+        }
+        return new Lease(this, set, nodeId);
     }
-    private sealed class Lease(RealtimeTranscriptionCapacity owner, Guid nodeId) : IDisposable
+    private sealed class Lease(RealtimeTranscriptionCapacity owner, HashSet<Guid> set, Guid nodeId) : IDisposable
     {
         private int disposed;
-        public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) lock (owner.active) owner.active.Remove(nodeId); }
+        public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) lock (owner.active) set.Remove(nodeId); }
     }
 }

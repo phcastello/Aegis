@@ -1,114 +1,151 @@
-# Parciais do STT realtime para interrupção por palavra — v0.10.0
+# Checagem de palavra no STT realtime — v0.10.0
 
-Servidor e Android (Windows e Fedora ficam para depois). O servidor encaminha transcrições parciais do
-relay realtime para clientes que pedem, mantém o fluxo atual para clientes antigos
-e oferece um teste de medição. A decisão de quando pausar a fala fica no cliente
-(regras 1 a 5, 7 a 9 do plano em `artifacts/v010-plan/word-interruption-spec.md`).
+Contrato do servidor para a interrupção por palavra: só uma palavra real faz a Aegis parar de falar
+(plano em `artifacts/v010-plan/word-interruption-spec.md`, parte medida em 2026-12-26, que **substitui** o
+mecanismo de transcrições parciais). Este texto é o contrato que Android, Windows e Fedora seguem.
+A decisão de quando pausar e a regra do que é palavra ficam no cliente.
 
-## Contrato nativo (adição opcional)
+## Por que não há parciais
 
-`GET /api/voice/transcriptions/realtime?transcriptionRequestId=<UUID>&partials=true`
+Medido com o provedor real (`artifacts/stt-probe`, 6 frases e 72 ruídos): nenhum parcial chega nos
+primeiros 2 s de áudio, e os que chegam para vento e vibração são palavras inventadas. Um commit explícito
+devolve o texto em 0,17 a 0,19 s. Por isso o servidor **não encaminha nem usa** `partial_transcript`.
 
-- `partials=true` é opcional. Sem ele, o contrato é exatamente o da v0.8.0: `ready`,
-  depois `final` ou `error`. Nenhum evento parcial é enviado.
-- Com `partials=true`, o servidor envia, entre `ready` e `final`:
+## Contrato nativo
+
+Sessão de checagem (separada da transcrição do comando):
+
+`GET /api/voice/transcriptions/realtime?transcriptionRequestId=<UUID>&mode=check`
+
+- Só `mode=check` é aceito. Qualquer outro valor, `partials` ou parâmetro extra responde 400.
+  Sem `mode`, o contrato é exatamente o de antes: `ready`, um único commit, `final` ou `error`.
+- Modo literal: o servidor pede ao provedor `no_verbatim=false`. A transcrição do comando continua
+  com `no_verbatim=true`, sessão própria e um commit só. Com `no_verbatim=true` o provedor inventa
+  "Sim.", "Alô?" para ruído; no modo literal 6 de 72 ruídos geraram texto.
+- A sessão tem vaga própria, separada da do comando: uma checagem que fecha não bloqueia o comando
+  que vem logo depois. Limites de vaga: uma checagem por identidade, quatro no total.
+- Servidor envia `ready` (igual ao de hoje). Cliente envia áudio PCM16 16 kHz em frames binários
+  (a pré-gravação vai junto) e, quando quiser uma resposta, `{"type":"commit"}`.
+- Uma resposta por commit, na ordem:
 
 ```json
-{"type":"partial","transcriptionRequestId":"UUID","text":"texto parcial atual"}
+{"type":"text","transcriptionRequestId":"UUID","commit":1,"text":"Para."}
 ```
 
-- Cada `partial` é uma hipótese do trecho em curso. Não é acumulado, não autoriza
-  conclusão e não substitui o `final`, que continua sendo o único resultado.
-- Qualquer outro valor de `partials` (ou parâmetros extras) responde 400, como antes.
-- Cliente antigo com servidor novo: nunca envia `partials`. Servidor antigo com
-  cliente novo: responde 400 ao parâmetro extra; a checagem falha e o celular volta
-  à pausa imediata de antes por 60 s (regra 6 e regra 10).
+  `text` pode ser vazio (o provedor não ouviu palavra). A checagem continua aberta depois da resposta.
+- Cliente espera a resposta antes do próximo commit. Commit com resposta pendente fecha com
+  `commit_overlap`.
+- Commit com menos de 0,3 s de áudio novo desde o último commit enviado ao provedor (9 600 bytes), ou com
+  áudio todo zero, **não vai ao provedor** (ele fecharia a sessão com `commit_throttled`): o servidor
+  responde na hora `{"type":"text","commit":N,"text":"","skipped":"too_little_audio"}` (ou `"silence"`).
+  O áudio novo continua contando a partir do último commit que foi ao provedor.
+- Cadência do cliente (plano): primeiro commit com 500 ms de som (pré-gravação fora da conta) e a sessão
+  pronta; depois perto de 900, 1400 e 2000 ms enquanto não houve palavra e ele ainda faz som, nunca com menos
+  de 350 ms de áudio novo. Se o som acabou antes de 500 ms, commit no fim com 300 ms ou mais, completando
+  com o silêncio que vem depois. Os pedaços são julgados um a um e também juntos.
+- Fim: o cliente fecha o socket (fechamento normal) quando acabou. Não é falha: o servidor encerra o
+  provedor sem enviar nada e registra `completed`. Sem commit final e sem `final`.
+- Erros (`{"type":"error","code":...}`, só códigos, nunca texto do provedor): `commit_overlap`,
+  `commit_limit_exceeded`, `audio_limit_exceeded`, `commit_throttled` (provedor reclamou de commit
+  curto, mesmo evitado), `provider_rate_limited`, `provider_session_time_limit`,
+  `provider_transcription_failed` (qualquer outro erro do provedor), `node_identity_changed`
+  (identidade revogada ou trocada: nenhum texto sai), `timeout`, `realtime_unavailable`.
+  Em qualquer erro, 429 ou 503 na abertura, ou servidor antigo (400 ao `mode`), o cliente cai no
+  comportamento anterior: pausa no primeiro som, para que ele sempre possa interromper (regra 6).
+- Cliente antigo com servidor novo: nunca envia `mode`; nada muda (regra 10).
+
+## Limites da checagem (valores reais no código)
+
+| Limite | Valor | Onde |
+|---|---|---|
+| Duração da sessão | 15 s | `CheckTurnLimit` |
+| Áudio por sessão | 8 s (256 000 bytes) | `MaximumCheckAudioBytes` |
+| Respostas (commits) por sessão | 6 | `MaximumCheckCommits` |
+| Áudio novo mínimo por commit | 0,3 s (9 600 bytes) | `MinimumCheckCommitBytes` |
+| Início de checagens por identidade | 90 por minuto | `CheckStartsPerMinute` |
+| Vagas simultâneas | 4 no total, 1 por identidade | `RealtimeTranscriptionCapacity` |
+| Frame do cliente, do provedor, texto | 64 000 bytes, 65 536 bytes, 16 000 caracteres | como no comando |
+
+A taxa de 90 por minuto cobre o espaçamento do plano (de cerca de 0,3 s até 1,5 s, com a checagem durando
+de 0,3 s a 2,5 s) com folga; acima disso o servidor responde 429 e o cliente cai na pausa imediata.
+Como a checagem fecha pelo cliente, uma sessão esquecida acaba sozinha em 15 s.
 
 ## Privacidade e métricas (regra 11)
 
-- O texto parcial nunca é gravado, nunca é logado e nunca chega a modelo, memória
-  ou ferramentas. Ele sai apenas para o socket do cliente que pediu.
-- O log `aegis_stt_realtime` ganhou `FirstPartialMilliseconds`: tempo do primeiro
-  byte de áudio recebido até o primeiro parcial do provedor (`-1` se não houve
-  parcial). `CommitMilliseconds` continua medindo do commit até a conclusão.
-- Nenhum log contém texto, nem parcial nem final.
+- O texto da checagem sai só para o socket do cliente que pediu. Nunca é gravado, logado, nem chega a
+  modelo, memória ou ferramentas. Parcial do provedor é descartado na leitura.
+- O log `aegis_stt_realtime` traz `Mode` (`check` ou `command`), `Commits`, bytes e tempos, nunca texto.
+- Os motivos do resultado (`word`, `no_word`, `echo`, `acknowledgement`, `transcription_unavailable`,
+  `spaced_out`) e os tempos "som até primeiro texto" e "som até pausa" são do cliente.
 
 ## Provedor: o que a referência oficial diz
 
 Fonte: referência ElevenLabs de speech-to-text realtime
-(`elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime`),
-consultada em 2026-12-26.
+(`elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime`), consultada em 2026-12-26.
 
-- Tipos de mensagem do servidor incluem `session_started`, `partial_transcript`,
-  `committed_transcript`, `committed_transcript_with_timestamps`, `error` e
-  `rate_limited`, `commit_throttled`, `session_time_limit_exceeded` (estes últimos
-  sem limites numéricos publicados).
-- `commit_strategy=manual` exige commit explícito: o campo `commit: true` em um
-  `input_audio_chunk`. O relay usa exatamente isso.
-- A referência não descreve tags de evento sonoro no texto. O tipo `audio_event`
-  aparece só em palavras diarizadas, que este relay não pede. Por isso o filtro de
-  ruído continua obrigatório no cliente; o servidor não tenta interpretar sons.
-- `no_verbatim=true` remove disfluências. A referência não diz se afeta eventos
-  sonoros. Não assumir isso sem medir.
-- `language_code=pt` é fixo; `include_language_detection=false`. Nenhuma detecção
-  de idioma acontece no relay.
-- Sessão dura até 12 horas. Não há limite de taxa ou de concorrência publicado.
-- Formato exigido: `pcm_16000`, mono, com `sample_rate` em cada chunk.
+- Tipos de mensagem do servidor: `session_started`, `partial_transcript`, `committed_transcript`,
+  `committed_transcript_with_timestamps`, `error`, `rate_limited`, `commit_throttled`,
+  `session_time_limit_exceeded` (sem limites numéricos publicados). O servidor mapeia só os três últimos
+  para códigos próprios; o resto vira `provider_transcription_failed`.
+- Com `commit_strategy=manual` o commit é `commit: true` num `input_audio_chunk`; a sessão aceita vários.
+- Rótulos de som ("Aplausos", "Risos") e interjeições ("Hum.", "Sim.") aparecem no texto do modo literal e
+  são vocabulário do serviço de transcrição: a regra de palavra do cliente os trata como não-palavra
+  (conjunto pequeno e fechado, num lugar só, junto das interjeições). O servidor não interpreta sons.
+- `language_code=pt` fixo; formato `pcm_16000`, mono.
 
-## Limites do relay (valores reais no código)
+## Fechamento antecipado
 
-| Limite | Valor | Onde |
-|---|---|---|
-| Conexão com o provedor | 8 s | `RunAsync` |
-| Turno inteiro | 40 s | `RunAsync` |
-| Espera após o commit | 10 s | `commitDeadline` |
-| Áudio por tentativa | 23 s (736 000 bytes) | `MaximumAudioBytes` |
-| Frame do cliente | 64 000 bytes | `MaximumFrameBytes` |
-| Frame do provedor | 65 536 bytes | `ReceiveJson` |
-| Segmentos confirmados | 32, até 16 000 caracteres | `ReceiveOutput` |
-| Sessões paga simultâneas | 4 no total, uma por identidade | `RealtimeTranscriptionCapacity` |
-
-Não há timeout de ociosidade próprio: quem fica sem enviar áudio esgota o turno de
-40 s. Parciais não têm limite de quantidade próprio além do turno.
-
-## Fechamento antecipado sem commit
-
-Se o cliente fecha antes do commit, a tarefa de entrada termina, o relay lança
-`client_disconnected`, aborta o socket do provedor e não envia `final`. O áudio já
-enviado fica cobrado pelo tempo; nenhum texto é entregue nem retido. Não há
-nova tentativa automática: o cliente decide.
+Checagem: o cliente fecha quando quer, sem erro. Transcrição de comando: se o cliente fecha antes do
+commit, o relay lança `client_disconnected`, aborta o provedor e não envia `final` (como antes). Nos dois
+casos o áudio já enviado fica cobrado pelo tempo e nenhum texto é retido.
 
 ## Custo (estimativa, não medida)
 
-- A cobrança do provedor é por tempo de áudio enviado. O preço depende da conta
-  e não está no repositório. Se a conta cobrar parciais à parte, a referência não
-  diz; confirmar na fatura antes de liberar.
-- Só há checagem enquanto ela fala (ou pensa). Pior caso de ruído contínuo: 2,5 s de
-  áudio por tentativa e intervalo de até 1,5 s, ou seja 62% do tempo dela falando.
-  Se ela fala 20 min numa hora com vento constante, são cerca de 12 min de áudio
-  a mais; se falasse a hora toda, 37 min (teto teórico). Cachorro latindo a cada 2 s
-  (latido de 0,4 s): 30 tentativas por minuto, cerca de 12 s de áudio por minuto,
-  isto é, 12 min por hora de fala. Sem ruído, só as palavras dele (como antes).
+- A cobrança é por tempo de áudio enviado; o preço não está no repositório. Só há checagem enquanto ela
+  fala ou pensa, e cada sessão tem teto de 8 s de áudio.
+- Ruído contínuo (vento): cerca de 3 s de áudio por tentativa, com intervalo crescente até 1,5 s. No pior
+  caso, perto de 0,9 min de áudio por minuto de fala dela: se ela fala 20 min na hora, no máximo uns 18 min
+  a mais. Cachorro latindo a cada 2 s (latido de 0,4 s, commit no fim, cerca de 1,2 s de áudio com
+  pré-gravação e silêncio): 30 tentativas por minuto, até 36 s de áudio por minuto de fala dela, uns 12 min
+  a mais para 20 min de fala. Sem ruído, só as palavras dele (como antes). O espaçamento que cresce sem palavra
+  derruba esses números na prática; confirmar na fatura.
 
-## Orçamento de tempo e medição (pendente)
+## Orçamento de tempo (da primeira palavra até o silêncio)
 
-- Não medido ainda. O orçamento de "primeira palavra até silêncio" precisa do
-  provedor real.
-- Teste `MeasureLiveProviderFromWavWhenConfigured` em `RealtimeTranscriptionTests`.
-  Sem as variáveis `AEGIS_STT_MEASURE_WAV` (WAV 16 kHz mono PCM até 23 s) e
-  `AEGIS_STT_MEASURE_KEY`, ele retorna sem fazer nada. Com elas, envia o áudio em
-  tempo real pelo relay real e imprime apenas tempos: primeiro parcial, commit,
-  final após commit, e os valores do servidor. Não imprime texto.
-- Esta rodada não chamou o provedor. Os números de latência ainda são desconhecidos.
+| Etapa | Tempo | Origem |
+|---|---|---|
+| Som começa até o detector | 0,15 s | do plano (detector atual) |
+| Conexão pronta | 0,39 s após abrir (0,15 s depois do som, no banco) | medido em `stt-probe` |
+| Primeiro commit | 0,5 s de som | desenho |
+| Texto devolvido | 0,17 a 0,19 s após o commit, cerca de 0,68 s do som | medido |
+| Ela pausa | cerca de 0,7 s do som | estimado (soma, mais decisão do cliente) |
 
-## Testes desta mudança
+Antes ela pausava com cerca de 0,15 s, para qualquer som. O que ele nota primeiro é o abaixar de volume
+entre 0,15 e 0,25 s. "Para" e "espera" não esperam o fim da frase: o primeiro commit já cobre a palavra
+(no banco, as 6 frases foram reconhecidas aos 500 ms; "para" veio como "Pera.", ver o limite no cliente).
+Não medido ainda de ponta a ponta no aparelho.
 
-- `PartialTextIsForwardedOnlyToClientsThatAskForIt`: com `partials=true`, o cliente
-  recebe o parcial antes do final. O teste falha se o encaminhamento for desligado.
-- Clientes sem o parâmetro: coberto por `ManualLocalCommitAggregatesConfirmedSegments...`,
-  que envia um parcial antes do commit e exige que o próximo evento seja `final`.
-- Não há teste automatizado do log de `FirstPartialMilliseconds`. Está exposto no
-  resultado e no log, mas só foi exercitado pela medição real.
+Medição com o provedor real: teste `MeasureLiveProviderFromWavWhenConfigured` em `RealtimeTranscriptionTests`.
+Sem `AEGIS_STT_MEASURE_WAV` (WAV 16 kHz mono PCM) e `AEGIS_STT_MEASURE_KEY`, retorna sem fazer nada. Com elas,
+envia o áudio em tempo real pelo relay real, pede commit com 500, 900, 1400 e 2000 ms de som e imprime só tempos
+(resposta depois de cada commit e se houve texto), nunca o texto. Esta rodada não chamou o provedor.
+
+## Testes desta mudança (servidor)
+
+Todos em `RealtimeTranscriptionTests`, com socket de provedor falso:
+
+- `CheckSessionIsLiteralAnswersEachCommitOnce...`: parâmetro, modo literal, vários commits, uma resposta
+  por commit, parcial do provedor não encaminhado, fechamento normal pelo cliente.
+- `CommandSessionKeepsTheVerbatimSetting...` e `OnlyTheDocumentedCheckModeIsAccepted`.
+- `CommitWithTooLittleNewAudioOrOnlySilence...` e `NewAudioIsCountedFromTheLastProviderCommit`: commit curto
+  não vai ao provedor.
+- `ProviderThrottlingIsMappedToItsOwnSanitizedCode`, `CommitBeforeTheAnswerOfTheLastOneIsRejected`,
+  `CheckSessionHasLimitsOnCommitsAndAudio`, `RevokedIdentityReceivesNoCheckText`.
+- `CheckHasItsOwnSlotAndARateThatAllowsTheSpacingOfTheSpec`: vaga própria e taxa, com relógio falso.
+- Não coberto por teste: o limite de 15 s da sessão (relógio real) e o provedor real.
+
+> A seção a seguir descreve o primeiro mecanismo (parciais) no Android e será trocada pela faixa de
+> dispositivo para seguir o contrato acima.
 
 ## Android: o que ele ouve e em quanto tempo (regras 1 a 8, 10 e 11)
 
