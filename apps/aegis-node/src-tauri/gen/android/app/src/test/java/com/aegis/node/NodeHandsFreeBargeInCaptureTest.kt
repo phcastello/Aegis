@@ -240,8 +240,8 @@ class NodeHandsFreeBargeInCaptureTest {
             speech={spokenAt.set(input.offset);spoken.countDown();true})
         try { assertTrue(capture.start());input.proceed.countDown();await(spoken) } finally { capture.close() }
         assertEquals("transcription_unavailable",records.first())
-        // 900 ms (45 frames) after the sound was taken for a voice, well before the 2.5 s tick.
-        assertTrue(spokenAt.get()<=(35+8+50)*320)
+        // 1200 ms (60 frames) after the sound was taken for a voice, well before the 2.5 s tick.
+        assertTrue(spokenAt.get()<=(35+8+65)*320)
     }
 
     @Test(timeout=5000) fun theMicrophoneKeepsBeingReadWhileTheLastWordIsAwaitedAndNewVoiceOpensTheNextCheck() {

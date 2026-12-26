@@ -260,7 +260,7 @@ class NodeHandsFreeWordCheckTest {
     // A connection that is accepted but never ready must not take the pause away from him.
     @Test fun stalledConnectionWithALongSentencePausesAtTheReadyBoundNotTheNoWordTick() {
         val rig = Rig(); rig.begin(); rig.sources[0].ready = false
-        assertEquals(NONE, rig.sound(880).action)
+        assertEquals(NONE, rig.sound(1_180).action)
         val step = rig.sound(20)
         assertEquals(PAUSE, step.action); assertEquals("transcription_unavailable", step.reason)
         assertTrue(rig.sources[0].commitsAtMs.isEmpty())
@@ -268,7 +268,7 @@ class NodeHandsFreeWordCheckTest {
 
     @Test fun stalledConnectionWithAShortParaPausesAtOnceWhenHisSoundEnds() {
         val rig = Rig(); rig.begin(); rig.sources[0].ready = false
-        rig.at(1_000); assertEquals(PAUSE, rig.settle().action)
+        rig.at(1_200); assertEquals(PAUSE, rig.settle().action)
     }
 
     @Test fun stalledMemorySurvivesARebuiltCheckBecauseItIsShared() {
@@ -281,9 +281,13 @@ class NodeHandsFreeWordCheckTest {
             override fun ready() = false
             override fun close() = Unit
         } }, { "" }, {}, { _, _, _ -> }, unavailableUntil = shared)
-        val first = make(); first.begin(ShortArray(320), true); now = 900; first.poll()
-        now = 1_000
+        val first = make(); first.begin(ShortArray(320), true); now = 1_100; assertEquals(NONE, first.poll().action)
+        now = 1_200; assertEquals(PAUSE, first.poll().action)
+        now = 1_300
         assertEquals(HandsFreeCheckStart.PAUSE, make().begin(ShortArray(320), true))
+        // Late is not broken: words are checked again soon, not a minute later.
+        now = 6_300
+        assertEquals(HandsFreeCheckStart.CHECKING, make().begin(ShortArray(320), true))
     }
 
     @Test fun spacingCountsFromTheEndOfHisSoundNotTheEndOfTheWait() {

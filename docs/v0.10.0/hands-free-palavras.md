@@ -159,7 +159,7 @@ chegada e nunca com menos de 350 ms de áudio novo. Se o som acaba antes do prim
 fim, desde que haja 300 ms de áudio, completado com silêncio até 350 ms de áudio novo; menos que isso fecha
 sem commit. Depois de commits, uma cauda real (150 ms ou mais) ganha um último commit. Cada resposta é
 julgada sozinha e também junto das anteriores (uma frase pode vir partida). Sem resposta em 1,2 s, ou
-sessão não pronta em 0,9 s, ou erro: vale a pausa de antes e a memória "indisponível" (60 s) fica no
+sessão não pronta em 1,2 s (memória de 5 s), ou erro: vale a pausa de antes e a memória "indisponível" (60 s) fica no
 controlador. Nenhum texto parcial é pedido nem usado.
 
 | Cena | O que ele ouve | Depois de quanto tempo |

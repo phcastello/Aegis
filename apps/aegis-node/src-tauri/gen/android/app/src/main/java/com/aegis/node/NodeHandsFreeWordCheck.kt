@@ -91,10 +91,12 @@ internal class HandsFreeRealtimeWordCheck(
         val now = clock()
         val waiting = commits > answered
         // A stalled connection is as bad as a broken one: he must still be able to interrupt her.
-        if (live.failed() || !live.ready() && now - soundAt >= READY_MS || waiting && now - commitAt >= ANSWER_MS) return unavailable()
+        if (live.failed() || waiting && now - commitAt >= ANSWER_MS) return unavailable()
+        // Late but not failed (a weak mobile network): keep the old pause for this sound only a short while, not for a minute.
+        if (!live.ready() && now - soundAt >= READY_MS) return unavailable(SLOW_MS)
         if (soundEndedAt >= 0) {
             if (waiting) return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
-            // A commit before the session is ready would fail it; the 0.9 s ready bound above ends the wait.
+            // A commit before the session is ready would fail it; the ready bound above ends the wait.
             if (tail) { if (live.ready()) { tail = false; sendCommit(live, now, pad = true) }; return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE) }
             // The spacing counts from the end of his sound, not from the end of the wait.
             return finish(gate.end(soundEndedAt))
@@ -124,7 +126,7 @@ internal class HandsFreeRealtimeWordCheck(
         commits++; commitAt = now; committedSamples = sentSamples; soundAtCommit = soundSamples
     }
 
-    private fun unavailable() = finish(gate.fallback().also { unavailableUntil.set(clock() + UNAVAILABLE_MS) })
+    private fun unavailable(forMs: Long = UNAVAILABLE_MS) = finish(gate.fallback().also { unavailableUntil.set(clock() + forMs) })
 
     override fun close() { if (source != null) { duck(false); source?.close(); source = null }; joined.setLength(0) }
 
@@ -160,8 +162,9 @@ internal class HandsFreeRealtimeWordCheck(
     companion object {
         /** After a failed connection (old server, offline) the present behaviour holds this long before retrying. */
         const val UNAVAILABLE_MS = 60_000L
+        const val SLOW_MS = 5_000L
         /** The server must accept the session this fast, or the old immediate pause takes over. */
-        const val READY_MS = 900L
+        const val READY_MS = 1_200L
         /** A commit gets this long for its answer (measured 0.17 to 0.19 s), else the old pause takes over. */
         const val ANSWER_MS = 1_200L
         /** Milliseconds of his sound (pre-roll excluded) at which a commit is sent while no word was found. */
