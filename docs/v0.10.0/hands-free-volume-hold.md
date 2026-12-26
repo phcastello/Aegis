@@ -44,7 +44,8 @@ conferido no aparelho.
 - `HandsFreeHaptics`: dois pulsos fortes (250 ms, pausa de 150 ms, 250 ms).
   Usa `USAGE_ALARM`, para não ser descartado no modo silencioso. Sem vibrador,
   não faz nada, e o aviso continua aparecendo. A chave de vibração do sistema
-  continua valendo, se o Android a impuser.
+  continua valendo, se o Android a impuser. Detalhes do Não Perturbe e da desistência de
+  45 s em `hands-free-interrupcao.md`.
 - Ao vibrar, a captura de interrupção ignora fala por 950 ms (650 ms de pulsos
   mais 300 ms de cauda), para que o motor não seja tomado pela voz dela. Ver
   `docs/v0.8.0/android-vibration-barge-in.md`.
