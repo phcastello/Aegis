@@ -182,9 +182,10 @@ test('processing interruption keeps the microphone and predecessor until its pro
   assert.match(processing, /resolveVoiceInterruption\(response,generation,session,owner,sink,listener,0,null\)/);
   assert.ok(resolve.indexOf('sink.pausePlayback()') < resolve.indexOf('owner.classifyInterruption('));
   assert.match(resolve, /owner\.generationInterruption\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.REPLACE[\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.STOP\s*->\s*\{\s*owner\.stopReading\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.RESUME\s*->\s*\{[\s\S]*?sink\.resumePlayback\(\)/);
+  assert.match(resolve, /override fun replace\([\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
+  assert.match(resolve, /override fun stop\([\s\S]*?owner\.stopReading\(\)/);
+  assert.match(resolve, /override fun resume\([\s\S]*?sink\.resumePlayback\(\)/);
+  assert.match(resolve, /HandsFreePauseDecision\(/);
   // The volume poll must end with the turn: the backend outlives a turn, so a stale poll could stop a later answer.
   assert.match(runtime, /volumeOver\.set\(true\); setOutputHeld\(false\)\s*response\?\.playing = false/);
   assert.doesNotMatch(processing, /requestCancellation\(|cancelSession\(|\bbeep\(/);

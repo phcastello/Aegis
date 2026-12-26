@@ -23,6 +23,7 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -952,95 +953,88 @@ internal class HandsFreeRuntime(private val context:Context) {
             setState("capturing",HANDSFREE_BARGE_IN_LISTENING)
         }
         try {
-            Thread({
-                var captured: BargeInCommand? = null
-                var replacement: PreparedVoiceInterruption? = null
-                var decision = VoiceInterruptionDisposition.RESUME
-                var rearm = false
-                var reason = "pause_budget"
-                try {
-                    // The whole decision shares one budget; when it runs out the answer resumes and a late result is dropped.
-                    when (val outcome = HandsFreeInterruptionBudget.runWithin(HandsFreeInterruptionBudget.PAUSE_BUDGET_MS) {
-                        val heard = listener.awaitCommand()
-                        val result = if (heard != null && ownsTurn(generation,session,owner)) owner.classifyInterruption(heard.wav) {
-                            // Keep the original request while its first STT resolves. The
-                            // classifier sees the new utterance and the prior text separately.
-                            val awaitOriginal=playback==null && response.researchJobId==null
-                            if (awaitOriginal && !owner.awaitOriginalTranscription() || !ownsTurn(generation,session,owner)) null
-                            else VoiceInterruptionContext(response.voiceSessionId,
-                                response.destination?:playback?.conversationId?:conversationId,
-                                if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
-                        } else null
-                        Pair(heard, result)
-                    }) {
-                        is InterruptionBudgetOutcome.Done -> {
-                            captured = outcome.value.first
-                            val result = outcome.value.second
-                            if (result == null) reason = if (captured == null) "utterance_empty" else "not_current"
-                            else {
-                                decision = result.disposition
-                                replacement = result.replacement
-                                reason = when (decision) {
-                                    VoiceInterruptionDisposition.REPLACE -> "replaced"
-                                    VoiceInterruptionDisposition.STOP -> "stop_requested"
-                                    VoiceInterruptionDisposition.RESUME -> "classifier_resume"
-                                }
-                            }
-                        }
-                        is InterruptionBudgetOutcome.Failed -> reason = outcome.reason
-                        // A failed or late provisional decision has no authority to change the current turn.
-                        InterruptionBudgetOutcome.TimedOut -> Unit
-                    }
-                } finally {
+            val metricsEnd = { outcome: String, why: String ->
+                metrics.event("barge_in_disposition",JSONObject().put("outcome",outcome).put("reason",why))
+            }
+            val capture = object : PauseCapture {
+                override fun isComplete() = listener.isComplete()
+                override fun lastVoiceAt() = listener.lastActiveAt
+                override fun take() = listener.awaitCommand()
+                override fun release(): Boolean {
                     listener.close()
                     val released = listener.awaitClosed(1500)
-                    try {
-                        synchronized(lock) {
-                            if (response.provisional===ready && ownsTurn(generation,session,owner)) {
-                                if (released) {
-                                    if (responseCapture===listener) responseCapture=null
-                                    if (response.listener===listener) response.listener=null
-                                }
-                                when (decision) {
-                                    VoiceInterruptionDisposition.REPLACE -> {
-                                        val prepared=checkNotNull(replacement)
-                                        response.replacement=checkNotNull(captured).copy(preparedInterruption=prepared)
-                                        captured=null
-                                        conversationId=prepared.context.conversationId
-                                        backend=null
-                                        owner.requestCancellation()
-                                        finishEvent("interrupted","barge_in_replaced")
-                                    }
-                                    VoiceInterruptionDisposition.STOP -> {
-                                        owner.stopReading()
-                                        setState("processing","Parei porque você pediu.")
-                                    }
-                                    VoiceInterruptionDisposition.RESUME -> {
-                                        transcriptionStatus="final"
-                                        if (!sink.resumePlayback()) {
-                                            // The stream was aborted by the failed device; the answer stays in the conversation.
-                                            reason = "resume_failed"
-                                            setState("session_failed","Não consegui continuar a resposta. Ela está na conversa.")
-                                        } else {
-                                            if (response.playing) setState("speaking","Aegis respondendo…")
-                                            else setState("processing","Processando pedido…")
-                                            rearm=released
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        captured?.wav?.fill(0)
-                        synchronized(lock) { if(response.provisional===ready)response.provisional=null }
-                        ready.countDown()
+                    if (released) synchronized(lock) {
+                        if (responseCapture===listener) responseCapture=null
+                        if (response.listener===listener) response.listener=null
                     }
-                    metrics.event("barge_in_disposition",JSONObject().put("outcome",decision.name.lowercase()).put("reason",reason))
-                    if (rearm) {
-                        if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
-                        else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
-                    }
+                    return released
                 }
+            }
+            val host = object : PauseHost {
+                override fun owns() = ownsTurn(generation,session,owner)
+                override fun resume(released: Boolean, reason: String): Boolean {
+                    var resumed = false
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return false
+                        transcriptionStatus="final"
+                        resumed = sink.resumePlayback()
+                        if (!resumed) setState("session_failed","Não consegui continuar a resposta. Ela está na conversa.")
+                        else if (response.playing) setState("speaking",HANDSFREE_BARGE_IN_RESUMING)
+                        else setState("processing","Processando pedido…")
+                    }
+                    metricsEnd("resume",if (resumed) reason else "resume_failed")
+                    return resumed
+                }
+                override fun stop(reason: String) {
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return
+                        owner.stopReading()
+                        setState("processing","Parei porque você pediu.")
+                    }
+                    metricsEnd("stop",reason)
+                }
+                override fun replace(command: BargeInCommand, prepared: PreparedVoiceInterruption) {
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return
+                        response.replacement=command.copy(preparedInterruption=prepared)
+                        conversationId=prepared.context.conversationId
+                        backend=null
+                        owner.requestCancellation()
+                        finishEvent("interrupted","barge_in_replaced")
+                    }
+                    metricsEnd("replace","replaced")
+                }
+                override fun record(outcome: String, reason: String) = metricsEnd(outcome,reason)
+                override fun end() {
+                    synchronized(lock) { if(response.provisional===ready)response.provisional=null }
+                    ready.countDown()
+                }
+                override fun rearm() {
+                    if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
+                    else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
+                }
+            }
+            val classify = { heard: BargeInCommand ->
+                CompletableFuture<VoiceInterruptionDecision?>().also { result ->
+                    Thread({
+                        try {
+                            result.complete(if (!ownsTurn(generation,session,owner)) null else owner.classifyInterruption(heard.wav) {
+                                // Keep the original request while its first STT resolves. The
+                                // classifier sees the new utterance and the prior text separately.
+                                val awaitOriginal=playback==null && response.researchJobId==null
+                                if (awaitOriginal && !owner.awaitOriginalTranscription() || !ownsTurn(generation,session,owner)) null
+                                else VoiceInterruptionContext(response.voiceSessionId,
+                                    response.destination?:playback?.conversationId?:conversationId,
+                                    if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
+                            })
+                        } catch (error: Throwable) { result.completeExceptionally(error) }
+                    },"AegisBargeInClassify").apply{isDaemon=true;start()}
+                }
+            }
+            Thread({
+                try {
+                    HandsFreePauseDecision({ HandsFreeTurnLatency.now() },{ Thread.sleep(it) },capture,classify,host).run()
+                } finally { capture.release() }
             },"AegisBargeInDecision").apply{isDaemon=true;start()}
         } catch (_: Exception) {
             synchronized(lock) {
@@ -1365,7 +1359,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val research = researchReply
                 if(command==null)break
                 if(!current(generation)){command.fill(0);break}
-                if(command.isEmpty() && research==null){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
+                if(command.isEmpty() && research==null ){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 if(sessionCancelled){command.fill(0);synchronized(lock){finishEvent("cancelled",endReason?:"operation_cancelled")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 val session=sessionId?:UUID.randomUUID().toString().also{sessionId=it}
                 val turnIdentity=metrics.identityToken()

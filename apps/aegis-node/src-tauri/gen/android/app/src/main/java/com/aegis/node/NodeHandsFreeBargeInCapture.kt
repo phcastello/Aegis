@@ -325,6 +325,11 @@ internal class HandsFreeBargeInCapture internal constructor(
         try { onAvailabilityChanged() } catch (_: Exception) { }
     }
 
+    /** Clock time of the last frame that carried voice; the pause uses it to tell noise from speech. */
+    @Volatile var lastActiveAt:Long?=null
+        private set
+    fun isComplete()=completed.count==0L
+
     fun awaitCommand():BargeInCommand? {
         // Root calls only after its approved interruption. A decision callback can
         // still be returning while cancellation has already unblocked the old job.
@@ -379,7 +384,6 @@ internal class HandsFreeBargeInCapture internal constructor(
         var state:HandsFreeCommandCapture?=null
         var candidate:BargeInCommand?=null
         var trace:HandsFreeTurnLatency?=null
-        var lastActiveAt:Long?=null
         var lastHead:Long?=null
         var headRepeated = false
         val referenceTimeline = HandsFreeBargeInReferenceTimeline()

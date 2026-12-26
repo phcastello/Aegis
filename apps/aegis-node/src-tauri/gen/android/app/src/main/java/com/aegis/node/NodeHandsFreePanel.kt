@@ -238,7 +238,8 @@ internal enum class HandsFreePanelState(val label:String,val animated:Boolean=fa
     }
 }
 
-internal const val HANDSFREE_BARGE_IN_LISTENING = "Escutando pedido…"
+internal const val HANDSFREE_BARGE_IN_LISTENING = "Ouvindo você…"
+internal const val HANDSFREE_BARGE_IN_RESUMING = "Continuando…"
 
 internal enum class HandsFreeBargeInPanelAvailability(val hint: String) {
     PREPARING("Preparando a escuta…"),
