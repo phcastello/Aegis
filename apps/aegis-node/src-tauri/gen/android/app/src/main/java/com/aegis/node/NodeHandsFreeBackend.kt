@@ -78,6 +78,8 @@ class NodeHandsFreeBackend internal constructor(
   @Volatile private var generationSnapshot:HandsFreeGenerationInterruption?=null
   @Volatile private var originalTranscription = java.util.concurrent.CountDownLatch(0)
 
+  /** True once the server has stored any text of this turn's answer: it is on the conversation and the old answer must not replace it. */
+  @Volatile internal var answerBegan=false
   internal fun playbackInterruption(playedFrames: Long) = playbackProgress.at(playedFrames)
   /** Present only after the prior command was actually transcribed. */
   internal fun generationInterruption()=generationSnapshot
@@ -272,6 +274,7 @@ class NodeHandsFreeBackend internal constructor(
                        preparedInterruption: PreparedVoiceInterruption? = null,
                        onConversation:(String)->Unit={}):HandsFreeTurn {
     check(executing.compareAndSet(false, true)) { "A voice turn is already running." }
+    answerBegan=false
     readingStopped.set(false)
     playbackProgress.reset()
     generationSnapshot=null
@@ -568,7 +571,7 @@ class NodeHandsFreeBackend internal constructor(
                 require(persistedDestination==null || persistedDestination==destination)
                 val message=event.getString("assistantMessageId");requireUuid(message)
                 require(persistedMessage==null || persistedMessage==message)
-                if(event.getString("type")=="final_segment") require(event.getInt("sequence")==persistedSequence++)
+                if(event.getString("type")=="final_segment") { require(event.getInt("sequence")==persistedSequence++);answerBegan=true }
                 else {
                   // Malformed server timings are dropped inside the trace and never fail the turn.
                   trace?.serverStages(event.optJSONObject("latency")?.optJSONArray("stages"))
@@ -849,6 +852,15 @@ class NodeHandsFreeBackend internal constructor(
     try { UUID.fromString(value).toString() == value } catch (_: IllegalArgumentException) { false }
 
   private fun requireUuid(value:String) {require(isUuid(value))}
+
+  /** Records, in the conversation the answer belongs to, that it was not heard past this position (volume stayed at zero).
+   * The server keeps it with the answer, so any later turn of that conversation tells the model. Blocking; call off the main thread. */
+  internal fun recordUnheard(position: HandsFreePlaybackInterruption) {
+    if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+    val body = JSONObject().put("conversationId", position.conversationId).put("playback", position.toJson())
+      .toString().toByteArray(Charsets.UTF_8)
+    try { request("/api/voice/unheard", body, "application/json", 1024, 8, cleanup = true).fill(0) } finally { body.fill(0) }
+  }
 
   /** The reply can finish saving its transcript and facts without a PCM consumer. */
   internal fun stopReading() {

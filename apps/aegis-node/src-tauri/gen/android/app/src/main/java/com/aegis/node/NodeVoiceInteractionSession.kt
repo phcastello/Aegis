@@ -194,6 +194,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     }
     internal fun refresh(state:String) {
         if(!presentation.refresh(state))return
+        presentation.outputHeld = NodeHandsFree.runtime(context).outputHeld()
         if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
         displayedState=state
         updateErrorLabel();visualizer?.state(presentation.state)
@@ -218,9 +219,9 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     }
 
     private fun updateErrorLabel() {
-        val error=presentation.state==HandsFreePanelState.ERROR
-        label?.text=if(error)presentation.state.label else ""
-        label?.visibility=if(error)View.VISIBLE else View.GONE
+        val text=presentation.label()
+        label?.text=text ?: ""
+        label?.visibility=if(text!=null)View.VISIBLE else View.GONE
     }
 
     internal fun showPartial(token:String,requestId:String,text:String) {
@@ -241,14 +242,14 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         }
     }
     private fun releaseWindowFlags(){window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)}
-    internal fun finishIfSession(token:String,immediate:Boolean=false,failed:Boolean=false) {
+    internal fun finishIfSession(token:String,immediate:Boolean=false,failed:Boolean=false,why:String?=null) {
         if(boundSession!=token)return
-        if(presentation.delayClose(immediate,failed)){
+        if(presentation.delayClose(immediate,failed,why)){
             partial?.text="";partial?.visibility=View.GONE;HandsFreePanelSignal.reset(this)
             updatePlaybackAccessibility(null)
             updateErrorLabel();visualizer?.state(presentation.state)
             updateScreenPolicy()
-            main.removeCallbacks(dismissError);main.postDelayed(dismissError,3500)
+            main.removeCallbacks(dismissError);main.postDelayed(dismissError,presentation.dismissDelayMs())
         } else finishQuietly()
     }
     internal fun cancellationSnapshot():Runnable? {
