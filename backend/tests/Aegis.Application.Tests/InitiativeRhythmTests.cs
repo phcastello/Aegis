@@ -30,6 +30,21 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
+    public async Task NothingIsLookedAtInQuietHoursEvenWithNewsAndAUrgentDate()
+    {
+        var model = new QueueModel(Empty, Empty);
+        var watch = new FakeWatch();
+        var first = await CheckAt(null, Now, model, watch, new FakeResearcher(), draw: () => 1);
+        // 02:00 UTC is 23:00 in the owner's zone.
+        var night = new DateTimeOffset(2027, 2, 11, 2, 0, 0, TimeSpan.Zero);
+        watch.Result = new(1, night.AddMinutes(-60), null, false, 1, true, 1, []);
+        var batch = await CheckAt(first.Cursor, night, model, watch, new FakeResearcher(), draw: () => 1);
+        Assert.Single(model.Inputs);
+        Assert.Null(batch.Round);
+        Assert.True(batch.RecheckAt >= new DateTimeOffset(2027, 2, 11, 10, 0, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
     public async Task ANewMemoryWaitsForASettledConversationThenGetsItsOwnLook()
     {
         var memories = new List<InitiativeMemory>
