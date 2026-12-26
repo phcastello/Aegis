@@ -901,6 +901,26 @@ impl Backend {
         }
     }
 
+    /// Tells the conversation the answer was never heard past `position` (the volume stayed at zero), so
+    /// any later turn of that conversation lets the model know. The server stores the answer once its stream
+    /// ends, so a miss is retried a few times, off the caller's thread. Best effort.
+    pub fn record_unheard_later(&self, position: PlaybackInterruption) {
+        let probe = self.fork(&CancellationToken::new());
+        let payload = json!({"conversationId": position.conversation, "playback": position});
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if probe.record_unheard(&payload).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+    }
+
+    pub(crate) fn record_unheard(&self, payload: &Value) -> Result<()> {
+        self.send(self.post("/api/voice/unheard", 8).json(payload)).map(|_| ())
+    }
+
     #[cfg(test)]
     /// One cancellable backend worker per automatic turn. The microphone owner
     /// keeps reading while this worker performs STT, generation and playback.

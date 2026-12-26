@@ -10,7 +10,7 @@ use crate::{
     windows_barge_in_signal::{BargeInSignal, RenderReference},
     windows_voice_audio::{self, Input, Output, PlaybackControl},
     windows_voice_backend::{
-        AcceptedInterruption, Backend, InterruptionContext, InterruptionDecision,
+        AcceptedInterruption, Backend, Interruption, InterruptionContext, InterruptionDecision,
         ResearchSpeechStatus, Result, TurnInspection, TurnReport, VoiceTurnRequest,
     },
     windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
@@ -250,6 +250,10 @@ impl Shared {
             (status != "disabled").then(|| message(status)),
         );
         generation
+    }
+    /// Tells the panel why the answer stopped (same words as the phone); it closes by itself.
+    fn reason(&self, code: &'static str) {
+        let _ = self.app.emit("aegis-windows-voice-reason", json!({"reason": code}));
     }
     fn waveform_visible(&self) -> bool {
         // Use the existing window's native handle without a synchronous round trip
@@ -822,6 +826,7 @@ fn converse(
             sample.add_command(&samples);
         }
         tail = None;
+        let was_replacement = replacement.is_some();
         shared.publish("processing");
         let monitored = monitor_turn(
             shared,
@@ -863,6 +868,16 @@ fn converse(
             destination = candidate.context.conversation;
             replacement = Some(candidate);
             continue;
+        }
+        if was_replacement {
+            // The old answer was replaced and the new request gave nothing to hear: say so on the panel.
+            match &report.result {
+                Ok(reply) if reply.ignored => shared.reason("replacement_empty"),
+                Err(error) if *error != "cancelled" => {
+                    shared.reason(if report.accepted { "answer_failed" } else { "replacement_empty" })
+                }
+                _ => {}
+            }
         }
         let reply = report.result?;
         if reply.ignored {
@@ -1101,21 +1116,12 @@ fn listen_for_interruption(
             continue;
         }
         if audio.has_output() && volume.due(Instant::now()) {
-            match volume.sample(windows_voice_audio::output_is_zero(), Instant::now()) {
-                Some(held @ (HoldEvent::Held | HoldEvent::Released)) => {
-                    audio.hold_volume(held == HoldEvent::Held)?;
-                    if capture.is_none() {
-                        shared.publish(resting_status(audio));
-                    }
-                }
-                Some(HoldEvent::GaveUp) => {
-                    // The answer stays in the chat; the reading ends as a stop.
-                    audio.stop();
-                    stop_playback();
-                    shared.publish("processing");
-                    continue;
-                }
-                None => {}
+            // His voice being captured is never cut under him: the give-up waits for the capture to end.
+            if poll_volume(&mut volume, capture.is_some(), audio, shared, capture.is_none())? {
+                end_reading(shared, backend, audio, &stop_playback, &context);
+                // No capture can be open here, so the loop ends once the work is finished.
+                capture = None;
+                continue;
             }
         }
         if let Some((endpoint, waveform, generation)) = capture.as_mut() {
@@ -1126,11 +1132,30 @@ fn listen_for_interruption(
                 Capture::Empty => InterruptionDecision::Resume,
                 Capture::Complete(samples) => {
                     shared.publish("processing");
-                    adjudicate_interruption(mic, backend, cancel, session, samples, &context, || {
-                        audio.resume()?;
-                        shared.publish(resting_status(audio));
-                        Ok(())
-                    })?
+                    adjudicate_interruption(
+                        mic,
+                        backend,
+                        cancel,
+                        session,
+                        samples,
+                        &context,
+                        || {
+                            audio.resume()?;
+                            shared.publish(resting_status(audio));
+                            Ok(())
+                        },
+                        // The output can be zeroed while the decision is pending; the hold applies to it too.
+                        |resumed| {
+                            if !audio.has_output() || !volume.due(Instant::now()) {
+                                return Ok(false);
+                            }
+                            let gave_up = poll_volume(&mut volume, false, audio, shared, resumed)?;
+                            if gave_up {
+                                end_reading(shared, backend, audio, &stop_playback, &context);
+                            }
+                            Ok(gave_up)
+                        },
+                    )?
                 }
             };
             match decision {
@@ -1138,6 +1163,10 @@ fn listen_for_interruption(
                 InterruptionDecision::Stop => {
                     audio.stop();
                     stop_playback();
+                    // A give-up on zero volume already said its own reason.
+                    if !volume.gave_up() {
+                        shared.reason("stopped");
+                    }
                 }
                 InterruptionDecision::Replace(candidate) => return Ok(Some(candidate)),
             }
@@ -1155,6 +1184,45 @@ fn listen_for_interruption(
             ));
         }
     }
+}
+
+/// Reads the output volume once. True when the hold gave up: the reading must end.
+fn poll_volume(
+    volume: &mut VolumeHold,
+    capturing: bool,
+    audio: &PlaybackControl,
+    shared: &Shared,
+    publish: bool,
+) -> Result<bool> {
+    let now = Instant::now();
+    match volume.sample_while(capturing, windows_voice_audio::output_is_zero(), now) {
+        Some(held @ (HoldEvent::Held | HoldEvent::Released)) => {
+            audio.hold_volume(held == HoldEvent::Held)?;
+            if publish {
+                shared.publish(resting_status(audio));
+            }
+            Ok(false)
+        }
+        Some(HoldEvent::GaveUp) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+/// The volume stayed at zero: the answer stays in the chat, is recorded there as not heard, and the panel says why.
+fn end_reading(
+    shared: &Shared,
+    backend: &Backend,
+    audio: &PlaybackControl,
+    stop_playback: &impl Fn(),
+    context: &impl Fn() -> InterruptionContext,
+) {
+    audio.stop();
+    stop_playback();
+    if let Some(Interruption::Playback(position)) = context().predecessor {
+        backend.record_unheard_later(position);
+    }
+    shared.reason("no_volume");
+    shared.publish("processing");
 }
 
 fn resting_status(audio: &PlaybackControl) -> &'static str {
@@ -1178,6 +1246,7 @@ fn adjudicate_interruption(
     samples: Vec<i16>,
     context: &(impl Fn() -> InterruptionContext + Sync),
     resume: impl Fn() -> Result<()>,
+    mut poll_volume: impl FnMut(bool) -> Result<bool>,
 ) -> Result<InterruptionDecision> {
     let started = Instant::now();
     let mut resumed = false;
@@ -1221,6 +1290,18 @@ fn adjudicate_interruption(
             if !resumed && started.elapsed() >= DECISION_BUDGET {
                 resumed = true;
                 if let Err(error) = resume() {
+                    candidate.cancel();
+                    return Err(error);
+                }
+            }
+            match poll_volume(resumed) {
+                Ok(false) => {}
+                Ok(true) => {
+                    // The reading ended on zero volume: nothing is left to decide.
+                    candidate.cancel();
+                    return Ok(InterruptionDecision::Stop);
+                }
+                Err(error) => {
                     candidate.cancel();
                     return Err(error);
                 }

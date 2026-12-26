@@ -66,6 +66,12 @@ impl VolumeHold {
         self.held_since.is_some()
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// True once the hold gave up (the reading ended on zero volume).
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
     /// True when the caller should read the volume now.
     pub fn due(&mut self, now: Instant) -> bool {
         if self.gave_up || self.next_poll.is_some_and(|at| now < at) {
@@ -73,6 +79,19 @@ impl VolumeHold {
         }
         self.next_poll = Some(now + POLL);
         true
+    }
+
+    #[cfg_attr(not(feature = "native-runtime"), allow(dead_code))]
+    /// Like `sample`, but while his voice is being captured the reading is never ended under him:
+    /// the give-up waits until the capture is over (a hold may still start or end meanwhile).
+    pub fn sample_while(&mut self, capturing: bool, zero: Option<bool>, now: Instant) -> Option<HoldEvent> {
+        if capturing
+            && zero == Some(true)
+            && self.held_since.is_some_and(|since| now.duration_since(since) >= GIVE_UP)
+        {
+            return None;
+        }
+        self.sample(zero, now)
     }
 
     /// An unreadable volume releases: behave as before this feature.
@@ -157,6 +176,23 @@ mod tests {
         assert!(!hold.is_held());
         assert_eq!(hold.sample(Some(true), t0 + GIVE_UP * 2), None);
         assert!(!hold.due(t0 + GIVE_UP * 2));
+    }
+
+    #[test]
+    fn never_gives_up_while_his_voice_is_being_captured() {
+        let t0 = Instant::now();
+        let mut hold = VolumeHold::default();
+        assert_eq!(hold.sample_while(false, Some(true), t0), Some(HoldEvent::Held));
+        // The limit passes in the middle of his sentence: the reading is not ended under him.
+        assert_eq!(hold.sample_while(true, Some(true), t0 + GIVE_UP + POLL), None);
+        assert!(hold.is_held());
+        // Sound returning during the capture still releases.
+        let mut other = VolumeHold::default();
+        other.sample_while(false, Some(true), t0);
+        assert_eq!(other.sample_while(true, Some(false), t0 + GIVE_UP), Some(HoldEvent::Released));
+        // As soon as the capture ends, the give-up happens, once.
+        assert_eq!(hold.sample_while(false, Some(true), t0 + GIVE_UP + POLL * 2), Some(HoldEvent::GaveUp));
+        assert_eq!(hold.sample_while(false, Some(true), t0 + GIVE_UP * 3), None);
     }
 
     #[test]

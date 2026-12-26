@@ -1520,3 +1520,28 @@ fn first_audible_sample_uses_the_android_threshold_on_magnitude() {
     assert_eq!(first_audible_sample(&[0, 63, -64, 64]), Some(2));
     assert_eq!(first_audible_sample(&[i16::MIN]), Some(0));
 }
+
+#[test]
+fn unheard_answer_is_told_to_its_own_conversation_and_retried_until_stored() {
+    let (backend, server) = fixture();
+    let (conversation, assistant) = (Uuid::new_v4(), Uuid::new_v4());
+    backend.record_unheard_later(PlaybackInterruption {
+        conversation,
+        turn_id: Uuid::new_v4(),
+        assistant_message_id: assistant,
+        segment_id: Uuid::new_v4(),
+        sequence: 0,
+        played_frames_in_segment: 0,
+        segment_frames: None,
+    });
+    // The server has not stored the answer yet: the first try misses.
+    let (mut miss, _) = request(&server, "/api/voice/unheard");
+    write!(miss, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    drop(miss);
+    let (mut hit, body) = request(&server, "/api/voice/unheard");
+    write!(hit, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+    let sent: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sent["conversationId"], json!(conversation));
+    assert_eq!(sent["playback"]["assistantMessageId"], json!(assistant));
+    assert_eq!(sent["playback"]["playedFramesInSegment"], 0);
+}
