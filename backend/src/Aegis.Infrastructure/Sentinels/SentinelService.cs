@@ -374,10 +374,11 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         return values;
     }
 
+    // The initiative's interval is the longest gap between its routine looks: from 4 to 24 hours.
     private static void RequireDaily(int? interval)
     {
-        if (interval is not null && interval != SentinelTasks.DefaultIntervalMinutes)
-            throw new SentinelException("sentinel_invalid_interval", "A iniciativa roda uma vez por dia.");
+        if (interval is not null && interval is < 240 or > 1440)
+            throw new SentinelException("sentinel_invalid_interval", "A iniciativa olha ao longo do dia: use um intervalo de 4 a 24 horas.");
     }
 
     private static string ValidateObjective(string value) =>

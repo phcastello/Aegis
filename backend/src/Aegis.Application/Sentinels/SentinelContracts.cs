@@ -27,7 +27,7 @@ public sealed record SentinelConfirmedFact(string FactKey, string MaterialKey, I
 public sealed record SentinelKnownFact(string FactKey, string MaterialKey, string? ReferenceUrl, DateTimeOffset ObservedAt);
 // DecidedObservationIds is filled only for weather_alert: the source skips alerts that already have a final decision.
 public sealed record SentinelSourceContext(string Objective, IReadOnlyList<SentinelKnownFact> RecentNotices, int AvailableNotices,
-    IReadOnlySet<string>? DecidedObservationIds = null);
+    IReadOnlySet<string>? DecidedObservationIds = null, int IntervalMinutes = 1440);
 
 // Round is the recorded outcome of a source round (reason code), when the source reports one.
 // Incident is a reason the owner must hear once (the source is not working); the worker tells it in the conversation.
@@ -59,7 +59,8 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
     string? ReferenceUrl, DateTimeOffset? RecheckAt, Guid? MessageId);
 
 // What the initiative has been looking into, in plain words: Recent is newest first; Covered and Pool measure the memory rotation.
-public sealed record InitiativeStatus(IReadOnlyList<string> Recent, DateTimeOffset? NextRunAt, int Covered, int Pool, string? Problem);
+public sealed record InitiativeStatus(IReadOnlyList<string> Recent, DateTimeOffset? NextRunAt, int Covered, int Pool, string? Problem,
+    IReadOnlyList<string>? Looks = null);
 
 public interface ISentinelService
 {

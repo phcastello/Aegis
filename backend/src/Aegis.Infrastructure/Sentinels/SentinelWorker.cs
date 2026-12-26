@@ -357,13 +357,16 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var countToday = kind == InitiativeSource.SourceKind
             ? await sent.CountAsync(d => d.ObservedAt >= new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero), ct)
             : await sent.CountAsync(d => d.DecidedAt >= now.AddDays(-1), ct);
-        if (countToday >= limit) return new(claim.Objective, [], 0, decided);
+        // The initiative's routine look is drawn from its interval, so the worker passes it on.
+        var interval = kind == InitiativeSource.SourceKind
+            ? await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.IntervalMinutes).SingleAsync(ct) : 1440;
+        if (countToday >= limit) return new(claim.Objective, [], 0, decided, interval);
         // Joined facts were told inside another notice: they are known, but they are not counted as notices.
         var known = await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id && d.SourceKind == kind &&
                 (d.Outcome == "notified" || d.Outcome == "joined") && d.FactKey != null && d.MaterialKey != null)
             .OrderByDescending(d => d.DecidedAt).ThenByDescending(d => d.Id).Take(40)
             .Select(d => new SentinelKnownFact(d.FactKey!, d.MaterialKey!, d.ReferenceUrl, d.ObservedAt)).ToArrayAsync(ct);
-        return new(claim.Objective, known, limit - countToday, decided);
+        return new(claim.Objective, known, limit - countToday, decided, interval);
     }
 
     private Task<SentinelPrior[]> PriorAsync(Claim claim, string thread, CancellationToken ct) =>

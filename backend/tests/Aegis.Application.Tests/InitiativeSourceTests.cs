@@ -135,7 +135,8 @@ public sealed class InitiativeSourceTests
         var incidents = new List<string?>();
         for (var day = 0; day < 3; day++)
         {
-            var clock = Now.AddDays(day);
+            // The retry an hour later settles the routine look; the next routine look is due 24 hours after that, so each day starts 25 hours later.
+            var clock = Now.AddHours(25 * day + 1);
             var failed = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher { FailFirst = true }, clock: clock)
                 .ReadAsync(cursor, null, Context(), default);
             Assert.Equal("research_failed", failed.Round);
@@ -270,13 +271,15 @@ public sealed class InitiativeSourceTests
         var rechecks = new List<DateTimeOffset?>();
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: Now.AddMinutes(attempt))
+            var batch = await Source(model, new FakeResearcher(), memories: ["Memória um."], clock: Now.AddHours(attempt))
                 .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             rechecks.Add(batch.RecheckAt);
         }
         Assert.All(rechecks.Take(3), recheck => Assert.NotNull(recheck));
-        Assert.Null(rechecks[3]);
+        // The fourth look of the day is not run: the model is called three times, and the next check is later.
+        Assert.Equal(3, model.Inputs.Count);
+        Assert.True(rechecks[3] is null || rechecks[3] > Now.AddHours(3));
     }
 
     [Fact]
@@ -301,9 +304,10 @@ public sealed class InitiativeSourceTests
     private static SentinelSourceContext Context() => new(InitiativeSource.Objective, [], 2);
 
     private static InitiativeSource Source(QueueModel model, FakeResearcher researcher, IReadOnlyList<string>? blockedNames = null,
-        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null, bool near = false, IReadOnlyList<string>? blockedWords = null) =>
+        IReadOnlyList<string>? memories = null, DateTimeOffset? clock = null, bool near = false, IReadOnlyList<string>? blockedWords = null,
+        Func<double>? draw = null) =>
         new(researcher, model, (_, _) => Task.FromResult(new InitiativeContext(Memories(memories, near), [], blockedNames ?? [], blockedWords ?? [])),
-            null, new FixedClock(clock ?? Now), null);
+            null, new FixedClock(clock ?? Now), null, draw: draw ?? (() => 1));
 
     // Asks one public question and returns what the round decided: the refusal code, or no refusal when the researcher was called.
     private static async Task<string?> RefusalOf(string question)
@@ -333,7 +337,8 @@ public sealed class InitiativeSourceTests
         while (seen.Count < lines.Count && rounds < 10)
         {
             var model = new QueueModel("{\"items\":[]}");
-            var batch = await Source(model, new FakeResearcher(), memories: lines).ReadAsync(cursor, null, Context(), default);
+            var batch = await Source(model, new FakeResearcher(), memories: lines, clock: Now.AddDays(rounds))
+                .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             rounds++;
             using var input = JsonDocument.Parse(model.Inputs.Single());
@@ -346,7 +351,8 @@ public sealed class InitiativeSourceTests
         Assert.True(rounds <= 10);
         // A finished pass reads as complete, not as zero, and the next round starts a new pass.
         Assert.Equal((lines.Count, lines.Count), (InitiativeSource.ReadStatus(cursor!, Now).Covered, InitiativeSource.ReadStatus(cursor!, Now).Pool));
-        var next = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), memories: lines).ReadAsync(cursor, null, Context(), default);
+        var next = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), memories: lines, clock: Now.AddDays(rounds))
+            .ReadAsync(cursor, null, Context(), default);
         Assert.InRange(InitiativeSource.ReadStatus(next.Cursor!, Now).Covered, 1, lines.Count - 1);
     }
 
@@ -360,7 +366,8 @@ public sealed class InitiativeSourceTests
         for (var round = 0; round < 6 && seen.Count < lines.Count; round++)
         {
             var model = new QueueModel("{\"items\":[]}");
-            var batch = await Source(model, new FakeResearcher(), memories: lines, near: true).ReadAsync(cursor, null, Context(), default);
+            var batch = await Source(model, new FakeResearcher(), memories: lines, near: true, clock: Now.AddDays(round))
+                .ReadAsync(cursor, null, Context(), default);
             cursor = batch.Cursor;
             using var input = JsonDocument.Parse(model.Inputs.Single());
             seen.UnionWith(input.RootElement.GetProperty("memories").EnumerateArray().Select(item => item.GetProperty("text").GetString()!));
@@ -372,7 +379,7 @@ public sealed class InitiativeSourceTests
     public async Task AnOldLedgerCursorIsStillReadAndKeepsItsEntries()
     {
         const string old = """[{"subject":"Prazo da matrícula","question":null,"outcome":"silent","reason":"not_relevant","date":"2027-02-01","next":"2027-03-20"}]""";
-        var batch = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher())
+        var batch = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher(), draw: () => 0)
             .ReadAsync(old, null, Context(), default);
 
         Assert.Equal("no_new_subject", batch.Round);
