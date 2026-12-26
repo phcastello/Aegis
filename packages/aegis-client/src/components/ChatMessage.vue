@@ -25,12 +25,16 @@ const props = defineProps<{
   researchSites?: readonly ResearchSite[] | null;
   activityState?: 'working' | 'completed' | 'failed';
   resolveVideo?: (citation: VideoCitation) => ChatAttachment | undefined;
+  canEdit?: boolean;
+  canResend?: boolean;
 }>();
 const emit = defineEmits<{
   feedback: [message: LocalChatMessage, rating: FeedbackRating];
   replay: [message: LocalChatMessage];
   stopPlayback: [];
   openVideo: [citation: VideoCitation];
+  edit: [message: LocalChatMessage];
+  resend: [message: LocalChatMessage];
 }>();
 const copied = ref(false);
 const copyError = ref(false);
@@ -128,6 +132,8 @@ async function copy(): Promise<void> {
             <svg v-else viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4H4Zm12-1a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12" /></svg>
           </button>
         </template>
+        <button v-if="canEdit" type="button" class="message-action" aria-label="Editar mensagem" title="Editar mensagem" @click="emit('edit', message)"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Zm10-13 4 4" /></svg></button>
+        <button v-if="canResend" type="button" class="message-action message-action--text" aria-label="Reenviar mensagem" title="Reenviar mensagem" @click="emit('resend', message)">Reenviar</button>
         <button v-if="showMessageActions" class="message-action" :aria-label="copied ? 'Mensagem copiada' : 'Copiar mensagem'" @click="copy"><svg v-if="copied" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg><svg v-else viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button>
         <button v-if="sources.length" type="button" class="message-action message-action--sources"
           :aria-label="sourcesLabel" :title="sourcesLabel" :aria-expanded="sourcesOpen" :aria-controls="sourcesId"
@@ -178,6 +184,7 @@ async function copy(): Promise<void> {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.message-action--text { inline-size: auto; padding-inline: 8px; font-size: .8rem; }
 .message-action--sources {
   inline-size: auto;
   min-inline-size: 30px;

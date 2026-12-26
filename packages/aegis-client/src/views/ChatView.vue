@@ -88,11 +88,13 @@ type ConversationContext = {
   toolState: 'started' | 'completed' | 'failed' | null;
   researchActive: boolean;
   researchSites: Map<string, number>;
-  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null } | null;
+  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null; replaceMessageId: string | null } | null;
+  // stash: the draft typed before the edit, back in the composer on cancel or send.
+  editing: { messageId: string; stash: string } | null;
 };
 function createConversationContext(id: string | null = null): ConversationContext {
   return reactive({ id, messages: [], draft: '', replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
-    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, toolMessage: null, toolState: null,
+    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, editing: null, toolMessage: null, toolState: null,
     researchActive: false, researchSites: new Map<string, number>() });
 }
 const contexts = new Map<string, ConversationContext>();
@@ -1560,9 +1562,66 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
     lastMessagePreview: turn.user.content });
 }
 
-async function handleSubmit(): Promise<void> {
+async function lastUserMessageIs(conversationId: string, content: string): Promise<boolean> {
+  const conversation = await getConversation(conversationId).catch(() => null);
+  return conversation?.messages.filter(message => message.role === 'user').at(-1)?.content.trim() === content;
+}
+
+// Own prompts the server knows; editing or resending needs an idle conversation.
+function canEditMessage(message: LocalChatMessage): boolean {
+  const id = message.serverId ?? message.id;
+  return message.role === 'user' && !message.isProactive && !message.pending && !id.startsWith('local-') &&
+    !selectedHasActiveTurn.value && !nativeComposerActive.value;
+}
+
+// Resend is offered only when no answer follows the prompt (none, or an empty one).
+function hasNoAnswer(message: LocalChatMessage): boolean {
+  const later = messages.value.slice(messages.value.indexOf(message) + 1).filter(item => !item.isProactive);
+  return later.length === 0 || (later.length === 1 && later[0]!.role === 'assistant' && !later[0]!.content.trim());
+}
+
+const editNotice = computed(() => {
+  const owner = selected.value;
+  if (!owner.editing) return '';
+  const index = owner.messages.findIndex(message => (message.serverId ?? message.id) === owner.editing!.messageId);
+  if (index < 0) return 'Editando mensagem.';
+  const leaves = owner.messages.slice(index + 1).some(message => !message.isProactive);
+  const files = owner.messages[index]!.attachments?.length ? ' Os anexos continuam nesta mensagem.' : '';
+  return `Editando mensagem.${leaves ? ' As mensagens seguintes saem da conversa.' : ''}${files}`;
+});
+
+function startEdit(message: LocalChatMessage): void {
+  const owner = selected.value;
+  if (!canEditMessage(message)) return;
+  owner.editing = { messageId: message.serverId ?? message.id, stash: owner.editing?.stash ?? owner.draft };
+  owner.draft = message.content;
+  resizeComposer();
+  void nextTick(() => composerInput.value?.focus());
+}
+
+function cancelEdit(): void {
+  const owner = selected.value;
+  if (!owner.editing) return;
+  owner.draft = owner.editing.stash;
+  owner.editing = null;
+  resizeComposer();
+}
+
+function resendMessage(message: LocalChatMessage): void {
+  if (!canEditMessage(message)) return;
+  const owner = selected.value;
+  const keep = owner.draft;
+  owner.draft = message.content;
+  // handleSubmit reads the draft synchronously, so the typed text can return at once.
+  void handleSubmit(message.serverId ?? message.id);
+  owner.draft = keep;
+}
+
+async function handleSubmit(resendId?: string): Promise<void> {
   if (!canSend.value) return;
   const owner = selected.value;
+  const editing = resendId ? null : owner.editing;
+  const replaceMessageId = resendId ?? editing?.messageId ?? null;
   const reminderAction = currentSpokenAction(owner);
   if (reminderAction && spokenReply) {
     await submitSpokenAction(owner, spokenReply, reminderAction);
@@ -1579,10 +1638,18 @@ async function handleSubmit(): Promise<void> {
   const content = owner.draft.trim();
   const replyToMessageId = owner.replyToMessageId;
   const files = owner.files.slice();
+  const messagesBeforeEdit = owner.messages;
+  if (replaceMessageId) {
+    // Hide the replaced prompt and what follows it; proactive notices stay.
+    const index = owner.messages.findIndex(message => (message.serverId ?? message.id) === replaceMessageId);
+    if (index >= 0) owner.messages = owner.messages.filter((message, i) => i < index || message.isProactive);
+  }
+  if (editing) owner.editing = null;
   unsentConversations.value = unsentConversations.value.filter(context => context !== owner);
   cancelMemoryActivityPolling();
   cancelRecording();
   const retry = owner.retry?.content === content && owner.retry.replyToMessageId === replyToMessageId &&
+    owner.retry.replaceMessageId === replaceMessageId &&
     owner.retry.files.length === files.length &&
     files.every((file, index) => file === owner.retry!.files[index]) ? owner.retry : null;
   const turnId = retry?.turnId ?? crypto.randomUUID();
@@ -1595,10 +1662,10 @@ async function handleSubmit(): Promise<void> {
   activeTurns.set(turnId, turn);
   // Consume the submitted draft, including the unsaved-conversation slot.
   if (newConversation === owner) newConversation = createConversationContext();
-  owner.draft = '';
+  owner.draft = editing?.stash ?? '';
   owner.replyToMessageId = null;
   owner.files = [];
-  owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId };
+  owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
   owner.error = null;
   clearToolStatus();
@@ -1626,10 +1693,12 @@ async function handleSubmit(): Promise<void> {
     clearToolStatus(owner);
     await sendMessageStream({ turnId, conversationId: requestConversationId, content,
       replyToMessageId: replyToMessageId ?? undefined,
+      replaceMessageId: replaceMessageId ?? undefined,
       attachmentUploadIds: attachmentUploadIds.length ? attachmentUploadIds : undefined,
       attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined }, {
-      onConversation: (eventTurnId, id) => {
+      onConversation: (eventTurnId, id, userMessageId) => {
         if (!owns() || eventTurnId !== turnId) return;
+        if (userMessageId) localMessage.serverId = userMessageId;
         associateTurnConversation(turn, id);
       },
       onToken: (eventTurnId, token) => {
@@ -1678,6 +1747,16 @@ async function handleSubmit(): Promise<void> {
     }, controller.signal);
   } catch (error) {
     if (!owns()) return;
+    // Only a transport failure leaves the outcome unknown; any server answer ends this turn ID.
+    if (!(error instanceof TypeError)) owner.retry = null;
+    const conversationId = owner.id;
+    if (!turn.accepted && error instanceof AegisApiError && error.status === 409 && conversationId &&
+        await lastUserMessageIs(conversationId, content)) {
+      // The earlier attempt was saved: show the saved prompt instead of sending it twice.
+      owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      refreshHistoryAfterResponse(conversationId);
+      return;
+    }
     // Confirm transport failures with the health endpoint; model/tool errors and
     // failed operations do not establish that the server is unavailable.
     if (error instanceof TypeError) void checkServerHealth(true);
@@ -1686,12 +1765,13 @@ async function handleSubmit(): Promise<void> {
       : error instanceof Error ? error.message : 'Não foi possível enviar a mensagem.';
     settlePresentation(presentation, true);
     if (!turn.accepted) {
-      // No acceptance acknowledgement: retain the prompt for a manual retry,
-      // with the same turn ID. Never automatically resend a possibly accepted turn.
+      // No acceptance acknowledgement: retain the prompt for a manual retry.
+      // A transport failure keeps the turn ID; never automatically resend a possibly accepted turn.
       owner.draft = owner.draft ? `${content}\n${owner.draft}` : content;
       owner.replyToMessageId ??= replyToMessageId;
       owner.files = [...files, ...owner.files];
-      owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      owner.messages = replaceMessageId ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      if (editing) owner.editing = editing;
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
       if (selected.value === owner) resizeComposer();
     } else {
@@ -2015,6 +2095,11 @@ watch(() => props.spokenReminders, configureSpokenReminders);
 watch(() => props.nativeVoiceActive, active => { if (active) stopSpokenReminder(); });
 
 function handleKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && selected.value.editing) {
+    event.preventDefault();
+    cancelEdit();
+    return;
+  }
   if (event.key === 'Escape' && transcription.isBusy.value) {
     event.preventDefault();
     cancelRecording();
@@ -2460,10 +2545,14 @@ onBeforeUnmount(() => {
             :activity-state="toolStatusState === 'completed' ? 'completed' : toolStatusState === 'failed' ? 'failed' : 'working'"
             :research-sites="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id ? selectedResearchSites : null"
             :resolve-video="resolveVideo"
+            :can-edit="canEditMessage(message)"
+            :can-resend="canEditMessage(message) && hasNoAnswer(message)"
             @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
             @stop-playback="stopPlayback"
+            @edit="startEdit"
+            @resend="resendMessage"
           />
           <BackgroundResearchStatus :job="selectedJobByMessage.get(message.serverId ?? message.id)"
             :cancelling="cancellingResearch" @cancel="stopBackgroundResearch" />
@@ -2489,6 +2578,10 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
+        <div v-if="selected.editing" class="composer-edit" role="status">
+          <span>{{ editNotice }}</span>
+          <button type="button" aria-label="Cancelar edição" title="Cancelar edição" @click="cancelEdit">×</button>
+        </div>
         <p v-if="spokenActionFeedback && spokenActionFeedback.conversationId === conversationId" class="composer-hint" role="status">{{ spokenActionFeedback.text }}</p>
         <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
           <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
