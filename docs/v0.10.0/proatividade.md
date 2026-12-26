@@ -24,10 +24,32 @@ Uma fonte de Sentinel, `initiative`, uma rodada por dia. Três passos, com separ
 1. **Pensar.** Um modelo sem ferramentas lê memórias vigentes, planos em aberto, lembretes e compromissos próximos, as lições e os assuntos já investigados. Devolve até duas perguntas que valem pesquisa, cada uma com o motivo e as memórias que a sustentam, ou nenhuma.
    A rodada cabe em 40 mil caracteres: lembretes (até 12 mil), depois o que está perto no tempo (últimos 30 dias ou próximos 60, até 15 mil) e, com o resto, uma fatia de todas as outras memórias que anda a cada dia, agrupada por pessoa principal e com os planos abertos primeiro. Onde a fatia parou fica no cursor, junto do livro de assuntos; cursor antigo (só a lista) continua valendo. Com 1.500 memórias de cerca de 140 caracteres, todas passam em até 10 rodadas.
    O juiz não recebe o bloco inteiro: recebe as memórias que sustentam o assunto e o que a busca nova encontra para ele e a pergunta (até 6 mil caracteres).
-2. **Investigar.** O pesquisador das tarefas programadas recebe **só a pergunta pública**. Nenhum dado pessoal vai para a busca. O código recusa pergunta que contenha nome de pessoa conhecida, e-mail, telefone ou endereço.
+2. **Investigar.** O pesquisador das tarefas programadas recebe **só a pergunta pública**. Nenhum dado pessoal vai para a busca. O código recusa pergunta que contenha nome completo de pessoa conhecida (ou, para um primeiro nome que também é palavra comum, só quando ele aparece com inicial maiúscula no meio da frase), e-mail, telefone, CEP ou endereço (rua, avenida e similares seguidos de número). Leis, resoluções, versões, anos, datas e preços não são recusados. Pessoas são as entidades de tipo vazio, `pessoa`, `pessoas`, `person` ou `people`; `personagem` não conta.
 3. **Julgar.** Um modelo sem ferramentas cruza o que foi achado com o contexto pessoal: vale para ele? ele já sabe? muda algo que ele faria agora? Avisa em até 400 caracteres, dizendo por que pensou nisso e a fonte, ou fica em silêncio com motivo.
 
 O registro dos assuntos (pergunta, resultado, motivo e quando rever) fica no cursor da fonte. Um assunto não volta antes da data de revisão. `sentinel_history` explica por que avisou ou calou.
+
+Cada rodada grava um motivo. Silêncio normal não avisa e não gera alarme; falha técnica é repetida na própria rodada e, depois de três dias seguidos sem rodada bem-sucedida, gera um único aviso na conversa, que só se repete depois de um novo sucesso seguido de nova falha.
+
+| Motivo | Tipo | O que acontece |
+| --- | --- | --- |
+| `nothing_to_ask` | Normal | O modelo não viu assunto que valha pesquisa. Volta amanhã. |
+| `no_new_subject` | Normal | Os assuntos da rodada já foram investigados e ainda não chegou a data de revisão. |
+| `daily_limit_reached` | Normal | O limite diário de avisos do Sentinel foi atingido. Volta amanhã. |
+| `contains_email`, `contains_phone`, `contains_postal_code`, `contains_street_number`, `contains_person_name` | Normal (proteção) | A pergunta não vai para a busca. Fica no registro como recusada e o assunto pode voltar em outra rodada. |
+| `nothing_found` | Normal | A pesquisa não trouxe fonte com link. O assunto é revisto na data indicada pelo modelo. |
+| Motivo do juiz, como `not_relevant` ou `already_known` | Normal | O juiz decidiu que não vale avisar agora. O assunto espera a data de revisão. |
+| `reason_invalid` | Normal, registrado | O juiz devolveu um motivo ilegível. Conta como silêncio; o assunto espera a revisão. |
+| `text_invalid` | Normal, registrado | O aviso veio vazio, longo demais ou com caractere de controle. É descartado; o assunto espera a revisão. |
+| `research_failed` | Falha | Uma pesquisa falhou mesmo após nova tentativa. A pergunta volta no dia seguinte; a rodada é repetida em 1 hora, até três vezes por dia. |
+| `model_output_invalid` | Falha | O modelo respondeu algo que não é JSON válido. Repetida em 1 hora, até três vezes por dia. A posição da fatia avança, para que uma fatia ruim não trave a rotação. |
+| `evaluation_timeout` | Falha | A rodada passou de 6 minutos (limite próprio da iniciativa). Repetida em 1 hora, até três vezes por dia. Nova pergunta só começa nos 3 primeiros minutos. |
+| `evaluation_failed` | Falha | Erro interno na rodada. Repetida em 1 hora, até três vezes por dia. |
+| `memory_read_failed` | Falha | Não foi possível ler as memórias ou as lições. Repetida em 1 hora, até três vezes por dia. |
+
+Três dias seguidos com falha (sem nenhuma rodada bem-sucedida) geram uma mensagem na conversa com o motivo da última falha. Depois de um sucesso, a mensagem pode voltar, caso a falha volte. Fora disso, nenhuma falha técnica aparece na conversa.
+
+`sentinel_history` traz o bloco `initiative`: os dez assuntos mais recentes com data, resultado e motivo em linguagem simples, a próxima rodada, quanto da memória já passou pela rotação neste ciclo (`covered` de `pool`) e a falha atual, se houver. Em uma rodada, a iniciativa tem 6 minutos e a concessão do Sentinel dura 9 minutos.
 
 Ela não envia mensagem, não compra, não cria compromisso e não entra em conta. Só pesquisa e avisa.
 
