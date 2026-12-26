@@ -185,6 +185,8 @@ test('processing interruption keeps the microphone and predecessor until its pro
   assert.match(resolve, /VoiceInterruptionDisposition\.REPLACE[\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
   assert.match(resolve, /VoiceInterruptionDisposition\.STOP\s*->\s*\{\s*owner\.stopReading\(\)/);
   assert.match(resolve, /VoiceInterruptionDisposition\.RESUME\s*->\s*\{[\s\S]*?sink\.resumePlayback\(\)/);
+  // The volume poll must end with the turn: the backend outlives a turn, so a stale poll could stop a later answer.
+  assert.match(runtime, /volumeOver\.set\(true\); setOutputHeld\(false\)\s*response\?\.playing = false/);
   assert.doesNotMatch(processing, /requestCancellation\(|cancelSession\(|\bbeep\(/);
   assert.match(retire, /candidate\.await\(\)/);
   assert.match(retire, /response\.processing=false/);

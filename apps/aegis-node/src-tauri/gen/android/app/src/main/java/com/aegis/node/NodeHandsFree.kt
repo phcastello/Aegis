@@ -1375,6 +1375,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                     research?.voiceSessionId ?: prepared?.context?.voiceSessionId ?: session,research?.jobId,
                     if(research==null)capturedSpeechFloor else null) else null
                 var turnOutcome="failed"
+                // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
+                val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
                 try {
                     val active=synchronized(lock){
                         check(current(generation) && !sessionCancelled)
@@ -1384,7 +1386,6 @@ internal class HandsFreeRuntime(private val context:Context) {
                     var playbackCompletedAt:Long?=null
                     lateinit var sink: HandsFreePcmSink
                     // Zero output holds her speech; the notice and the hold end with this answer.
-                    var volumeDrained = false
                     val volumeHold = HandsFreeOutputHold(
                         readZero = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
                         now = { SystemClock.elapsedRealtime() },
@@ -1397,7 +1398,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     )
                     val volumePoll = object : Runnable {
                         override fun run() {
-                            if (volumeDrained || volumeHold.isOver || !ownsTurn(generation,session,active)) {
+                            if (volumeOver.get() || volumeHold.isOver || !ownsTurn(generation,session,active)) {
                                 if (volumeHold.isHeld) setOutputHeld(false)
                                 return
                             }
@@ -1412,7 +1413,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             when(event) {
                                 "player_play_called" -> response?.playing = true
                                 "player_drained" -> {
-                                    volumeDrained=true
+                                    volumeOver.set(true)
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
@@ -1547,6 +1548,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                 }finally {
                     command.fill(0)
+                    volumeOver.set(true); setOutputHeld(false)
                     response?.playing = false
                     try {
                         if(response!=null) {
