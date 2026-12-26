@@ -144,6 +144,8 @@ Para outro lote no mesmo formato, repita `import` com a pasta e as decisões del
 
 `memory_remember` aceita `mode` e `timeText`, para um plano entrar como plano.
 
+**O que se faz aos poucos.** Uma leitura, um jogo, um curso, uma obra ou um tratamento tem uma única afirmação de andamento, que cresce com `revise` e guarda os marcos anteriores. O avanço conta mesmo quando vem dentro de uma pergunta. O que a assistente só sugeriu não entra como fato. Para isso o extrator pensa antes de responder (`Careful`) e tem ao menos 8.000 tokens de saída. Medido em 26/12/2026 com Haiku 5.5 em nove conversas inventadas: antes, o jogo gerava três frases soltas sem os marcos; depois, uma afirmação com todos eles, e as três conversas sem nada a guardar continuaram vazias. Cada mensagem levou no máximo 14 segundos, em segundo plano.
+
 ## 4. Relações e índices
 
 `memory_relations` continua sendo gravada a partir das afirmações, só para as que são `Actual`, `Firm` e `Stated`. Ela alimenta o Neo4j e mantém a volta possível. A conversa recebe afirmações, nunca a relação solta. O Neo4j é comparado com a consulta por `memory_participants` antes de qualquer decisão sobre ele.

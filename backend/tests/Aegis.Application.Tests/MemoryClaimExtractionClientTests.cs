@@ -29,6 +29,10 @@ public sealed class MemoryClaimExtractionClientTests
         var root = payload.RootElement;
         Assert.False(root.GetProperty("store").GetBoolean());
         // The context may be embedded as an escaped string, so the checks are on names and values only.
+        // Thinking counts as output: a small limit would cut the JSON.
+        Assert.True(root.GetProperty("max_output_tokens").GetInt32() >= 8000);
+        // Something done little by little has one claim that grows, even when the progress comes inside a question.
+        Assert.Contains("andamento", handler.Body);
         Assert.Contains("ownerName", handler.Body);
         Assert.Contains("Teodora", handler.Body);
         Assert.Contains(messageId.ToString(), handler.Body);
