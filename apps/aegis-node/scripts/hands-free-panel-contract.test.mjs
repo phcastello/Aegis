@@ -135,8 +135,8 @@ test('interruption availability uses accessibility rather than a separate visibl
   assert.match(panel, /visualizer\?\.contentDescription=if\(active\)/);
   assert.match(panel, /visualizer\?\.importantForAccessibility=if\(active\)View\.IMPORTANT_FOR_ACCESSIBILITY_YES/);
   assert.match(panel, /updateErrorLabel\(\);visualizer\?\.state\(presentation\.state\)/);
-  assert.match(panel, /label\?\.text=if\(error\)presentation\.state\.label else ""/);
-  assert.match(panel, /label\?\.visibility=if\(error\)View\.VISIBLE else View\.GONE/);
+  assert.match(panel, /label\?\.text=if\(error\)presentation\.state\.label else notice \?: ""/);
+  assert.match(panel, /label\?\.visibility=if\(error\|\|notice!=null\)View\.VISIBLE else View\.GONE/);
   const layout = panel.slice(panel.indexOf('override fun onCreateContentView('), panel.indexOf('override fun onShow('));
   assert.match(layout, /text="Aegis"[^\n]*gravity=Gravity\.CENTER/);
   assert.doesNotMatch(layout, /text=presentation\.state\.label|Button\(|text="×"|setMargins\(dp\(52\)/);
@@ -184,7 +184,7 @@ test('processing interruption keeps the microphone and predecessor until its pro
   assert.match(resolve, /owner\.generationInterruption\(\)/);
   assert.match(resolve, /VoiceInterruptionDisposition\.REPLACE[\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
   assert.match(resolve, /VoiceInterruptionDisposition\.STOP\s*->\s*\{\s*owner\.stopReading\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.RESUME\s*->\s*\{\s*sink\.resumePlayback\(\)/);
+  assert.match(resolve, /VoiceInterruptionDisposition\.RESUME\s*->\s*\{[\s\S]*?sink\.resumePlayback\(\)/);
   assert.doesNotMatch(processing, /requestCancellation\(|cancelSession\(|\bbeep\(/);
   assert.match(retire, /candidate\.await\(\)/);
   assert.match(retire, /response\.processing=false/);

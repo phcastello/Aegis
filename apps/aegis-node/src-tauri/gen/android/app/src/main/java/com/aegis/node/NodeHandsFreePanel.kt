@@ -255,8 +255,14 @@ internal fun handsFreePanelKeepsScreenOn(state:HandsFreePanelState,visible:Boole
     }
 
 /** A terminal error survives a queued return-to-listening until dismissal or a new presentation. */
+internal const val HANDSFREE_VOLUME_ZERO_NOTICE = "Volume zerado. Aumente para me ouvir."
+/** The notice sits under the visualizer only while she is held by zero output. */
+internal fun handsFreeVolumeNotice(state: HandsFreePanelState, outputHeld: Boolean): String? =
+    if (state == HandsFreePanelState.SPEAKING && outputHeld) HANDSFREE_VOLUME_ZERO_NOTICE else null
+
 internal class HandsFreePanelPresentation {
     class Snapshot internal constructor(val session:String?)
+    var outputHeld=false
     @Volatile private var activeSnapshot:Snapshot?=null
     var state=HandsFreePanelState.IDLE
         private set

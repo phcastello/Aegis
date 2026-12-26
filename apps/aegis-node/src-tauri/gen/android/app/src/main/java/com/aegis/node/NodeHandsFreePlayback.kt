@@ -53,7 +53,8 @@ internal class HandsFreePlayback(
         sessionFocus: (() -> Boolean)? = null,
         spectrumSession: String? = null,
         maximumFrames: Long = 24000L * 180,
-        onPlaybackStage: (String) -> Unit = {}
+        onPlaybackStage: (String) -> Unit = {},
+        beforeFirstSound: () -> Unit = {}
     ): HandsFreePcmSink {
         val token = generation.incrementAndGet()
         lateinit var stream: HandsFreeStreamingPcmSink
@@ -95,7 +96,8 @@ internal class HandsFreePlayback(
             boostSpeechVolume = echo != null,
             spectrumSession = spectrumSession,
             maximumFrames = maximumFrames,
-            onPlaybackStage = onPlaybackStage
+            onPlaybackStage = onPlaybackStage,
+            beforeFirstSound = beforeFirstSound
         )
         active.getAndSet(stream)?.abort()
         if (generation.get() != token) { stream.abort(); active.compareAndSet(stream, null) }
