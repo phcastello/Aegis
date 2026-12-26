@@ -23,7 +23,7 @@ namespace Aegis.Infrastructure.Sentinels;
 public sealed record InitiativeMemory(Guid Id, string Line, string Key, bool Near);
 
 // What the owner's life says this round. BlockedNames are the owner's name and people known to memory: never public search terms.
-// BlockedWords are single words of those names; they block only where the question writes them capitalised mid-sentence.
+// BlockedWords are single words of those names; they block wherever the question writes them capitalised.
 public sealed record InitiativeContext(IReadOnlyList<InitiativeMemory> Memories, IReadOnlyList<string> Reminders, IReadOnlyList<string> BlockedNames,
     IReadOnlyList<string>? BlockedWords = null);
 
@@ -33,7 +33,8 @@ public sealed record InitiativeEntry(string Subject, string? Question, string Ou
 // Initiative: once a day the model asks what the owner's life raises, researches only the public question and tells what matters.
 public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher, IAegisModelClient model,
     Func<DateTimeOffset, CancellationToken, Task<InitiativeContext>> readContext, INoticeLessons? lessons = null,
-    TimeProvider? clock = null, ILogger<InitiativeSource>? log = null, MemoryClaimRetriever? claims = null) : IContextualSentinelSource
+    TimeProvider? clock = null, ILogger<InitiativeSource>? log = null, MemoryClaimRetriever? claims = null,
+    TimeSpan? roundLimit = null) : IContextualSentinelSource
 {
     public const string SourceKind = "initiative";
     // Every round records one of these: InitiativeSelected, or the reason code of a silent round.
@@ -54,8 +55,13 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private static readonly TimeSpan NewQuestionUntil = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan RetryAfter = TimeSpan.FromHours(1);
     public static readonly TimeSpan RoundLimit = TimeSpan.FromMinutes(6);
+    // The source stops before the worker cuts the round, so a notice already found is still saved and the cursor written.
+    private readonly TimeSpan sourceLimit = roundLimit ?? RoundLimit - TimeSpan.FromSeconds(30);
     private const int LedgerLimit = 60;
     private static readonly HashSet<string> PersonKinds = new(StringComparer.OrdinalIgnoreCase) { "pessoa", "pessoas", "person", "people" };
+    // Capitalised words that are interrogatives or articles: never a person's name in a question.
+    private static readonly HashSet<string> Interrogatives = new(["qual", "quais", "quando", "onde", "como", "quanto", "quantos", "quantas",
+        "quem", "porque", "uma", "uns", "umas"]);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }; // accents as letters: fewer tokens
 
@@ -93,9 +99,11 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private sealed record ThinkOutput(List<ThinkItem>? Items);
     private sealed record ThinkItem(string? Subject, string? PublicQuestion, string? Why, int? RevisitDays, List<int>? Supports);
     // The cursor keeps the ledger and where the rotating slice stopped. A plain ledger array (older cursor) is still read.
-    // Failure fields count technical failures of the day and of the streak; Covered and Pool measure the memory rotation.
+    // Failure fields count technical failures of the day and of the streak; FailingStage is the stage of the last failure.
+    // Covered and Pool measure the memory rotation.
     private sealed record State(List<InitiativeEntry> Ledger, string? Position, DateOnly? Day = null, int Failures = 0,
-        DateOnly? FailingSince = null, bool Reported = false, string? LastFailure = null, int Covered = 0, int Pool = 0);
+        DateOnly? FailingSince = null, bool Reported = false, string? LastFailure = null, int Covered = 0, int Pool = 0,
+        string? FailingStage = null);
     private sealed record JudgeOutput(bool? Notify, string? Reason, string? Text);
 
     public string Kind => SourceKind;
@@ -109,14 +117,16 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         if (context.AvailableNotices <= 0) return Silent(cursor, "daily_limit_reached");
         var now = clock?.GetUtcNow() ?? DateTimeOffset.UtcNow;
         var state = ReadState(cursor);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(sourceLimit);
         try
         {
-            return await RunAsync(state, context.AvailableNotices, now, ct);
+            return await RunAsync(state, context.AvailableNotices, now, limit.Token);
         }
-        catch (Exception error) when (Technical(error, ct) is { } code)
+        catch (Exception error) when (Technical(error, limit.Token) is { } code)
         {
             log?.LogWarning("Initiative round failed: {Exception}.", error.GetType().Name);
-            return Finish(state, code, [], "", DateOnly.FromDateTime(now.UtcDateTime), now);
+            return Finish(state, code, "think", new HashSet<string>(), [], "", DateOnly.FromDateTime(now.UtcDateTime), now);
         }
     }
 
@@ -191,6 +201,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 "contains_phone" => "telefone",
                 "contains_postal_code" => "CEP",
                 "contains_street_number" => "endereço",
+                "contains_document_number" => "documento ou cartão",
                 _ => "nome de pessoa",
             };
             return "não pesquisou, a pergunta tinha " + what;
@@ -209,6 +220,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     {
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var ledger = state.Ledger;
+        // The stages that completed this round. A failure of a stage is cleared only when that stage completes.
+        var worked = new HashSet<string>();
         InitiativeContext personal;
         List<string> lessonTexts;
         try
@@ -219,7 +232,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         catch (Exception error) when (error is not OperationCanceledException)
         {
             log?.LogWarning("Initiative memory read failed: {Exception}.", error.GetType().Name);
-            return Finish(state, "memory_read_failed", [], "", today, now);
+            return Finish(state, "memory_read_failed", "think", worked, [], "", today, now);
         }
         var reminders = Fit(personal.Reminders, reminder => reminder, RemindersBudget);
         var (window, position, pool, shown) = Window(personal.Memories, reminders.Sum(reminder => reminder.Length), state.Position);
@@ -228,16 +241,18 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         // A failed round still moves the position, so one bad slice cannot block the rotation forever.
         var moved = state with { Position = position, Covered = covered, Pool = pool };
         List<Question> questions;
-        try { questions = await ThinkAsync(window, reminders, lessonTexts, ledger, now, ct); }
+        try { questions = await ThinkAsync(window, reminders, lessonTexts, ledger, now, ct); worked.Add("think"); }
         catch (Exception error) when (Technical(error, ct) is { } code)
         {
-            return Finish(moved, code, [], "", today, now);
+            return Finish(moved, code, "think", worked, [], "", today, now);
         }
-        if (questions.Count == 0) return Finish(moved, null, [], "nothing_to_ask", today, now);
+        if (questions.Count == 0) return Finish(moved, null, null, worked, [], "nothing_to_ask", today, now);
 
         var observations = new List<SentinelObservation>();
         var round = "no_new_subject";
         string? failure = null;
+        string? failedStage = null;
+        var stage = "research";
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         foreach (var question in questions)
         {
@@ -256,6 +271,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             {
                 // The researcher gets only the public question: no history, no memory and none of the owner's own sentences about notices.
                 // One failed question is tried again tomorrow and does not cost the other one its turn.
+                stage = "research";
                 SentinelTaskRound research;
                 try
                 {
@@ -269,10 +285,13 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 catch (SentinelSourceException error) when (error.Authentication is null)
                 {
                     log?.LogWarning("Initiative research failed: {Code}", error.Code);
-                    ledger = Record(ledger, question with { RevisitDays = 1 }, question.PublicQuestion, "silent", "research_failed", today);
+                    // Due today: the subject may be asked again the same day while the day's retries last.
+                    ledger = Record(ledger, question with { RevisitDays = 0 }, question.PublicQuestion, "silent", "research_failed", today);
                     failure = "research_failed";
+                    failedStage = "research";
                     continue;
                 }
+                worked.Add("research");
                 var facts = research.Facts.Where(fact => fact.Links.Count > 0).Take(MaximumFacts).ToList();
                 if (facts.Count == 0)
                 {
@@ -281,7 +300,9 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                     continue;
                 }
 
+                stage = "judge";
                 var verdict = await JudgeAsync(question, facts, personal, lessonTexts, ct);
+                worked.Add("judge");
                 var notify = verdict.Notify && verdict.Text is not null && observations.Count < available;
                 ledger = Record(ledger, question, question.PublicQuestion, notify ? "notified" : "silent", verdict.Reason, today);
                 if (!notify) { round = verdict.Reason; continue; }
@@ -297,29 +318,35 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             {
                 // Notices already found in this round are still delivered; the rest waits for the retry.
                 failure = code;
+                failedStage = stage;
                 break;
             }
         }
-        return Finish(moved with { Ledger = ledger }, failure, observations, round, today, now);
+        return Finish(moved with { Ledger = ledger }, failure, failedStage, worked, observations, round, today, now);
     }
 
     // Writes the round into the cursor and tells the worker when to come back. A technical failure is retried in an hour, at most
-    // three times a day. Three days in a row without a successful round raise one incident, again only after a success.
-    private static SentinelSourceBatch Finish(State state, string? failure, List<SentinelObservation> observations, string round,
-        DateOnly today, DateTimeOffset now)
+    // three times a day. A streak of failures raises one incident after three days. The streak ends only when the stage that
+    // failed completes again; rounds that never reach that stage keep the streak, count its days and do not add retries.
+    private static SentinelSourceBatch Finish(State state, string? failure, string? stage, HashSet<string> worked,
+        List<SentinelObservation> observations, string round, DateOnly today, DateTimeOffset now)
     {
-        // A round that found a notice worked, even if one question failed.
-        if (observations.Count > 0) failure = null;
+        // A stage that completed this round is not failing, even when another question of it failed.
+        if (failure is not null && stage is not null && worked.Contains(stage)) failure = null;
+        var streakStage = state.FailingStage ?? "think";
+        var streak = state.FailingSince is { } open && !worked.Contains(streakStage) ? open : (DateOnly?)null;
+        var failing = failure ?? (streak is not null ? state.LastFailure : null);
+        var since = streak ?? (failure is not null ? today : null);
+        var reported = streak is not null && state.Reported;
         var failures = state.Day == today ? state.Failures : 0;
-        DateOnly? since = failure is null ? null : state.FailingSince ?? today;
-        var reported = failure is not null && state.Reported;
+        if (failure is not null) failures++;
         string? incident = null;
-        if (failure is not null)
+        if (failing is not null && !reported && since is { } start && today.DayNumber - start.DayNumber >= 2) { incident = failing; reported = true; }
+        var next = state with
         {
-            failures++;
-            if (!reported && since is { } start && today.DayNumber - start.DayNumber >= 2) { incident = failure; reported = true; }
-        }
-        var next = state with { Day = today, Failures = failures, FailingSince = since, Reported = reported, LastFailure = failure };
+            Day = today, Failures = failures, FailingSince = since, Reported = reported, LastFailure = failing,
+            FailingStage = failure is not null ? stage : streak is not null ? streakStage : null,
+        };
         var recheck = failure is not null && failures <= MaximumRetriesPerDay ? now + RetryAfter : (DateTimeOffset?)null;
         return new(Serialize(next), observations, Round: observations.Count > 0 ? InitiativeSelected : failure ?? round,
             RecheckAt: recheck, Incident: incident);
@@ -441,6 +468,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         if (EmailPattern().IsMatch(question)) return "contains_email";
         if (PhonePattern().IsMatch(question)) return "contains_phone";
         if (PostalPattern().IsMatch(question)) return "contains_postal_code";
+        if (DocumentPattern().IsMatch(question)) return "contains_document_number";
         var folded = Fold(question);
         if (StreetPattern().IsMatch(folded)) return "contains_street_number";
         foreach (var name in blockedNames)
@@ -449,8 +477,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             if (word.Length >= 2 && Regex.IsMatch(folded, @"(?<![\p{L}\p{N}])" + Regex.Escape(word) + @"(?![\p{L}\p{N}])"))
                 return "contains_person_name";
         }
-        // A first name that is also a common word ("Marta", a brand) blocks only when it is written capitalised mid-sentence.
-        var capitalised = MidSentenceWords().Matches(question).Where(match => char.IsUpper(match.Value[0])).Select(match => Fold(match.Value)).ToHashSet();
+        // A first name that is also a common word ("Marta", a brand) blocks when it is written capitalised, even at a sentence start.
+        var capitalised = CapitalisedWords().Matches(question).Select(match => Fold(match.Value)).Where(word => !Interrogatives.Contains(word)).ToHashSet();
         if (blockedWords.Any(word => capitalised.Contains(Fold(word)))) return "contains_person_name";
         return null;
     }
@@ -509,21 +537,26 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     [GeneratedRegex(@"[\w.+-]+@[\w-]+(\.[\w-]+)+")]
     private static partial Regex EmailPattern();
 
-    // Brazilian phone: DDD (two digits) then 8 or 9 digits, optionally with +55. Years, dates, laws and prices do not have that shape.
-    [GeneratedRegex(@"(?<![\d.,/:-])(?:\+\d{2}[\s.-]?)?\(?\d{2}\)?[\s.-]?\d{4,5}[\s.-]?\d{4}(?!\d)")]
+    // Brazilian phone: DDD then 8 or 9 digits, optionally with +55; a foreign +code with its digits; a 9-digit "98765-4321".
+    // A year range such as 2019-2026 is not a phone.
+    [GeneratedRegex(@"(?<![\d.,/-])(?:\+\d{2}[\s.-]?)?\(?\d{2}\)?[\s.-]?\d{4,5}[\s.-]?\d{4}(?!\d)|\+\d{1,3}(?:[\s.-]?\d){7,}(?!\d)|(?<![\d.,/:-])(?!(?:19|20)\d{2}-(?:19|20)\d{2}(?!\d))\d{4,5}-\d{4}(?!\d)")]
     private static partial Regex PhonePattern();
 
-    // CEP is 12345-678, or eight digits only when the question names the CEP.
-    [GeneratedRegex(@"(?<![\d.,/:-])\d{5}-\d{3}(?!\d)|(?i)\bcep\b\D{0,5}\d{8}(?!\d)")]
+    // CEP is 12345-678, eight digits when the question names the CEP, or any standalone eight-digit run.
+    [GeneratedRegex(@"(?<![\d.,/:-])\d{5}-\d{3}(?!\d)|(?i)\bcep\b\D{0,5}\d{8}(?!\d)|(?<![\d.,/:-])\d{8}(?!\d)")]
     private static partial Regex PostalPattern();
 
-    // A street word, a name and a number ("rua das Flores, 120"). Laws, resolutions, versions and years have no street word before them.
-    [GeneratedRegex(@"\b(rua|avenida|av|alameda|travessa|praca|estrada|rodovia)\.?\s+(?:(?:das?|dos?|de|do|e)\s+)*(?!(?:das?|dos?|de|do|e)\b)\p{L}{2,}(?:\s+\p{L}+){0,3}?,?\s*\d+\b")]
+    // CPF, CNPJ and card numbers with their usual separators.
+    [GeneratedRegex(@"(?<![\d.])\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)|(?<![\d.])\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}(?!\d)|(?<!\d)(?:\d{4}[\s-]){3}\d{4}(?!\d)")]
+    private static partial Regex DocumentPattern();
+
+    // A street word, a name and a number ("rua das Flores, 120" or "rua das Flores, número 120"). Laws, resolutions, versions and years have no street word before them.
+    [GeneratedRegex(@"\b(rua|avenida|av|alameda|travessa|praca|estrada|rodovia)\.?\s+(?:(?:das?|dos?|de|do|e)\s+)*(?!(?:das?|dos?|de|do|e)\b)\p{L}{2,}(?:\s+\p{L}+){0,3}?,?\s*(?:(?:numero|num|n[º°]|n)\.?\s*)?\d+\b")]
     private static partial Regex StreetPattern();
 
-    // Words that start with a capital letter in the middle of a sentence, with their original casing.
-    [GeneratedRegex(@"(?<=[^.!?\s]\s+)\p{L}[\p{L}\p{N}]*")]
-    private static partial Regex MidSentenceWords();
+    // Words written with a capital letter, at a sentence start too, with their original casing.
+    [GeneratedRegex(@"\p{Lu}[\p{L}\p{N}]*")]
+    private static partial Regex CapitalisedWords();
 
     [GeneratedRegex(@"^[a-z_]{3,40}$")]
     private static partial Regex ReasonCode();

@@ -113,7 +113,7 @@ public sealed class InitiativeSourceTests
     }
 
     [Fact]
-    public async Task AFailedResearchIsTriedAgainTomorrowAndKeepsTheOtherQuestion()
+    public async Task AFailedResearchIsTriedAgainTodayAndKeepsTheOtherQuestion()
     {
         var text = "A escola publicou que a matrícula abre em 12 de março, segundo o próprio site oficial.";
         var two = JsonSerializer.Serialize(new
@@ -127,7 +127,42 @@ public sealed class InitiativeSourceTests
         Assert.Equal("Prazo da matrícula", Assert.Single(batch.Observations).Subject);
         using var ledger = JsonDocument.Parse(batch.Cursor!);
         var failed = ledger.RootElement.GetProperty("ledger").EnumerateArray().Single(x => x.GetProperty("reason").GetString() == "research_failed");
-        Assert.Equal(DateOnly.FromDateTime(Now.UtcDateTime).AddDays(1).ToString("yyyy-MM-dd"), failed.GetProperty("next").GetString());
+        Assert.Equal(DateOnly.FromDateTime(Now.UtcDateTime).ToString("yyyy-MM-dd"), failed.GetProperty("next").GetString());
+    }
+
+    [Fact]
+    public async Task AResearchStreakRaisesOneWarningAndStaysWhileRoundsNeverResearch()
+    {
+        string? cursor = null;
+        var incidents = new List<string?>();
+        for (var day = 0; day < 3; day++)
+        {
+            var clock = Now.AddDays(day);
+            var failed = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher { FailFirst = true }, clock: clock)
+                .ReadAsync(cursor, null, Context(), default);
+            Assert.Equal("research_failed", failed.Round);
+            Assert.Equal(clock.AddHours(1), failed.RecheckAt);
+            // The same-day retry asks nothing, so the research stage does not run and the streak stays.
+            var quiet = await Source(new QueueModel("{\"items\":[]}"), new FakeResearcher(), clock: clock.AddHours(1))
+                .ReadAsync(failed.Cursor, null, Context(), default);
+            Assert.Equal("nothing_to_ask", quiet.Round);
+            Assert.NotNull(InitiativeSource.ReadStatus(quiet.Cursor!, Now).Problem);
+            incidents.Add(failed.Incident ?? quiet.Incident);
+            cursor = quiet.Cursor;
+        }
+        Assert.Equal(new string?[] { null, null, "research_failed" }, incidents);
+    }
+
+    [Fact]
+    public async Task AResearchThatWorksAgainEndsTheStreak()
+    {
+        var failed = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30)), new FakeResearcher { FailFirst = true })
+            .ReadAsync(null, null, Context(), default);
+        Assert.NotNull(InitiativeSource.ReadStatus(failed.Cursor!, Now).Problem);
+
+        var worked = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant")),
+            new FakeResearcher(), clock: Now.AddDays(1)).ReadAsync(failed.Cursor, null, Context(), default);
+        Assert.Null(InitiativeSource.ReadStatus(worked.Cursor!, Now).Problem);
     }
 
     [Fact]
@@ -150,6 +185,9 @@ public sealed class InitiativeSourceTests
     [InlineData("Quais datas valem: 25/12/2026 e 01/01/2027 para a matrícula?")]
     [InlineData("Quanto custa a taxa de R$ 1.234.567,89 no edital de bolsas?")]
     [InlineData("Qual o prazo da matrícula do curso de rua técnica de enfermagem?")]
+    [InlineData("Qual é a Regra número 198 para a matrícula de bolsas?")]
+    [InlineData("Qual o horário da Praça da Sé em São Paulo para a matrícula?")]
+    [InlineData("Quais avenidas de Curitiba têm obras previstas em 2027?")]
     public async Task AQuestionCitingALawDateOrPriceIsResearched(string question)
     {
         Assert.Null(await RefusalOf(question));
@@ -161,6 +199,15 @@ public sealed class InitiativeSourceTests
     [InlineData("Qual o telefone (11) 98765-4321 da secretaria de matrícula?", "contains_phone")]
     [InlineData("Qual o telefone +55 11 98765-4321 do posto de saúde?", "contains_phone")]
     [InlineData("Qual o CEP 12345-678 da unidade de matrícula?", "contains_postal_code")]
+    [InlineData("Qual o prazo de entrega na rua das Flores, número 120 em Curitiba?", "contains_street_number")]
+    [InlineData("Qual o prazo de entrega na rua das Flores, n. 120 em Curitiba?", "contains_street_number")]
+    [InlineData("Qual o telefone 98765-4321 da secretaria de matrícula?", "contains_phone")]
+    [InlineData("Qual o telefone:11987654321 da secretaria de matrícula?", "contains_phone")]
+    [InlineData("Qual o telefone +351 912 345 678 do consulado?", "contains_phone")]
+    [InlineData("Qual o prazo para entregar em 01310100 em São Paulo?", "contains_postal_code")]
+    [InlineData("Qual o prazo para o CPF 123.456.789-09 no cadastro?", "contains_document_number")]
+    [InlineData("Qual o prazo do CNPJ 12.345.678/0001-90 do fornecedor?", "contains_document_number")]
+    [InlineData("Qual o cartão 1234 5678 9012 3456 cobrado na taxa de matrícula?", "contains_document_number")]
     public async Task AStreetPhoneOrPostalCodeIsRefused(string question, string reason)
     {
         Assert.Equal(reason, await RefusalOf(question));
@@ -176,6 +223,12 @@ public sealed class InitiativeSourceTests
     public async Task AFirstNameCapitalisedMidSentenceIsRefused()
     {
         Assert.Equal("contains_person_name", await RefusalOf("Qual é o prazo do exame para a Marta no calendário oficial?"));
+    }
+
+    [Fact]
+    public async Task AFirstNameAtTheStartOfASentenceIsRefused()
+    {
+        Assert.Equal("contains_person_name", await RefusalOf("Marta precisa de visto para estudar em Portugal?"));
     }
 
     [Fact]

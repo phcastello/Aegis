@@ -354,8 +354,11 @@ public sealed class SentinelProcessor(AegisDbContext db, ReminderInterventionSto
         var limit = kind == TaskSource.SourceKind
             ? (await db.Sentinels.AsNoTracking().Where(s => s.Id == claim.Id).Select(s => s.MaxNoticesPerDay).SingleAsync(ct)) ?? int.MaxValue
             : TechnologyNewsSource.MaximumDailyNotices;
-        var cutoff = clock.GetUtcNow().AddDays(-1);
-        var countToday = await sent.CountAsync(d => d.DecidedAt >= cutoff, ct);
+        var now = clock.GetUtcNow();
+        // The initiative counts its notices by the day of their round: saved minutes later, they would still fall in the next daily round's 24 h.
+        var countToday = kind == InitiativeSource.SourceKind
+            ? await sent.CountAsync(d => d.ObservedAt >= new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero), ct)
+            : await sent.CountAsync(d => d.DecidedAt >= now.AddDays(-1), ct);
         if (countToday >= limit) return new(claim.Objective, [], 0, decided);
         // Joined facts were told inside another notice: they are known, but they are not counted as notices.
         var known = await db.SentinelDecisions.AsNoTracking().Where(d => d.SentinelId == claim.Id && d.SourceKind == kind &&

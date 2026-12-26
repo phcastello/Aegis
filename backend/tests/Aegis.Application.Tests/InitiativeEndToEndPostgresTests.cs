@@ -144,14 +144,90 @@ public sealed class InitiativeEndToEndPostgresTests
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<SentinelProcessor>());
     }
 
-    private static InitiativeSource Source(AegisDbContext db, TimeProvider clock, IAegisModelClient model, ISentinelTaskResearcher researcher) =>
-        new(researcher, model, (now, ct) => InitiativeSource.ReadContextAsync(new MemoryStore(db), db, now, ct),
-            null, clock, null, null);
+    [NodePostgresTests.PostgresFact]
+    public Task AQuestionThatTimesOutKeepsTheNoticeOfTheOtherQuestion() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new MovingClock(Start);
+            var model = new ScriptedModel(TwoThinks("Prazo da matrícula", "Bolsas de estudo"), Judge(notify: true, "deadline_near", Notice));
+            var researcher = new PageResearcher { HangAfterFirst = true };
+            var conversationId = await SeedAsync(create);
+            await using (var db = create())
+                await new SentinelService(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher)], clock)
+                    .CreateAsync(conversationId, "", ["initiative"], null, default);
 
-    private static async Task<bool> RoundAsync(Func<AegisDbContext> create, TimeProvider clock, ScriptedModel model, PageResearcher researcher)
+            // The second question never answers: the source ends the round itself, before the worker's own limit.
+            Assert.True(await RoundAsync(create, clock, model, researcher, roundLimit: TimeSpan.FromSeconds(5)));
+            await using var check = create();
+            var notice = await check.ChatMessages.SingleAsync(message => message.Content.Contains(Url));
+            Assert.StartsWith(Notice, notice.Content);
+            using var cursor = JsonDocument.Parse((await check.SentinelSourceStates.SingleAsync(s => s.Kind == "initiative")).Cursor!);
+            var entry = Assert.Single(cursor.RootElement.GetProperty("ledger").EnumerateArray());
+            Assert.Equal("Prazo da matrícula", entry.GetProperty("subject").GetString());
+            Assert.Equal("notified", entry.GetProperty("outcome").GetString());
+        });
+
+    [NodePostgresTests.PostgresFact]
+    public Task TheNextDayRoundRunsAfterTwoNoticesAndTheSameDayStaysLimited() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new MovingClock(Start);
+            var model = new ScriptedModel(TwoThinks("Prazo da matrícula", "Bolsas de estudo"), Judge(notify: true, "deadline_near", Notice),
+                Judge(notify: true, "grant_open", Notice + " Segunda."), Think("Calendário escolar", "Quais datas do calendário escolar valem neste ano?"),
+                Judge(notify: false, "not_relevant"));
+            var researcher = new PageResearcher();
+            var conversationId = await SeedAsync(create);
+            await using (var db = create())
+                await new SentinelService(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher)], clock)
+                    .CreateAsync(conversationId, "", ["initiative"], null, default);
+
+            Assert.True(await RoundAsync(create, clock, model, researcher));
+            await using (var check = create())
+                Assert.Equal(2, await check.SentinelDecisions.CountAsync(d => d.SourceKind == "initiative" && d.Outcome == "notified"));
+
+            // Later the same day the limit holds: no question is asked again.
+            clock.Set(Start.AddHours(2));
+            await SetNextRunAsync(create, Start.AddHours(2));
+            Assert.True(await RoundAsync(create, clock, model, researcher));
+            await using (var check = create())
+                Assert.Contains("daily_limit_reached", await check.SentinelDecisions.Where(d => d.SourceKind == "initiative" && d.Outcome == "round_silent")
+                    .Select(d => d.Reason).ToListAsync());
+
+            // The next daily round runs although the two notices were saved minutes after the first claim.
+            clock.Set(Start.AddDays(1));
+            await SetNextRunAsync(create, Start.AddDays(1));
+            Assert.True(await RoundAsync(create, clock, model, researcher));
+            await using var after = create();
+            Assert.Contains("not_relevant", await after.SentinelDecisions.Where(d => d.SourceKind == "initiative" && d.Outcome == "round_silent")
+                .Select(d => d.Reason).ToListAsync());
+        });
+
+    private static string TwoThinks(string first, string second) => JsonSerializer.Serialize(new
+    {
+        items = new[]
+        {
+            new { subject = first, publicQuestion = "Qual é o prazo oficial da matrícula do curso técnico de enfermagem?", why = "Pode haver prazo que o proprietário não viu.", revisitDays = 30, supports = Array.Empty<int>() },
+            new { subject = second, publicQuestion = "Quais bolsas de estudo técnico abriram inscrições neste semestre?", why = "Pode haver prazo que o proprietário não viu.", revisitDays = 30, supports = Array.Empty<int>() },
+        }
+    });
+
+    private static async Task SetNextRunAsync(Func<AegisDbContext> create, DateTimeOffset nextRun)
     {
         await using var db = create();
-        return await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher)],
+        (await db.Sentinels.SingleAsync()).NextRunAt = nextRun;
+        await db.SaveChangesAsync();
+    }
+
+    private static InitiativeSource Source(AegisDbContext db, TimeProvider clock, IAegisModelClient model, ISentinelTaskResearcher researcher,
+        TimeSpan? roundLimit = null) =>
+        new(researcher, model, (now, ct) => InitiativeSource.ReadContextAsync(new MemoryStore(db), db, now, ct),
+            null, clock, null, null, roundLimit);
+
+    private static async Task<bool> RoundAsync(Func<AegisDbContext> create, TimeProvider clock, ScriptedModel model, PageResearcher researcher,
+        TimeSpan? roundLimit = null)
+    {
+        await using var db = create();
+        return await new SentinelProcessor(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher, roundLimit)],
             new SentinelEvaluator(model), clock).ProcessNextAsync(default);
     }
 
@@ -193,13 +269,17 @@ public sealed class InitiativeEndToEndPostgresTests
     {
         public List<string> Questions { get; } = [];
 
-        public Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
+        // Every question after the first never answers, until the caller cancels it.
+        public bool HangAfterFirst { get; init; }
+
+        public async Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
             CancellationToken ct, bool withLessons = true)
         {
             Questions.Add(objective);
+            if (HangAfterFirst && Questions.Count > 1) await Task.Delay(Timeout.Infinite, ct);
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
                 [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
-            return Task.FromResult(new SentinelTaskRound(Start, [fact], null));
+            return new SentinelTaskRound(Start, [fact], null);
         }
     }
 
