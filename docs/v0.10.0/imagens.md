@@ -8,7 +8,7 @@ Estado: partes 1 (imagens na conversa) e 3 (arquivos mantidos na edição) pront
   then the given ratio is used until the content is loaded." Usamos isso para reservar a caixa
   antes de a imagem chegar, sem salto de layout.
 - WHATWG HTML, `img`: `loading` (`eager`/`lazy`) e `decoding` (`sync`/`async`/`auto`) são dicas para
-  o navegador. Usamos `lazy` e `async` para não bloquear a conversa com imagens longas.
+  o navegador. Usamos `async` e carregamos a prévia só perto da tela (`IntersectionObserver`, margem de 300 px), porque `new Image()` ignora `loading=lazy` para não bloquear a conversa com imagens longas.
 
 Essas fontes são de documentação de plataforma, não de produtos. Não comparamos com como
 mensageiros reais montam grades; essa comparação fica para antes da próxima mudança de layout.
@@ -21,15 +21,14 @@ mensageiros reais montam grades; essa comparação fica para antes da próxima m
 - Uma imagem: caixa com a proporção real (limitada a 320 px de altura e à largura da bolha).
   Sem dimensões no contrato (`width`/`height` nulos), a caixa usa 4:3.
 - Duas ou mais: grade compacta de miniaturas quadradas, até 4 casas, a última com `+N`.
-- Prévia com `?preview=1`; tela cheia com `?inline=1`; original só por download.
-- Prévia que falha cai para o chip de arquivo. A imagem recém-enviada usa o arquivo local e, ao
-  chegar a cópia do servidor, a caixa não muda (mesma proporção 4:3 nos dois casos).
+- Prévia com `?preview=true`; tela cheia com `?inline=true` (o servidor só entende `true` e `false` nesses parâmetros; `1` dá erro 400); original só por download.
+- Prévia que falha cai para o chip de arquivo. A imagem recém-enviada usa o arquivo local, com o tamanho real lido ao escolher o arquivo, e fica na tela até a cópia do servidor ter carregado; a caixa não muda.
 - Visualizador: fundo escuro, ajuste à tela, zoom por botão, toque duplo e pinça, setas e
   deslize entre imagens, fechar por botão, Escape, toque fora da imagem e gesto Voltar do Android.
   O foco volta para a miniatura ao fechar.
 - Tipo de imagem pelos bytes: `image/png`, `image/jpeg`, `image/webp`, `image/gif`. SVG, HTML e o resto nunca são servidos inline nem como prévia (`415` na prévia, `404` no inline).
-- Prévia (`?preview=1`): `ffprobe` lê largura e altura antes de decodificar; recusa mais de 40 Mpx, entrada acima de 25 MiB e prévia acima de 8 MiB. `ffmpeg` gera WebP com lado maior até 1024 px, sem metadados, orientação aplicada, só o primeiro quadro, 20 s, no máximo 2 ao mesmo tempo, mesmo `prlimit` dos vídeos. Cache só no navegador (`private, max-age=31536000, immutable`).
-- Tamanho no anexo: colunas `Width`, `Height` e `SourceUrl` (nulas) em `chat_attachments`, migração aditiva `AddChatAttachmentImageInfo`, registrada em `scripts/publish_dev.py`. Imagens novas têm o tamanho lido do cabeçalho no envio (`ImageSize`, sem decodificar, com a orientação EXIF já aplicada). Imagens antigas ficam nulas e ganham o tamanho na primeira prévia. O app reserva a proporção real; sem tamanho, 4:3. A imagem recém-enviada mostrada do arquivo local segue em 4:3 até recarregar a conversa.
+- Prévia (`?preview=true`): `ffprobe` lê largura e altura antes de decodificar; recusa mais de 64 Mpx, entrada acima de 40 MiB e prévia acima de 8 MiB (fotos de celular de 50 Mpx entram). `ffmpeg` gera WebP com lado maior até 1024 px, sem metadados, orientação aplicada, só o primeiro quadro, 20 s (estourou, responde 404 e o app mostra o arquivo), uma de cada vez, `-max_alloc` de 256 MiB (um PNG tão grande que um quadro passe disso falha com segurança e vira arquivo), mesmo `prlimit` dos vídeos. Cache só no navegador (`private, max-age=31536000, immutable`).
+- Tamanho no anexo: colunas `Width`, `Height` e `SourceUrl` (nulas) em `chat_attachments`, migração aditiva `AddChatAttachmentImageInfo`, registrada em `scripts/publish_dev.py`. Imagens novas têm o tamanho lido do cabeçalho no envio (`ImageSize`, sem decodificar, com a orientação EXIF já aplicada). Imagens antigas ficam nulas e ganham o tamanho na primeira prévia. O app reserva a proporção real; sem tamanho, 4:3.
 - Origem: com `sourceUrl` (só http/https) o app mostra "Fonte: site" sob a imagem.
 - Aparência: a bolha do usuário acompanha a largura da imagem e o texto quebra nela; texto e imagem do assistente têm espaço entre si; o visualizador não mostra "1 de 1" com uma só imagem.
 - Edição com arquivos: o servidor envia ao modelo os arquivos da mensagem substituída depois dos novos; o app mantém a prévia já conhecida das imagens mantidas até o servidor responder.
@@ -40,13 +39,16 @@ mensageiros reais montam grades; essa comparação fica para antes da próxima m
 
 ## Prova do ffmpeg (contêiner descartável, sem rede, arquivos inventados)
 
-Imagem `aegis-dev-backend` (ffmpeg 5.1), mesmos comandos e limites do código (`prlimit --as=1610612736 --cpu=6 --fsize=8388608`; `ffprobe -select_streams v:0 -show_entries stream=width,height`; `ffmpeg -xerror -max_alloc 67108864 -map 0:v:0 -map_metadata -1 -frames:v 1 -vf scale=...1024 -c:v libwebp -q:v 80`).
+Imagem `aegis-dev-backend` (ffmpeg 5.1), mesmos comandos e limites do código (`prlimit --as=1610612736 --cpu=6 --fsize=8388608`; `ffprobe -select_streams v:0 -show_entries stream=width,height`; `ffmpeg -xerror -max_alloc 268435456 -map 0:v:0 -map_metadata -1 -frames:v 1 -vf scale=...1024 -c:v libwebp -q:v 80`).
 
 | Arquivo | Resultado |
 |---|---|
 | JPEG 400x200 com EXIF (rotação 6 e GPS) | 200x400, sem Exif nem GPS na saída (a entrada tinha os dois) |
 | PNG que declara 100000x100000 | `ffprobe` recusa o tamanho; sem prévia |
-| PNG real 9000x9000 (81 Mpx) | recusado pelo limite de 40 Mpx antes de decodificar |
+| PNG real 9000x9000 (81 Mpx) | recusado pelo limite de 64 Mpx antes de decodificar |
+| JPEG 8160x6120 (50 Mpx), medido em contêiner sem rede com 512 MB | prévia em cerca de 2 s; pico de memória 90 MB (21 MB com `-lowres`, não usado) |
+| PNG 8160x6120 (50 Mpx) com `-max_alloc` de 64 MiB | falha (quadro de 150 MB); com 256 MiB passa, pico 170 MB |
+| JPEG 14142x14142 (200 Mpx) | acima do limite: vira arquivo, sem prévia |
 | JPEG truncado | prévia parcial (aviso "overread"), sem erro; é o que o `-xerror` deixa passar |
 | GIF animado 10 quadros | prévia de 1 quadro |
 | Texto renomeado para .jpg | `ffprobe` recusa; sem prévia |
@@ -60,12 +62,12 @@ Parte 2, mesmo contêiner e arquivos inventados (PNG 1x1 e GIF de dois quadros):
 
 - JPEG com mais de 512 KiB de metadados antes do tamanho fica sem largura e altura no envio e ganha na primeira prévia.
 - Imagem enviada com tipo declarado que não é `image/*` ganha o tamanho só na primeira prévia.
-- Pinça tratada por ponteiros, não testada em aparelho físico; o arquivo local da imagem recém-enviada fica até recarregar.
+- Pinça tratada por ponteiros, não testada em aparelho físico.
 - Parte 2 não foi exercida com um provedor de modelo real nem com o app: os testes usam leitores e armazenamento falsos.
 - Persistência do `sourceUrl` no anexo (`ScriptArtifacts.AttachAsync`) não tem teste de banco nesta entrega; a cobertura é por leitura do código.
 - Os testes de `ffmpeg` da parte 2 (animado, reencode) são `FfmpegFact` e pulam no contêiner de testes, que não tem `ffmpeg`; foram conferidos só pelos comandos na imagem `aegis-dev-backend`.
 - O limite de 4 conta só as imagens do `attach_image`, não as de scripts.
-- A reserva de imagem é verificada antes da leitura; duas chamadas paralelas no mesmo turno poderiam passar juntas do limite. Não testado.
+- O lugar da imagem é reservado antes do download e devolvido se falhar, então chamadas paralelas no mesmo turno respeitam o limite de 4 (teste com download parado).
 
 ## Testes
 
