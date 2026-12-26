@@ -219,6 +219,22 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
     invoke.resolve(JSObject(NodeHandsFree.state(activity)))
   }catch(_:Exception){invoke.reject("Não foi possível exportar o ZIP. Escolha outro destino.")}}
  }
+ // Android photo picker (images and videos, no storage permission). Chosen files join the shared-file intake.
+ @Command fun pickMedia(invoke:Invoke) {
+   val intent=Intent("android.provider.action.PICK_IMAGES").putExtra("android.provider.extra.PICK_IMAGES_MAX",20)
+   // No resolveActivity check: package visibility on Android 11+ can hide the system picker from it.
+   try{startActivityForResult(invoke,intent,"pickMediaCallback")}catch(_:ActivityNotFoundException){invoke.reject("Não foi possível abrir a galeria.")}
+ }
+ @ActivityCallback private fun pickMediaCallback(invoke:Invoke,result:ActivityResult) {
+   val data=result.data
+   if(result.resultCode==Activity.RESULT_OK && data!=null){
+     val uris=arrayListOf<Uri>()
+     data.data?.let(uris::add)
+     data.clipData?.let{clip->for(i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)}
+     if(uris.isNotEmpty()) SharedChatAttachments.accept(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris))
+   }
+   invoke.resolve(JSObject())
+ }
  @Command fun takeSharedAttachments(invoke:Invoke) {
    sharedFilesIo.execute {
      invoke.resolve(JSObject(SharedChatAttachments.take(activity).toString()))
