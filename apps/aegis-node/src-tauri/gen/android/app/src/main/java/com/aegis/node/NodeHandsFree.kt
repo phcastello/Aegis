@@ -1003,7 +1003,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     }
                                     VoiceInterruptionDisposition.STOP -> {
                                         owner.stopReading()
-                                        setState("processing","Concluindo resposta…")
+                                        setState("processing","Parei porque você pediu.")
                                     }
                                     VoiceInterruptionDisposition.RESUME -> {
                                         transcriptionStatus="final"
