@@ -112,6 +112,7 @@ fn main() {
             "node_windows_private_jack",
             "node_consume_reminder_open",
             "node_take_shared_attachments",
+            "node_pick_media",
             "node_shared_attachment",
             "install_android_update",
         ]),
