@@ -47,8 +47,9 @@ public sealed class AttachImageTool(
         var sourceText = Text(arguments, "sourceUrl");
         var sourceUrl = string.IsNullOrWhiteSpace(sourceText) ? null : PublicPageReadTool.NormalizeUrl(sourceText);
         if (!string.IsNullOrWhiteSpace(sourceText) && sourceUrl is null) return Error("invalid_source_url");
-        if (context.Artifacts.ImageCount >= MaxImagesPerAnswer) return Error("image_limit");
+        if (!context.Artifacts.TryReserveImage(MaxImagesPerAnswer)) return Error("image_limit");
 
+        var published = false;
         var work = Directory.CreateTempSubdirectory("aegis-attach-");
         try
         {
@@ -64,6 +65,7 @@ public sealed class AttachImageTool(
             var name = FileName(description);
             var staged = await store.StageAsync([new ScriptArtifactFile(name, output)], context, cancellationToken);
             context.Artifacts.PublishImage(name, staged[name], sourceUrl);
+            published = true;
             return new AegisToolResult(true, JsonSerializer.Serialize(new
             {
                 status = "ok", attached = true, description, sourceUrl, message = "Imagem anexada à resposta."
@@ -79,6 +81,7 @@ public sealed class AttachImageTool(
         }
         finally
         {
+            if (!published) context.Artifacts.ReleaseImage();
             work.Delete(true);
         }
     }

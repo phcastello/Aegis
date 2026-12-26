@@ -132,6 +132,23 @@ public sealed class AttachImageToolTests
     }
 
     [Fact]
+    public async Task ParallelCallsCannotPassTheImageLimitTogether()
+    {
+        var release = new TaskCompletionSource();
+        using var handler = new ScriptedHandler(_ => Image(Png), release.Task);
+        var fixture = new Fixture(handler, [IPAddress.Parse("8.8.8.8")]);
+        var calls = Enumerable.Range(0, 6).Select(index =>
+            Task.Run(() => fixture.Tool.ExecuteAsync(Args($"https://{PublicHost}/{index}.png"), fixture.Context))).ToArray();
+        await Task.Delay(300);
+        release.SetResult();
+        var results = await Task.WhenAll(calls);
+
+        Assert.Equal(AttachImageTool.MaxImagesPerAnswer, results.Count(r => r.Success));
+        Assert.Equal(2, results.Count(r => r.ErrorCode == "image_limit"));
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task DiscardsStagedImageWhenTheAnswerFailsAfterIt()
     {
         using var handler = new ScriptedHandler(_ => Image(Png));
@@ -260,14 +277,15 @@ public sealed class AttachImageToolTests
         }
     }
 
-    private sealed class ScriptedHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    private sealed class ScriptedHandler(Func<HttpRequestMessage, HttpResponseMessage> respond, Task? gate = null) : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Requests.Add(request.RequestUri!);
-            return Task.FromResult(respond(request));
+            lock (Requests) Requests.Add(request.RequestUri!);
+            if (gate is not null) await gate;
+            return respond(request);
         }
     }
 }

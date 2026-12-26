@@ -25,8 +25,14 @@ public sealed class ScriptArtifacts : IAsyncDisposable
     private ScriptRecipeReference? latestRecipe;
     private readonly Dictionary<Guid, string> sourceUrls = [];
 
-    /// <summary>Images published by attach_image this turn; the limit per answer is checked by the tool.</summary>
-    public int ImageCount { get; private set; }
+    private int imageCount;
+
+    /// <summary>Takes one of the image places of this answer before the download starts, so parallel calls cannot pass the limit together.</summary>
+    public bool TryReserveImage(int limit) => Interlocked.Increment(ref imageCount) <= limit || Release();
+
+    public void ReleaseImage() => Interlocked.Decrement(ref imageCount);
+
+    private bool Release() { ReleaseImage(); return false; }
 
     public void CheckFileCount(IEnumerable<string> names)
     {
@@ -49,7 +55,6 @@ public sealed class ScriptArtifacts : IAsyncDisposable
     {
         Publish(new Dictionary<string, Guid> { [name] = uploadId });
         if (sourceUrl is not null) sourceUrls[uploadId] = sourceUrl;
-        ImageCount++;
     }
 
     public void RecordRecipe(Guid conversationId, Guid executionId, IEnumerable<Guid> outputUploads)
