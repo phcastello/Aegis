@@ -38,3 +38,7 @@ mensageiros reais montam grades; essa comparação fica para antes da próxima m
 `packages/aegis-client/tests/chat-images-browser.mjs` (`npm run test:chat-images`): layouts por
 proporção, grade, `+N`, fallback para chip, imagem recém-enviada sem salto, visualizador e
 fechamento. Capturas com `AEGIS_SCREENSHOT_DIR`.
+
+Edição com arquivos e 409: a bolha editada mostra na hora os arquivos mantidos (o servidor os move para a
+mensagem nova) e um 409 de mensagem já salva recarrega a conversa; ambos em `chat-edit-browser.mjs`.
+A lista pede só `?preview=1`, conferido em `chat-images-browser.mjs`.
