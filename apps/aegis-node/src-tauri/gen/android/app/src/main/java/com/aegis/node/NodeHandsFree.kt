@@ -259,6 +259,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         reply
     }
     private fun cancelBackend(){val active=synchronized(lock){val value=backend;backend=null;value};if(active!=null){active.requestCancellation();cleanup.execute{active.cancel()}}}
+    private val unheard = HandsFreeUnheardMark()
     private fun ownsSession(generation:Int,session:String) =
         current(generation) && !sessionCancelled && sessionId==session
     private fun ownsTurn(generation:Int,session:String,owner:NodeHandsFreeBackend) =
@@ -1382,6 +1383,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         backend?:newBackend(generation,session).also{backend=it}
                     }
                     var playbackCompletedAt:Long?=null
+                    var playedClock:HandsFreePlaybackClock?=null
                     lateinit var sink: HandsFreePcmSink
                     // Zero output holds her speech; the notice and the hold end with this answer.
                     val volumeHold = HandsFreeOutputHold(
@@ -1392,7 +1394,13 @@ internal class HandsFreeRuntime(private val context:Context) {
                             vibrationSuppressUntil=SystemClock.elapsedRealtime()+HANDSFREE_VIBRATION_SUPPRESS_MS
                             HandsFreeHaptics.twoStrongPulses(context)
                         },
-                        onGaveUp = { metrics.event("output_volume_hold_gave_up"); active.stopReading() }
+                        onGaveUp = {
+                            metrics.event("output_volume_hold_gave_up")
+                            // The unheard position rides on his next message so the model does not assume he heard it.
+                            unheard.keep(active.playbackInterruption(playedClock?.invoke() ?: 0L))
+                            setState("processing","Sem volume. A resposta está na conversa.")
+                            active.stopReading()
+                        }
                     )
                     val volumePoll = object : Runnable {
                         override fun run() {
@@ -1457,6 +1465,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             }
                         },
                         onPlaybackReady = { head ->
+                            playedClock = head
                             if (response!=null) startResponseCapture(response,generation,session,active,sink,head)
                         },
                         spectrumSession = if (response == null) null else session,
@@ -1490,6 +1499,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         HandsFreeTurn(conversationId,true,false)
                     } else active.execute(command,session,conversationId,sink,trace,incremental=true,
                         onProcessing=startProcessing,
+                        interruptedPlayback=unheard.take(conversationId,prepared!=null),
                         preparedInterruption=prepared) { destination ->
                         response?.destination = destination
                     }
