@@ -947,10 +947,12 @@ internal class HandsFreeRuntime(private val context:Context) {
                 var replacement: PreparedVoiceInterruption? = null
                 var decision = VoiceInterruptionDisposition.RESUME
                 var rearm = false
+                var reason = "pause_budget"
                 try {
-                    captured=listener.awaitCommand()
-                    if (captured!=null && ownsTurn(generation,session,owner)) {
-                        val result = owner.classifyInterruption(captured.wav) {
+                    // The whole decision shares one budget; when it runs out the answer resumes and a late result is dropped.
+                    when (val outcome = HandsFreeInterruptionBudget.runWithin(HandsFreeInterruptionBudget.PAUSE_BUDGET_MS) {
+                        val heard = listener.awaitCommand()
+                        val result = if (heard != null && ownsTurn(generation,session,owner)) owner.classifyInterruption(heard.wav) {
                             // Keep the original request while its first STT resolves. The
                             // classifier sees the new utterance and the prior text separately.
                             val awaitOriginal=playback==null && response.researchJobId==null
@@ -958,12 +960,27 @@ internal class HandsFreeRuntime(private val context:Context) {
                             else VoiceInterruptionContext(response.voiceSessionId,
                                 response.destination?:playback?.conversationId?:conversationId,
                                 if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
+                        } else null
+                        Pair(heard, result)
+                    }) {
+                        is InterruptionBudgetOutcome.Done -> {
+                            captured = outcome.value.first
+                            val result = outcome.value.second
+                            if (result == null) reason = if (captured == null) "utterance_empty" else "not_current"
+                            else {
+                                decision = result.disposition
+                                replacement = result.replacement
+                                reason = when (decision) {
+                                    VoiceInterruptionDisposition.REPLACE -> "replaced"
+                                    VoiceInterruptionDisposition.STOP -> "stop_requested"
+                                    VoiceInterruptionDisposition.RESUME -> "classifier_resume"
+                                }
+                            }
                         }
-                        decision=result.disposition
-                        replacement=result.replacement
+                        is InterruptionBudgetOutcome.Failed -> reason = outcome.reason
+                        // A failed or late provisional decision has no authority to change the current turn.
+                        InterruptionBudgetOutcome.TimedOut -> Unit
                     }
-                } catch (_: Exception) {
-                    // A failed provisional decision has no authority to change the current turn.
                 } finally {
                     listener.close()
                     val released = listener.awaitClosed(1500)
@@ -992,6 +1009,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                         transcriptionStatus="final"
                                         if (!sink.resumePlayback()) {
                                             // The stream was aborted by the failed device; the answer stays in the conversation.
+                                            reason = "resume_failed"
                                             setState("session_failed","Não consegui continuar a resposta. Ela está na conversa.")
                                         } else {
                                             if (response.playing) setState("speaking","Aegis respondendo…")
@@ -1007,7 +1025,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         synchronized(lock) { if(response.provisional===ready)response.provisional=null }
                         ready.countDown()
                     }
-                    metrics.event("barge_in_disposition",JSONObject().put("outcome",decision.name.lowercase()))
+                    metrics.event("barge_in_disposition",JSONObject().put("outcome",decision.name.lowercase()).put("reason",reason))
                     if (rearm) {
                         if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
                         else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
