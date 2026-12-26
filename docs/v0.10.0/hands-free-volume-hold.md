@@ -10,7 +10,9 @@ segura a fala no ponto em que está. No telefone, o aparelho vibra duas vezes
 (uma vez por resposta). Aparece um aviso discreto sob o visualizador:
 "Volume zerado. Aumente para me ouvir."
 
-Quando o volume sobe acima de zero, a fala continua do mesmo ponto e o aviso some.
+Quando o volume de mídia sobe de verdade acima de zero, a fala continua do mesmo ponto e o aviso some.
+Ela espera cerca de 0,6 s depois do último toque no botão, para você terminar de ajustar. Se você
+subir só o volume de chamada, ou se a leitura do volume falhar, a pausa continua.
 Nada mexe no volume e nenhum som ou diálogo do sistema é disparado.
 
 Se o volume ficar zerado por 45 s seguidos, a leitura termina. A resposta fica
@@ -35,7 +37,9 @@ conferido no aparelho.
 
 - `HandsFreeOutputHold`: máquina de estados por resposta. O primeiro som exige uma
   leitura zerada. Depois, a sonda roda a cada 250 ms e exige duas leituras zeradas
-  seguidas, para que uma queda rápida não segure a fala. Ao passar de 45 s zerado,
+  seguidas, para que uma queda rápida não segure a fala. A pausa só termina quando o volume de mídia
+  está acima de zero e ficou igual ou subiu por 600 ms desde a última mudança, em duas leituras
+  (`HandsFreeVolumeRelease`). Leitura impossível nunca termina uma pausa. Ao passar de 45 s zerado,
   desiste uma vez. A vibração dispara no máximo uma vez por resposta.
 - `HandsFreeStreamingPcmSink.setVolumeHold`: segundo motivo de pausa, separado
   da pausa de interrupção. O áudio só toca quando nenhum dos dois motivos está
@@ -74,10 +78,62 @@ conferido no aparelho.
 Lembretes falados mantêm a regra própria (já não falam com volume zero e caem
 na notificação). Nada mudou ali.
 
+## Botões de volume com a tela bloqueada (2026-12-26)
+
+Relato: com o volume zerado ela segurou a voz, mas o botão de aumentar não fez nada e ela voltou a falar.
+
+O que as fontes do Android 14 mostram (AOSP, `AudioService.getActiveStreamType`,
+`MediaSessionService.dispatchAdjustVolumeLocked`, `MediaSessionRecord.adjustVolume`):
+
+1. Durante a conversa o modo de áudio é `MODE_IN_COMMUNICATION`. Nesse modo
+   `getActiveStreamType` devolve sempre o volume de chamada, mesmo que a janela peça mídia
+   (`volumeControlStream`) e mesmo por uma sessão de mídia local. Por isso o botão não mexia no que se ouve.
+2. Com a tela apagada, o botão só vai ao serviço de sessões, e sem áudio tocando ele é descartado
+   (`musicOnly`). Na pausa nada toca, então nada acontecia.
+3. A Aegis só parava a pausa com uma leitura de mídia acima de zero. Se um toque levou a mídia de 0 para 1
+   (quase inaudível), ela voltava a falar na hora. Esta sequência é hipótese, não foi observada.
+
+O que foi feito:
+
+- `HandsFreeVolumeKeys` + `HandsFreeMediaSessionPort`: **só enquanto a pausa por volume zero dura**
+  existe uma sessão de mídia de volume remoto no estado "tocando" (abre ao começar a pausa, fecha ao
+  terminar, antes de a fala voltar, e no fim do turno). Ela é a sessão de volume padrão em qualquer modo e
+  com a tela apagada. A sessão tem um `MediaSession.Callback` vazio de propósito: sem callback o Android
+  descarta o ajuste (`MediaSession.dispatchAdjustVolume` só entrega se há callback) e o botão seria engolido.
+  Com ele, o botão chega ao `VolumeProvider.onAdjustVolume`, que só chama `adjustStreamVolume(STREAM_MUSIC)`
+  com a direção do botão. A sessão não tem texto nem imagem.
+- Por que não durante a resposta toda: uma sessão ativa vira a sessão dos botões de mídia e pode fazer o
+  botão play do fone, que antes retomava outro tocador, não fazer nada até ele ser iniciado à mão. Aberta só
+  na pausa, o custo some fora dela. Mudança em relação à especificação: com a tela apagada, enquanto ela
+  pensa ou fala (sem pausa), os botões não são tratados por ela; só o painel com a tela acesa os trata.
+  **Pede o sim do dono.** Custo que resta na pausa: se a Aegis já estava na lista de quem tocou som, o
+  fone pode ficar sem destino naquele momento; não achei API pública que exclua a sessão dos botões de mídia.
+- Painel da tela bloqueada: `volumeControlStream = STREAM_MUSIC` na janela e, enquanto há resposta, a janela
+  trata os botões de volume ela mesma na mídia. Cobre a tela acesa e bloqueada.
+- A Aegis continua sem mudar o volume por conta própria: só a mudança que o botão pediu.
+- Métricas sem conteúdo (`output_volume_hold_hold`, `_change`, `_release`): modo de áudio, índice de mídia,
+  índice de chamada, mudo e motivo do fim (`media_volume_up`, `answer_over`, `gave_up`).
+
+Outros caminhos que poderiam terminar a pausa foram seguidos no código: o clique ou a vibração da tecla não
+abre pausa nem retoma (`resumePlayback` respeita `heldByVolume`); o toque fora do painel fecha a conversa e é
+outro caso; só a leitura de volume liberava a pausa. Leitura impossível antes liberava, agora não.
+
+Provado pelas fontes: o roteamento do Android descrito acima e a lógica da pausa (testes de JVM).
+Precisa do aparelho (testar com a tela acesa e com a tela apagada: só a apagada usa a sessão): se o Samsung manda o botão à sessão de volume remoto com a tela apagada; se a
+barra que aparece é a de música; se o botão de fone (play/pause) deixa de ir ao tocador anterior
+durante a pausa (a sessão pode virar a sessão dos botões de mídia; reduzido, não eliminado);
+se o Samsung desligou `config_volumeAdjustmentForRemoteGroupSessions` (aí a sessão remota é ignorada); se o painel de volume mostra uma linha extra da sessão remota. Se a sessão não bastar nesse
+fabricante, o plano seguinte é manter a saída de mídia dela tocando silêncio digital durante a pausa.
+
 ## Testes
 
-- `NodeHandsFreeOutputHoldTest` (8): regra de zerado, índice 1, leitura impossível,
-  primeiro som, dip curto, vibração uma vez, 45 s desistindo uma vez.
+- `NodeHandsFreeOutputHoldTest` (14): regra de zerado, índice 1, leitura impossível, primeiro som,
+  dip curto, 0 para 1 não libera, libera só depois de estabilizar, volta a zero reinicia o tempo,
+  leitura impossível não libera, vibração uma vez, 45 s desistindo uma vez, `HandsFreeVolumeRelease`.
+  Verificado de propósito: sem a espera de 600 ms o teste de liberação falha.
+- `NodeHandsFreeVolumeKeysTest` (4): a sessão não abre sem pausa, abre uma vez por pausa, sempre fecha, e uma
+  sessão recusada não quebra a resposta. O teste de contrato confere que o callback existe; o caminho real
+  pelo `MediaSession` não tem teste automático.
 - `NodeHandsFreeVolumeHoldSinkTest` (3): retomada de interrupção com pausa por
   volume continua pausada; liberar a pausa toca; segurar antes do primeiro som
   cria o aparelho pausado e o escritor espera.

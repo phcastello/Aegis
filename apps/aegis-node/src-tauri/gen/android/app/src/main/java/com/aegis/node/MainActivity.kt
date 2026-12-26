@@ -63,6 +63,11 @@ class MainActivity : TauriActivity() {
       (event.flags and (KeyEvent.FLAG_VIRTUAL_HARD_KEY or KeyEvent.FLAG_SOFT_KEYBOARD)) == 0 &&
       event.device?.isVirtual == false && event.isFromSource(InputDevice.SOURCE_KEYBOARD))
       noteReminderInput(event.eventTime)
+    // In a call-like audio mode Android sends the volume keys to the call stream, even with volumeControlStream set to media.
+    if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && NodeHandsFree.runtime(this).volumeKeysActive()) {
+      HandsFreeVolumeKeys.direction(event)?.let { HandsFreeVolumeKeys.adjustMedia(getSystemService(android.media.AudioManager::class.java), it) }
+      return true
+    }
     return super.dispatchKeyEvent(event)
   }
   private fun notifyReadVisibility() {

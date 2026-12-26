@@ -186,7 +186,13 @@ test('processing interruption keeps the microphone and predecessor until its pro
   assert.match(resolve, /override fun resume\([\s\S]*?sink\.resumePlayback\(\)/);
   assert.match(resolve, /HandsFreePauseDecision\(/);
   // The volume poll must end with the turn: the backend outlives a turn, so a stale poll could stop a later answer.
-  assert.match(runtime, /volumeOver\.set\(true\); setOutputHeld\(false\)\s*response\?\.playing = false/);
+  assert.match(runtime, /volumeOver\.set\(true\); setOutputHeld\(false\)\s*main\.post\{volumeKeys\.end\(\)/);
+  // The keys are enabled with the answer, but the media session opens only while the hold is on (it takes the headset buttons).
+  assert.match(runtime, /val volumeKeys=HandsFreeVolumeKeys\(HandsFreeMediaSessionPort\(context\)\)/);
+  assert.match(runtime, /onHeld = \{ held -> volumeKeys\.hold\(held\); sink\.setVolumeHold\(held\)/);
+  // Without a callback MediaSession drops the volume adjustment and the key is swallowed.
+  assert.match(android('NodeHandsFreeVolumeKeys'), /created\.setCallback\(/);
+  assert.match(runtime, /readLevel = \{ HandsFreeVolumeZero\.read\(/);
   assert.doesNotMatch(processing, /requestCancellation\(|cancelSession\(|\bbeep\(/);
   assert.match(retire, /candidate\.await\(\)/);
   assert.match(retire, /response\.processing=false/);
