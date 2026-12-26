@@ -2,6 +2,7 @@
 
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
+    desktop_volume_hold::HoldEvent,
     desktop_wake_report::{
         claim_skip_outcome, turn_outcome, TurnPath, TurnRecorder, WakeAttempt, WakeHistory,
     },
@@ -67,6 +68,7 @@ fn message(status: &str) -> &'static str {
         "capturing" => "Escutando o pedido.",
         "processing" => "Preparando a resposta.",
         "speaking" => "Reproduzindo a resposta.",
+        "volume_held" => "Volume zerado. Aumente para me ouvir.",
         "continuation" => "Aguardando sua continuação.",
         "manual_audio" => "Áudio em uso pelo chat.",
         "pairing_required" => "Pareie e habilite este computador para usar a escuta.",
@@ -335,7 +337,7 @@ fn worker_loop(shared: Arc<Shared>) {
 }
 
 fn cycle(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     http: &reqwest::Client,
     cancel: &CancellationToken,
     diagnostic: bool,
@@ -449,7 +451,7 @@ fn cycle(
 }
 
 fn converse(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     mut input: Input,
     backend: &mut Backend,
     cancel: &CancellationToken,
@@ -506,6 +508,7 @@ fn converse(
         turn.mark("capture_released", Instant::now());
         shared.publish("processing");
         turn.mark("processing_published", Instant::now());
+        let playback_stop = CancellationToken::new();
         let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| turn.mark(stage, at);
         let (report, facts) = backend.run_controlled_turn_marked(
             VoiceTurnRequest {
@@ -515,7 +518,7 @@ fn converse(
                 legacy_interruption: None,
                 replacement: None,
                 inspection: &TurnInspection::new(destination),
-                playback_stop: &CancellationToken::new(),
+                playback_stop: &playback_stop,
             },
             |conversation| {
                 let _ = shared.app.emit_to(
@@ -530,7 +533,15 @@ fn converse(
                     .emit_to("main", "aegis-linux-voice-chat-stream", event);
             },
             || {
-                let output = Output::open()?;
+                let mut output = Output::open()?;
+                let watcher = shared.clone();
+                output.watch_volume(playback_stop.clone(), move |event| {
+                    watcher.publish(match event {
+                        HoldEvent::Held => "volume_held",
+                        HoldEvent::Released => "speaking",
+                        HoldEvent::GaveUp => "processing",
+                    });
+                });
                 shared.publish("speaking");
                 turn.mark("speaking_published", Instant::now());
                 Ok(output)
