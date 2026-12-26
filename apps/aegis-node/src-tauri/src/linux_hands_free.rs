@@ -11,7 +11,7 @@ use crate::{
     linux_voice_audio::{play_cue, Input, Output},
     linux_wakeword::{self, Detector},
     windows_voice_backend::{
-        Backend, Result, SttRoute, TurnInspection, TurnObserver, VoiceTurnRequest,
+        Backend, Interruption, Result, SttRoute, TurnInspection, TurnObserver, VoiceTurnRequest,
     },
     windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
 };
@@ -20,7 +20,10 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -88,6 +91,11 @@ fn message(status: &str) -> &'static str {
 }
 
 impl Shared {
+    /// Tells the panel why the answer stopped (same words as the phone); it closes by itself.
+    fn reason(&self, code: &'static str) {
+        let _ = self.app.emit_to("main", "aegis-linux-voice-reason", json!({"reason": code}));
+    }
+
     fn publish(&self, status: &'static str) -> u64 {
         let generation = {
             let mut state = self.state.lock().unwrap();
@@ -463,54 +471,73 @@ fn converse(
 ) -> Result<()> {
     let mut destination = None;
     let mut first = true;
+    let mut pending: Option<Vec<i16>> = None;
     loop {
         let mut turn = TurnRecorder::new(
             &shared.wake_history,
             cancel,
             if first { "after_cue" } else { "continuation" },
         );
-        let status = if first { "capturing" } else { "continuation" };
-        let mut endpoint = Endpoint::new(background.noise(), if first { 6 } else { 2 })
-            .prefer_near_speech(background.sustained_speech_floor());
-        if first {
-            let queued = queued_blocks(&input);
-            turn.queued_at_cue = Some(queued);
-            endpoint.after_cue(queued);
-        }
-        let mut waveform = Waveform::default();
-        let samples = loop {
-            let Some(block) = input.read(cancel)? else {
-                continue;
+        // Speech heard while the volume held her is his next request, already captured.
+        let samples = if let Some(carried) = pending.take() {
+            carried
+        } else {
+            let status = if first { "capturing" } else { "continuation" };
+            let mut endpoint = Endpoint::new(background.noise(), if first { 6 } else { 2 })
+                .prefer_near_speech(background.sustained_speech_floor());
+            if first {
+                let queued = queued_blocks(&input);
+                turn.queued_at_cue = Some(queued);
+                endpoint.after_cue(queued);
+            }
+            let mut waveform = Waveform::default();
+            let samples = loop {
+                let Some(block) = input.read(cancel)? else {
+                    continue;
+                };
+                if let Some(levels) = waveform.push(&block, true, Instant::now(), queued_blocks(&input))
+                {
+                    let _ = shared.app.emit_to(
+                        "main",
+                        "aegis-linux-voice-waveform",
+                        json!({"status": status, "generation": generation, "levels": levels.as_slice()}),
+                    );
+                }
+                match endpoint.push(&block) {
+                    Capture::More => {}
+                    Capture::Empty => {
+                        turn.outcome = Some("empty");
+                        return Ok(());
+                    }
+                    Capture::Complete(audio) => {
+                        turn.mark("endpoint_detected", Instant::now());
+                        break audio;
+                    }
+                }
             };
-            if let Some(levels) = waveform.push(&block, true, Instant::now(), queued_blocks(&input))
-            {
-                let _ = shared.app.emit_to(
-                    "main",
-                    "aegis-linux-voice-waveform",
-                    json!({"status": status, "generation": generation, "levels": levels.as_slice()}),
-                );
-            }
-            match endpoint.push(&block) {
-                Capture::More => {}
-                Capture::Empty => {
-                    turn.outcome = Some("empty");
-                    return Ok(());
-                }
-                Capture::Complete(audio) => {
-                    turn.mark("endpoint_detected", Instant::now());
-                    break audio;
-                }
-            }
+            turn.trailing = Some(endpoint.trailing_silence_frames());
+            turn.blocks_before_speech = endpoint.blocks_before_speech();
+            turn.captured_blocks = samples.len() / BLOCK;
+            samples
         };
-        turn.trailing = Some(endpoint.trailing_silence_frames());
-        turn.blocks_before_speech = endpoint.blocks_before_speech();
-        turn.captured_blocks = samples.len() / BLOCK;
         // Stop capture while speaking so the assistant cannot trigger its own listener.
         drop(input);
         turn.mark("capture_released", Instant::now());
         shared.publish("processing");
         turn.mark("processing_published", Instant::now());
         let playback_stop = CancellationToken::new();
+        let inspection = Arc::new(TurnInspection::new(destination));
+        let written = Arc::new(AtomicU64::new(0));
+        let tell_source = backend.fork(&CancellationToken::new());
+        let spoken = Arc::new(Mutex::new(None::<Vec<i16>>));
+        let held_voice = HeldVoice {
+            noise: background.noise(),
+            floor: background.sustained_speech_floor(),
+            stop: playback_stop.clone(),
+            spoken: spoken.clone(),
+            capturing: Arc::new(AtomicBool::new(false)),
+            lifetime: CancellationToken::new(),
+        };
         let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| turn.mark(stage, at);
         let (report, facts) = backend.run_controlled_turn_marked(
             VoiceTurnRequest {
@@ -519,7 +546,7 @@ fn converse(
                 samples: &samples,
                 legacy_interruption: None,
                 replacement: None,
-                inspection: &TurnInspection::new(destination),
+                inspection: &inspection,
                 playback_stop: &playback_stop,
             },
             |conversation| {
@@ -536,13 +563,37 @@ fn converse(
             },
             || {
                 let mut output = Output::open()?;
+                output.count_frames(written.clone());
                 let watcher = shared.clone();
-                output.watch_volume(playback_stop.clone(), move |event| {
-                    watcher.publish(match event {
-                        HoldEvent::Held => "volume_held",
-                        HoldEvent::Released => "speaking",
-                        HoldEvent::GaveUp => "processing",
-                    });
+                let tell = tell_source.fork(&CancellationToken::new());
+                let (inspection, written) = (inspection.clone(), written.clone());
+                let held_voice = held_voice.clone();
+                let listening = Mutex::new(None::<CancellationToken>);
+                output.watch_volume(playback_stop.clone(), held_voice.capturing.clone(), move |event| {
+                    // Nothing plays while held, so there is no echo: he can speak, stop her or ask something else.
+                    let stop_listening = |listening: &mut Option<CancellationToken>| {
+                        if let Some(token) = listening.take() {
+                            token.cancel();
+                        }
+                    };
+                    let mut listening = listening.lock().unwrap();
+                    match event {
+                        HoldEvent::Held => {
+                            watcher.publish("volume_held");
+                            stop_listening(&mut listening);
+                            *listening = Some(held_voice.start(&inspection, &written, &tell));
+                        }
+                        HoldEvent::Released => {
+                            stop_listening(&mut listening);
+                            watcher.publish("speaking");
+                        }
+                        HoldEvent::GaveUp => {
+                            stop_listening(&mut listening);
+                            held_voice.record_unheard(&inspection, &written, &tell);
+                            watcher.reason("no_volume");
+                            watcher.publish("processing");
+                        }
+                    }
                 });
                 shared.publish("speaking");
                 turn.mark("speaking_published", Instant::now());
@@ -555,6 +606,17 @@ fn converse(
             first_segment_sequence: facts.first_final_sequence,
             stt_provider_route: provider_route(facts.stt_route),
         });
+        held_voice.lifetime.cancel();
+        if let Some(carried) = spoken.lock().unwrap().take() {
+            // He spoke while she was held: that is his next request, and the held answer stays in the chat.
+            pending = Some(carried);
+            destination = report.conversation.or(destination);
+            drop(turn);
+            input = Input::open()?;
+            generation = shared.publish("capturing");
+            first = false;
+            continue;
+        }
         let reply = match report.result {
             Ok(reply) => reply,
             Err(error) => {
@@ -577,6 +639,72 @@ fn converse(
         input = Input::open()?;
         generation = shared.publish("continuation");
         first = false;
+    }
+}
+
+/// Speech heard while a zero volume holds her. Nothing plays then, so there is no echo and the plain
+/// microphone path is enough: a whole utterance ends the held reading and becomes his next request.
+#[derive(Clone)]
+struct HeldVoice {
+    noise: f64,
+    floor: Option<f64>,
+    /// The turn's playback stop: cancelling it ends the held reading.
+    stop: CancellationToken,
+    spoken: Arc<Mutex<Option<Vec<i16>>>>,
+    /// True while his voice is being captured, so the give-up never ends the reading under him.
+    capturing: Arc<AtomicBool>,
+    /// Ends every listener of this turn.
+    lifetime: CancellationToken,
+}
+
+/// pw-play buffers about this much audio that the hold may have kept from him.
+const UNHEARD_MARGIN_FRAMES: u64 = 24_000;
+
+impl HeldVoice {
+    /// The returned token ends this listener (volume back, or the reading ended).
+    fn start(&self, inspection: &Arc<TurnInspection>, written: &Arc<AtomicU64>, backend: &Backend) -> CancellationToken {
+        let done = self.lifetime.child_token();
+        let (me, token) = (self.clone(), done.clone());
+        let (inspection, written, backend) = (inspection.clone(), written.clone(), backend.fork(&CancellationToken::new()));
+        thread::spawn(move || me.listen(&token, &inspection, &written, &backend));
+        done
+    }
+
+    fn listen(&self, done: &CancellationToken, inspection: &TurnInspection, written: &AtomicU64, backend: &Backend) {
+        let Ok(mut input) = Input::open() else { return };
+        while !done.is_cancelled() {
+            let mut endpoint = Endpoint::new(self.noise, 2).prefer_near_speech(self.floor);
+            let samples = loop {
+                match input.read(done) {
+                    Ok(Some(block)) => match endpoint.push(&block) {
+                        Capture::More => self
+                            .capturing
+                            .store(endpoint.blocks_before_speech().is_some(), Ordering::Release),
+                        Capture::Empty => break None,
+                        Capture::Complete(samples) => break Some(samples),
+                    },
+                    Ok(None) => {}
+                    Err(_) => {
+                        self.capturing.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+            };
+            self.capturing.store(false, Ordering::Release);
+            if let Some(samples) = samples {
+                self.record_unheard(inspection, written, backend);
+                *self.spoken.lock().unwrap() = Some(samples);
+                self.stop.cancel();
+                return;
+            }
+        }
+    }
+
+    fn record_unheard(&self, inspection: &TurnInspection, written: &AtomicU64, backend: &Backend) {
+        let heard = written.load(Ordering::Acquire).saturating_sub(UNHEARD_MARGIN_FRAMES);
+        if let Some(Interruption::Playback(position)) = inspection.interruption(Some(heard)).predecessor {
+            backend.record_unheard_later(position);
+        }
     }
 }
 
