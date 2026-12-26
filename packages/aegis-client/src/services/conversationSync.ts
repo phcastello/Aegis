@@ -95,13 +95,24 @@ export function mergeConversationMessages(local: LocalChatMessage[], incoming: C
     const existing = byId.get(message.id) ?? acceptedUsers.get(message.id);
     if (!existing) return { ...message, serverId: message.id };
     used.add(existing);
-    if (!existing.pending && !existing.streaming) Object.assign(existing, message, { id: existing.id, serverId: message.id });
+    if (!existing.pending && !existing.streaming) {
+      const sent = existing.attachments;
+      Object.assign(existing, message, { id: existing.id, serverId: message.id });
+      // A just-sent picture keeps the local copy (and its size) until the server one has loaded.
+      if (sent && existing.attachments) existing.attachments = existing.attachments.map((file, i) => {
+        const own = sent[i];
+        return own?.localPreviewUrl && own.fileName === file.fileName && own.sizeBytes === file.sizeBytes
+          ? { ...file, localPreviewUrl: own.localPreviewUrl, width: file.width ?? own.width, height: file.height ?? own.height } : file;
+      });
+    }
     return existing;
   });
   // Keep interrupted/unacknowledged rows beside their original local neighbors.
   for (let index = 0; index < local.length; index++) {
     const message = local[index];
     if (used.has(message) || serverPositions.has(message.serverId ?? message.id)) continue;
+    // A settled row the server knows but the snapshot no longer lists was removed (an edit on another device): drop it.
+    if (!message.pending && !message.streaming && !message.interrupted && (message.serverId || !message.id.startsWith('local-'))) continue;
     let insertion = -1;
     for (let previous = index - 1; previous >= 0; previous--) {
       const position = merged.indexOf(local[previous]);

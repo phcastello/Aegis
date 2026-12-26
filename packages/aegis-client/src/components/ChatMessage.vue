@@ -57,8 +57,8 @@ const galleryImages = computed<GalleryImage[]>(() => (props.message.attachments 
   .map(file => {
     const url = attachmentUrl(file);
     const width = file.width && file.height ? Math.min(2, Math.max(0.5, file.width / file.height)) : 4 / 3;
-    return { id: file.id, name: file.fileName, ratio: width, src: url ? `${url}?preview=1` : undefined,
-      localSrc: file.localPreviewUrl, view: url ? `${url}?inline=1` : undefined, original: url,
+    return { id: file.id, name: file.fileName, ratio: width, src: url ? `${url}?preview=true` : undefined,
+      localSrc: file.localPreviewUrl, view: url ? `${url}?inline=true` : undefined, original: url,
       source: file.sourceUrl && /^https?:\/\//i.test(file.sourceUrl) ? file.sourceUrl : undefined };
   }));
 // One small link per distinct source page, under the pictures.

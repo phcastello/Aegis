@@ -91,7 +91,7 @@ function seedMessages() {
 }
 const brokenIds = new Set(['q1']);
 function createState() {
-  const state = { messages: seedMessages(), bodies: [], plans: [], held: null, seq: 0, uploads: new Map(), queries: [] };
+  const state = { messages: seedMessages(), bodies: [], plans: [], held: null, seq: 0, uploads: new Map(), queries: [], previewRequests: [], previewDelay: 0 };
   state.accept = body => {
     const id = `u${++state.seq}`;
     const attachments = (body.attachmentUploadIds ?? []).map((uploadId, i) => {
@@ -153,6 +153,8 @@ async function openPage(browser, viewport, mobile, state) {
     const attachment = /^\/api\/chat\/messages\/([^/]+)\/attachments\/([^/]+)$/.exec(url.pathname);
     if (attachment && method === 'GET') {
       state.queries.push(url.search);
+      state.previewRequests.push(url.pathname);
+      if (state.previewDelay) await new Promise(resolve => setTimeout(resolve, state.previewDelay));
       const found = attachmentFor(state, decodeURIComponent(attachment[1]), decodeURIComponent(attachment[2]));
       if (!found || !found.isImage || brokenIds.has(found.id)) return route.fulfill({ status: 404 });
       // The contract sends no size yet: the bytes are a 3:2 picture either way.
@@ -226,7 +228,7 @@ const scenarios = {
   async 'the list loads only previews, never originals'(page, state) {
     await page.waitForTimeout(500);
     ok(state.queries.length > 0, 'images were requested');
-    ok(state.queries.every(query => query === '?preview=1'), `every list request asks for the preview: ${[...new Set(state.queries)]}`);
+    ok(state.queries.every(query => query === '?preview=true'), `every list request asks for the preview: ${[...new Set(state.queries)]}`);
   },
   async 'a broken preview falls back to the file chip'(page) {
     equal(await row(page, 'arquivo').locator('.image-gallery-open').count(), 0, 'no image tile for the broken preview');
@@ -266,6 +268,22 @@ const scenarios = {
     await page.evaluate(() => window.dispatchEvent(new Event('aegis-back', { cancelable: true })));
     equal(await viewer(page).count(), 0, 'the Android back gesture closes the viewer');
   },
+  async 'a swipe with several moves goes to the neighbouring image'(page) {
+    await tiles(page, 'duas fotos').first().click();
+    const swipe = async (from, to) => {
+      const stage = await page.locator('.image-viewer-stage img').boundingBox();
+      const y = stage.y + stage.height / 2;
+      await page.mouse.move(stage.x + stage.width * from, y);
+      await page.mouse.down();
+      for (const step of [0.2, 0.4, 0.6, 0.8, 1]) await page.mouse.move(stage.x + stage.width * (from + (to - from) * step), y);
+      await page.mouse.up();
+    };
+    await swipe(0.8, 0.2);
+    equal((await page.locator('.image-viewer-count').innerText()).trim(), '2 de 2', 'swiping left moves to the next image');
+    await swipe(0.2, 0.8);
+    equal((await page.locator('.image-viewer-count').innerText()).trim(), '1 de 2', 'swiping right moves back');
+    await page.keyboard.press('Escape');
+  },
   async 'the viewer shows no counter for a single image'(page) {
     await tiles(page, 'paisagem').first().click();
     ok(await viewer(page).isVisible(), 'the viewer is open');
@@ -288,6 +306,7 @@ const scenarios = {
   },
   async 'a just-sent image keeps its box when the server copy replaces it'(page, state, name) {
     state.plans = ['hold', 'success'];
+    state.previewDelay = 700;
     const picker = page.locator('input[type=file]').first();
     await picker.setInputFiles({ name: 'enviada.png', mimeType: 'image/png', buffer: png('sent', 1200, 800, [200, 150, 60]) });
     await page.waitForSelector('.attachment-preview', { timeout: 15000 });
@@ -302,17 +321,43 @@ const scenarios = {
     await page.waitForFunction(() => [...document.querySelectorAll('img.attachment-image')].some(img => img.complete && img.naturalWidth > 0 && img.src.startsWith('blob:')));
     const pending = await inRow();
     ok(await row(page, 'veja esta').locator('img.attachment-image').evaluate(img => img.complete && img.naturalWidth > 0), 'the sent image shows at once from the device');
-    ok(Math.abs(pending.width / pending.height - 4 / 3) < 0.03, 'the sent image reserves the default 4:3 box, the same one the server copy gets');
+    ok(Math.abs(pending.width / pending.height - 1.5) < 0.03, 'the sent image has its true 3:2 proportion at once, not a default box');
+    // From now on the tile must never be empty: the local picture stays until the server one has loaded.
+    await page.evaluate(() => {
+      window.__blank = false;
+      setInterval(() => {
+        const img = document.querySelector('.message-row--user img.attachment-image');
+        if (!img || !(img.complete && img.naturalWidth > 0)) window.__blank = true;
+      }, 10);
+    });
     const { route, body } = state.held;
     await state.answer(route, body, state.accept(body));
     await page.waitForSelector('.message-row--assistant:has-text("Resposta de teste.")', { timeout: 15000 });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(1500);
     const after = await inRow();
     ok(Math.abs(after.x - pending.x) < 0.5 && Math.abs(after.y - pending.y) < 0.5, 'the box does not move when the server copy arrives');
     ok(Math.abs(after.width - pending.width) < 0.5 && Math.abs(after.height - pending.height) < 0.5, 'the box does not change size');
     ok(await row(page, 'veja esta').locator('img.attachment-image').evaluate(img => img.complete && img.naturalWidth > 0), 'the server copy is on screen after the swap');
+    ok(!await page.evaluate(() => window.__blank), 'the tile was never blank while the server copy loaded');
+    ok(await row(page, 'veja esta').locator('img.attachment-image').evaluate(img => img.src.includes('/attachments/')), 'the server copy replaced the local one in the end');
     if (name) await shot(page, `just-sent-${name}`);
   }
+};
+
+const lazyScenario = async (browser, viewport, mobile) => {
+  const state = createState();
+  const bulk = Array.from({ length: 30 }, (_, i) => ({ id: `b${i}`, conversationId: 'c1', role: 'user', content: `muitas ${i}`, createdAt: day,
+    attachments: [att(`bulk${i}`, `b${i}.png`, 800, 600, [10 + i * 5, 100, 100])] }));
+  state.messages = [...bulk, ...state.messages];
+  const { context, page } = await openPage(browser, viewport, mobile, state);
+  try {
+    await page.waitForTimeout(1500);
+    const first = new Set(state.previewRequests).size;
+    ok(first < 20, `only the pictures near the screen are requested at first (${first} of 36)`);
+    await page.locator('.message-row').first().scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    ok(new Set(state.previewRequests).size > first, 'scrolling asks for more pictures');
+  } finally { await context.close(); }
 };
 
 const viewports = [
@@ -335,6 +380,8 @@ try {
       }
     }
   }
+  try { await lazyScenario(browser, viewports[0][1], viewports[0][2]); }
+  catch (error) { failures.push(`lazy loading\n  ${error.message.split('\n')[0]}`); }
   assert.deepEqual(errors, [], 'no page errors');
   assert.deepEqual(failures, [], `scenarios failed:\n${failures.join('\n')}`);
   console.log(`chat-images-browser: ${assertions} assertions passed`);

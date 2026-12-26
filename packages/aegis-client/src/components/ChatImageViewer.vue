@@ -26,6 +26,8 @@ const pointers = new Map<number, { x: number; y: number }>();
 let pinchStart = 0;
 let scaleStart = MIN_SCALE;
 let travel = 0;
+// Where the first finger went down: pointermove keeps overwriting the stored position, so the swipe needs its own origin.
+let origin = { x: 0, y: 0 };
 let lastTap: { time: number; x: number; y: number } | null = null;
 
 function resetZoom(): void {
@@ -49,7 +51,7 @@ function onPointerDown(event: PointerEvent): void {
   if (!stage.value?.contains(event.target as Node)) return;
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (pointers.size === 2) { pinchStart = distance(); scaleStart = scale.value; }
-  if (pointers.size === 1) travel = 0;
+  if (pointers.size === 1) { travel = 0; origin = { x: event.clientX, y: event.clientY }; }
 }
 function onPointerMove(event: PointerEvent): void {
   const previous = pointers.get(event.pointerId);
@@ -63,10 +65,10 @@ function onPointerMove(event: PointerEvent): void {
 }
 function onPointerUp(event: PointerEvent): void {
   const wasSingle = pointers.size === 1;
-  const start = pointers.get(event.pointerId);
+  const known = pointers.has(event.pointerId);
   pointers.delete(event.pointerId);
-  if (!wasSingle || !start) return;
-  const dx = event.clientX - start.x;
+  if (!wasSingle || !known) return;
+  const dx = event.clientX - origin.x;
   if (travel < 8) {
     // Two quick taps in the same spot zoom in or back out.
     const now = Date.now();
@@ -77,7 +79,7 @@ function onPointerUp(event: PointerEvent): void {
     return;
   }
   // A horizontal swipe at normal zoom moves to the neighbouring image.
-  if (scale.value === MIN_SCALE && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(event.clientY - start.y)) step(dx < 0 ? 1 : -1);
+  if (scale.value === MIN_SCALE && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(event.clientY - origin.y)) step(dx < 0 ? 1 : -1);
 }
 function onKey(event: KeyboardEvent): void {
   if (event.key === 'ArrowRight') step(1);

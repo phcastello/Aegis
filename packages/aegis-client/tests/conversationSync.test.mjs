@@ -112,3 +112,21 @@ test('persisted web research follows its assistant message across conversation r
   assert.equal(rows[0].content, 'Completa.');
   assert.deepEqual(mergeConversationMessages([], history)[0].webResearch, webResearch);
 });
+
+test('rows another device removed leave the list, while sending and never-acknowledged rows stay', () => {
+  const settled = (id, role) => ({ id, serverId: id, role, content: id });
+  const old = [settled('u1', 'user'), settled('a1', 'assistant'), settled('u2', 'user'), settled('a2', 'assistant')];
+  const sending = { id: 'local-new', role: 'user', content: 'novo', pending: true };
+  const unacknowledged = { id: 'local-lost', role: 'user', content: 'perdido' };
+  const merged = mergeConversationMessages([...old, unacknowledged, sending], [{ id: 'u1', role: 'user', content: 'u1' }, { id: 'a1', role: 'assistant', content: 'a1' }]);
+  assert.deepEqual(merged.map(message => message.id), ['u1', 'a1', 'local-lost', 'local-new']);
+});
+test('a just-sent picture keeps its local copy and size when the server rows replace it', () => {
+  const sent = { id: 'local-file', fileName: 'a.png', sizeBytes: 5, isImage: true, localPreviewUrl: 'blob:x', width: 40, height: 30 };
+  const local = { id: 'local-user', role: 'user', content: 'veja', attachments: [sent] };
+  const [row] = mergeConversationMessages([local], [{ id: 'server-user', role: 'user', content: 'veja',
+    attachments: [{ id: 'server-file', fileName: 'a.png', sizeBytes: 5, isImage: true, width: null, height: null }] }]);
+  assert.equal(row.attachments[0].id, 'server-file');
+  assert.equal(row.attachments[0].localPreviewUrl, 'blob:x');
+  assert.deepEqual([row.attachments[0].width, row.attachments[0].height], [40, 30]);
+});

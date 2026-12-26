@@ -23,9 +23,21 @@ export interface DraftFile extends DraftAttachmentInfo {
   source: File | string;
   previewUrl?: string;
   upload?: Upload;
+  /** Natural size of a picked picture, read as soon as it is chosen so the sent bubble has its true proportion at once. */
+  width?: number;
+  height?: number;
 }
 export interface DraftLink extends DraftAttachmentInfo { kind: 'link'; url: string }
 export type DraftAttachment = DraftFile | DraftLink;
+
+export function measureImage(file: DraftFile): void {
+  if (typeof file.source === 'string' || !isImageType(file.type) || typeof Image === 'undefined') return;
+  const url = URL.createObjectURL(file.source);
+  const image = new Image();
+  image.onload = () => { file.width = image.naturalWidth; file.height = image.naturalHeight; URL.revokeObjectURL(url); };
+  image.onerror = () => URL.revokeObjectURL(url);
+  image.src = url;
+}
 
 export function pickedFile(source: File): DraftFile {
   return { kind: 'file', localId: ++nextDraftId, source, name: source.name, size: source.size, type: source.type || 'application/octet-stream' };
