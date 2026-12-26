@@ -98,4 +98,11 @@
             android:resource="@xml/file_paths" />
         </provider>
     </application>
+
+    <!-- Lets the camera button open the camera app: Android 11+ hides apps that are not queried. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
 </manifest>

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -43,7 +44,7 @@ const vite = await createServer({ root: join(root, 'apps/aegis-node'), server: {
 await vite.listen();
 const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
-const screenshots = '/home/phc/ClaudeRemote/artifacts/v010-plan/attach-shots';
+const screenshots = process.env.AEGIS_SCREENSHOT_DIR ?? join(tmpdir(), 'aegis-attach-shots');
 mkdirSync(screenshots, { recursive: true });
 let assertions = 0;
 const equal = (actual, expected, label) => { assert.equal(actual, expected, label); assertions++; };
