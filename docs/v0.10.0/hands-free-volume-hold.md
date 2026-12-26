@@ -66,9 +66,8 @@ conferido no aparelho.
   a que ela pertence (`VoicePlaybackContext.AttachUnheard`). Qualquer turno seguinte dessa conversa
   (voz ou digitado) mostra ao modelo que o trecho não foi ouvido. Se a próxima pergunta abrir
   outra conversa, a marca continua na conversa certa. O envio é o mesmo no Windows e no Fedora.
-- Decisão tardia: quando a resposta já terminou, o turno não espera mais o veredito (antes esperava
-  até 30 s). Esse veredito tardio é descartado; ele repete o pedido se quiser. Se decidir falhar de
-  forma inesperada, a fala é retomada.
+- Decisão tardia: mesmo depois que a resposta terminou, o turno espera o veredito (até 30 s), para
+  que o pedido novo dele nunca se perca. Se decidir falhar de forma inesperada, a fala é retomada.
 - A permissão `android.permission.VIBRATE` foi adicionada ao manifesto. Não exige
   confirmação do usuário.
 
