@@ -46,6 +46,21 @@ public sealed class ChatMessageEditTests
     }
 
     [Fact]
+    public async Task EditKeepsTheFilesOfTheReplacedMessageAndSendsThemToTheModel()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, messages) = await h.SeedAsync(("user", "PRIMEIRA"), ("assistant", "RESPOSTA-1"), ("user", "MENSAGEM-ANTIGA-2"));
+        h.Db.ChatAttachments.Add(new ChatAttachment(messages[2].Id, 0, "nota.txt", "text/plain", "ANEXO-MANTIDO"u8.ToArray()));
+        await h.Db.SaveChangesAsync();
+
+        await h.Chat.SendMessageAsync(h.Edit(conversationId, messages[2].Id, "NOVA-2"));
+
+        Assert.Contains("ANEXO-MANTIDO", JsonSerializer.Serialize(h.Loop.Request));
+        var moved = await h.Db.ChatAttachments.SingleAsync();
+        Assert.NotEqual(messages[2].Id, moved.MessageId);
+    }
+
+    [Fact]
     public async Task EditInTheMiddleHidesLaterAnswersButKeepsTheProactiveNotice()
     {
         await using var h = await ChatEditHarness.CreateAsync();

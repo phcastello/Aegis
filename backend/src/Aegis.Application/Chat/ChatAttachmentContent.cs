@@ -25,6 +25,7 @@ public sealed partial class ChatAttachmentContent
     private int remainingText = MaxTextCharacters;
     private int remainingMedia = 24 * 1024 * 1024;
     private bool moreItems;
+    private bool hasKept;
     private bool offersFileReader;
     private IAegisDbContext? db;
 
@@ -34,17 +35,38 @@ public sealed partial class ChatAttachmentContent
 
     public static async Task<ChatAttachmentContent> PrepareAsync(IAegisDbContext db, Guid messageId,
         IReadOnlyList<ChatAttachmentRequest>? inline, IReadOnlyList<Guid>? uploadIds, CancellationToken ct,
-        IReadOnlyList<string>? links = null)
+        IReadOnlyList<string>? links = null, IReadOnlyList<ChatAttachment>? kept = null)
     {
         var fileCount = (uploadIds?.Count ?? 0) + (inline?.Count ?? 0);
         if ((long)fileCount + (links?.Count ?? 0) > ChatUploadLimits.MaxFiles)
             throw new ArgumentException($"Envie no máximo {ChatUploadLimits.MaxFiles} anexos por mensagem.");
         var linkAttachments = links?.Select((link, index) => ChatLinkAttachment.Create(messageId, fileCount + index, link)).ToArray();
-        if (uploadIds is not { Count: > 0 }) return await PrepareInlineAsync(messageId, inline, ct, linkAttachments);
+        if (uploadIds is not { Count: > 0 })
+            return await (await PrepareInlineAsync(messageId, inline, ct, linkAttachments)).WithKeptAsync(db, kept, ct);
         if (inline is { Count: > 0 }) throw new ArgumentException("Envie arquivos carregados ou anexos em linha em uma mensagem.");
         var files = await db.ResolveChatUploadsAsync(messageId, uploadIds, ct);
         if (linkAttachments is not null) files.AddRange(linkAttachments);
-        return await FromStoredAsync(db, files, ct);
+        return await (await FromStoredAsync(db, files, ct)).WithKeptAsync(db, kept, ct);
+    }
+
+    // An edit keeps the replaced message's files: the model reads them after the replacement's own files.
+    public async Task<ChatAttachmentContent> WithKeptAsync(IAegisDbContext database, IReadOnlyList<ChatAttachment> kept,
+        CancellationToken ct)
+    {
+        if (kept.Count == 0) return this;
+        hasKept = true;
+        for (int i = 0; i < kept.Count; i++)
+        {
+            var file = kept[i];
+            if (file.ContentType == ChatLinkAttachment.ContentType && file.Upload is null)
+            {
+                AddLink(file);
+                continue;
+            }
+            await using var stream = await database.OpenAttachmentContentAsync(file, ct);
+            await AddFileAsync(Files.Count + i, [], file.FileName, stream, file.SizeBytes, null, ct);
+        }
+        return this;
     }
 
     public static ChatAttachmentContent Prepare(Guid messageId, IReadOnlyList<ChatAttachmentRequest>? uploads) =>
@@ -112,9 +134,9 @@ public sealed partial class ChatAttachmentContent
 
     public PromptBuildResult Apply(PromptBuildResult prompt, string question)
     {
-        if (Files.Count == 0 && historicalImages.Count == 0) return prompt;
+        if (Files.Count == 0 && !hasKept && historicalImages.Count == 0) return prompt;
         var input = prompt.InputItems.ToList();
-        if (Files.Count > 0)
+        if (Files.Count > 0 || hasKept)
         {
             var position = input.FindLastIndex(item => item.TryGetProperty("role", out var role) && role.GetString() == "user" &&
                 item.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == question);
@@ -163,7 +185,7 @@ public sealed partial class ChatAttachmentContent
         if (index.Count == 0) return current ?? new();
         var turns = history.Where(m => m.Role == ChatRoles.User || m.Role == ChatRoles.Assistant && index.Contains(m.Id))
             .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).ToArray();
-        var content = current is { Files.Count: > 0 } ? current : await SelectPreviewAsync(db, index, turns, question, ct);
+        var content = current is not null && (current.Files.Count > 0 || current.hasKept) ? current : await SelectPreviewAsync(db, index, turns, question, ct);
         content.historicalImages = turns.SelectMany(turn => index[turn.Id].Where(file => IsHistoricalImageType(file.ContentType))
             .Select(file => new HistoricalImage(turn.Id, file, turn.CreatedAt))).ToArray();
         content.db ??= db;
