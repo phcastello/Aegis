@@ -44,8 +44,25 @@ Se o volume ficar zerado por 45 s seguidos, a leitura termina e a resposta fica 
 
 Depois que ele para de falar, a Aegis tem 4 s para decidir; passado isso ela retoma, mas uma
 decisão tardia ainda vale (`stop` para, `replace` troca). A captura da interrupção já
-tem o limite próprio de 30 s do Windows, e ela fica calada enquanto ele fala. O Fedora não
-tem interrupção por voz, então não tem essa pausa.
+tem o limite próprio de 30 s do Windows, e ela fica calada enquanto ele fala.
+
+Durante a pausa por volume:
+
+- Windows: a desistência de 45 s nunca corta uma captura aberta (`VolumeHold::sample_while`), e o
+  volume também é lido enquanto a decisão de uma interrupção espera, para que a retomada de 4 s
+  não toque num volume zerado. Depois da desistência o laço termina em qualquer estado de captura.
+- Fedora: não há interrupção por voz com som saindo, mas com a fala presa não há som nem eco.
+  Então o microfone fica aberto (`HeldVoice`): uma fala completa encerra a leitura presa e vira o
+  pedido seguinte dele (pedir outra coisa, ou mandar parar, que o modelo responde). Enquanto ele
+  fala, a desistência espera.
+- Os dois: ao desistir, a posição não ouvida vai ao servidor (`/api/voice/unheard`, mesmo pedido
+  do telefone) e o painel diz "Sem volume. A resposta está na conversa." por 6 s. No Fedora a
+  posição é estimada pelo que foi entregue ao `pw-play` menos 1 s (o `pw-play` não informa a posição).
+- Motivos de parada (evento `aegis-<sistema>-voice-reason`, mostrado por `DesktopVoiceStatus.vue`
+  por 6 s e depois o painel fecha): "Parei porque você pediu." (Windows, parada por voz), "Sem volume...",
+  "A resposta foi interrompida por uma falha..." e, no Windows, quando uma substituição não deu nada,
+  "Não entendi o novo pedido. A resposta anterior está na conversa." (o Windows ainda não relê a
+  resposta antiga; a mensagem a diz na conversa).
 
 ## Testes
 
@@ -72,8 +89,8 @@ tem interrupção por voz, então não tem essa pausa.
 - Nenhum teste em Windows ou Fedora reais. Falta: `waveOut` seguir mesmo o endpoint
   `eMultimedia`; o Misturador de Volume mudar o `ISimpleAudioVolume` lido; o `SIGSTOP` no
   `pw-play` não derrubar o fluxo do PipeWire em pausa longa; retomada em até 0,5 s.
-- Não existe a gravação de "não ouvida" para o servidor nos computadores. O desktop só manda a
-  posição ouvida junto de uma fala dele (classificação de interrupção); a desistência por 45 s
-  não tem fala, então hoje termina como parada local. Precisa de um pedido novo ao servidor.
+- O laço do Windows (parada com captura aberta, leitura durante a decisão) só foi compilado,
+  não executado; a regra do limite foi testada de forma portátil (`never_gives_up_while_his_voice_is_being_captured`).
+- A escuta do Fedora com a fala presa (`HeldVoice`) só foi compilada; não roda sem microfone e `pw-record`.
 - Windows: o cenário de "ruído sem fala em 2 s" não se aplica: a captura de interrupção
   já nasce com o trecho qualificado pelo detector de barge-in.

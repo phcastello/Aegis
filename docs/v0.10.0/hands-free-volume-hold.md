@@ -1,6 +1,6 @@
 # Hands-free: pausa com volume zerado
 
-Status: implementado no Android, com testes de JVM. Windows e Fedora ainda não.
+Status: implementado no Android, no Windows e no Fedora (veja também `hands-free-volume-hold-desktop.md`). Testes de JVM e de Rust; o Windows foi só compilado.
 Sem prova em aparelho: ver "Ainda não verificado".
 
 ## O que o usuário percebe
@@ -49,8 +49,26 @@ conferido no aparelho.
 - Ao vibrar, a captura de interrupção ignora fala por 950 ms (650 ms de pulsos
   mais 300 ms de cauda), para que o motor não seja tomado pela voz dela. Ver
   `docs/v0.8.0/android-vibration-barge-in.md`.
-- O aviso fica no rótulo que já existe sob o visualizador (`NodeVoiceInteractionSession`),
-  e só aparece com o estado "falando" e com a pausa por volume ativa.
+- O aviso fica no rótulo que já existe sob o visualizador (`NodeVoiceInteractionSession`).
+  Ele segue a pausa, não o estado: aparece com "processando" (pausa antes do primeiro som, o caso
+  principal) e com "falando", e some quando a pausa acaba (`handsFreeVolumeNotice`).
+- Durante a pausa nada toca, então não há eco: o microfone de interrupção é julgado como antes
+  da reprodução (`outputHeld` em `HandsFreeBargeInCapture`) e a interrupção é aceita mesmo sem som
+  saindo. Ele pode falar, mandar parar ou pedir outra coisa.
+- A vibração dos 950 ms é ignorada (`speechVeto`): o som é descartado e o ouvinte continua.
+- Todo motivo de parada aparece sob o visualizador por 6 s e depois o painel fecha, com as mesmas
+  palavras em todos os sistemas: "Parei porque você pediu.", "Sem volume. A resposta está na
+  conversa.", "A resposta foi interrompida por uma falha. Ela está na conversa."
+- Uma resposta nova que já tinha começado (texto guardado ou som tocado) e falhou é dita como falha;
+  a resposta antiga só volta quando a nova não deu nada para ouvir nem para ler.
+- Fim por 45 s: a posição não ouvida é enviada ao servidor (`POST /api/voice/unheard`) depois que
+  o turno termina, com novas tentativas, e o servidor a guarda na própria resposta, na conversa
+  a que ela pertence (`VoicePlaybackContext.AttachUnheard`). Qualquer turno seguinte dessa conversa
+  (voz ou digitado) mostra ao modelo que o trecho não foi ouvido. Se a próxima pergunta abrir
+  outra conversa, a marca continua na conversa certa. O envio é o mesmo no Windows e no Fedora.
+- Decisão tardia: quando a resposta já terminou, o turno não espera mais o veredito (antes esperava
+  até 30 s). Esse veredito tardio é descartado; ele repete o pedido se quiser. Se decidir falhar de
+  forma inesperada, a fala é retomada.
 - A permissão `android.permission.VIBRATE` foi adicionada ao manifesto. Não exige
   confirmação do usuário.
 
@@ -79,12 +97,8 @@ na notificação). Nada mudou ali.
   cauda de 300 ms); se DND ou a chave de vibração a bloqueiam.
 - `lint` do Android não foi rodado. O uso de `Vibrator.vibrate(VibrationEffect, AudioAttributes)`
   está atrás de `SDK_INT >= 26`; confirmar no lint.
-- Não existe a mensagem "não ouvida" para o servidor. Hoje o término por 45 s
-  conta como parada (`barge_in_stop`), não como "não ouvida". O contrato do
-  servidor em `/api/chat/turns/{id}/complete` precisa ser lido antes de mudar isso.
-- O aviso ainda não tem região "ao vivo" para o TalkBack.
-- Windows (`windows_voice_audio.rs`, `IAudioEndpointVolume`) e Fedora
-  (`wpctl get-volume`, `SIGSTOP`/`SIGCONT` no `pw-play`): não implementados.
-  Não há como compilar Rust aqui, pela falta das bibliotecas GTK.
-- O aviso na tela do computador (`DesktopVoiceStatus.vue`) e a captura de tela
-  não foram feitos, porque dependem do Windows e do Fedora.
+- O envio da posição não ouvida só tem teste de ponta a ponta no servidor e na chamada do telefone;
+  a ligação dentro do `NodeHandsFree` (que depende do Android) não tem teste automático.
+- Uma tentativa de envio que falhar nas três vezes se perde (fica só a métrica `unheard_record_failed`).
+- O aviso do telefone não tem região "ao vivo" para o TalkBack (o do computador tem, `aria-live="polite"`).
+- Windows e Fedora: veja o documento do computador.
