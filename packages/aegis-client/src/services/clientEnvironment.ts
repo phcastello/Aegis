@@ -10,6 +10,8 @@ export interface ClientEnvironment {
   voiceMeterProfile?: 'desktop' | 'mobile';
   dismissKeyboard?: () => Promise<void>;
   takeSharedAttachments?: () => Promise<{ files: SharedAttachment[]; texts?: string[]; error?: string }>;
+  // Android photo picker; the chosen files are then read with takeSharedAttachments.
+  pickSharedMedia?: () => Promise<void>;
   uploadSharedChunk?: (handle: string, uploadId: string, index: number, chunkSize: number, signal: AbortSignal) => Promise<number>;
   releaseSharedAttachment?: (handle: string) => Promise<void>;
   // Native hosts can distinguish Activity/window visibility from WebView input

@@ -429,6 +429,7 @@ pub fn run() {
             windows_private_jack_commands::node_windows_private_jack,
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
+            node_domains::node_pick_media,
             node_domains::node_shared_attachment,
             install_android_update
         ])

@@ -884,6 +884,15 @@ async function receiveSharedFiles(): Promise<void> {
   } finally { receivingShare = false; }
 }
 
+// The Android photo picker returns the chosen files through the same intake as shared files; cancelling adds nothing.
+async function pickGalleryMedia(): Promise<void> {
+  const owner = selected.value;
+  const pick = clientEnvironment().pickSharedMedia;
+  if (!pick) return;
+  try { await pick(); } catch { owner.error = 'Não foi possível abrir a galeria.'; return; }
+  void receiveSharedFiles();
+}
+
 function createLocalUserMessage(content: string, files: DraftAttachment[]): LocalChatMessage {
   // Transport stores chunked files first and links after them. Match that history order
   // when reconciling the provisional message, even if the draft interleaved both kinds.
@@ -2491,7 +2500,7 @@ onBeforeUnmount(() => {
             <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
               @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
             <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }" @focusout="leaveComposer" @click="settleComposer">
-              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" />
+              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" @gallery="pickGalleryMedia" />
               <ChatModelPicker @layout="resizeComposer" @active="setPickingModel" />
               <textarea
                 v-model="draft"
