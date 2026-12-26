@@ -1571,7 +1571,7 @@ async function lastUserMessageIs(conversationId: string, content: string): Promi
 function canEditMessage(message: LocalChatMessage): boolean {
   const id = message.serverId ?? message.id;
   return message.role === 'user' && !message.isProactive && !message.pending && !id.startsWith('local-') &&
-    !selectedHasActiveTurn.value && !nativeComposerActive.value;
+    !selectedHasActiveTurn.value && !props.nativeVoiceActive;
 }
 
 // Resend is offered only when no answer follows the prompt (none, or an empty one).
@@ -1767,7 +1767,9 @@ async function handleSubmit(resendId?: string): Promise<void> {
     if (!turn.accepted) {
       // No acceptance acknowledgement: retain the prompt for a manual retry.
       // A transport failure keeps the turn ID; never automatically resend a possibly accepted turn.
-      owner.draft = owner.draft ? `${content}\n${owner.draft}` : content;
+      // An edit already holds the earlier draft in its stash; do not append it to the text.
+      const typed = editing && owner.draft === editing.stash ? '' : owner.draft;
+      owner.draft = typed ? `${content}\n${typed}` : content;
       owner.replyToMessageId ??= replyToMessageId;
       owner.files = [...files, ...owner.files];
       owner.messages = replaceMessageId ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);

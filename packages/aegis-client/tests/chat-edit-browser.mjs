@@ -226,6 +226,22 @@ const scenarios = {
     equal(await composer(page).inputValue(), 'rascunho', 'the draft from before the edit comes back');
   },
 
+  async 'a refused edit restores the list and keeps the edit open without the old draft'(page, state) {
+    state.plans = ['http502', 'success'];
+    await composer(page).fill('rascunho');
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('primeira pergunta corrigida');
+    await sendButton(page).click();
+    await waitError(page);
+    equal(await userRow(page, 'segunda pergunta').count(), 1, 'the previous list comes back');
+    equal(await composer(page).inputValue(), 'primeira pergunta corrigida', 'the edited text is kept alone in the composer');
+    ok(await page.locator('.composer-edit').isVisible(), 'the edit stays open');
+    await sendButton(page).click();
+    await waitAnswer(page);
+    equal(state.bodies[1].content, 'primeira pergunta corrigida', 'the retry sends only the edited text');
+    equal(state.bodies[1].replaceMessageId, 'm1', 'the retry still replaces the same message');
+  },
+
   async 'Escape cancels the edit'(page) {
     await composer(page).fill('rascunho');
     await userRow(page, 'segunda pergunta').locator('button[aria-label="Editar mensagem"]').click();
