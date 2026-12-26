@@ -284,7 +284,9 @@ public sealed class RealtimeTranscriptionTests
         await Audio(client, 9000); await Commit(client); await Text(client, 2, "", "too_little_audio");
         await Audio(client, 1000); await Commit(client);
         await CloseNormally(client);
-        Assert.Single(seen.Where(commit => commit));
+        // The fake provider reads on its own thread: wait for it instead of racing it.
+        for (var wait = 0; wait < 100 && !seen.ToArray().Contains(true); wait++) await Task.Delay(20);
+        Assert.Single(seen.ToArray().Where(commit => commit));
     }
 
     [Fact]

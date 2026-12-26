@@ -94,7 +94,8 @@ internal class HandsFreeRealtimeWordCheck(
         if (live.failed() || !live.ready() && now - soundAt >= READY_MS || waiting && now - commitAt >= ANSWER_MS) return unavailable()
         if (soundEndedAt >= 0) {
             if (waiting) return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
-            if (tail) { tail = false; sendCommit(live, now, pad = true); return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE) }
+            // A commit before the session is ready would fail it; the 0.9 s ready bound above ends the wait.
+            if (tail) { if (live.ready()) { tail = false; sendCommit(live, now, pad = true) }; return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE) }
             // The spacing counts from the end of his sound, not from the end of the wait.
             return finish(gate.end(soundEndedAt))
         }

@@ -237,6 +237,16 @@ class NodeHandsFreeWordCheckTest {
         assertEquals(listOf(840, 1_200), rig.sources[0].commitsAtMs)
     }
 
+    @Test fun aShortSoundThatEndsBeforeTheSessionIsReadyWaitsForReadyInsteadOfFailingIt() {
+        val rig = Rig(); rig.begin(); rig.replies("Pera."); rig.sources[0].ready = false
+        rig.sound(300); rig.check.soundEnded()
+        assertEquals(NONE, rig.check.poll().action)
+        assertTrue(rig.sources[0].commitsAtMs.isEmpty())
+        rig.at(rig.now + 100); rig.sources[0].ready = true
+        assertEquals(PAUSE, rig.settle().action)
+        assertEquals(1, rig.sources[0].commitsAtMs.size)
+    }
+
     @Test fun framesAreSentToTheTranscriptionIncludingThePreRoll() {
         val rig = Rig(); rig.begin(); rig.check.feed(ShortArray(320), true)
         assertEquals(1920 + 320, rig.sources[0].appended)
