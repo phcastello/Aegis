@@ -90,4 +90,31 @@ que a detecção toma por voz, enquanto ela fala, abre uma checagem sem pausar. 
 pausa só vem com uma palavra (`HandsFreeInterruptionWords`). Sem palavra em
 2,5 s, a checagem fecha e os intervalos entre tentativas crescem de 250 ms até
 1,5 s, nunca mais. Sem transcrição disponível, vale o comportamento antigo. O
-volume zero não muda a regra. Ligado no Android com atenuação de 8 dB, parciais e métricas por motivo.
+volume zero não muda a regra. Ainda não ligado ao fluxo: a atenuação de volume,
+os parciais (`partials=true`) e as métricas por motivo ficam para a próxima etapa.
+
+## Só palavra interrompe nos computadores
+Windows e Fedora usam a mesma regra do celular, escrita uma vez em
+`desktop_word_gate.rs` (palavra, interjeição, eco, portão com relógio falso) e
+`desktop_word_check.rs` (transcrição em tempo real, `partials=true`, aberta só
+durante a checagem e fechada ao fim).
+- Windows: um som que o detector toma por voz não pausa. O ganho dela cai 8 dB
+  (rampa de um bloco de 100 ms, só no áudio dela, nunca o volume do aparelho) e
+  o microfone alimenta a transcrição. A primeira palavra de um parcial ou final
+  pausa; daí em diante é como antes. Antes do primeiro som dela não há o que
+  baixar e nada é cancelado. Com volume zero vale a mesma regra.
+- Fedora: ela não é interrompida durante a fala. Só o ouvinte do volume zero
+  segue a regra: a fala só vale se a transcrição ouviu palavra; sem resposta em
+  3 s ou sem transcrição, vale como antes.
+- Sem transcrição (erro, desligada, servidor antigo) o som pausa na hora, como
+  antes, por 60 s, e depois tenta de novo.
+- Limites escritos no código (`shortcut:`): o eco é palavra exata sem acento e o
+  veredito do cancelador de eco não chega até aqui, então uma palavra que ela
+  também diz só vence junto de outra palavra; o texto dela comparado é o do
+  trecho que toca e o anterior; a rampa chega com até 4 blocos de atraso, pela
+  fila do aparelho. TV falando é palavra, como no pause antigo.
+- Métricas: o evento `aegis-windows-voice-word-check` (e `aegis-linux-...`) leva
+  só o motivo (word, no_word, echo, acknowledgement, transcription_unavailable,
+  spaced_out) e os tempos do som ao primeiro parcial e à pausa. Nenhum texto.
+- Cada checagem abre uma conexão nova; o tempo real até a palavra (conexão
+  incluída) ainda não foi medido com o provedor.

@@ -4,6 +4,8 @@
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{
     desktop_volume_hold::{HoldEvent, VolumeHold},
+    desktop_word_check::{CheckEvent, WordCheck},
+    desktop_word_gate::{Action, CheckEnd, WordGate},
     desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     windows_barge_in_signal::{BargeInSignal, RenderReference},
     windows_voice_audio::{self, Input, Output, PlaybackControl},
@@ -252,6 +254,15 @@ impl Shared {
     /// Tells the panel why the answer stopped (same words as the phone); it closes by itself.
     fn reason(&self, code: &'static str) {
         let _ = self.app.emit("aegis-windows-voice-reason", json!({"reason": code}));
+    }
+    /// Only a reason and times, never text (rule: partial text is not kept).
+    fn word_check_ended(&self, ended: Option<CheckEnd>) {
+        if let Some(end) = ended {
+            let _ = self.app.emit(
+                "aegis-windows-voice-word-check",
+                json!({"reason": end.reason, "firstPartialMs": end.first_partial_ms, "pauseMs": end.pause_ms}),
+            );
+        }
     }
     fn waveform_visible(&self) -> bool {
         // Use the existing window's native handle without a synchronous round trip
@@ -943,6 +954,7 @@ fn play_research(
                 predecessor: None,
                 research_job: Some(result.job),
             },
+            String::new,
             || playback.cancel(),
         );
         if !matches!(replacement, Ok(None)) {
@@ -1065,6 +1077,7 @@ fn monitor_turn(
             &audio,
             || work.is_finished(),
             || inspection.interruption(audio.played_frames()),
+            || inspection.spoken_text(audio.played_frames()),
             || {},
         );
         if !matches!(replacement, Ok(None)) {
@@ -1099,10 +1112,16 @@ fn listen_for_interruption(
     audio: &PlaybackControl,
     work_finished: impl Fn() -> bool,
     context: impl Fn() -> InterruptionContext + Sync,
+    spoken: impl Fn() -> String,
     stop_playback: impl Fn(),
 ) -> Result<Option<AcceptedInterruption>> {
     let mut capture = None::<(Endpoint, Waveform, u64)>;
     let mut volume = VolumeHold::default();
+    // Only a word pauses her: a sound opens a short transcription check instead.
+    let mut gate = WordGate::default();
+    let clock = Instant::now();
+    let mut check = None::<(WordCheck, Vec<i16>)>;
+    let _unduck = Unduck(audio);
     loop {
         if capture.is_none() && work_finished() {
             return Ok(None);
@@ -1111,14 +1130,16 @@ fn listen_for_interruption(
         if audio.stopped().is_cancelled() {
             // Stop ended the spoken interaction. Let its authorized text
             // reach history before another, independent wake.
+            check = None;
             continue;
         }
         if audio.has_output() && volume.due(Instant::now()) {
             // His voice being captured is never cut under him: the give-up waits for the capture to end.
-            if poll_volume(&mut volume, capture.is_some(), audio, shared, capture.is_none())? {
+            if poll_volume(&mut volume, capture.is_some() || check.is_some(), audio, shared, capture.is_none())? {
                 end_reading(shared, backend, audio, &stop_playback, &context);
                 // No capture can be open here, so the loop ends once the work is finished.
                 capture = None;
+                check = None;
                 continue;
             }
         }
@@ -1171,16 +1192,73 @@ fn listen_for_interruption(
             signal.rearm();
             capture = None;
             shared.publish(resting_status(audio));
+        } else if let Some((word, heard)) = check.as_mut() {
+            signal.clean_tail(&mut block, reference, mic.pending());
+            heard.extend_from_slice(&block);
+            word.push(&block);
+            let now = clock.elapsed().as_millis() as u64;
+            let mut step = gate.tick(now);
+            while let Some(event) = word.poll() {
+                let next = match event {
+                    CheckEvent::Partial(text) | CheckEvent::Final(text) => gate.on_transcript(now, &text, &spoken()),
+                    CheckEvent::Unavailable => gate.on_unavailable(now),
+                };
+                if next.action != Action::None {
+                    step = next;
+                    break;
+                }
+            }
+            match step.action {
+                Action::Pause => {
+                    audio.duck(false);
+                    audio.pause()?;
+                    let generation = shared.publish("capturing");
+                    let heard = check.take().map(|(_, heard)| heard).unwrap_or_default();
+                    capture = Some((
+                        Endpoint::interrupted(levels.noise, heard)
+                            .prefer_near_speech(levels.sustained_speech_floor),
+                        Waveform::default(),
+                        generation,
+                    ));
+                }
+                Action::Close => {
+                    audio.duck(false);
+                    check = None;
+                    signal.rearm();
+                }
+                _ => {}
+            }
+            shared.word_check_ended(step.ended);
         } else if let Some(prefix) = signal.push(&block, reference, mic.pending()) {
-            audio.pause()?;
-            let generation = shared.publish("capturing");
-            capture = Some((
-                Endpoint::interrupted(levels.noise, prefix)
-                    .prefer_near_speech(levels.sustained_speech_floor),
-                Waveform::default(),
-                generation,
-            ));
+            let step = gate.on_sound(clock.elapsed().as_millis() as u64);
+            match step.action {
+                Action::Open => {
+                    // Before her first sound there is nothing to lower; a check never touches the device volume.
+                    audio.duck(audio.has_output() && !audio.is_paused());
+                    check = Some((backend.word_check(&prefix), prefix));
+                }
+                Action::Pause => {
+                    audio.pause()?;
+                    let generation = shared.publish("capturing");
+                    capture = Some((
+                        Endpoint::interrupted(levels.noise, prefix)
+                            .prefer_near_speech(levels.sustained_speech_floor),
+                        Waveform::default(),
+                        generation,
+                    ));
+                }
+                _ => signal.rearm(),
+            }
+            shared.word_check_ended(step.ended);
         }
+    }
+}
+
+/// Her own gain comes back whenever the listener ends, however it ends.
+struct Unduck<'a>(&'a PlaybackControl);
+impl Drop for Unduck<'_> {
+    fn drop(&mut self) {
+        self.0.duck(false);
     }
 }
 

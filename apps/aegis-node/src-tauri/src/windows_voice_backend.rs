@@ -403,6 +403,9 @@ struct Segment {
     assistant: Uuid,
     id: Uuid,
     sequence: usize,
+    /// Her words for this segment, kept only to tell her own echo from his voice.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    content: String,
 }
 
 #[derive(Default)]
@@ -417,6 +420,19 @@ impl PlaybackProgress {
         if let Some((_, _, length)) = self.segments.last_mut() {
             *length = Some(frames);
         }
+    }
+    /// Text of the segment being played and the one before it, for the echo check.
+    /// shortcut: the next segment is not known until it starts; upgrade if an echo across a boundary leaks.
+    #[cfg(any(windows, test))]
+    fn spoken(&self, cursor: Option<u64>) -> String {
+        let at = cursor
+            .and_then(|c| self.segments.iter().rposition(|(_, start, _)| c >= *start))
+            .unwrap_or(self.segments.len().saturating_sub(1));
+        let from = at.saturating_sub(1);
+        self.segments
+            .get(from..=at)
+            .map(|pair| pair.iter().map(|(s, _, _)| s.content.as_str()).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
     }
     fn at(&self, turn_id: Uuid, cursor: u64) -> Option<PlaybackInterruption> {
         if cursor > MAX_PLAYBACK_FRAMES {
@@ -466,6 +482,11 @@ impl TurnInspection {
             transcript: Mutex::new(None),
             playback: Mutex::new(PlaybackProgress::default()),
         }
+    }
+
+    #[cfg(windows)]
+    pub fn spoken_text(&self, played_frames: Option<u64>) -> String {
+        self.playback.lock().unwrap().spoken(played_frames)
     }
 
     pub fn interruption(&self, played_frames: Option<u64>) -> InterruptionContext {
@@ -560,6 +581,10 @@ impl Backend {
             turn: None,
             speech: None,
         })
+    }
+    /// Starts a short realtime transcription for a sound that may be a word.
+    pub fn word_check(&self, preroll: &[i16]) -> crate::desktop_word_check::WordCheck {
+        crate::desktop_word_check::WordCheck::open(&self.origin, &self.credential, preroll)
     }
     pub fn fork(&self, cancel: &CancellationToken) -> Self {
         Self {
@@ -1279,6 +1304,7 @@ impl Backend {
                                 assistant: message,
                                 id,
                                 sequence,
+                                content: content.to_owned(),
                             })
                         };
                         // A malformed segment or terminal must not navigate the

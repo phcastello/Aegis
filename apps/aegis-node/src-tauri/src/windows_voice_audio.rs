@@ -2,6 +2,7 @@
 
 //! Windows multimedia's shared PCM devices perform conversion to the requested
 //! sample rate. Buffers stay pinned until the driver returns their headers.
+use crate::desktop_word_gate::{ramp_gain, DUCK_GAIN};
 use crate::windows_barge_in_signal::RenderReference;
 use crate::windows_voice_signal::{PlaybackSpectrum, BLOCK, SPECTRUM_BANDS, SPEECH_RATE};
 use std::{
@@ -383,6 +384,8 @@ struct PlaybackState {
 pub(crate) struct PlaybackControl {
     state: Arc<(Mutex<PlaybackState>, Condvar)>,
     stopped: CancellationToken,
+    /// Her own gain is lowered while a sound is being checked; the device volume is never touched.
+    ducked: Arc<AtomicBool>,
 }
 
 impl PlaybackControl {
@@ -434,6 +437,10 @@ impl PlaybackControl {
     /// Second pause reason: an interruption resume must not restart a muted output.
     pub fn hold_volume(&self, held: bool) -> Result<(), &'static str> {
         self.set_reasons(None, Some(held))
+    }
+
+    pub fn duck(&self, ducked: bool) {
+        self.ducked.store(ducked, Ordering::Release);
     }
 
     pub fn volume_held(&self) -> bool {
@@ -503,6 +510,7 @@ pub(crate) struct Output {
     control: PlaybackControl,
     spectrum: Option<SpectrumObservation>,
     reference: Option<(RenderReference, u64)>,
+    gain: f32,
 }
 impl Output {
     pub fn open() -> Result<Self, &'static str> {
@@ -538,6 +546,7 @@ impl Output {
             control,
             spectrum: None,
             reference: None,
+            gain: 1.0,
         };
         {
             let mut state = output.control.state.0.lock().unwrap();
@@ -639,7 +648,14 @@ impl Output {
             if cancel.is_cancelled() {
                 return Err("cancelled");
             }
-            let buf = Buffer::new(chunk.to_vec().into_boxed_slice());
+            let mut chunk = chunk.to_vec();
+            let target = if self.control.ducked.load(Ordering::Acquire) {
+                DUCK_GAIN
+            } else {
+                1.0
+            };
+            self.gain = ramp_gain(&mut chunk, self.gain, target);
+            let buf = Buffer::new(chunk.clone().into_boxed_slice());
             if unsafe { waveOutPrepareHeader(self.handle, buf.header.get(), HEADER) } != 0 {
                 return Err("audio_error");
             }
@@ -661,10 +677,10 @@ impl Output {
                 state.submitted += chunk.len() as u64;
             }
             if let Some((reference, epoch)) = &self.reference {
-                reference.submit(*epoch, chunk);
+                reference.submit(*epoch, &chunk);
             }
             if let Some(observer) = &self.spectrum {
-                observer.submit(chunk);
+                observer.submit(&chunk);
             }
         }
         Ok(())

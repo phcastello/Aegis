@@ -3,6 +3,8 @@
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
     desktop_volume_hold::HoldEvent,
+    desktop_word_check::{CheckEvent, WordCheck},
+    desktop_word_gate::{Action, CheckEnd, WordGate, NO_WORD_MS},
     desktop_wake_report::{
         claim_skip_outcome, turn_outcome, TurnPath, TurnRecorder, WakeAttempt, WakeHistory,
     },
@@ -535,6 +537,7 @@ fn converse(
             spoken: spoken.clone(),
             capturing: Arc::new(AtomicBool::new(false)),
             lifetime: CancellationToken::new(),
+            app: shared.app.clone(),
         };
         let observe: TurnObserver<'_> = &|stage: &'static str, at: Instant| turn.mark(stage, at);
         let (report, facts) = backend.run_controlled_turn_marked(
@@ -653,6 +656,20 @@ struct HeldVoice {
     capturing: Arc<AtomicBool>,
     /// Ends every listener of this turn.
     lifetime: CancellationToken,
+    app: AppHandle,
+}
+
+/// How long a finished utterance waits for its final text before the old behaviour applies.
+const FINAL_WAIT: Duration = Duration::from_secs(3);
+/// Audio kept from before the speech began, sent first to the transcription.
+const PREROLL_SAMPLES: usize = 24_000;
+
+/// The word rule for one listener: only a word counts as his voice, wind and barking do not.
+struct WordRule {
+    gate: WordGate,
+    clock: Instant,
+    check: Option<WordCheck>,
+    accepted: bool,
 }
 
 /// pw-play buffers about this much audio that the hold may have kept from him.
@@ -670,31 +687,126 @@ impl HeldVoice {
 
     fn listen(&self, done: &CancellationToken, inspection: &TurnInspection, written: &AtomicU64, backend: &Backend) {
         let Ok(mut input) = Input::open() else { return };
+        let mut rule = WordRule { gate: WordGate::default(), clock: Instant::now(), check: None, accepted: false };
         while !done.is_cancelled() {
             let mut endpoint = Endpoint::new(self.noise, 2).prefer_near_speech(self.floor);
+            let mut heard = Vec::<i16>::new();
+            rule.check = None;
+            rule.accepted = false;
             let samples = loop {
-                match input.read(done) {
-                    Ok(Some(block)) => match endpoint.push(&block) {
-                        Capture::More => self
-                            .capturing
-                            .store(endpoint.blocks_before_speech().is_some(), Ordering::Release),
-                        Capture::Empty => break None,
-                        Capture::Complete(samples) => break Some(samples),
-                    },
-                    Ok(None) => {}
+                let speech = match input.read(done) {
+                    Ok(Some(block)) => {
+                        heard.extend_from_slice(&block);
+                        if heard.len() > PREROLL_SAMPLES {
+                            heard.drain(..heard.len() - PREROLL_SAMPLES);
+                        }
+                        if let Some(check) = rule.check.as_mut() {
+                            check.push(&block);
+                        }
+                        match endpoint.push(&block) {
+                            Capture::More => {}
+                            Capture::Empty => break None,
+                            Capture::Complete(samples) => break Some(samples),
+                        }
+                        endpoint.blocks_before_speech().is_some()
+                    }
+                    Ok(None) => endpoint.blocks_before_speech().is_some(),
                     Err(_) => {
                         self.capturing.store(false, Ordering::Release);
                         return;
                     }
-                }
+                };
+                self.capturing.store(speech, Ordering::Release);
+                self.advance(&mut rule, speech, &heard, backend);
             };
             self.capturing.store(false, Ordering::Release);
+            let samples = samples.filter(|_| self.is_a_word(&mut rule, done));
+            rule.check = None;
             if let Some(samples) = samples {
                 self.record_unheard(inspection, written, backend);
                 *self.spoken.lock().unwrap() = Some(samples);
                 self.stop.cancel();
                 return;
             }
+        }
+    }
+
+    /// Opens, reads and closes the transcription check while he is making a sound.
+    fn advance(&self, rule: &mut WordRule, speech: bool, heard: &[i16], backend: &Backend) {
+        let now = rule.clock.elapsed().as_millis() as u64;
+        let mut step = rule.gate.tick(now);
+        if rule.check.is_some() {
+            while let Some(event) = rule.check.as_ref().and_then(WordCheck::poll) {
+                let next = self.judge(rule, event, now);
+                if next.action != Action::None {
+                    step = next;
+                    break;
+                }
+            }
+        } else if speech && !rule.accepted {
+            step = rule.gate.on_sound(now);
+        }
+        match step.action {
+            Action::Open => rule.check = Some(backend.word_check(heard)),
+            Action::Pause => {
+                rule.accepted = true;
+                rule.check = None;
+            }
+            Action::Close => rule.check = None,
+            Action::None => {}
+        }
+        self.report(step.ended);
+    }
+
+    fn judge(&self, rule: &mut WordRule, event: CheckEvent, now: u64) -> crate::desktop_word_gate::Step {
+        match event {
+            // Nothing plays here, so there is no echo to compare with.
+            CheckEvent::Partial(text) | CheckEvent::Final(text) => rule.gate.on_transcript(now, &text, ""),
+            CheckEvent::Unavailable => rule.gate.on_unavailable(now),
+        }
+    }
+
+    /// His utterance is over: it counts only if a word was heard. Without transcription it counts, as before.
+    fn is_a_word(&self, rule: &mut WordRule, done: &CancellationToken) -> bool {
+        if !rule.accepted && rule.check.is_some() {
+            if let Some(check) = &rule.check {
+                check.commit();
+            }
+            let started = Instant::now();
+            while !rule.accepted && rule.check.is_some() && started.elapsed() < FINAL_WAIT && !done.is_cancelled() {
+                let now = rule.clock.elapsed().as_millis() as u64;
+                match rule.check.as_ref().and_then(WordCheck::poll) {
+                    Some(event) => {
+                        let final_text = matches!(event, CheckEvent::Final(_));
+                        let step = self.judge(rule, event, now);
+                        rule.accepted = step.action == Action::Pause;
+                        self.report(step.ended);
+                        if final_text && !rule.accepted {
+                            // The final text had no word: close the check with what it heard.
+                            self.report(rule.gate.tick(now + NO_WORD_MS).ended);
+                            rule.check = None;
+                        }
+                    }
+                    None => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            if !rule.accepted && rule.check.is_some() {
+                // No final in time: treat the transcription as unavailable.
+                rule.accepted = true;
+                let now = rule.clock.elapsed().as_millis() as u64;
+                self.report(rule.gate.on_unavailable(now).ended);
+            }
+        }
+        rule.accepted
+    }
+
+    /// Only a reason and times, never text.
+    fn report(&self, ended: Option<CheckEnd>) {
+        if let Some(end) = ended {
+            let _ = self.app.emit(
+                "aegis-linux-voice-word-check",
+                json!({"reason": end.reason, "firstPartialMs": end.first_partial_ms, "pauseMs": end.pause_ms}),
+            );
         }
     }
 

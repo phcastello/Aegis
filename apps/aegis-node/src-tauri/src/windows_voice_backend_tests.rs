@@ -1202,6 +1202,7 @@ fn position_tracker_uses_actual_segment_boundary_and_unknown_length() {
             assistant: msg,
             id: first,
             sequence: 0,
+            content: "um dois".into(),
         },
         0,
     );
@@ -1212,6 +1213,7 @@ fn position_tracker_uses_actual_segment_boundary_and_unknown_length() {
             assistant: msg,
             id: second,
             sequence: 1,
+            content: "tres".into(),
         },
         100,
     );
@@ -1223,6 +1225,25 @@ fn position_tracker_uses_actual_segment_boundary_and_unknown_length() {
     assert_eq!(b.played_frames_in_segment, 0);
     assert_eq!(b.segment_frames, None);
     assert!(tracker.at(turn, MAX_PLAYBACK_FRAMES + 1).is_none());
+}
+
+#[test]
+fn spoken_text_is_the_playing_segment_and_the_one_before() {
+    let mut tracker = PlaybackProgress::default();
+    for (i, text) in ["um", "dois", "tres"].into_iter().enumerate() {
+        let segment = Segment {
+            conversation: Uuid::new_v4(),
+            assistant: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            sequence: i,
+            content: text.into(),
+        };
+        tracker.begin(segment, i as u64 * 100);
+    }
+    assert_eq!(tracker.spoken(Some(150)), "um dois");
+    assert_eq!(tracker.spoken(Some(250)), "dois tres");
+    assert_eq!(tracker.spoken(None), "dois tres");
+    assert_eq!(PlaybackProgress::default().spoken(Some(5)), "");
 }
 
 const PLAYED_STAGES: [&str; 13] = [

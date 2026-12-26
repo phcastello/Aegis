@@ -21,6 +21,10 @@ mod desktop_private_speech;
 mod desktop_spoken_reminders;
 #[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
 mod desktop_volume_hold;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_word_gate;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_word_check;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
 mod linux_updates;
 #[cfg(all(feature = "native-runtime", target_os = "linux"))]
