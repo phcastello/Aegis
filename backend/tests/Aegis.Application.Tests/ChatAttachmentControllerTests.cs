@@ -2,12 +2,19 @@
 // Copyright (C) 2026 Pedro Hasson Castello
 // See ADDITIONAL_TERMS.md for the attribution term.
 
+using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Aegis.Api.Controllers;
 using Aegis.Application.Chat;
+using Aegis.Application.Common;
+using Aegis.Application.Voice;
 using Aegis.Domain.Entities;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -52,6 +59,30 @@ public sealed class ChatAttachmentControllerTests
         }
     }
 
+    // The app builds these exact query strings. ASP.NET binds a bool only from true/false, so "1" would be refused with 400.
+    [Theory]
+    [InlineData("?preview=true", 404)]
+    [InlineData("?inline=true", 200)]
+    [InlineData("?preview=1", 400)]
+    [InlineData("?inline=1", 400)]
+    public async Task TheQueryStringsTheAppSendsAreAcceptedByTheRoute(string query, int expected)
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var broken = Png.AsSpan(0, 8).ToArray().Concat("lixo"u8.ToArray()).ToArray();
+        var (message, file) = await SeedFileAsync(h, "foto.png", "image/png", expected == 404 ? broken : Png);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(ChatController).Assembly);
+        builder.Services.AddSingleton<IChatService>(h.Chat);
+        builder.Services.AddSingleton(DispatchProxy.Create<IVoiceService, HandsFreeVoiceTests.Proxy>());
+        builder.Services.AddSingleton<IAegisDbContext>(h.Db);
+        await using var app = builder.Build();
+        app.MapControllers();
+        await app.StartAsync();
+        using var response = await app.GetTestClient().GetAsync($"/api/chat/messages/{message}/attachments/{file}{query}");
+        Assert.Equal((HttpStatusCode)expected, response.StatusCode);
+    }
+
     [Fact]
     public async Task PreviewOfAnUnknownAttachmentIs404()
     {
@@ -73,6 +104,33 @@ public sealed class ChatAttachmentControllerTests
         await Controller(h).GetAttachment(message2, file2, h.Db, default, preview: true);
         var stored = await h.Db.ChatAttachments.SingleAsync(a => a.Id == file2);
         Assert.Equal((1, 1), (stored.Width, stored.Height));
+    }
+
+    [Fact]
+    public async Task PreviewThatRunsOutOfTimeGivesNoPreviewInsteadOfFailing()
+    {
+        using var stuck = new CancellationTokenSource();
+        var result = await AttachmentImagePreview.CreateAsync(new NeverEndingStream(), 10, stuck.Token, TimeSpan.FromMilliseconds(50));
+        Assert.Null(result);
+    }
+
+    private sealed class NeverEndingStream : Stream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [AttachmentVideoMediaTests.FfmpegFact]
