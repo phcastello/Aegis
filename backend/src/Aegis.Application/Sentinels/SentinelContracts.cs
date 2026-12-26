@@ -60,6 +60,9 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
     string Outcome, string Reason, bool? IsRead, string Completion, DateTimeOffset? AcknowledgedAt,
     string? ReferenceUrl, DateTimeOffset? RecheckAt, Guid? MessageId);
 
+// What the initiative has been looking into, in plain words: Recent is newest first; Covered and Pool measure the memory rotation.
+public sealed record InitiativeStatus(IReadOnlyList<string> Recent, DateTimeOffset? NextRunAt, int Covered, int Pool, string? Problem);
+
 public interface ISentinelService
 {
     Task<SentinelView> CreateAsync(Guid conversationId, string objective, IReadOnlyList<string> sources,
@@ -70,6 +73,7 @@ public interface ISentinelService
     Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources,
         int? intervalMinutes, string? state, CancellationToken ct, DateTimeOffset? endsAt = null,
         int? maxNoticesPerDay = null, bool clearNoticeLimit = false);
+    Task<InitiativeStatus?> InitiativeStatusAsync(Guid id, CancellationToken ct) => Task.FromResult<InitiativeStatus?>(null);
     Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct);
     Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct);
 }

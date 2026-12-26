@@ -242,7 +242,7 @@ public sealed class SentinelUpdateTool(ISentinelService service, SentinelToolRef
 public sealed class SentinelHistoryTool(ISentinelService service, SentinelToolReferences references) : SentinelTool(service, references)
 {
     public override string Name => "sentinel_history";
-    public override string Description => "Consulta as decisões de um sentinel observado nesta conversa. Use para explicar por que a Aegis avisou, adiou ou descartou uma observação. Cada entrada tem um ID de decisão que pode ser usado em sentinel_acknowledge se o usuário reconhecer um aviso específico. Preserve a referência da fonte quando ela estiver disponível.";
+    public override string Description => "Consulta as decisões de um sentinel observado nesta conversa. Use para explicar por que a Aegis avisou, adiou ou descartou uma observação. Cada entrada tem um ID de decisão que pode ser usado em sentinel_acknowledge se o usuário reconhecer um aviso específico. Preserve a referência da fonte quando ela estiver disponível. Para a iniciativa própria, a resposta também traz initiative: os assuntos investigados mais recentes, a próxima rodada, quanto da memória já foi vista e a falha atual, se houver. Use isso quando o usuário perguntar o que a Aegis andou investigando.";
     public override JsonElement ParametersSchema { get; } = Schema("""
         {"type":"object","properties":{"sentinelId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["sentinelId"],"additionalProperties":false}
         """);
@@ -256,7 +256,7 @@ public sealed class SentinelHistoryTool(ISentinelService service, SentinelToolRe
         var history = await Service.HistoryAsync(request.SentinelId, request.Limit, ct);
         foreach (var decision in history)
             References.Remember(context.ConversationId, request.SentinelId, decision.Id);
-        return Ok(new { request.SentinelId, history });
+        return Ok(new { request.SentinelId, history, initiative = await Service.InitiativeStatusAsync(request.SentinelId, ct) });
     }
 }
 

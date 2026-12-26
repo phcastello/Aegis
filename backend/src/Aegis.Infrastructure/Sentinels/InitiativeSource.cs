@@ -170,6 +170,35 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             blocked, words);
     }
 
+    // What the owner asks: the latest subjects in plain words, the memory coverage and any failure that has not ended yet.
+    public static InitiativeStatus ReadStatus(string? cursor, DateTimeOffset nextRunAt)
+    {
+        var state = ReadState(cursor);
+        var recent = state.Ledger.AsEnumerable().Reverse().Take(10)
+            .Select(entry => $"{entry.Date:dd/MM/yyyy} {entry.Subject}: {PlainOutcome(entry)}").ToList();
+        var problem = state.FailingSince is null ? null : PlainReason(state.LastFailure ?? "");
+        return new(recent, nextRunAt, state.Covered, state.Pool, problem);
+    }
+
+    private static string PlainOutcome(InitiativeEntry entry)
+    {
+        if (entry.Outcome == "notified") return "avisou";
+        if (entry.Outcome == "refused")
+        {
+            var what = entry.Reason switch
+            {
+                "contains_email" => "e-mail",
+                "contains_phone" => "telefone",
+                "contains_postal_code" => "CEP",
+                "contains_street_number" => "endereço",
+                _ => "nome de pessoa",
+            };
+            return "não pesquisou, a pergunta tinha " + what;
+        }
+        return "não avisou, " + (entry.Reason == "research_failed" ? PlainReason(entry.Reason) : entry.Reason == "nothing_found"
+            ? "a pesquisa não achou fonte oficial" : entry.Reason.Replace('_', ' '));
+    }
+
     // An empty kind counts as a person; other kinds only when they name one. "personagem" (a character) does not.
     public static bool IsPersonKind(string? kind) => kind is not { Length: > 0 } || PersonKinds.Contains(kind);
 

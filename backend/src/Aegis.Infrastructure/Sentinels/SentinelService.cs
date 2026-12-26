@@ -250,6 +250,16 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         }, ct);
     }
 
+    public async Task<InitiativeStatus?> InitiativeStatusAsync(Guid id, CancellationToken ct)
+    {
+        if (!await db.Sentinels.AnyAsync(s => s.Id == id && s.Status != "deleted", ct)) throw NotFound();
+        var cursor = await db.SentinelSourceStates.AsNoTracking().Where(s => s.SentinelId == id && s.Kind == InitiativeSource.SourceKind)
+            .Select(s => s.Cursor).SingleOrDefaultAsync(ct);
+        if (cursor is null) return null;
+        var next = await db.Sentinels.AsNoTracking().Where(s => s.Id == id).Select(s => s.NextRunAt).SingleAsync(ct);
+        return InitiativeSource.ReadStatus(cursor, next);
+    }
+
     public async Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct)
     {
         if (limit is < 1 or > 100) throw new SentinelException("sentinel_invalid_limit", "Use entre 1 e 100 registros.");
