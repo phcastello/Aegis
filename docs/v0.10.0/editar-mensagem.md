@@ -5,7 +5,7 @@ Decisão: editar uma mensagem do próprio usuário substitui essa mensagem e tud
 ## Contrato do servidor
 
 - `POST /api/chat/messages` e `POST /api/chat/messages/stream` aceitam `replaceMessageId` (opcional). Sem ele, o comportamento é o de sempre.
-- Só vale para uma mensagem do usuário (não proativa) que ainda esteja visível na conversa do pedido. Caso contrário: HTTP 400, código `invalid_message_edit`, texto "Não consegui editar essa mensagem. Atualize a conversa e tente de novo.". Também é recusado junto com mensagem de mãos livres, interrupção de voz, pesquisa em segundo plano ou resposta a aviso. Nada muda nesses casos.
+- Só vale para uma mensagem do usuário (não proativa) que ainda esteja visível na conversa do pedido. Caso contrário: HTTP 400, código `invalid_message_edit`, texto "Não consegui editar essa mensagem. Atualize a conversa e tente de novo.". Também é recusado junto com mensagem de mãos livres, interrupção de voz ou pesquisa em segundo plano. Nada muda nesses casos.
 - O modelo recebe o histórico até antes da mensagem substituída, depois a nova mensagem. A mensagem substituída, as respostas, os recibos de ferramentas, as pesquisas e os avisos que vieram depois dela não entram no contexto do modelo, do juiz de direção, do gerador de título nem da extração de memória.
 - Quando o turno é aceito, a mensagem substituída e as mensagens não proativas seguintes ficam ocultas (`SupersededAt`). Nada é apagado. Avisos proativos não são ocultados. Lembretes, e-mails e agendas criados antes não são desfeitos.
 - Os arquivos da mensagem substituída passam para a nova mensagem. Arquivos novos podem ser anexados na edição.
