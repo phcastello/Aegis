@@ -12,6 +12,6 @@ Situação em 2026-12-23. "Em uso" quer dizer publicado no servidor do propriet�
 | 5 | Novas fontes | Em uso: notícias, clima, agenda, GitHub, contas, encomendas e tarefas. WhatsApp não bloqueia a versão |
 | 6 | Calibração | Avaliação com modelo feita em 2026-12-24 (83 de 90, mais 13 de 13 nos casos de lições e memória). Falta a parte física da [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
 
-Entraram durante o desenvolvimento: memória nova ([contrato](memoria.md)), [mapa da memória](mapa-da-memoria.md), seletor de modelo, troca de provedor, configurações novas e licença do projeto. Todas em uso.
+Entraram durante o desenvolvimento: memória nova ([contrato](memoria.md)), [mapa da memória](mapa-da-memoria.md), [editar e reenviar mensagem](editar-mensagem.md), seletor de modelo, troca de provedor, configurações novas e licença do projeto. Todas em uso.
 
 A versão estável depende da aprovação do proprietário. O detalhe da proatividade está em [proatividade.md](proatividade.md).

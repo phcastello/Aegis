@@ -404,7 +404,7 @@ public sealed class MemoryClaimStore(AegisDbContext db) : IMemoryClaimStore
                 .Select(e => e.SourceMessageId!.Value).ToArrayAsync(ct))
             .ToHashSet();
         foreach (var quote in participants.Select(p => p.Quote).Where(q => q is { Length: >= MinRepeatedQuote }).Distinct())
-            sources.UnionWith(await db.ChatMessages.Where(m => m.Content.Contains(quote!)).Select(m => m.Id)
+            sources.UnionWith(await db.ChatMessages.IgnoreQueryFilters().Where(m => m.Content.Contains(quote!)).Select(m => m.Id)
                 .Take(MaxExcludedMessages).ToArrayAsync(ct));
         if (sources.Count > 0) await ExcludeFromContextAsync(sources.Take(MaxExcludedMessages).ToArray(), "owner_forget", now, ct);
     }

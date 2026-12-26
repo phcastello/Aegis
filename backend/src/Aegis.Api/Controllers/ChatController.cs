@@ -42,6 +42,14 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             var response = await chatService.SendMessageAsync(request, cancellationToken);
             return response is null ? NoContent() : Ok(response);
         }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplaceMessageId))
+        {
+            return BadRequest(new { code = "invalid_message_edit", error = ChatMessageEdit.InvalidText });
+        }
+        catch (TurnAlreadyUsedException)
+        {
+            return Conflict(new { code = "turn_already_used", error = TurnAlreadyUsedException.TurnAlreadyUsedText });
+        }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
@@ -117,6 +125,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             await WriteStreamErrorAsync(exception.Message, "conversation_not_found", StatusCodes.Status404NotFound, cancellationToken);
         }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplaceMessageId) && !Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(ChatMessageEdit.InvalidText, "invalid_message_edit", StatusCodes.Status400BadRequest, cancellationToken);
+        }
         catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplyToMessageId) && !Response.HasStarted)
         {
             await WriteStreamErrorAsync(exception.Message, "invalid_message_reply", StatusCodes.Status400BadRequest, cancellationToken);
@@ -138,6 +150,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         catch (ArgumentException exception) when (request.HasAttachments && !Response.HasStarted)
         {
             await WriteStreamErrorAsync(exception.Message, "invalid_attachment", StatusCodes.Status400BadRequest, cancellationToken);
+        }
+        catch (TurnAlreadyUsedException) when (!Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(TurnAlreadyUsedException.TurnAlreadyUsedText, "turn_already_used", StatusCodes.Status409Conflict, cancellationToken);
         }
         catch (Exception exception)
         {

@@ -257,7 +257,7 @@ public sealed class ActiveTurnRegistryTests
         var existing = registry.Register(id, conversation);
         using var cancellation = new CancellationTokenSource();
         var receipt = new VoiceGenerationReceipt(session, conversation, Guid.NewGuid(), "unrelated", null);
-        Assert.Throws<InvalidOperationException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
         Assert.Throws<ArgumentException>(() => registry.BeginVoiceGenerationHandoff(id, session, conversation));
         Assert.False(existing.Cancellation.IsCancellationRequested);
         Assert.True(registry.IsCurrent(conversation, id));
@@ -292,8 +292,8 @@ public sealed class ActiveTurnRegistryTests
         var receipt = new VoiceGenerationReceipt(session, conversation, Guid.NewGuid(), "late", null);
         using (registry.TrackPendingTurn(id, conversation, cancellation, receipt))
             Assert.True(cancellation.IsCancellationRequested);
-        Assert.Throws<InvalidOperationException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
-        Assert.Throws<InvalidOperationException>(() => registry.Register(id, conversation));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.Register(id, conversation));
     }
 
     [Fact]

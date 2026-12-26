@@ -489,6 +489,14 @@ public sealed class MemoryExtractionJob : AuditableEntity
         Status = MemoryExtractionStatus.Pending;
         Touch(now); return true;
     }
+    // An edited-away message is never learned from; memories already learned stay.
+    public bool Supersede(DateTimeOffset now)
+    {
+        if (Status is not (MemoryExtractionStatus.Pending or MemoryExtractionStatus.Held)) return false;
+        Status = MemoryExtractionStatus.Suppressed;
+        LastError = "superseded_by_edit";
+        Touch(now); return true;
+    }
     public bool Fail(Guid leaseId, string code, DateTimeOffset now, TimeSpan? retryDelay)
     {
         if (Status != MemoryExtractionStatus.Processing || LeaseId != leaseId) return false;

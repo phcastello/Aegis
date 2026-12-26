@@ -84,6 +84,21 @@ public interface IAegisDbContext
         Guid messageId,
         CancellationToken cancellationToken = default);
 
+    // For readers of memory evidence and audits, which must still see edited-away messages.
+    Task<ChatMessage?> GetChatMessageIncludingSupersededAsync(
+        Guid messageId,
+        CancellationToken cancellationToken = default);
+
+    // Opens the transaction of an accepted edit: hides the replaced message and its later non-proactive
+    // messages, moves its files to the replacement, and cancels their pending jobs. Commit only after the
+    // replacement is saved; a replaced message that was already edited away fails with ArgumentException.
+    Task<IChatEditScope> BeginMessageEditAsync(
+        ChatMessage replaced,
+        Guid replacementId,
+        int replacementFileCount,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+
     Task<ChatMessage?> GetPreviousUserMessageAsync(
         Guid conversationId,
         DateTimeOffset before,
@@ -155,4 +170,9 @@ public interface IAegisDbContext
     async Task SaveMessageMetadataAsync(ChatMessage message, CancellationToken ct) => await SaveChangesAsync(ct);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IChatEditScope : IAsyncDisposable
+{
+    Task CommitAsync(CancellationToken cancellationToken = default);
 }

@@ -11,6 +11,8 @@ public sealed class SendMessageRequest
     public Guid? ConversationId { get; init; }
 
     public Guid? ReplyToMessageId { get; init; }
+    // Edit and resend: the user message with this id and everything after it is replaced.
+    public Guid? ReplaceMessageId { get; init; }
 
     public string? Origin { get; init; }
 

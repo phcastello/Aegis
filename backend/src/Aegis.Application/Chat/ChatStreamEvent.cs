@@ -28,12 +28,14 @@ public sealed record ChatStreamEvent(
     IReadOnlyList<WebResearchSourceCount>? Sources = null,
     Guid? ResearchJobId = null,
     IReadOnlyList<ChatAttachmentResponse>? Attachments = null,
-    TurnLatencySnapshot? Latency = null)
+    TurnLatencySnapshot? Latency = null,
+    Guid? UserMessageId = null)
 {
     public static ChatStreamEvent Ignored(Guid turnId) => new("ignored", turnId);
 
-    public static ChatStreamEvent Conversation(Guid turnId, Guid conversationId) =>
-        new("conversation", turnId, ConversationId: conversationId);
+    // The only acceptance signal: the user message is saved before the model is called.
+    public static ChatStreamEvent Conversation(Guid turnId, Guid conversationId, Guid userMessageId) =>
+        new("conversation", turnId, ConversationId: conversationId, UserMessageId: userMessageId);
 
     public static ChatStreamEvent Token(Guid turnId, string content) =>
         new("token", turnId, Content: content);

@@ -56,6 +56,7 @@ public sealed class ChatService(
             throw new ArgumentException("Message content cannot be empty.", nameof(request));
         }
 
+        ValidateEditShape(request);
         var effectiveTurnId = request.TurnId ?? Guid.NewGuid();
         using var profile = TurnLatencyProfile.Begin(effectiveTurnId, logger);
         var userContent = HandsFreeReply.UserContent(request);
@@ -77,7 +78,7 @@ public sealed class ChatService(
         if (!defer) await AcceptTurnAsync(pending, request, effectiveTurnId, UndecidedVoiceOutcome(request, acceptedInterruption), turnToken);
 
         var promptResult = await BuildPromptForTurnAsync(
-            conversation.Messages.Where(message => message.Id != userMessage.Id)
+            conversation.Messages.Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id))
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(),
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request);
@@ -126,7 +127,7 @@ public sealed class ChatService(
                 userMessage.Id, assistantMessage.Id, CancellationToken.None);
             if (turnRegistry.IsCurrent(conversation.Id, turn.TurnId))
             {
-                await TurnLatencyProfile.MeasureAsync("chat.title_queue", () => QueueConversationTitleGenerationAsync(conversation, CancellationToken.None));
+                await TurnLatencyProfile.MeasureAsync("chat.title_queue", () => QueueConversationTitleGenerationAsync(conversation, pending.Superseded, CancellationToken.None));
             }
 
             return new SendMessageResponse(
@@ -182,6 +183,30 @@ public sealed class ChatService(
         }
     }
 
+    // A try block with a catch cannot contain yield, so the failure is observed around MoveNextAsync only.
+    private static async IAsyncEnumerable<ModelStreamChunk> ObserveModelFailureAsync(
+        IAsyncEnumerable<ModelStreamChunk> chunks,
+        Func<LlmRequestException, Task> onFailure,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using var enumerator = chunks.GetAsyncEnumerator(cancellationToken);
+        while (true)
+        {
+            bool hasNext;
+            try
+            {
+                hasNext = await enumerator.MoveNextAsync();
+            }
+            catch (LlmRequestException exception)
+            {
+                await onFailure(exception);
+                throw;
+            }
+            if (!hasNext) yield break;
+            yield return enumerator.Current;
+        }
+    }
+
     public async IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
         SendMessageRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -196,6 +221,7 @@ public sealed class ChatService(
             throw new ArgumentException("A valid turnId is required for streaming chat.", nameof(request));
         }
 
+        ValidateEditShape(request);
         var effectiveTurnId = request.TurnId ?? Guid.NewGuid();
         using var profile = TurnLatencyProfile.Begin(effectiveTurnId, logger);
         var userContent = HandsFreeReply.UserContent(request);
@@ -219,12 +245,12 @@ public sealed class ChatService(
         var direct = request.IsHandsFree && request.VoiceSegments && voiceDirection is not null;
         // Memory section 8: the judge and the second opinion read the same list, so forgotten messages are dropped once here.
         var judgeExcluded = defer && direct && memory is not null
-            ? await memory.FindContextExcludedAsync(conversation.Messages.Select(m => m.Id).ToArray(), cancellationToken)
+            ? await memory.FindContextExcludedAsync(conversation.Messages.Where(m => !pending.Superseded.Contains(m.Id)).Select(m => m.Id).ToArray(), cancellationToken)
             : new HashSet<Guid>();
         var voiceDecision = defer && direct
             ? voiceDirection!.AttendAsync(
                 conversation.Messages
-                    .Where(message => message.Id != userMessage.Id && !judgeExcluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                    .Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id) && !judgeExcluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
                     .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id)
                     .Select(message => (message.Role, message.Content)).ToList(),
                 userContent, turnToken)
@@ -234,11 +260,11 @@ public sealed class ChatService(
         {
             await AcceptTurnAsync(pending, request, turnId, UndecidedVoiceOutcome(request, acceptedInterruption), turnToken);
             announced = true;
-            yield return ChatStreamEvent.Conversation(turnId, conversation.Id);
+            yield return ChatStreamEvent.Conversation(turnId, conversation.Id, userMessage.Id);
         }
 
         var promptResult = await BuildPromptForTurnAsync(
-            conversation.Messages.Where(message => message.Id != userMessage.Id)
+            conversation.Messages.Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id))
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(),
             userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request,
@@ -247,7 +273,7 @@ public sealed class ChatService(
         // The judge is already deciding meanwhile, and the lines go out only when it says Directed.
         var recalled = voiceDecision is not null && automaticMemory?.ClaimsEnabled == true && claims is not null
             ? await claims.BuildAutomaticContextResultAsync(userContent, conversation.Messages
-                .Where(message => message.Id != userMessage.Id && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                .Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).TakeLast(4).Select(message => message.Content).ToArray(),
                 turnToken, localOnly: true)
             : null;
@@ -257,13 +283,24 @@ public sealed class ChatService(
         var modelRequest = await CreateModelRequestAsync(promptResult, userContent, request, cancellationToken);
         await using var artifacts = new ScriptArtifacts();
         var receipts = new List<ToolReceipt>();
-        IAsyncEnumerable<ModelStreamChunk> chunks = toolLoop.StreamAsync(
+        IAsyncEnumerable<ModelStreamChunk> chunks = ObserveModelFailureAsync(toolLoop.StreamAsync(
             modelRequest, new ToolExecutionContext(conversation.Id, userMessage.Id, userContent,
                 request.IsHandsFree ? HandsFreeReply.Origin : null, request.VoiceSessionId, request.VoiceSegments,
                 defer ? (outcome, ct) => AcceptTurnAsync(pending, request, turnId, outcome, ct) : null,
                 AllowResearchDelegation: researchQueue is not null,
                 AllowPythonDelegation: researchQueue is not null, AttachmentReader: promptResult.AttachmentReader)
-                { Artifacts = artifacts, Receipts = receipts, DirectVoiceReply = direct, VoiceDirection = voiceDecision }, turnToken);
+                { Artifacts = artifacts, Receipts = receipts, DirectVoiceReply = direct, VoiceDirection = voiceDecision }, turnToken),
+            async failure =>
+            {
+                if (pending.Turn is null) return;
+                dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(
+                    conversation.Id,
+                    userMessage.Id,
+                    null,
+                    promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(failure.AuditData) : failure.AuditData));
+                AttachToolReceipts(userMessage, receipts);
+                await dbContext.SaveChangesAsync(CancellationToken.None);
+            }, turnToken);
 
         var content = new StringBuilder();
         ChatMessage? segmentedMessage = null;
@@ -288,7 +325,7 @@ public sealed class ChatService(
             if (!announced)
             {
                 announced = true;
-                yield return ChatStreamEvent.Conversation(turn.TurnId, conversation.Id);
+                yield return ChatStreamEvent.Conversation(turn.TurnId, conversation.Id, userMessage.Id);
             }
             if (chunk.ToolStatus is { } status)
             {
@@ -364,7 +401,7 @@ public sealed class ChatService(
                 userMessage.Id, assistantMessage.Id, CancellationToken.None);
             if (turnRegistry.IsCurrent(conversation.Id, turn.TurnId))
             {
-                await TurnLatencyProfile.MeasureAsync("chat.title_queue", () => QueueConversationTitleGenerationAsync(conversation, CancellationToken.None));
+                await TurnLatencyProfile.MeasureAsync("chat.title_queue", () => QueueConversationTitleGenerationAsync(conversation, pending.Superseded, CancellationToken.None));
                 streamCompleted = true;
                 yield return ChatStreamEvent.Done(turn.TurnId, conversation.Id, assistantMessage.Id,
                     conversation.Title, conversation.TitleSource, memoryActivity, chunk.VoiceContinuation,
@@ -442,7 +479,7 @@ public sealed class ChatService(
     public async Task<MemoryActivitySnapshot?> GetMemoryActivityAsync(Guid assistantMessageId,
         CancellationToken cancellationToken = default)
     {
-        var message = await dbContext.GetChatMessageAsync(assistantMessageId, cancellationToken);
+        var message = await dbContext.GetChatMessageIncludingSupersededAsync(assistantMessageId, cancellationToken);
         if (message is null || message.Role != ChatRoles.Assistant) return null;
         if (activity is null) return new MemoryActivitySnapshot(false, []);
         var snapshots = await activity.LoadForAssistantMessagesAsync([assistantMessageId], cancellationToken);
@@ -592,6 +629,12 @@ public sealed class ChatService(
                 : new Conversation(Conversation.DefaultTitle));
         // Before the model decides, keep the provisional message detached even for
         // an existing conversation. A discarded utterance must not affect its history.
+        var replaced = request.ReplaceMessageId is null ? null : ResolveReplacedMessage(request, conversation, isNewConversation);
+        // Already edited-away messages stay out too, even when this context still holds them.
+        var superseded = conversation.Messages
+            .Where(message => message.SupersededAt is not null ||
+                (replaced is not null && !message.IsProactive && message.CreatedAt >= replaced.CreatedAt))
+            .Select(message => message.Id).ToHashSet();
         var content = interruptedContent is null ? userContent : $"{interruptedContent}\n{userContent}";
         var modelContent = interruptedContent is null ? userContent :
             $"{PriorSpeechLabel}{interruptedContent}{CurrentSpeechLabel}{userContent}";
@@ -606,7 +649,28 @@ public sealed class ChatService(
         {
             // Speech from an interrupted turn whose verdict never arrived: it is context for this answer, never learning.
             CarriesUnjudgedSpeech = interruptedContent is not null,
+            Replaces = replaced,
+            Superseded = superseded,
         };
+    }
+
+    // Runs before any other check so that an edit combined with voice or research fields always gets the edit refusal.
+    private static void ValidateEditShape(SendMessageRequest request)
+    {
+        if (request.ReplaceMessageId is null) return;
+        if (request.ReplaceMessageId == Guid.Empty || request.IsHandsFree || request.InterruptedGeneration is not null ||
+            request.InterruptedPlayback is not null || request.InterruptionReceipt is not null ||
+            request.ResearchJobId is not null || request.ReplyToMessageId is not null)
+            throw ChatMessageEdit.Invalid();
+    }
+
+    private static ChatMessage ResolveReplacedMessage(SendMessageRequest request, Conversation conversation, bool isNewConversation)
+    {
+        if (isNewConversation) throw ChatMessageEdit.Invalid();
+        // Only visible messages match: a superseded, proactive or foreign id is not in this conversation's list.
+        var message = conversation.Messages.FirstOrDefault(candidate => candidate.Id == request.ReplaceMessageId);
+        if (message is not { Role: ChatRoles.User, IsProactive: false, SupersededAt: null }) throw ChatMessageEdit.Invalid();
+        return message;
     }
 
     private static string? RetainInterruptedContent(string? previous)
@@ -638,6 +702,10 @@ public sealed class ChatService(
         cancellationToken.ThrowIfCancellationRequested();
         var conversation = pending.Conversation;
         var userMessage = pending.UserMessage;
+        await using IChatEditScope? edit = pending.Replaces is { } replaced
+            ? await dbContext.BeginMessageEditAsync(replaced, userMessage.Id, pending.Attachments.Files.Count,
+                (clock ?? TimeProvider.System).GetUtcNow(), cancellationToken)
+            : null;
         // A cancellation before registration is retained by the registry. Registration
         // happens only after acceptance so an ignored utterance never supersedes a turn.
         var turn = await TurnLatencyProfile.MeasureAsync("chat.turn_register", () =>
@@ -663,6 +731,7 @@ public sealed class ChatService(
             dbContext.AddMemoryExtractionJob(new MemoryExtractionJob(conversation.Id, userMessage.Id, now, held));
         }
         await TurnLatencyProfile.MeasureAsync("chat.user_persist", () => dbContext.SaveChangesAsync(pending.Token));
+        if (edit is not null) await edit.CommitAsync(pending.Token);
         if (automaticMemory?.Enabled == true) metrics?.MemoryExtractionJobsCreated.Add(1);
     }
 
@@ -679,6 +748,9 @@ public sealed class ChatService(
         public string ModelContent { get; } = modelContent;
         public bool IsNewConversation { get; } = isNewConversation;
         public bool CarriesUnjudgedSpeech { get; init; }
+        // Edit and resend: the replaced message, and every message the edit hides from history.
+        public ChatMessage? Replaces { get; init; }
+        public HashSet<Guid> Superseded { get; init; } = new();
         public ActiveTurn? Turn { get; private set; }
         public CancellationToken Token => cancellation.Token;
 
@@ -961,6 +1033,7 @@ public sealed class ChatService(
 
     private async Task QueueConversationTitleGenerationAsync(
         Conversation conversation,
+        IReadOnlySet<Guid> superseded,
         CancellationToken cancellationToken)
     {
         if (!conversation.CanGenerateAutomaticTitle)
@@ -970,9 +1043,9 @@ public sealed class ChatService(
 
         // Memory section 8: a forgotten message never reaches the title model.
         var titleExcluded = memory is null ? new HashSet<Guid>()
-            : await memory.FindContextExcludedAsync(conversation.Messages.Select(m => m.Id).ToArray(), cancellationToken);
+            : await memory.FindContextExcludedAsync(conversation.Messages.Where(m => !superseded.Contains(m.Id)).Select(m => m.Id).ToArray(), cancellationToken);
         var firstUserMessage = conversation.Messages
-            .Where(message => message.Role == ChatRoles.User && !titleExcluded.Contains(message.Id))
+            .Where(message => message.Role == ChatRoles.User && !titleExcluded.Contains(message.Id) && !superseded.Contains(message.Id))
             .OrderBy(message => message.CreatedAt)
             .ThenBy(message => message.Id)
             .FirstOrDefault();
@@ -982,7 +1055,7 @@ public sealed class ChatService(
         }
 
         var firstAssistantMessage = conversation.Messages
-            .Where(message => message.Role == ChatRoles.Assistant && !titleExcluded.Contains(message.Id))
+            .Where(message => message.Role == ChatRoles.Assistant && !titleExcluded.Contains(message.Id) && !superseded.Contains(message.Id))
             .OrderBy(message => message.CreatedAt)
             .ThenBy(message => message.Id)
             .FirstOrDefault();
