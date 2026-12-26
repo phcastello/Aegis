@@ -102,7 +102,9 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         if (job is null) return null;
 
         var prior = await db.ChatMessages.Where(message => message.Id == job.UserMessageId)
-            .Select(message => new { message.Content, message.MetadataJson }).SingleAsync(ct);
+            .Select(message => new { message.Content, message.MetadataJson }).SingleOrDefaultAsync(ct);
+        // The request message was edited away: the same id can never be replayed.
+        if (prior is null) throw new ResearchJobConflictException();
         if ((request.ConversationId is { } id && id != job.ConversationId) || prior.Content != content ||
             job.Id == job.UserMessageId && ReadDelegation(prior.MetadataJson) is { IsPython: true } or { IsVideo: true })
             throw new ResearchJobConflictException();
@@ -222,7 +224,14 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
             .OrderBy(item => item.CreatedAt).ThenBy(item => item.Id).FirstOrDefaultAsync(ct);
         if (job is null) return null;
         var message = await db.ChatMessages.Where(message => message.Id == job.UserMessageId)
-            .Select(message => new { message.Content, message.MetadataJson }).SingleAsync(ct);
+            .Select(message => new { message.Content, message.MetadataJson }).SingleOrDefaultAsync(ct);
+        // A job whose message an edit hid is cancelled here, so it never blocks the jobs behind it.
+        if (message is null)
+        {
+            job.Cancel(clock.GetUtcNow());
+            await SaveTransitionAsync(ct);
+            return await ClaimAsync(ct, allowWeb, allowPython, allowVideo);
+        }
         var delegation = job.Id == job.UserMessageId ? ReadDelegation(message.MetadataJson) : default;
         var content = job.Id == job.UserMessageId ? delegation.Brief : message.Content;
         if (content is null)

@@ -30,10 +30,12 @@ public sealed class AegisDbContext(
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         var changed = CaptureConversationChanges();
+        var turnRows = CaptureTurnRows();
         int count;
         try
         {
             count = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            if (turnRows.Length > 0) await HideRowsOfEditedTurnsAsync(turnRows, changed);
         }
         catch (DbUpdateConcurrencyException error) when (error.Entries.Any(e => e.Entity is UploadedChatFile))
         {
@@ -41,6 +43,44 @@ public sealed class AegisDbContext(
         }
         if (count > 0) RecordConversationChanges(changed);
         return count;
+    }
+
+    // (user message, answer or null, research job or null) of the turn rows this save adds.
+    private (Guid User, Guid? Answer, Guid? Job)[] CaptureTurnRows() => ChangeTracker.Entries()
+        .Where(e => e.State == EntityState.Added)
+        .Select(e => e.Entity switch
+        {
+            LlmRequestAudit { AssistantMessageId: not null } a => ((Guid, Guid?, Guid?)?)(a.UserMessageId, a.AssistantMessageId, null),
+            ResearchJob j => (j.UserMessageId, null, j.Id),
+            _ => null
+        }).OfType<(Guid, Guid?, Guid?)>().ToArray();
+
+    // A turn saved after an edit committed (its text finished while the edit waited for the row lock) lands visible:
+    // checking after the save means either the edit's UPDATE saw these rows or this check sees the edit.
+    private async Task HideRowsOfEditedTurnsAsync((Guid User, Guid? Answer, Guid? Job)[] rows, Guid[] changed)
+    {
+        var users = rows.Select(r => r.User).Distinct().ToArray();
+        var edited = await ChatMessages.IgnoreQueryFilters()
+            .Where(m => users.Contains(m.Id) && m.SupersededAt != null).Select(m => m.Id).ToListAsync();
+        if (edited.Count == 0) return;
+        var answers = rows.Where(r => r.Answer is not null && edited.Contains(r.User)).Select(r => r.Answer!.Value).ToArray();
+        var jobs = rows.Where(r => r.Job is not null && edited.Contains(r.User)).Select(r => r.Job!.Value).ToArray();
+        var now = DateTimeOffset.UtcNow;
+        if (!Database.IsRelational())
+        {
+            foreach (var m in await ChatMessages.Where(m => answers.Contains(m.Id)).ToListAsync()) m.Supersede(now);
+            foreach (var j in await ResearchJobs.Where(j => jobs.Contains(j.Id)).ToListAsync()) j.Cancel(now);
+            await base.SaveChangesAsync();
+        }
+        else
+        {
+            await ChatMessages.Where(m => answers.Contains(m.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, now).SetProperty(m => m.UpdatedAt, now));
+            await ResearchJobs.Where(j => jobs.Contains(j.Id) && (j.State == ResearchJob.Queued || j.State == ResearchJob.Running))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled).SetProperty(j => j.Phase, (string?)null)
+                    .SetProperty(j => j.UpdatedAt, now).SetProperty(j => j.Revision, j => j.Revision + 1));
+        }
+        RecordConversationChanges(changed);
     }
 
     private Guid[] CaptureConversationChanges()
@@ -353,6 +393,14 @@ public sealed class AegisDbContext(
             foreach (var job in await MemoryExtractionJobs.Where(j => j.ConversationId == replaced.ConversationId).ToListAsync(cancellationToken))
                 if (await ChatMessages.IgnoreQueryFilters().AnyAsync(m => m.Id == job.UserMessageId && m.SupersededAt != null, cancellationToken))
                     job.Supersede(now);
+            // Results observed in the hidden turns (memory search, reminder lists, ...) must not reach the next prompt.
+            foreach (var entry in await ToolContextEntries.Where(e => e.ConversationId == replaced.ConversationId &&
+                e.ReplacedAt == null && e.Scope != "script_workspace" && e.CreatedAt >= replaced.CreatedAt).ToListAsync(cancellationToken))
+                entry.Replace(now);
+            foreach (var job in await ResearchJobs.Where(j => j.ConversationId == replaced.ConversationId &&
+                (j.State == ResearchJob.Queued || j.State == ResearchJob.Running)).ToListAsync(cancellationToken))
+                if (await ChatMessages.IgnoreQueryFilters().AnyAsync(m => m.Id == job.UserMessageId && m.SupersededAt != null, cancellationToken))
+                    job.Cancel(now);
             return new ChatEditScope(this, null, replaced.Id, replacementId, replacementFileCount);
         }
 
@@ -377,7 +425,14 @@ public sealed class AegisDbContext(
                 .Where(j => j.ConversationId == replaced.ConversationId &&
                     (j.State == ResearchJob.Queued || j.State == ResearchJob.Running) &&
                     ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
-                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled), cancellationToken);
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled)
+                    .SetProperty(j => j.Phase, (string?)null).SetProperty(j => j.UpdatedAt, now)
+                    // Revision is the concurrency token: a worker finishing at this moment must lose.
+                    .SetProperty(j => j.Revision, j => j.Revision + 1), cancellationToken);
+            await ToolContextEntries
+                .Where(e => e.ConversationId == replaced.ConversationId && e.ReplacedAt == null &&
+                    e.Scope != "script_workspace" && e.CreatedAt >= replaced.CreatedAt)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.ReplacedAt, now).SetProperty(e => e.UpdatedAt, now), cancellationToken);
             return scope;
         }
         catch
@@ -408,7 +463,8 @@ public sealed class AegisDbContext(
         Guid feedbackId,
         CancellationToken cancellationToken = default)
     {
-        return await MessageFeedback
+        // Feedback given on an answer that an edit later hid stays in the list: only the message filter is lifted.
+        return await MessageFeedback.IgnoreQueryFilters()
             .Include(feedback => feedback.Message)
             .Include(feedback => feedback.Conversation)
             .FirstOrDefaultAsync(
@@ -421,7 +477,8 @@ public sealed class AegisDbContext(
         CancellationToken cancellationToken = default)
     {
         var normalizedLimit = Math.Max(1, limit);
-        return await MessageFeedback
+        // Feedback given on an answer that an edit later hid stays in the list: only the message filter is lifted.
+        return await MessageFeedback.IgnoreQueryFilters()
             .Include(feedback => feedback.Message)
             .Include(feedback => feedback.Conversation)
             .Where(feedback => feedback.Conversation!.DeletedAt == null)

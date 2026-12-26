@@ -116,6 +116,54 @@ public sealed class ChatMessageEditPostgresTests
         });
 
     [NodePostgresTests.PostgresFact]
+    public Task EditRetiresObservedResultsBeatsAFinishingWorkerAndHidesALateSave() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+            var conversation = new Conversation("Teste");
+            var first = new ChatMessage(conversation.Id, "user", "U1", now);
+            var edited = new ChatMessage(conversation.Id, "user", "U2", now.AddMinutes(2));
+            var research = new ResearchJob(Guid.NewGuid(), conversation.Id, edited.Id, now);
+            var before = new ToolContextEntry(conversation.Id, "memory", "memory_reference", "a", "{}", "t", now.AddDays(1), now.AddMinutes(1));
+            var observed = new ToolContextEntry(conversation.Id, "memory", "memory_reference", "b", "{}", "t", now.AddDays(1), now.AddMinutes(3));
+            await using (var seed = create())
+            {
+                seed.Conversations.Add(conversation);
+                seed.ChatMessages.AddRange(first, edited);
+                await seed.SaveChangesAsync();
+                seed.ResearchJobs.Add(research);
+                seed.ToolContextEntries.AddRange(before, observed);
+                await seed.SaveChangesAsync();
+            }
+
+            // A worker loaded the job before the edit and finishes at the same moment.
+            await using var worker = create();
+            var running = await worker.ResearchJobs.SingleAsync();
+            running.Fail("late", now);
+            await using (var edit = create())
+            {
+                await using var scope = await edit.BeginMessageEditAsync(edited, Guid.NewGuid(), 0, now.AddMinutes(4));
+                await scope.CommitAsync();
+            }
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => worker.SaveChangesAsync());
+
+            await using (var late = create())
+            {
+                var answer = new ChatMessage(conversation.Id, "assistant", "antiga", now.AddMinutes(3));
+                late.ChatMessages.Add(answer);
+                late.LlmRequestAudits.Add(new LlmRequestAudit(conversation.Id, edited.Id, answer.Id, "t", "t", true, 1, "{}", 200, null, null, null));
+                late.ResearchJobs.Add(new ResearchJob(Guid.NewGuid(), conversation.Id, edited.Id, now));
+                await late.SaveChangesAsync();
+            }
+
+            await using var check = create();
+            Assert.Equal(["antiga"], (await check.ChatMessages.IgnoreQueryFilters().Where(m => m.Role == "assistant").Select(m => m.Content).ToListAsync()));
+            Assert.Empty(await check.ChatMessages.Where(m => m.Role == "assistant").ToListAsync());
+            Assert.All(await check.ResearchJobs.ToListAsync(), j => Assert.Equal(ResearchJob.Cancelled, j.State));
+            Assert.Equal([before.Id], await check.ToolContextEntries.Where(e => e.ReplacedAt == null).Select(e => e.Id).ToListAsync());
+        });
+
+    [NodePostgresTests.PostgresFact]
     public Task UncommittedEditHidesNothing() =>
         NodePostgresTests.WithDatabase(async create =>
         {

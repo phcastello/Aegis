@@ -35,6 +35,28 @@ public sealed class BackgroundResearchTests
     private const string ExampleScript = "import secrets\nprint(secrets.randbelow(53) - 10)";
 
     [Fact]
+    public async Task JobOfAMessageAnEditHidAnsweredWithoutBlockingTheQueueOrFailing()
+    {
+        await using var services = Services(new WorkStatusModel(), new ConversationChanges());
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+        var store = scope.ServiceProvider.GetRequiredService<ResearchJobStore>();
+        var hiddenId = Guid.NewGuid();
+        var hidden = await store.CreateAsync(new CreateResearchJobRequest(hiddenId, null, "Pedido que foi editado."), default);
+        var next = await store.CreateAsync(new CreateResearchJobRequest(Guid.NewGuid(), null, "Pedido seguinte."), default);
+        (await db.ChatMessages.SingleAsync(m => m.Id == db.ResearchJobs.Single(j => j.Id == hiddenId).UserMessageId))
+            .Supersede(DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync();
+
+        var claimed = await store.ClaimAsync(default);
+
+        Assert.Equal(next.Id, claimed?.JobId);
+        Assert.Equal(ResearchJob.Cancelled, (await db.ResearchJobs.SingleAsync(j => j.Id == hiddenId)).State);
+        await Assert.ThrowsAsync<ResearchJobConflictException>(() =>
+            store.CreateAsync(new CreateResearchJobRequest(hiddenId, null, "Pedido que foi editado."), default));
+    }
+
+    [Fact]
     public async Task HandsFreeStatusFromAnotherSessionReadsVerifiedProgressWithoutRestartingWork()
     {
         var model = new WorkStatusModel();
