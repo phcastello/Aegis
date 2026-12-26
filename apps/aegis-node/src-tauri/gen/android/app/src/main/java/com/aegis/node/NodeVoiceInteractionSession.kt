@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,7 @@ import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.Window
@@ -112,6 +114,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         // AOSP creates MATCH_PARENT before onShow. Keep the real window at the bottom,
         // including the lock screen, without dimming. The active-session display
         // timeout policy is applied after status refresh below.
+        window?.setVolumeControlStream(AudioManager.STREAM_MUSIC)
         window?.window?.apply {
             addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
             installOutsideDismissal(this)
@@ -140,6 +143,14 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         val snapshot=presentation.snapshot()?:return
         val previous=target.callback?:return
         val wrapper=object:Window.Callback by previous {
+            // With a key-focused panel the keys never reach the media session, and the call stream wins in a call-like mode.
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+                val runtime=NodeHandsFree.runtime(context)
+                if(event.keyCode!=KeyEvent.KEYCODE_VOLUME_UP && event.keyCode!=KeyEvent.KEYCODE_VOLUME_DOWN || !runtime.volumeKeysActive())
+                    return previous.dispatchKeyEvent(event)
+                HandsFreeVolumeKeys.direction(event)?.let{HandsFreeVolumeKeys.adjustMedia(context.getSystemService(AudioManager::class.java),it)}
+                return true
+            }
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(event.actionMasked==MotionEvent.ACTION_OUTSIDE) {
                     // Even an obsolete wrapper must not forward its old outside

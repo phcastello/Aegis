@@ -439,6 +439,21 @@ internal class HandsFreeRuntime(private val context:Context) {
         return if(startup?.audioEpoch==generation)startup.failure()==null else !batteryChanging
     }
     @Volatile private var volumeHeld=false
+    /** Open while an answer is in flight; the panel window uses it to take the volume keys itself. */
+    @Volatile private var answerVolumeKeys:HandsFreeVolumeKeys?=null
+    /** Content-free snapshot at hold, at each change while held, and at release. */
+    private fun volumeMetric(kind:String,reason:String?) {
+        val manager=context.getSystemService(AudioManager::class.java)
+        val details=JSONObject().put("kind",kind).put("audioMode",manager.mode)
+        try {
+            details.put("mediaIndex",manager.getStreamVolume(AudioManager.STREAM_MUSIC))
+                .put("callIndex",manager.getStreamVolume(AudioManager.STREAM_VOICE_CALL))
+                .put("muted",manager.isStreamMute(AudioManager.STREAM_MUSIC))
+        } catch (_:Exception) {}
+        if(reason!=null)details.put("reason",reason)
+        metrics.event("output_volume_hold_"+kind,details)
+    }
+    internal fun volumeKeysActive():Boolean=answerVolumeKeys?.active==true
     // The motor's buzz must not be taken for her interruption; see docs/v0.8.0/android-vibration-barge-in.md.
     @Volatile private var vibrationSuppressUntil=0L
     private fun vibrationSuppressed()=SystemClock.elapsedRealtime()<vibrationSuppressUntil
@@ -1418,6 +1433,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                 var turnBackend:NodeHandsFreeBackend?=null
                 // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
                 val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
+                // The keys change what he hears for the whole answer, thinking and holding included.
+                val volumeKeys=HandsFreeVolumeKeys(HandsFreeMediaSessionPort(context)).also{answerVolumeKeys=it;main.post{it.begin()}}
                 try {
                     val active=synchronized(lock){
                         check(current(generation) && !sessionCancelled)
@@ -1430,7 +1447,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                     lateinit var sink: HandsFreePcmSink
                     // Zero output holds her speech; the notice and the hold end with this answer.
                     val volumeHold = HandsFreeOutputHold(
-                        readZero = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
+                        readLevel = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
+                        onVolume = { kind, _ -> volumeMetric(kind, if(kind=="release")"media_volume_up" else null) },
                         now = { SystemClock.elapsedRealtime() },
                         onHeld = { held -> sink.setVolumeHold(held); setOutputHeld(held) },
                         onVibrate = {
@@ -1439,6 +1457,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         },
                         onGaveUp = {
                             metrics.event("output_volume_hold_gave_up")
+                            volumeMetric("release","gave_up")
                             unheardAt=active.playbackInterruption(playedClock?.invoke() ?: 0L)
                             explain(HANDSFREE_REASON_NO_VOLUME)
                             setState("processing",HANDSFREE_REASON_NO_VOLUME)
@@ -1448,7 +1467,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     val volumePoll = object : Runnable {
                         override fun run() {
                             if (volumeOver.get() || volumeHold.isOver || !ownsTurn(generation,session,active)) {
-                                if (volumeHold.isHeld) setOutputHeld(false)
+                                if (volumeHold.isHeld) { setOutputHeld(false); volumeMetric("release","answer_over") }
                                 return
                             }
                             volumeHold.sample()
@@ -1620,6 +1639,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     command.fill(0)
                     recordUnheard(turnBackend,unheardAt)
                     volumeOver.set(true); setOutputHeld(false)
+                    main.post{volumeKeys.end();if(answerVolumeKeys===volumeKeys)answerVolumeKeys=null}
                     response?.playing = false
                     try {
                         if(response!=null) {

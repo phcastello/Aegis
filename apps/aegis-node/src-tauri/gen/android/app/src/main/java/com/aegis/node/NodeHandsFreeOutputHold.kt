@@ -17,60 +17,106 @@ internal const val HANDSFREE_VOLUME_POLL_MS = 250L
 /** Two pulses of 250 ms and one 150 ms gap are 650 ms; 300 ms of tail follows them. */
 internal const val HANDSFREE_VIBRATION_SUPPRESS_MS = 950L
 
+internal const val HANDSFREE_VOLUME_SETTLE_MS = 600L
+
 internal object HandsFreeVolumeZero {
     /** null means unreadable: the caller behaves as today and never holds. */
-    fun of(muted: Boolean?, index: Int?): Boolean? = when {
-        muted == true -> true
+    fun of(muted: Boolean?, index: Int?): Boolean? = level(muted, index)?.let { it == 0 }
+
+    /** Media level: 0 when muted or at index 0, the index otherwise, null when unreadable. */
+    fun level(muted: Boolean?, index: Int?): Int? = when {
+        muted == true -> 0
         index == null -> null
-        index <= 0 -> true
-        else -> false
+        else -> maxOf(index, 0)
     }
 
-    fun read(manager: AudioManager, stream: Int): Boolean? = try {
-        of(manager.isStreamMute(stream), manager.getStreamVolume(stream))
+    fun read(manager: AudioManager, stream: Int): Int? = try {
+        level(manager.isStreamMute(stream), manager.getStreamVolume(stream))
     } catch (_: Exception) {
         null
     }
 }
 
 /**
- * One instance per answer. Holds her speech while the output reads zero, and gives up
- * after [GIVE_UP_MS] of continuous zero. Vibration fires at most once per instance.
+ * Decides when a hold ends: the media volume is above zero and has stayed the same or grown
+ * for [settleMs] after its last change, read at least twice, so he can finish turning it up.
+ */
+internal class HandsFreeVolumeRelease(private val settleMs: Long = HANDSFREE_VOLUME_SETTLE_MS) {
+    private var last: Int? = null
+    private var changedAt = 0L
+    private var reads = 0
+
+    fun reset() { last = null; reads = 0 }
+
+    /** One audible reading (level above zero). True when the volume has settled. */
+    fun settled(level: Int, now: Long): Boolean {
+        if (level != last) { last = level; changedAt = now; reads = 1; return false }
+        reads++
+        return reads >= 2 && now - changedAt >= settleMs
+    }
+}
+
+/**
+ * One instance per answer. Holds her speech while the media output reads zero and lets it go
+ * only when the volume is really up and settled; gives up after [GIVE_UP_MS] of continuous
+ * zero. Vibration fires at most once per instance.
  */
 internal class HandsFreeOutputHold(
-    private val readZero: () -> Boolean?,
+    private val readLevel: () -> Int?,
     private val now: () -> Long,
     private val onHeld: (Boolean) -> Unit,
     private val onVibrate: () -> Unit,
-    private val onGaveUp: () -> Unit
+    private val onGaveUp: () -> Unit,
+    /** Metrics hook, no content: kind is "hold", "change" or "release", level the media level. */
+    private val onVolume: (kind: String, level: Int) -> Unit = { _, _ -> },
+    private val release: HandsFreeVolumeRelease = HandsFreeVolumeRelease()
 ) {
     private var held = false
     private var gaveUp = false
     private var zeroReads = 0
     private var heldSince = 0L
     private var vibrated = false
+    private var reported = 0
 
     val isHeld: Boolean get() = held
     val isOver: Boolean get() = gaveUp
 
+    private fun giveUpIfDue() {
+        if (now() - heldSince >= GIVE_UP_MS) {
+            gaveUp = true
+            onGaveUp()
+        }
+    }
+
     /** One volume read. The first sound holds on one zero read; later polls need two. */
     fun sample(firstSound: Boolean = false) {
         if (gaveUp) return
-        if (readZero() != true) {
-            zeroReads = 0
-            if (held) { held = false; onHeld(false) }
+        val level = readLevel()
+        if (level == null) {
+            // An unreadable value never ends a hold that is already on.
+            if (held) giveUpIfDue() else zeroReads = 0
             return
         }
+        if (held && level != reported) { reported = level; onVolume("change", level) }
+        if (level > 0) {
+            zeroReads = 0
+            if (held && release.settled(level, now())) {
+                held = false; release.reset(); onHeld(false); onVolume("release", level)
+            }
+            return
+        }
+        release.reset()
         zeroReads++
         if (!held) {
             if (zeroReads < (if (firstSound) 1 else 2)) return
             held = true
+            reported = 0
             heldSince = now()
             onHeld(true)
+            onVolume("hold", 0)
             if (!vibrated) { vibrated = true; onVibrate() }
-        } else if (now() - heldSince >= GIVE_UP_MS) {
-            gaveUp = true
-            onGaveUp()
+        } else {
+            giveUpIfDue()
         }
     }
 
