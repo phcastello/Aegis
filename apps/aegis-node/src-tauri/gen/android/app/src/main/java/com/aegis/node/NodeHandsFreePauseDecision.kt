@@ -20,6 +20,8 @@ internal interface PauseHost {
     fun record(outcome: String, reason: String)
     fun end()
     fun rearm()
+    /** True once the answer has been played to its end: nothing is left to stop or replace. */
+    fun answerEnded(): Boolean = false
 }
 
 /**
@@ -37,9 +39,13 @@ internal class HandsFreePauseDecision(
     private var canRearm = false
     private var replaced = false
     private var canResume = false
+    private var settled = false
 
     fun run() {
-        try { decide() } finally { host.end() }
+        try { decide() } catch (error: Throwable) {
+            // Whatever went wrong, she must not stay paused.
+            if (!settled && host.owns()) resumeNow("decision_error", rearm = false)
+        } finally { host.end() }
         if (canRearm && host.owns()) host.rearm()
     }
 
@@ -67,10 +73,13 @@ internal class HandsFreePauseDecision(
                 val resumed = canResume
                 while (!pending.isDone && clock() - stopped < LATE_WAIT_MS) {
                     if (!host.owns()) return
+                    // The answer already ended: do not hold the turn for a verdict that has nothing left to act on.
+                    if (host.answerEnded()) break
                     sleep(POLL_MS)
                 }
                 // Only a stop or replace ends the answer; anything else leaves her playing and listening again.
-                canRearm = resumed && (if (pending.isDone) act(pending, command, late = true) else true.also { host.record("resume", "late_expired") })
+                canRearm = resumed && (if (pending.isDone) act(pending, command, late = true)
+                    else true.also { host.record("resume", if (host.answerEnded()) "answer_ended" else "late_expired") })
             } else act(pending, command, late = false)
         } finally {
             // A replacement keeps the audio for its own turn.
@@ -79,6 +88,7 @@ internal class HandsFreePauseDecision(
     }
 
     private fun resumeNow(reason: String, rearm: Boolean = true) {
+        settled = true
         val resumed = host.resume(capture.release(), reason)
         canResume = resumed
         canRearm = resumed && rearm
@@ -93,11 +103,13 @@ internal class HandsFreePauseDecision(
         return when {
             result == null -> { if (!late) resumeNow("not_current"); true }
             result.disposition == VoiceInterruptionDisposition.STOP -> {
+                settled = true
                 capture.release()
                 host.stop(prefix + "stop_requested")
                 false
             }
             result.disposition == VoiceInterruptionDisposition.REPLACE -> {
+                settled = true
                 capture.release()
                 replaced = true
                 host.replace(command, checkNotNull(result.replacement))
