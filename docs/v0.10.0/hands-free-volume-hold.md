@@ -95,11 +95,19 @@ O que as fontes do Android 14 mostram (AOSP, `AudioService.getActiveStreamType`,
 
 O que foi feito:
 
-- `HandsFreeVolumeKeys` + `HandsFreeMediaSessionPort`: durante toda a resposta (pensando, em pausa, falando)
-  existe uma sessão de mídia de volume remoto no estado "tocando". Ela é a sessão de volume padrão em
-  qualquer modo e com a tela apagada; o botão chega ao `VolumeProvider.onAdjustVolume`, que só chama
-  `adjustStreamVolume(STREAM_MUSIC)` com a direção do botão. A sessão não tem texto nem imagem, e é
-  fechada no fim do turno (`finally`).
+- `HandsFreeVolumeKeys` + `HandsFreeMediaSessionPort`: **só enquanto a pausa por volume zero dura**
+  existe uma sessão de mídia de volume remoto no estado "tocando" (abre ao começar a pausa, fecha ao
+  terminar, antes de a fala voltar, e no fim do turno). Ela é a sessão de volume padrão em qualquer modo e
+  com a tela apagada. A sessão tem um `MediaSession.Callback` vazio de propósito: sem callback o Android
+  descarta o ajuste (`MediaSession.dispatchAdjustVolume` só entrega se há callback) e o botão seria engolido.
+  Com ele, o botão chega ao `VolumeProvider.onAdjustVolume`, que só chama `adjustStreamVolume(STREAM_MUSIC)`
+  com a direção do botão. A sessão não tem texto nem imagem.
+- Por que não durante a resposta toda: uma sessão ativa vira a sessão dos botões de mídia e pode fazer o
+  botão play do fone, que antes retomava outro tocador, não fazer nada até ele ser iniciado à mão. Aberta só
+  na pausa, o custo some fora dela. Mudança em relação à especificação: com a tela apagada, enquanto ela
+  pensa ou fala (sem pausa), os botões não são tratados por ela; só o painel com a tela acesa os trata.
+  **Pede o sim do dono.** Custo que resta na pausa: se a Aegis já estava na lista de quem tocou som, o
+  fone pode ficar sem destino naquele momento; não achei API pública que exclua a sessão dos botões de mídia.
 - Painel da tela bloqueada: `volumeControlStream = STREAM_MUSIC` na janela e, enquanto há resposta, a janela
   trata os botões de volume ela mesma na mídia. Cobre a tela acesa e bloqueada.
 - A Aegis continua sem mudar o volume por conta própria: só a mudança que o botão pediu.
@@ -111,10 +119,10 @@ abre pausa nem retoma (`resumePlayback` respeita `heldByVolume`); o toque fora d
 outro caso; só a leitura de volume liberava a pausa. Leitura impossível antes liberava, agora não.
 
 Provado pelas fontes: o roteamento do Android descrito acima e a lógica da pausa (testes de JVM).
-Precisa do aparelho: se o Samsung manda o botão à sessão de volume remoto com a tela apagada; se a
+Precisa do aparelho (testar com a tela acesa e com a tela apagada: só a apagada usa a sessão): se o Samsung manda o botão à sessão de volume remoto com a tela apagada; se a
 barra que aparece é a de música; se o botão de fone (play/pause) deixa de ir ao tocador anterior
-enquanto a resposta dura (a sessão pode virar a sessão dos botões de mídia; não foi evitado);
-se o painel de volume mostra uma linha extra da sessão remota. Se a sessão não bastar nesse
+durante a pausa (a sessão pode virar a sessão dos botões de mídia; reduzido, não eliminado);
+se o Samsung desligou `config_volumeAdjustmentForRemoteGroupSessions` (aí a sessão remota é ignorada); se o painel de volume mostra uma linha extra da sessão remota. Se a sessão não bastar nesse
 fabricante, o plano seguinte é manter a saída de mídia dela tocando silêncio digital durante a pausa.
 
 ## Testes
@@ -123,8 +131,9 @@ fabricante, o plano seguinte é manter a saída de mídia dela tocando silêncio
   dip curto, 0 para 1 não libera, libera só depois de estabilizar, volta a zero reinicia o tempo,
   leitura impossível não libera, vibração uma vez, 45 s desistindo uma vez, `HandsFreeVolumeRelease`.
   Verificado de propósito: sem a espera de 600 ms o teste de liberação falha.
-- `NodeHandsFreeVolumeKeysTest` (3): a sessão abre uma vez, sempre fecha, e uma sessão recusada não
-  quebra a resposta.
+- `NodeHandsFreeVolumeKeysTest` (4): a sessão não abre sem pausa, abre uma vez por pausa, sempre fecha, e uma
+  sessão recusada não quebra a resposta. O teste de contrato confere que o callback existe; o caminho real
+  pelo `MediaSession` não tem teste automático.
 - `NodeHandsFreeVolumeHoldSinkTest` (3): retomada de interrupção com pausa por
   volume continua pausada; liberar a pausa toca; segurar antes do primeiro som
   cria o aparelho pausado e o escritor espera.

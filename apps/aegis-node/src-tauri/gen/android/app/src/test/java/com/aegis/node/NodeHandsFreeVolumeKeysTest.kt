@@ -11,27 +11,46 @@ class NodeHandsFreeVolumeKeysTest {
         override fun close() { closed++ }
     }
 
-    @Test fun opensOnceAndAlwaysCloses() {
+    @Test fun beginAloneOpensNoSession() {
         val port = FakePort()
         val keys = HandsFreeVolumeKeys(port)
-        keys.begin(); keys.begin()
+        keys.begin()
         assertTrue(keys.active)
-        keys.end(); keys.end()
-        assertFalse(keys.active)
+        assertEquals(0, port.opened)
+    }
+
+    @Test fun sessionLivesOnlyWhileHeldAndAlwaysCloses() {
+        val port = FakePort()
+        val keys = HandsFreeVolumeKeys(port)
+        keys.begin()
+        keys.hold(true); keys.hold(true)
+        keys.hold(false); keys.hold(false)
         assertEquals(1, port.opened)
         assertEquals(1, port.closed)
+        keys.hold(true); keys.end(); keys.end()
+        assertFalse(keys.active)
+        assertEquals(2, port.opened)
+        assertEquals(2, port.closed)
     }
 
-    @Test fun endBeforeBeginDoesNothing() {
+    @Test fun holdAfterEndOrBeforeBeginOpensNothing() {
         val port = FakePort()
-        HandsFreeVolumeKeys(port).end()
-        assertEquals(0, port.closed)
+        val keys = HandsFreeVolumeKeys(port)
+        keys.hold(true)
+        keys.begin(); keys.end()
+        keys.hold(true)
+        assertEquals(0, port.opened)
     }
 
-    @Test fun refusedSessionLeavesTheAnswerWorkingAndInactive() {
+    @Test fun refusedSessionLeavesTheAnswerWorkingAndCanRetry() {
         val port = FakePort(failOpen = true)
         val keys = HandsFreeVolumeKeys(port)
         keys.begin()
-        assertFalse(keys.active)
+        keys.hold(true)
+        assertTrue(keys.active)
+        keys.hold(false)
+        assertEquals(0, port.closed)
+        keys.hold(true)
+        assertEquals(2, port.opened)
     }
 }

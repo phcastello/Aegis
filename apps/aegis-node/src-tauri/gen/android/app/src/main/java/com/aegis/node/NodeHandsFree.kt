@@ -1433,7 +1433,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 var turnBackend:NodeHandsFreeBackend?=null
                 // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
                 val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
-                // The keys change what he hears for the whole answer, thinking and holding included.
+                // Panel keys cover the whole answer; the media session opens only while the zero-volume hold is on.
                 val volumeKeys=HandsFreeVolumeKeys(HandsFreeMediaSessionPort(context)).also{answerVolumeKeys=it;main.post{it.begin()}}
                 try {
                     val active=synchronized(lock){
@@ -1450,7 +1450,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         readLevel = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
                         onVolume = { kind, _ -> volumeMetric(kind, if(kind=="release")"media_volume_up" else null) },
                         now = { SystemClock.elapsedRealtime() },
-                        onHeld = { held -> sink.setVolumeHold(held); setOutputHeld(held) },
+                        onHeld = { held -> volumeKeys.hold(held); sink.setVolumeHold(held); setOutputHeld(held) },
                         onVibrate = {
                             vibrationSuppressUntil=SystemClock.elapsedRealtime()+HANDSFREE_VIBRATION_SUPPRESS_MS
                             HandsFreeHaptics.twoStrongPulses(context)

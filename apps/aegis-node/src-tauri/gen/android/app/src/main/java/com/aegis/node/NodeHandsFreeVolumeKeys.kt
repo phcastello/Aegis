@@ -5,6 +5,8 @@ import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.media.VolumeProvider
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 
 /**
@@ -18,20 +20,34 @@ internal interface HandsFreeVolumeSessionPort {
     fun close()
 }
 
-/** Open for the life of one answer (thinking, holding, speaking). Idempotent and always closable. */
+/**
+ * `active` is true while an answer is in flight (the panel window handles the keys then).
+ * The media session exists only while the zero-volume hold is on: a session takes over the
+ * headset media buttons, so it must not outlive the hold. Idempotent and always closable.
+ */
 internal class HandsFreeVolumeKeys(private val port: HandsFreeVolumeSessionPort) {
     @Volatile var active = false
         private set
+    private var open = false
 
-    @Synchronized fun begin() {
-        if (active) return
-        active = true
-        try { port.open() } catch (_: Exception) { active = false }
+    @Synchronized fun begin() { active = true }
+
+    @Synchronized fun hold(on: Boolean) {
+        if (on) {
+            if (!active || open) return
+            open = true
+            try { port.open() } catch (_: Exception) { open = false }
+        } else closeSession()
     }
 
     @Synchronized fun end() {
-        if (!active) return
         active = false
+        closeSession()
+    }
+
+    private fun closeSession() {
+        if (!open) return
+        open = false
         try { port.close() } catch (_: Exception) { }
     }
 
@@ -58,7 +74,10 @@ internal class HandsFreeMediaSessionPort(private val context: Context) : HandsFr
     override fun open() {
         val manager = context.getSystemService(AudioManager::class.java)
         val created = MediaSession(context, "aegis-volume-keys")
-        // No callback and no metadata: no player on the lock screen. The headset button is the open risk.
+        session = created
+        // A callback is required: MediaSession.dispatchAdjustVolume posts to onAdjustVolume only when one is set.
+        // No metadata, so no player card on the lock screen.
+        created.setCallback(object : MediaSession.Callback() {}, Handler(Looper.getMainLooper()))
         created.setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 1, 0) {
             override fun onAdjustVolume(direction: Int) {
                 if (direction != 0) HandsFreeVolumeKeys.adjustMedia(manager, direction)
@@ -66,7 +85,6 @@ internal class HandsFreeMediaSessionPort(private val context: Context) : HandsFr
         })
         created.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build())
         created.isActive = true
-        session = created
     }
 
     override fun close() {
