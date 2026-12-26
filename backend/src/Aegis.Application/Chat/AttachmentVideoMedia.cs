@@ -208,7 +208,7 @@ public static class AttachmentVideoMedia
 
     private static string FormatSeconds(double seconds) => seconds.ToString("0.######", CultureInfo.InvariantCulture);
 
-    private static async Task<(bool Ok, string Output)> RunAsync(
+    internal static async Task<(bool Ok, string Output)> RunAsync(
         string tool, string[] arguments, DirectoryInfo directory, int maxFileBytes, CancellationToken ct)
     {
         var start = new ProcessStartInfo("/usr/bin/prlimit")

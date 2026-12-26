@@ -212,12 +212,27 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
 
     [HttpGet("messages/{messageId:guid}/attachments/{attachmentId:guid}")]
     public async Task<IActionResult> GetAttachment(Guid messageId, Guid attachmentId,
-        [FromServices] IAegisDbContext database, CancellationToken cancellationToken, [FromQuery] bool inline = false)
+        [FromServices] IAegisDbContext database, CancellationToken cancellationToken, [FromQuery] bool inline = false,
+        [FromQuery] bool preview = false)
     {
         var file = await database.GetAttachmentAsync(messageId, attachmentId, cancellationToken);
         if (file is null) return NotFound();
-        Response.Headers.CacheControl = "private, no-store";
         Response.Headers.XContentTypeOptions = "nosniff";
+        if (preview)
+        {
+            if (!AttachmentImagePreview.IsRaster(file.ContentType)) return StatusCode(StatusCodes.Status415UnsupportedMediaType);
+            await using var source = await database.OpenAttachmentContentAsync(file, cancellationToken);
+            var bytes = await AttachmentImagePreview.CreateAsync(source, file.SizeBytes, cancellationToken);
+            if (bytes is null) return NotFound();
+            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return File(bytes, AttachmentImagePreview.PreviewContentType);
+        }
+        if (inline && AttachmentImagePreview.IsRaster(file.ContentType))
+        {
+            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return File(await database.OpenAttachmentContentAsync(file, cancellationToken), file.ContentType);
+        }
+        Response.Headers.CacheControl = "private, no-store";
         var stream = await database.OpenAttachmentContentAsync(file, cancellationToken);
         if (inline)
         {
