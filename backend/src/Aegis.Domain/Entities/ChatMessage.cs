@@ -48,6 +48,14 @@ public sealed class ChatMessage : AuditableEntity
 
     public string? MetadataJson { get; private set; }
 
+    // Set by an accepted edit: the message stays in storage but is hidden from every default read.
+    public DateTimeOffset? SupersededAt { get; private set; }
+    public void Supersede(DateTimeOffset now)
+    {
+        SupersededAt ??= now;
+        Touch(now);
+    }
+
     public Conversation? Conversation { get; private set; }
 
     public void UpdateContent(string content)

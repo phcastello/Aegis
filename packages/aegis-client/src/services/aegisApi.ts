@@ -95,7 +95,7 @@ export async function sendMessageStream(
       message = response.statusText || message;
     }
 
-    throw new Error(message);
+    throw new AegisApiError(message, response.status);
   }
 
   const reader = response.body.getReader();
@@ -111,6 +111,7 @@ export async function sendMessageStream(
     const event = JSON.parse(line) as {
       type?: string;
       conversationId?: string;
+      userMessageId?: string;
       turnId?: string;
       content?: string;
       messageId?: string;
@@ -129,7 +130,7 @@ export async function sendMessageStream(
     switch (event.type) {
       case 'conversation':
         if (event.turnId && event.conversationId) {
-          handlers.onConversation(event.turnId, event.conversationId);
+          handlers.onConversation(event.turnId, event.conversationId, event.userMessageId);
         }
         break;
       case 'token':

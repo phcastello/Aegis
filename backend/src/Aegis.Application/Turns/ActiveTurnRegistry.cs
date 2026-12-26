@@ -43,7 +43,7 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
             ThrowIfStopping();
             CleanupUnsafe();
             if (turns.ContainsKey(turnId) || pendingTurns.ContainsKey(turnId) || voiceGenerations.ContainsKey(turnId))
-                throw new InvalidOperationException("The turn identifier has already been used.");
+                throw new TurnAlreadyUsedException();
             if (pendingTurns.Count >= MaxTurns)
                 throw new InvalidOperationException("Too many pending turns.");
             if (receipt is not null && voiceGenerations.Count >= MaxTurns)
@@ -137,7 +137,7 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
             // by its own still-live pending reservation.
             if (turns.ContainsKey(turnId) || (voiceGenerations.ContainsKey(turnId) && !pendingTurns.ContainsKey(turnId)))
             {
-                throw new InvalidOperationException("The turn identifier has already been used.");
+                throw new TurnAlreadyUsedException();
             }
 
             pendingTurns.TryGetValue(turnId, out var pending);

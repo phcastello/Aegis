@@ -33,6 +33,13 @@ public sealed class ChatAttachment
     public Guid MessageId { get; private set; }
     public ChatMessage Message { get; private set; } = null!;
     public int Position { get; private set; }
+
+    // An edit moves the replaced message's files to its replacement, after the replacement's own files.
+    public void MoveTo(Guid messageId, int positionShift)
+    {
+        MessageId = messageId;
+        Position += positionShift;
+    }
     public string FileName { get; private set; } = "";
     public string ContentType { get; private set; } = "";
     public int SizeBytes { get; private set; }

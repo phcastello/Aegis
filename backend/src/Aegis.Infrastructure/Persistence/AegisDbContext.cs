@@ -8,6 +8,7 @@ using Aegis.Domain;
 using Aegis.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using System.Data;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Aegis.Infrastructure.Persistence;
 
@@ -311,6 +312,64 @@ public sealed class AegisDbContext(
                 cancellationToken);
     }
 
+    public async Task<ChatMessage?> GetChatMessageIncludingSupersededAsync(
+        Guid messageId,
+        CancellationToken cancellationToken = default)
+    {
+        return await ChatMessages.IgnoreQueryFilters()
+            .Include(message => message.Conversation)
+            .FirstOrDefaultAsync(
+                message => message.Id == messageId && message.Conversation!.DeletedAt == null,
+                cancellationToken);
+    }
+
+    public async Task<IChatEditScope> BeginMessageEditAsync(ChatMessage replaced, Guid replacementId,
+        int replacementFileCount, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var visible = await ChatMessages.AnyAsync(m => m.Id == replaced.Id, cancellationToken);
+            if (!visible) throw ChatMessageEdit.Invalid();
+            foreach (var later in await ChatMessages.Where(m => m.ConversationId == replaced.ConversationId &&
+                !m.IsProactive && m.CreatedAt >= replaced.CreatedAt).ToListAsync(cancellationToken))
+                later.Supersede(now);
+            foreach (var job in await MemoryExtractionJobs.Where(j => j.ConversationId == replaced.ConversationId).ToListAsync(cancellationToken))
+                if (await ChatMessages.IgnoreQueryFilters().AnyAsync(m => m.Id == job.UserMessageId && m.SupersededAt != null, cancellationToken))
+                    job.Supersede(now);
+            return new ChatEditScope(this, null, replaced.Id, replacementId, replacementFileCount);
+        }
+
+        var transaction = await Database.BeginTransactionAsync(cancellationToken);
+        var scope = new ChatEditScope(this, transaction, replaced.Id, replacementId, replacementFileCount);
+        try
+        {
+            // The row lock comes first: a concurrent edit of the same message waits here, then finds it superseded.
+            var locked = await ChatMessages.Where(m => m.Id == replaced.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, m => m.SupersededAt), cancellationToken);
+            if (locked == 0) throw ChatMessageEdit.Invalid();
+            await ChatMessages.Where(m => m.ConversationId == replaced.ConversationId && !m.IsProactive &&
+                    m.CreatedAt >= replaced.CreatedAt)
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, now), cancellationToken);
+            await MemoryExtractionJobs
+                .Where(j => j.ConversationId == replaced.ConversationId &&
+                    (j.Status == MemoryExtractionStatus.Pending || j.Status == MemoryExtractionStatus.Held) &&
+                    ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, MemoryExtractionStatus.Suppressed)
+                    .SetProperty(j => j.LastError, "superseded_by_edit"), cancellationToken);
+            await ResearchJobs
+                .Where(j => j.ConversationId == replaced.ConversationId &&
+                    (j.State == ResearchJob.Queued || j.State == ResearchJob.Running) &&
+                    ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled), cancellationToken);
+            return scope;
+        }
+        catch
+        {
+            await scope.DisposeAsync();
+            throw;
+        }
+    }
+
     public async Task<ChatMessage?> GetPreviousUserMessageAsync(
         Guid conversationId,
         DateTimeOffset before,
@@ -412,12 +471,12 @@ public sealed class AegisDbContext(
                     (
                         SELECT COUNT(*)::integer
                         FROM chat_messages m
-                        WHERE m."ConversationId" = c."Id"
+                        WHERE m."ConversationId" = c."Id" AND m."SupersededAt" IS NULL
                     ) AS "MessageCount",
                     (
                         SELECT lm."Content"
                         FROM chat_messages lm
-                        WHERE lm."ConversationId" = c."Id"
+                        WHERE lm."ConversationId" = c."Id" AND lm."SupersededAt" IS NULL
                         ORDER BY lm."CreatedAt" DESC, lm."Id" DESC
                         LIMIT 1
                     ) AS "LastMessageContent",
@@ -752,6 +811,8 @@ public sealed class AegisDbContext(
         {
             entity.ToTable("chat_messages");
             entity.HasKey(message => message.Id);
+            // Edited-away messages stay stored; readers that need them use IgnoreQueryFilters.
+            entity.HasQueryFilter(message => message.SupersededAt == null);
 
             entity.Property(message => message.Role)
                 .HasMaxLength(50)
@@ -1202,5 +1263,30 @@ public sealed class AegisDbContext(
             entity.HasIndex(entry => new { entry.ConversationId, entry.Scope, entry.ExpiresAt });
             entity.HasIndex(entry => entry.ReplacedAt);
         });
+    }
+}
+
+internal sealed class ChatEditScope(AegisDbContext db, IDbContextTransaction? transaction, Guid replacedId,
+    Guid replacementId, int replacementFileCount) : IChatEditScope
+{
+    // Files move only now: the replacement row must already be saved for the foreign key.
+    public async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        if (transaction is null)
+        {
+            foreach (var file in await db.ChatAttachments.Where(a => a.MessageId == replacedId).ToListAsync(cancellationToken))
+                file.MoveTo(replacementId, replacementFileCount);
+            await db.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        await db.ChatAttachments.Where(a => a.MessageId == replacedId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.MessageId, replacementId)
+                .SetProperty(a => a.Position, a => a.Position + replacementFileCount), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (transaction is not null) await transaction.DisposeAsync();
     }
 }

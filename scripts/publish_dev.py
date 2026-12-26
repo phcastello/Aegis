@@ -106,6 +106,10 @@ SAFE_MIGRATIONS = {
     # Up creates one new table, notice_lessons. No existing table changes.
     "20261224120000_AddNoticeLessons":
         "b7d10ad583cb83940b694d63c2b9efe3cec3f7c5e983e32de668ea96b5954790",
+    # Up adds one nullable SupersededAt column to chat_messages. No row changes;
+    # hiding is done by the application query filter.
+    "20261226120000_AddChatMessageSupersession":
+        "a1d2e58cc1192da1d3f6eeabf568365206ce93a49185073b33ae83015ac9ac3f",
 }
 
 

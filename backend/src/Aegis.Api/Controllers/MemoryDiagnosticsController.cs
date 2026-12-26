@@ -83,7 +83,7 @@ public sealed class MemoryDiagnosticsController(AegisDbContext db, MemoryHybridR
     public async Task<IActionResult> Message(Guid messageId, CancellationToken ct)
     {
         if (!Enabled) return NotFound();
-        var source = await db.ChatMessages.AsNoTracking().SingleOrDefaultAsync(x => x.Id == messageId, ct);
+        var source = await db.ChatMessages.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(x => x.Id == messageId, ct);
         if (source is null) return NotFound();
         if (source.Role == "assistant")
         {
@@ -91,12 +91,12 @@ public sealed class MemoryDiagnosticsController(AegisDbContext db, MemoryHybridR
                 .Where(x => x.AssistantMessageId == messageId && x.Success)
                 .Select(x => (Guid?)x.UserMessageId).FirstOrDefaultAsync(ct);
             if (userId is null) return NotFound();
-            source = await db.ChatMessages.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct);
+            source = await db.ChatMessages.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct);
             if (source is null) return NotFound();
         }
         if (source.Role != "user") return NotFound();
         var job = await db.MemoryExtractionJobs.AsNoTracking().SingleOrDefaultAsync(x => x.UserMessageId == source.Id, ct);
-        var priorFailures = await (from earlier in db.ChatMessages.AsNoTracking()
+        var priorFailures = await (from earlier in db.ChatMessages.IgnoreQueryFilters().AsNoTracking()
             join prior in db.MemoryExtractionJobs.AsNoTracking() on earlier.Id equals prior.UserMessageId
             where earlier.ConversationId == source.ConversationId && earlier.CreatedAt <= source.CreatedAt &&
                 prior.Status == Aegis.Domain.Entities.MemoryExtractionStatus.Failed

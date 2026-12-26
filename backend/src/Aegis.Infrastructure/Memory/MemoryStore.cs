@@ -256,7 +256,7 @@ public sealed class MemoryStore(AegisDbContext db) : IMemoryStore
         var conversation = await db.Conversations.FromSqlInterpolated(
             $"SELECT * FROM conversations WHERE \"Id\" = {source.ConversationId} FOR UPDATE").SingleOrDefaultAsync(ct);
         if (conversation?.DeletedAt is not null || conversation is null) return false;
-        return await db.ChatMessages.AnyAsync(x => x.Id == source.UserMessageId &&
+        return await db.ChatMessages.IgnoreQueryFilters().AnyAsync(x => x.Id == source.UserMessageId &&
             x.ConversationId == source.ConversationId && x.Role == "user", ct);
     }
 
