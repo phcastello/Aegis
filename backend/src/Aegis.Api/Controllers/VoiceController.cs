@@ -60,6 +60,19 @@ public sealed class VoiceController(
         }
     }
 
+    /// <summary>The phone or a computer tells the conversation that a spoken answer was never heard past this position.</summary>
+    [HttpPost("unheard")]
+    [Authorize(Policy = "NodeManagement")]
+    [EnableRateLimiting("node-voice-activation")]
+    [RequestSizeLimit(4_096)]
+    public async Task<IActionResult> RecordUnheard(
+        UnheardPlaybackRequest request, [FromServices] IChatService chat, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.Playback is null) return BadRequest(new { error = "playback is required" });
+        return await chat.RecordUnheardPlaybackAsync(request.ConversationId, request.Playback, ct) ? NoContent() : NotFound();
+    }
+
     [HttpGet("status")]
     public async Task<ActionResult<SpeechServiceStatus>> GetStatus(CancellationToken cancellationToken)
     {
@@ -238,3 +251,5 @@ public sealed class VoiceController(
         }
     }
 }
+
+public sealed record UnheardPlaybackRequest(Guid ConversationId, VoicePlaybackInterruption Playback);

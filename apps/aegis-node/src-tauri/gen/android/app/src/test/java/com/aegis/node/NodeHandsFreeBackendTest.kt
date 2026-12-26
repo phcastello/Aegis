@@ -121,6 +121,46 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  private fun failingReply(request:Request,storedText:Boolean):Reply {
+    val turn=JSONObject(request.text()).getString("turnId")
+    val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
+    val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
+      .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.").toString()+"\n"
+    val error=JSONObject().put("type","error").put("turnId",turn).toString()+"\n"
+    return Reply(bytes=(accepted+(if(storedText)first else "")+error).toByteArray())
+  }
+
+  @Test fun aFailureTellsWhetherTheNewAnswerHadBeenStoredSoTheOldOneIsNotReadOverIt() {
+    for(stored in listOf(false,true)) {
+      Fixture(respond={request,normal->
+        when(request.path) {
+          "/api/chat/messages/stream" -> failingReply(request,stored)
+          "/api/voice/speech/segments" -> segmentPcmReply()
+          else -> normal
+        }
+      }).use { fixture ->
+        val backend=fixture.backend()
+        assertFalse(backend.answerBegan)
+        assertThrows(Exception::class.java){backend.execute(wav(),session,conversation,RecordingSink(),null,incremental=true)}
+        assertEquals("stored=$stored",stored,backend.answerBegan)
+      }
+    }
+  }
+
+  @Test fun unheardPositionIsSentToTheConversationItBelongsToEvenWhenTheNextTurnStartsAnother() {
+    val position=HandsFreePlaybackInterruption(conversation,UUID.randomUUID().toString(),message,UUID.randomUUID().toString(),0,0L,null)
+    Fixture(respond={request,normal->
+      if(request.path=="/api/voice/unheard")Reply(bytes=ByteArray(0)) else normal
+    }).use { fixture ->
+      fixture.backend().recordUnheard(position)
+      val sent=fixture.requests.single{it.path=="/api/voice/unheard"}
+      val body=JSONObject(sent.text())
+      assertEquals(conversation,body.getString("conversationId"))
+      assertEquals(position.assistantMessageId,body.getJSONObject("playback").getString("assistantMessageId"))
+      assertEquals(0,body.getJSONObject("playback").getInt("sequence"))
+    }
+  }
+
   @Test fun stoppingSpeechWhileAnAnswerGeneratesDrainsConversationWithoutRequestingTts() {
     val researchJob=UUID.randomUUID().toString()
     val preserved=mutableListOf<String>()

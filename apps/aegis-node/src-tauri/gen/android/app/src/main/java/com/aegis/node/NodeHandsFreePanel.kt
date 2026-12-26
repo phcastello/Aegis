@@ -238,7 +238,8 @@ internal enum class HandsFreePanelState(val label:String,val animated:Boolean=fa
     }
 }
 
-internal const val HANDSFREE_BARGE_IN_LISTENING = "Escutando pedido…"
+internal const val HANDSFREE_BARGE_IN_LISTENING = "Ouvindo você…"
+internal const val HANDSFREE_BARGE_IN_RESUMING = "Continuando…"
 
 internal enum class HandsFreeBargeInPanelAvailability(val hint: String) {
     PREPARING("Preparando a escuta…"),
@@ -255,13 +256,32 @@ internal fun handsFreePanelKeepsScreenOn(state:HandsFreePanelState,visible:Boole
     }
 
 /** A terminal error survives a queued return-to-listening until dismissal or a new presentation. */
+internal const val HANDSFREE_VOLUME_ZERO_NOTICE = "Volume zerado. Aumente para me ouvir."
+/** The notice follows the hold, not the status: a hold before the first sound happens while still "processing". */
+internal fun handsFreeVolumeNotice(state: HandsFreePanelState, outputHeld: Boolean): String? =
+    if ((state == HandsFreePanelState.SPEAKING || state == HandsFreePanelState.PROCESSING) && outputHeld) HANDSFREE_VOLUME_ZERO_NOTICE else null
+
+/** The runtime statuses whose panel must be refreshed when the hold starts or ends. */
+internal fun handsFreeHoldRefreshStatus(status: String): String? = status.takeIf { it == "speaking" || it == "processing" }
+
+/** Fixed reasons for a stop, shown under the visualizer (same words as the computers). */
+internal const val HANDSFREE_REASON_STOPPED = "Parei porque você pediu."
+internal const val HANDSFREE_REASON_NO_VOLUME = "Sem volume. A resposta está na conversa."
+internal const val HANDSFREE_REASON_FAILED = "A resposta foi interrompida por uma falha. Ela está na conversa."
+/** Long enough to read the longest reason. */
+internal const val HANDSFREE_REASON_MS = 6000L
+
 internal class HandsFreePanelPresentation {
     class Snapshot internal constructor(val session:String?)
+    var outputHeld=false
+    /** Why the answer stopped; it stays on screen until the panel closes. */
+    var reason:String?=null
+        private set
     @Volatile private var activeSnapshot:Snapshot?=null
     var state=HandsFreePanelState.IDLE
         private set
     private var terminalError=false
-    fun begin(session:String?=null){activeSnapshot=Snapshot(session);terminalError=false;state=HandsFreePanelState.IDLE}
+    fun begin(session:String?=null){activeSnapshot=Snapshot(session);terminalError=false;reason=null;outputHeld=false;state=HandsFreePanelState.IDLE}
     fun snapshot():Snapshot?=activeSnapshot
     fun isCurrent(snapshot:Snapshot)=activeSnapshot===snapshot
     fun end(){activeSnapshot=null}
@@ -280,9 +300,14 @@ internal class HandsFreePanelPresentation {
         state=HandsFreePanelState.fromRuntime(status)
         return true
     }
-    fun delayClose(immediate:Boolean,failed:Boolean):Boolean {
+    /** What the label under the visualizer says: a stop reason wins, then the error, then the volume notice. */
+    fun label():String? = reason ?: if(state==HandsFreePanelState.ERROR)state.label else handsFreeVolumeNotice(state,outputHeld)
+    fun delayClose(immediate:Boolean,failed:Boolean,why:String?=null):Boolean {
         if(immediate)return false
         if(failed){terminalError=true;state=HandsFreePanelState.ERROR}
-        return state==HandsFreePanelState.ERROR
+        else if(why!=null){terminalError=true;state=HandsFreePanelState.IDLE}
+        if(why!=null)reason=why
+        return state==HandsFreePanelState.ERROR || reason!=null
     }
+    fun dismissDelayMs()=if(reason!=null)HANDSFREE_REASON_MS else 3500L
 }

@@ -1,0 +1,74 @@
+# Mãos livres: interrupção que não deixa a resposta muda
+
+Quando o usuário fala por cima da resposta, ela pausa e o telefone decide se ele
+quer parar, trocar de assunto ou foi só um ruído. A decisão vive em
+`HandsFreePauseDecision` (`NodeHandsFreePauseDecision.kt`), testada com relógio
+falso em `NodeHandsFreePauseDecisionTest`.
+
+## Limites da pausa
+
+- Enquanto a voz dele está sendo capturada, ela fica quieta, até o limite atual
+  de 20 s de captura. Ela nunca fala por cima dele.
+- O relógio de decisão começa quando ele para de falar: no máximo 4 s para
+  transcrever e classificar. Depois disso a resposta continua.
+- Se não houve fala (ruído), a resposta continua 2 s depois do último som de voz.
+- Uma decisão que chega depois de ela já ter continuado ainda vale: um `parar`
+  tardio para a leitura e um `trocar` tardio troca a resposta. Só é descartada se
+  outra volta já começou ou a sessão foi fechada ou cancelada. Espera máxima por
+  uma decisão tardia: 30 s (STT e classificação já têm limite de 12 s cada).
+- Uma segunda interrupção só é aceita depois que a primeira decisão termina.
+- Tela: "Ouvindo você…" durante a pausa e "Continuando…" ao retomar. Nunca
+  "Aegis respondendo…" enquanto está muda.
+- Cada fim de interrupção grava o motivo (sem conteúdo) em `barge_in_disposition`:
+  `noise_only`, `utterance_empty`, `decide_timeout`, `classifier_resume`,
+  `decision_error`, `not_current`, `stop_requested`, `late_stop_requested`,
+  `replaced`, `late_expired`, `resume_failed`.
+
+## Troca que termina em nada
+
+Quando a nova resposta não dá nada para ouvir ou ler (pedido não dirigido a ela,
+vazio, erro, recibo expirado, rede), a Aegis diz "Não consegui entender o novo
+pedido. Continuando a resposta." e lê de novo a resposta interrompida
+(`speakExisting`, pela mensagem salva na conversa). O evento
+`barge_in_replacement_empty` grava o motivo.
+
+O que isso cobre: a mensagem inteira, do começo. O que isso não cobre: continuar
+exatamente do ponto que ele ouviu. A resposta antiga é cancelada no momento da
+troca, e o servidor só fala trechos de uma volta ainda ativa
+(`StartSegmentSpeechAsync` exige volta corrente), então não há como pedir só o
+resto. Manter a resposta antiga viva em paralelo à nova exigiria duas voltas ao
+mesmo tempo no laço de `NodeHandsFree.run`, o que foi julgado arriscado.
+Se a releitura falhar, a tela diz "Não consegui retomar a resposta. Ela está na
+conversa." Sem troca anterior com mensagem conhecida (interrupção antes do
+primeiro áudio), não há o que reler.
+
+## Desistência por volume zerado (45 s)
+
+Ao fim dos 45 s a leitura termina e a tela diz "Sem volume. A resposta está na
+conversa." A posição que ele chegou a ouvir (`HandsFreePlaybackInterruption`, zero
+se nada tocou) fica guardada em `HandsFreeUnheardMark` e vai como
+`interruptedPlayback` na próxima fala em mãos livres da mesma conversa, o mesmo
+caminho que já informa ao modelo o que foi ouvido. O servidor trata isso como
+não ouvido: `AnswerHeldAtZeroVolumeIsDescribedToTheModelAsNotHeard` confere zero
+unidades ouvidas e trecho não ouvido. Limite: a marca só viaja pela próxima fala
+em mãos livres do telefone; uma mensagem digitada em outro cliente, ou a marca
+perdida se o app fechar antes, deixa o modelo supor que a resposta foi ouvida.
+
+## Vibração e Não Perturbe
+
+`HandsFreeHaptics` usa `USAGE_ALARM`: vibra no modo silencioso e segue o que o
+Android impuser para alarmes (a exceção de alarmes do Não Perturbe e a chave de
+vibração de alarme). O app nunca muda modo de toque, filtro de interrupção,
+política de notificação nem volume; o teste de contrato
+`hands-free-panel-contract.test.mjs` proíbe essas chamadas.
+
+## Leitor de tela
+
+O aviso de volume vai no rótulo sob o visualizador, que é região viva polida
+(`ACCESSIBILITY_LIVE_REGION_POLITE`): anunciado sem interromper.
+
+## Não verificado
+
+Nenhum aparelho real foi usado. Falta medir: duração real da captura com TV
+ligada, se a releitura soa natural, se o `USAGE_ALARM` passa pelo Não Perturbe
+como descrito em cada fabricante.

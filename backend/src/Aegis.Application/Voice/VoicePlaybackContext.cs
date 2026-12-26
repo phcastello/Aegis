@@ -52,6 +52,21 @@ internal static class VoicePlaybackContext
             JsonSerializer.Serialize(new PlaybackEnvelope(new PlaybackMetadata(1, interruption)), JsonOptions));
     }
 
+    /// <summary>Records on the assistant message itself that part of its speech was never heard (for example the
+    /// volume stayed at zero), so any later turn of that conversation tells the model. False when the position
+    /// does not match a committed speech answer of this conversation.</summary>
+    internal static bool AttachUnheard(ChatMessage assistant, VoicePlaybackInterruption position, IEnumerable<ChatMessage> history)
+    {
+        if (assistant.Role != ChatRoles.Assistant || assistant.Id != position.AssistantMessageId ||
+            FindSegments(history, assistant.ConversationId, position) is null) return false;
+        var node = string.IsNullOrWhiteSpace(assistant.MetadataJson) ? new System.Text.Json.Nodes.JsonObject()
+            : System.Text.Json.Nodes.JsonNode.Parse(assistant.MetadataJson) as System.Text.Json.Nodes.JsonObject;
+        if (node is null) return false;
+        node["voicePlayback"] = JsonSerializer.SerializeToNode(new PlaybackMetadata(1, position), JsonOptions);
+        assistant.AttachAuditData(assistant.Model, assistant.PromptSnapshot, assistant.RuntimeContextSnapshot, node.ToJsonString());
+        return true;
+    }
+
     // The generation may have committed a first speech segment before the
     // client could play anything. Preserve the zero-played boundary rather
     // than letting the model assume generated text was heard.
@@ -78,7 +93,8 @@ internal static class VoicePlaybackContext
         // Prefer the most recent valid interruptions and keep a bounded amount of repeated history.
         foreach (var userMessage in messages.Reverse())
         {
-            if (userMessage.Role != ChatRoles.User ||
+            // An unheard answer (user is null) is recorded on the assistant message; an interruption on the user message.
+            if (userMessage.Role is not (ChatRoles.User or ChatRoles.Assistant) ||
                 Read<PlaybackEnvelope>(userMessage.MetadataJson)?.VoicePlayback is not { Version: 1, Interruption: { } position } ||
                 FindSegments(history, userMessage.ConversationId, position) is not { } segments ||
                 !seenTurns.Add(position.TurnId))
@@ -91,7 +107,9 @@ internal static class VoicePlaybackContext
             var heard = spoken.Take(completeCount).Where(text => text.Length > 0).ToArray();
             marks.Add(new
             {
-                pedidoQueInterrompeu = userMessage.Content.Length > 240 ? userMessage.Content[..240] : userMessage.Content,
+                pedidoQueInterrompeu = userMessage.Role != ChatRoles.User ? null
+                    : userMessage.Content.Length > 240 ? userMessage.Content[..240] : userMessage.Content,
+                motivo = userMessage.Role != ChatRoles.User ? "a fala não foi ouvida (volume zerado)" : null,
                 unidadesIntegralmenteOuvidas = heard.Length,
                 ultimoTrechoIntegralmenteOuvido = heard.LastOrDefault(),
                 trechoNoMomentoDaInterrupcao = active.SpokenContent ?? active.Content,

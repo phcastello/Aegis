@@ -91,6 +91,11 @@ try {
         if (name === `${voiceEventPrefix}-state`) callbacks.get(id)({ id, event: name, payload: { status, generation: initial.generation } });
       }
     };
+    window.hfFixture.reasonEvent = reason => {
+      for (const [id, name] of events) {
+        if (name === `${voiceEventPrefix}-reason`) callbacks.get(id)({ id, event: name, payload: { reason } });
+      }
+    };
     window.hfFixture.conversationEvent = conversationId => {
       for (const [id, name] of events) {
         if (name === `${voiceEventPrefix}-conversation`) callbacks.get(id)({ id, event: name, payload: { conversationId } });
@@ -579,6 +584,7 @@ try {
     if (narrowPhaseBounds) assert.deepEqual(bounds, narrowPhaseBounds, 'all active phases share one bottom composer');
     narrowPhaseBounds = bounds;
   }
+  await checkVolumeNotice(desktop, 'windows', narrowPhaseBounds);
   const sample = Array.from({ length: 64 }, (_, i) =>
     Math.abs(Math.sin(i * .155) * Math.sin(i * .045)) * .92);
   const meter = indicator.locator('.desktop-voice-waveform');
@@ -947,8 +953,76 @@ try {
   const linuxIndicator = linux.locator('.composer .desktop-voice-indicator[data-phase="capturing"]');
   await linuxIndicator.waitFor();
   assert.equal((await linuxIndicator.locator('.sr-only').textContent()).trim(), 'Escutando');
+  await checkVolumeNotice(linux, 'linux');
+  await checkStopReasons(linux);
   await linux.evaluate(() => window.hfFixture.voiceEvent('listening'));
   await linuxIndicator.waitFor({ state: 'detached' });
   console.log('Linux settings and voice indicator: private model, opt-in, local diagnostic and desktop events PASS (mock IPC)');
   await context.close();
 } finally { await browser.close(); await server.close(); }
+
+// Every stop says why, under the visualizer, in the phone's words; it is read for a while and then the panel closes.
+async function checkStopReasons(page) {
+  const indicator = page.locator('.composer .desktop-voice-indicator');
+  const reasons = {
+    stopped: 'Parei porque você pediu.',
+    no_volume: 'Sem volume. A resposta está na conversa.',
+    answer_failed: 'A resposta foi interrompida por uma falha. Ela está na conversa.',
+    replacement_empty: 'Não entendi o novo pedido. A resposta anterior está na conversa.',
+  };
+  for (const [code, text] of Object.entries(reasons)) {
+    await page.evaluate(() => window.hfFixture.voiceEvent('processing'));
+    await page.evaluate(code => window.hfFixture.reasonEvent(code), code);
+    // The engine goes back to listening at once; the reason still stays on screen.
+    await page.evaluate(() => window.hfFixture.voiceEvent('listening'));
+    const notice = indicator.locator('.desktop-voice-visual .desktop-voice-volume-notice');
+    await notice.waitFor();
+    assert.equal((await notice.textContent()).trim(), text);
+    assert.equal((await indicator.locator('.sr-only').textContent()).trim(), text);
+    assert.equal(await indicator.getAttribute('aria-live'), 'polite');
+    assert.equal(await indicator.locator('.desktop-voice-waveform').count(), 0, 'no meter and no "Falando" while it explains');
+    await page.waitForTimeout(1500);
+    assert.equal((await notice.textContent()).trim(), text, 'still readable after a while');
+    // A new request of his clears the old explanation at once.
+    await page.evaluate(() => window.hfFixture.voiceEvent('capturing'));
+    await indicator.and(page.locator('[data-phase="capturing"]')).waitFor();
+    assert.equal(await indicator.locator('.desktop-voice-volume-notice').count(), 0);
+  }
+  await page.evaluate(() => window.hfFixture.reasonEvent('stopped'));
+  await page.evaluate(() => window.hfFixture.voiceEvent('listening'));
+  await page.locator('.composer .desktop-voice-status').waitFor({ state: 'detached', timeout: 9000 });
+}
+
+// The hold notice sits where the visualizer is drawn, is announced politely and never claims she is speaking.
+async function checkVolumeNotice(page, platform, phaseBounds) {
+  const indicator = page.locator('.composer .desktop-voice-indicator');
+  await page.evaluate(() => window.hfFixture.voiceEvent('speaking'));
+  await indicator.and(page.locator('[data-phase="speaking"]')).waitFor();
+  await page.evaluate(() => window.hfFixture.voiceEvent('volume_held'));
+  await indicator.and(page.locator('[data-phase="volume_held"]')).waitFor();
+  const text = 'Volume zerado. Aumente para me ouvir.';
+  assert.equal((await indicator.locator('.sr-only').textContent()).trim(), text);
+  assert.equal(await indicator.getAttribute('role'), 'status');
+  assert.equal(await indicator.getAttribute('aria-live'), 'polite');
+  const notice = indicator.locator('.desktop-voice-visual .desktop-voice-volume-notice');
+  assert.equal((await notice.textContent()).trim(), text);
+  assert.equal(await notice.getAttribute('aria-hidden'), 'true', 'the sr-only copy is the only announcement');
+  assert.equal(await indicator.locator('.desktop-voice-waveform').count(), 0, 'no meter while silent');
+  assert.equal(await page.getByText('Falando', { exact: true }).count(), 0);
+  const visual = await indicator.locator('.desktop-voice-visual').boundingBox();
+  const box = await notice.boundingBox();
+  assert.ok(box.x >= visual.x - 1 && box.x + box.width <= visual.x + visual.width + 1, 'notice stays inside the visualizer area');
+  if (phaseBounds) assert.deepEqual(await indicator.boundingBox(), phaseBounds, 'same card size as the other phases');
+  if (process.env.AEGIS_VOLUME_SHOTS)
+    await page.locator('.composer .desktop-voice-status').screenshot({ path: `${process.env.AEGIS_VOLUME_SHOTS}/${platform}-volume-held.png` });
+  // A narrow phone-sized column wraps the line inside the area instead of overflowing it.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: size?.height ?? 700 });
+  const narrowVisual = await indicator.locator('.desktop-voice-visual').boundingBox();
+  const narrow = await notice.boundingBox();
+  assert.ok(narrow.x >= narrowVisual.x - 1 && narrow.x + narrow.width <= narrowVisual.x + narrowVisual.width + 1, 'notice fits a narrow column');
+  await page.setViewportSize(size ?? { width: 1280, height: 720 });
+  await page.evaluate(() => window.hfFixture.voiceEvent('speaking'));
+  await indicator.and(page.locator('[data-phase="speaking"]')).waitFor();
+  assert.equal(await indicator.locator('.desktop-voice-volume-notice').count(), 0, 'the notice leaves with the hold');
+}

@@ -534,6 +534,19 @@ public sealed class ChatService(
         return MapConversationSummary(conversation);
     }
 
+    public async Task<bool> RecordUnheardPlaybackAsync(
+        Guid conversationId,
+        VoicePlaybackInterruption position,
+        CancellationToken cancellationToken = default)
+    {
+        var conversation = await dbContext.GetConversationWithMessagesAsync(conversationId, cancellationToken);
+        var assistant = conversation?.Messages.FirstOrDefault(message => message.Id == position.AssistantMessageId);
+        if (conversation is null || assistant is null ||
+            !VoicePlaybackContext.AttachUnheard(assistant, position, conversation.Messages)) return false;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     public async Task<bool> DeleteConversationAsync(
         Guid conversationId,
         CancellationToken cancellationToken = default)

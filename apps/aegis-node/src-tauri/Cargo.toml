@@ -57,7 +57,7 @@ tauri-plugin-updater = { version = "2.13.1", optional = true }
 gtk = { version = "0.18", optional = true }
 notify-rust = { version = "4.18.1", optional = true }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24", "download-binaries", "tls-native"], optional = true }
-rustix = { version = "1.1.5", features = ["event", "fs"], optional = true }
+rustix = { version = "1.1.5", features = ["event", "fs", "process"], optional = true }
 sonora-agc2 = "=0.3.0"
 sonora-simd = "=0.3.0"
 tempfile = { version = "3", optional = true }

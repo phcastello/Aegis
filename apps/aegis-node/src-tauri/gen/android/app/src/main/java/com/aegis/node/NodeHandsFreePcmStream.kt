@@ -10,7 +10,10 @@ interface HandsFreePcmSink : AutoCloseable {
     fun write(bytes: ByteArray, offset: Int, count: Int)
     /** Freeze queued device audio without discarding frames or releasing ownership. */
     fun pausePlayback(): Boolean = false
-    fun resumePlayback() = Unit
+    /** True when audio is playing again after the call; false when the stream is gone or the device refused. */
+    fun resumePlayback(): Boolean = false
+    /** Second pause reason, owned by the zero-volume hold. Audio plays only when neither reason is set. */
+    fun setVolumeHold(held: Boolean) = Unit
     /** EOF is validated by the producer; this waits for actual playback, not merely queued writes. */
     fun finish()
     /** May run concurrently with write/finish; it must unblock them and discard pending samples. */
@@ -111,7 +114,9 @@ internal class HandsFreeStreamingPcmSink(
     boostSpeechVolume: Boolean = false,
     spectrumSession: String? = null,
     private val maximumFrames: Long = 24000L * 180,
-    private val onPlaybackStage: (String) -> Unit = {}
+    private val onPlaybackStage: (String) -> Unit = {},
+    /** Runs once, before the first write, so a hold can be set before the device is created. */
+    private val beforeFirstSound: () -> Unit = {}
 ) : HandsFreePcmSink {
     private val cancelled = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -119,6 +124,8 @@ internal class HandsFreeStreamingPcmSink(
     private val creationLock = Any()
     private val playbackLock = java.lang.Object()
     private var paused = false
+    private var heldByVolume = false
+    private var firstWriteStarted = false
     private var pauseCount = 0L
     private var drained = false
     private val completion = CountDownLatch(1)
@@ -148,7 +155,7 @@ internal class HandsFreeStreamingPcmSink(
                 onPlaybackReady(clock)
                 synchronized(playbackLock) {
                     checkCurrent()
-                    if (!paused) {
+                    if (!paused && !heldByVolume) {
                         it.play()
                         onPlaybackEvent("player_play_called")
                     }
@@ -164,6 +171,7 @@ internal class HandsFreeStreamingPcmSink(
     override fun write(bytes: ByteArray, offset: Int, count: Int) {
         require(offset >= 0 && count > 0 && count % 2 == 0 && offset + count <= bytes.size)
         check(!finished.get()) { "pcm_stream_already_finished" }; checkCurrent()
+        if (!firstWriteStarted) { firstWriteStarted = true; beforeFirstSound() }
         val target = output()
         try {
             var consumed = 0
@@ -232,7 +240,7 @@ internal class HandsFreeStreamingPcmSink(
         onPlaybackEvent("player_drained")
     }
     private fun awaitPlayback(): Long = synchronized(playbackLock) {
-        while (paused) {
+        while (paused || heldByVolume) {
             checkCurrent()
             playbackLock.wait(100)
         }
@@ -248,17 +256,44 @@ internal class HandsFreeStreamingPcmSink(
         }
         true
     }
-    override fun resumePlayback() {
-        synchronized(playbackLock) {
-            if (!paused || closed.get() || cancelled.get() || !stillCurrent()) return
+    override fun resumePlayback(): Boolean = synchronized(playbackLock) {
+        if (closed.get() || cancelled.get() || !stillCurrent()) return@synchronized false
+        if (!paused) return@synchronized true
+        val target = device
+        // While the volume hold is set the device stays paused; setVolumeHold plays it later.
+        if (target != null && !heldByVolume) {
+            try {
+                target.play()
+            } catch (_: Exception) {
+                // A refused play() must not leave the writer parked on a pause that cannot end.
+                abort()
+                return@synchronized false
+            }
+            onPlaybackEvent("player_play_called")
+        }
+        paused = false
+        playbackLock.notifyAll()
+        true
+    }
+    override fun setVolumeHold(held: Boolean) = synchronized(playbackLock) {
+        if (closed.get() || cancelled.get() || drained || heldByVolume == held) return@synchronized
+        heldByVolume = held
+        if (held) {
+            device?.pause()
+            pauseCount++
+        } else if (!paused) {
             val target = device
             if (target != null) {
-                target.play()
+                try {
+                    target.play()
+                } catch (_: Exception) {
+                    abort()
+                    return@synchronized
+                }
                 onPlaybackEvent("player_play_called")
             }
-            paused = false
-            playbackLock.notifyAll()
         }
+        playbackLock.notifyAll()
     }
     override fun abort() {
         if (!cancelled.compareAndSet(false, true)) return

@@ -34,4 +34,10 @@ public interface IChatService
     Task<bool> DeleteConversationAsync(
         Guid conversationId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Records in the conversation that the spoken answer was not heard past this position.</summary>
+    Task<bool> RecordUnheardPlaybackAsync(
+        Guid conversationId,
+        Aegis.Application.Voice.VoicePlaybackInterruption position,
+        CancellationToken cancellationToken = default);
 }

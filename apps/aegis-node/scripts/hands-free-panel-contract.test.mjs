@@ -135,8 +135,9 @@ test('interruption availability uses accessibility rather than a separate visibl
   assert.match(panel, /visualizer\?\.contentDescription=if\(active\)/);
   assert.match(panel, /visualizer\?\.importantForAccessibility=if\(active\)View\.IMPORTANT_FOR_ACCESSIBILITY_YES/);
   assert.match(panel, /updateErrorLabel\(\);visualizer\?\.state\(presentation\.state\)/);
-  assert.match(panel, /label\?\.text=if\(error\)presentation\.state\.label else ""/);
-  assert.match(panel, /label\?\.visibility=if\(error\)View\.VISIBLE else View\.GONE/);
+  assert.match(panel, /val text=presentation\.label\(\)/);
+  assert.match(panel, /label\?\.text=text \?: ""/);
+  assert.match(panel, /label\?\.visibility=if\(text!=null\)View\.VISIBLE else View\.GONE/);
   const layout = panel.slice(panel.indexOf('override fun onCreateContentView('), panel.indexOf('override fun onShow('));
   assert.match(layout, /text="Aegis"[^\n]*gravity=Gravity\.CENTER/);
   assert.doesNotMatch(layout, /text=presentation\.state\.label|Button\(|text="×"|setMargins\(dp\(52\)/);
@@ -182,9 +183,12 @@ test('processing interruption keeps the microphone and predecessor until its pro
   assert.match(processing, /resolveVoiceInterruption\(response,generation,session,owner,sink,listener,0,null\)/);
   assert.ok(resolve.indexOf('sink.pausePlayback()') < resolve.indexOf('owner.classifyInterruption('));
   assert.match(resolve, /owner\.generationInterruption\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.REPLACE[\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.STOP\s*->\s*\{\s*owner\.stopReading\(\)/);
-  assert.match(resolve, /VoiceInterruptionDisposition\.RESUME\s*->\s*\{\s*sink\.resumePlayback\(\)/);
+  assert.match(resolve, /override fun replace\([\s\S]*?backend=null\s*owner\.requestCancellation\(\)/);
+  assert.match(resolve, /override fun stop\([\s\S]*?owner\.stopReading\(\)/);
+  assert.match(resolve, /override fun resume\([\s\S]*?sink\.resumePlayback\(\)/);
+  assert.match(resolve, /HandsFreePauseDecision\(/);
+  // The volume poll must end with the turn: the backend outlives a turn, so a stale poll could stop a later answer.
+  assert.match(runtime, /volumeOver\.set\(true\); setOutputHeld\(false\)\s*response\?\.playing = false/);
   assert.doesNotMatch(processing, /requestCancellation\(|cancelSession\(|\bbeep\(/);
   assert.match(retire, /candidate\.await\(\)/);
   assert.match(retire, /response\.processing=false/);
@@ -211,9 +215,9 @@ test('temporary transcription still rejects updates from a previous session or r
 test('terminal failure presentation is explicit and scoped to the still-bound session', () => {
   const panel = android('NodeVoiceInteractionSession');
   const close = panel.slice(panel.indexOf('internal fun finishIfSession('), panel.indexOf('internal fun finishQuietly('));
-  assert.ok(close.indexOf('if(boundSession!=token)return') < close.indexOf('presentation.delayClose(immediate,failed)'));
+  assert.ok(close.indexOf('if(boundSession!=token)return') < close.indexOf('presentation.delayClose(immediate,failed,why)'));
   const runtime = android('NodeHandsFree');
-  assert.match(runtime, /finishIfSession\(token,immediate,failed\)/);
+  assert.match(runtime, /finishIfSession\(token,immediate,failed,why\)/);
   assert.match(runtime, /closePanel\(session,failed=!cancelled\)/);
 });
 
@@ -241,4 +245,17 @@ test('Windows voice transitions update the current app and its tray icon without
   assert.match(tooltip, /tray\.set_tooltip\(/);
   assert.doesNotMatch(publish + tooltip,
     /windows_voice_panel|CreateWindowEx|ShowWindow|WS_EX_TOPMOST|WebviewWindowBuilder|\.set_focus\(|\.unminimize\(|\.show\(|::open\(/);
+});
+
+test('the pause says what is happening, the volume notice is announced politely, and haptics never touch the ringer', () => {
+  const panel = android('NodeHandsFreePanel');
+  assert.match(panel, /HANDSFREE_BARGE_IN_LISTENING = "Ouvindo você…"/);
+  assert.match(panel, /HANDSFREE_BARGE_IN_RESUMING = "Continuando…"/);
+  const session = android('NodeVoiceInteractionSession');
+  assert.match(session, /label=TextView\(context\)[\s\S]*?ACCESSIBILITY_LIVE_REGION_POLITE/);
+  assert.match(session, /label\?\.text=text \?: ""/);
+  assert.match(session, /presentation\.outputHeld = NodeHandsFree\.runtime\(context\)\.outputHeld\(\)/);
+  const haptics = android('NodeHandsFreeOutputHold');
+  assert.match(haptics, /USAGE_ALARM/);
+  assert.doesNotMatch(haptics, /setRingerMode|setInterruptionFilter|setStreamVolume|adjustStreamVolume|setNotificationPolicy/);
 });

@@ -141,6 +141,42 @@ impl RouteWatch {
     }
 }
 
+/// Output device and this app's own mixer session; muted counts as zero. None when unreadable.
+/// shortcut: reads the multimedia endpoint, while waveOut follows the default mapper, check on a device.
+pub(crate) fn output_is_zero() -> Option<bool> {
+    use crate::desktop_volume_hold::{any_zero, zero_from_level};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    let device = unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?
+    };
+    let endpoint = unsafe {
+        device
+            .Activate::<Endpoints::IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+            .map(|volume| {
+                zero_from_level(
+                    volume.GetMute().ok().map(|muted| muted.as_bool()),
+                    volume.GetMasterVolumeLevelScalar().ok(),
+                )
+            })
+    };
+    let session = unsafe {
+        device
+            .Activate::<IAudioSessionManager>(CLSCTX_ALL, None)
+            .and_then(|manager| manager.GetSimpleAudioVolume(None, 0))
+            .ok()
+            .map(|volume| {
+                zero_from_level(
+                    volume.GetMute().ok().map(|muted| muted.as_bool()),
+                    volume.GetMasterVolume().ok(),
+                )
+            })
+    };
+    any_zero(&[endpoint.flatten(), session.flatten()])
+}
+
 pub(crate) struct Input {
     handle: HWAVEIN,
     route: Option<RouteWatch>,
@@ -338,8 +374,11 @@ struct PlaybackState {
     // Access to the owner's handle ends under this lock before waveOutClose.
     handle: Option<usize>,
     submitted: u64,
+    // Paused while either reason below holds; the device is paused once.
     paused_at: Option<Instant>,
     paused_duration: Duration,
+    interrupted: bool,
+    volume_held: bool,
 }
 
 #[derive(Clone, Default)]
@@ -349,36 +388,58 @@ pub(crate) struct PlaybackControl {
 }
 
 impl PlaybackControl {
-    pub fn pause(&self) -> Result<(), &'static str> {
-        let mut state = self.state.0.lock().unwrap();
-        if self.stopped.is_cancelled() || state.paused_at.is_some() {
-            return Ok(());
-        }
-        if let Some(raw) = state.handle {
-            if unsafe { waveOutPause(HWAVEOUT(raw as *mut _)) } != 0 {
-                return Err("audio_error");
-            }
-        }
-        state.paused_at = Some(Instant::now());
-        Ok(())
-    }
-
-    pub fn resume(&self) -> Result<(), &'static str> {
+    fn set_reasons(
+        &self,
+        interrupted: Option<bool>,
+        volume_held: Option<bool>,
+    ) -> Result<(), &'static str> {
         let mut state = self.state.0.lock().unwrap();
         if self.stopped.is_cancelled() {
             return Ok(());
         }
-        if let Some(paused_at) = state.paused_at {
-            if let Some(raw) = state.handle {
-                if unsafe { waveOutRestart(HWAVEOUT(raw as *mut _)) } != 0 {
-                    return Err("audio_error");
+        let interrupted = interrupted.unwrap_or(state.interrupted);
+        let volume_held = volume_held.unwrap_or(state.volume_held);
+        match (state.paused_at, interrupted || volume_held) {
+            (None, true) => {
+                if let Some(raw) = state.handle {
+                    if unsafe { waveOutPause(HWAVEOUT(raw as *mut _)) } != 0 {
+                        return Err("audio_error");
+                    }
                 }
+                state.paused_at = Some(Instant::now());
             }
-            state.paused_duration += paused_at.elapsed();
-            state.paused_at = None;
-            self.state.1.notify_all();
+            (Some(paused_at), false) => {
+                if let Some(raw) = state.handle {
+                    if unsafe { waveOutRestart(HWAVEOUT(raw as *mut _)) } != 0 {
+                        return Err("audio_error");
+                    }
+                }
+                state.paused_duration += paused_at.elapsed();
+                state.paused_at = None;
+                self.state.1.notify_all();
+            }
+            _ => {}
         }
+        state.interrupted = interrupted;
+        state.volume_held = volume_held;
         Ok(())
+    }
+
+    pub fn pause(&self) -> Result<(), &'static str> {
+        self.set_reasons(Some(true), None)
+    }
+
+    pub fn resume(&self) -> Result<(), &'static str> {
+        self.set_reasons(Some(false), None)
+    }
+
+    /// Second pause reason: an interruption resume must not restart a muted output.
+    pub fn hold_volume(&self, held: bool) -> Result<(), &'static str> {
+        self.set_reasons(None, Some(held))
+    }
+
+    pub fn volume_held(&self) -> bool {
+        self.state.0.lock().unwrap().volume_held
     }
 
     pub fn stop(&self) {
@@ -700,6 +761,22 @@ mod tests {
             );
             worker.join().unwrap();
         });
+    }
+
+    #[test]
+    fn interruption_resume_does_not_restart_a_muted_output() {
+        let playback = PlaybackControl::default();
+        playback.pause().unwrap();
+        playback.hold_volume(true).unwrap();
+        playback.resume().unwrap();
+        assert!(playback.is_paused() && playback.volume_held());
+        playback.hold_volume(false).unwrap();
+        assert!(!playback.is_paused());
+        // A hold with no interruption pauses and releases on its own.
+        playback.hold_volume(true).unwrap();
+        assert!(playback.is_paused());
+        playback.hold_volume(false).unwrap();
+        assert!(!playback.is_paused() && !playback.volume_held());
     }
 
     #[test]
