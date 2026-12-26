@@ -9,10 +9,12 @@ import org.junit.Test
 class NodeHandsFreeWordCheckTest {
     private class Source : HandsFreeWordSource {
         var failed = false; var committed = false; var closed = false; var final: String? = ""; var appended = 0
+        var ready = true
         override fun append(samples: ShortArray, count: Int) { appended += count }
         override fun commit() { committed = true }
         override fun failed() = failed
-        override fun awaitFinal() = if (failed) null else final
+        override fun ready() = ready
+        override fun finalText() = if (failed || !committed) null else final
         override fun close() { closed = true }
     }
     private class Rig(val spoken: String = "o tempo hoje vai ficar bom") {
@@ -28,6 +30,8 @@ class NodeHandsFreeWordCheckTest {
         val prefix = ShortArray(1920)
         fun begin(independent: Boolean = true) = check.begin(prefix, independent)
         fun at(ms: Long) { now = ms }
+        /** His sound ended: commit, then the final is polled without blocking. */
+        fun settle(): HandsFreeWordGate.Step { check.soundEnded(); return check.poll() }
     }
     private val NONE = HandsFreeWordGate.Action.NONE
     private val PAUSE = HandsFreeWordGate.Action.PAUSE
@@ -56,7 +60,7 @@ class NodeHandsFreeWordCheckTest {
                 opened++
                 rig.emit("[barking]")
                 rig.at(bark * 2000L + 400)
-                assertEquals(CLOSE, rig.check.settle().action)
+                assertEquals(CLOSE, rig.settle().action)
             }
         }
         // Barks 2 s apart are all farther than the 1.5 s cap, so each opens one short session and none stays open.
@@ -86,7 +90,7 @@ class NodeHandsFreeWordCheckTest {
     @Test fun ahamThenSilenceEndsAsAcknowledgementNotAWord() {
         val rig = Rig(); rig.begin(); rig.emit("uhum"); rig.at(500)
         rig.check.poll(); rig.sources[0].final = "uhum"
-        val step = rig.check.settle()
+        val step = rig.settle()
         assertEquals(CLOSE, step.action); assertEquals("acknowledgement", rig.records.last().first)
     }
 
@@ -165,27 +169,79 @@ class NodeHandsFreeWordCheckTest {
 
     @Test fun endOfHisSoundWithNoWordAsksTheTranscriptionOnceAndClosesTheCheck() {
         val rig = Rig(); rig.begin(); rig.sources[0].final = ""
-        val step = rig.check.settle()
+        val step = rig.settle()
         assertTrue(rig.sources[0].committed); assertEquals(CLOSE, step.action)
     }
 
     @Test fun endOfHisSoundWithAFinalWordPauses() {
         val rig = Rig(); rig.begin(); rig.sources[0].final = "Para."
-        assertEquals(PAUSE, rig.check.settle().action)
+        assertEquals(PAUSE, rig.settle().action)
     }
 
     @Test fun aFinalThatNeverComesFallsBackToPause() {
         val rig = Rig(); rig.begin(); rig.sources[0].final = null
-        assertEquals(PAUSE, rig.check.settle().action)
+        rig.check.soundEnded(); rig.at(1_000); assertEquals(NONE, rig.check.poll().action)
+        rig.at(1_200); assertEquals(PAUSE, rig.check.poll().action)
     }
 
     @Test fun framesAreSentToTheTranscriptionIncludingThePreRoll() {
-        val rig = Rig(); rig.begin(); rig.check.feed(ShortArray(320))
+        val rig = Rig(); rig.begin(); rig.check.feed(ShortArray(320), true)
         assertEquals(1920 + 320, rig.sources[0].appended)
     }
 
     @Test fun textIsNeverKeptInTheRecords() {
         val rig = Rig(); rig.begin(); rig.emit("minha senha secreta"); rig.at(300); rig.check.poll()
         assertFalse(rig.records.toString().contains("senha"))
+    }
+
+    // A connection that is accepted but never ready must not take the pause away from him.
+    @Test fun stalledConnectionWithALongSentencePausesAtTheReadyBoundNotTheNoWordTick() {
+        val rig = Rig(); rig.begin(); rig.sources[0].ready = false
+        rig.at(800); assertEquals(NONE, rig.check.poll().action)
+        rig.at(900)
+        val step = rig.check.poll()
+        assertEquals(PAUSE, step.action); assertEquals("transcription_unavailable", step.reason)
+    }
+
+    @Test fun stalledConnectionWithAShortParaPausesAtOnceWhenHisSoundEnds() {
+        val rig = Rig(); rig.begin(); rig.sources[0].ready = false
+        rig.at(1_000); assertEquals(PAUSE, rig.settle().action)
+    }
+
+    @Test fun stalledMemorySurvivesARebuiltCheckBecauseItIsShared() {
+        val shared = java.util.concurrent.atomic.AtomicLong(0)
+        var now = 0L; val ready = false
+        fun make() = HandsFreeRealtimeWordCheck({ now }, { object : HandsFreeWordSource {
+            override fun append(samples: ShortArray, count: Int) = Unit
+            override fun commit() = Unit
+            override fun failed() = false
+            override fun ready() = ready
+            override fun finalText(): String? = null
+            override fun close() = Unit
+        } }, { "" }, {}, { _, _, _ -> }, unavailableUntil = shared)
+        val first = make(); first.begin(ShortArray(320), true); now = 900; first.poll()
+        now = 1_000
+        assertEquals(HandsFreeCheckStart.PAUSE, make().begin(ShortArray(320), true))
+    }
+
+    @Test fun spacingCountsFromTheEndOfHisSoundNotTheEndOfTheWait() {
+        val rig = Rig(); rig.begin(); rig.at(400); rig.check.soundEnded()
+        rig.at(1_100); rig.sources[0].final = ""
+        assertEquals(CLOSE, rig.check.poll().action)
+        // 650 ms after the sound ended the 250 ms spacing is already over.
+        rig.at(1_100); assertEquals(HandsFreeCheckStart.CHECKING, rig.begin())
+    }
+
+    @Test fun framesMostlyNotHisKeepTheEchoRuleEvenWhenTheOnsetSaidHis() {
+        val rig = Rig("agora vai chover forte"); rig.begin(independent = true)
+        repeat(10) { rig.check.feed(ShortArray(320), false) }
+        rig.emit("chover"); rig.at(300); assertEquals(NONE, rig.check.poll().action)
+    }
+
+    @Test fun threeOfHerWordsInARowAreEchoEvenWhenItLooksLikeHis() {
+        val rig = Rig("agora vai chover forte hoje"); rig.begin(independent = true)
+        repeat(10) { rig.check.feed(ShortArray(320), true) }
+        rig.emit("vai chover forte"); rig.at(300); assertEquals(NONE, rig.check.poll().action)
+        assertEquals(PAUSE, run { rig.emit("vai chover forte espera"); rig.check.poll() }.action)
     }
 }

@@ -949,15 +949,18 @@ internal class HandsFreeRuntime(private val context:Context) {
     }
 
     /** A voice-like sound only lowers her and opens a transcription; a real word pauses her (docs/v0.10.0/hands-free-palavras.md). */
-    private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,head:()->Long)=HandsFreeRealtimeWordCheck(
+    // One memory for the whole controller: a pause rebuilds the check, not what it learned about the network.
+    private val wordUnavailableUntil=java.util.concurrent.atomic.AtomicLong(0)
+    private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,spokenNow:(()->String)?)=HandsFreeRealtimeWordCheck(
         clock={SystemClock.elapsedRealtime()},
         open={onText->owner.openWordSource(onText)},
-        spoken={owner.spokenNear(head())},
+        spoken=spokenNow?:{""},
         duck={sink.setDuck(it)},
         record={reason,firstTextMs,decisionMs->
             metrics.add("word_check_"+reason)
             metrics.event("word_check",JSONObject().put("reason",reason).put("firstTextMs",firstTextMs).put("decisionMs",decisionMs))
-        })
+        },
+        unavailableUntil=wordUnavailableUntil)
 
     private fun resolveVoiceInterruption(
         response: ResponseBargeIn, generation: Int, session: String, owner: NodeHandsFreeBackend,
@@ -970,7 +973,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         val playback: HandsFreePlaybackInterruption?
         synchronized(lock) {
             if (!ownsTurn(generation,session,owner) || responseCapture!==listener ||
-                response.provisional!=null || !sink.pausePlayback()) return false
+                response.provisional!=null || !sink.pausePlayback() && !(response.drained && listener.closeAfterCheck)) return false
             response.provisional=ready
             playback=owner.playbackInterruption(clock?.invoke() ?: observedHead)
             transcriptionStatus="not_started"
@@ -1098,7 +1101,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
                         speechVeto=::vibrationSuppressed,
-                        wordCheck=wordCheckFor(owner,sink){0L},
+                        wordCheck=wordCheckFor(owner,sink,null),
                         onSpeech={
                             val eligible=synchronized(lock) {
                                 val activation=continuityActivation
@@ -1161,14 +1164,19 @@ internal class HandsFreeRuntime(private val context:Context) {
      * must never start. If playback won, the listener can no longer accept. */
     private fun retireProcessingCapture(response:ResponseBargeIn,generation:Int,session:String,owner:NodeHandsFreeBackend) {
         var startup: CountDownLatch?
+        val checkUntil=SystemClock.elapsedRealtime()+HandsFreeWordGate.NO_WORD_MS
         while (true) {
+            var checking=false
             val candidate=synchronized(lock) {
                 if(!ownsTurn(generation,session,owner))throw CancellationException()
                 val pending=response.provisional
-                if(pending==null)response.processing=false
+                // A word being checked may still become the interruption: keep the listener eligible meanwhile.
+                checking=pending==null && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
+                if(pending==null && !checking)response.processing=false
                 startup=response.processingStartup
                 pending
             }
+            if(checking){response.listener?.awaitCheckEnd(checkUntil-SystemClock.elapsedRealtime());continue}
             if(candidate==null)break
             candidate.await()
         }
@@ -1260,7 +1268,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             },
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
-            wordCheck = wordCheckFor(owner,sink){ playedFrames() ?: 0L },
+            wordCheck = wordCheckFor(owner,sink){ owner.spokenNear(playedFrames() ?: 0L) },
             outputHeld = { volumeHeld },
             speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->
@@ -1459,7 +1467,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
-                                        if (response.provisional==null) response.listener?.close()
+                                        // A check over her last second may still be a word: let it end first.
+                                        if (response.provisional==null) response.listener?.closeWhenIdle()
                                     }
                                 }
                             }
@@ -1538,6 +1547,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         preparedInterruption=prepared) { destination ->
                         response?.destination = destination
                     }
+                    response?.listener?.awaitCheckEnd(HandsFreeWordGate.NO_WORD_MS)
                     response?.provisional?.await()
                     synchronized(lock) {
                         if(!ownsTurn(generation,session,active))throw CancellationException()

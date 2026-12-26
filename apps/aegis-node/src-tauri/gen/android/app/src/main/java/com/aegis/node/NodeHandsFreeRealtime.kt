@@ -16,7 +16,10 @@ internal interface HandsFreeWordSource : AutoCloseable {
     fun append(samples: ShortArray, count: Int)
     fun commit()
     fun failed(): Boolean
-    fun awaitFinal(): String?
+    /** True once the server accepted the session; a stalled connection never becomes ready. */
+    fun ready(): Boolean
+    /** The final text if it already arrived, else null. Never blocks. */
+    fun finalText(): String?
 }
 
 /** One capture attempt. Never exposes partial text as a command. No passive connection. */
@@ -141,7 +144,9 @@ internal class HandsFreeRealtimeTranscription(
 
     /** null authorizes one batch attempt using the already captured WAV, never a second chat. */
     override fun failed(): Boolean = synchronized(lock) { failed }
-    override fun awaitFinal(): String? {
+    override fun ready(): Boolean = synchronized(lock) { ready }
+    override fun finalText(): String? = synchronized(lock) { if (failed || closed) null else finalText }
+    fun awaitFinal(): String? {
         if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail("final_timeout")
         checkIdentity()
         return synchronized(lock) { if (!committed || failed || closed) null else finalText }

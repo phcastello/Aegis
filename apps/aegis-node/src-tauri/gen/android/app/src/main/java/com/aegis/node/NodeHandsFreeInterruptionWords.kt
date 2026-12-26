@@ -12,6 +12,7 @@ internal enum class HandsFreeHeard { WORD, NO_WORD, ECHO, ACKNOWLEDGEMENT }
  */
 internal object HandsFreeInterruptionWords {
     /** Closed set of interjections that mean "I am listening", not "stop". */
+    private const val ECHO_RUN_WORDS = 3
     private val ACKNOWLEDGEMENTS = setOf("aham", "aha", "uhum", "hum", "hmm", "mm", "ahn", "uhn", "ah", "eh")
     private val DESCRIPTION = Regex("""\[[^\]]*\]|\([^)]*\)|\*[^*]*\*""")
     private val LETTERS = Regex("""\p{L}+""")
@@ -25,10 +26,9 @@ internal object HandsFreeInterruptionWords {
         val words = tokens(heard.replace(DESCRIPTION, " "))
         if (words.isEmpty()) return HandsFreeHeard.NO_WORD
         if (words.all { it in ACKNOWLEDGEMENTS }) return HandsFreeHeard.ACKNOWLEDGEMENT
-        if (!independentOfPlayback) {
-            val spoken = tokens(playing).toSet()
-            if (words.all { w -> spoken.any { near(w, it) } }) return HandsFreeHeard.ECHO
-        }
+        val spoken = tokens(playing).toSet()
+        // A run of her own words is echo whatever the canceller says; one or two repeated words stay his.
+        if (words.all { w -> spoken.any { near(w, it) } } && (!independentOfPlayback || words.size >= ECHO_RUN_WORDS)) return HandsFreeHeard.ECHO
         return HandsFreeHeard.WORD
     }
 

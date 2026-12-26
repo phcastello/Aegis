@@ -262,7 +262,9 @@ class NodeHandsFreeBackend internal constructor(
   }
   /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
   internal fun spokenNear(playedFrames: Long): String {
-    val at = playbackProgress.at(playedFrames)?.sequence ?: 0
+    val at = playbackProgress.at(playedFrames)?.sequence
+    // Recovery replays an answer whose segments are still remembered but not mapped; research has no client text.
+    if (at == null) return if (independentResearchPlayback) "" else segmentTexts.values.joinToString(" ")
     return (at - 1..at + 1).mapNotNull { segmentTexts[it] }.joinToString(" ")
   }
   private val segmentTexts = java.util.concurrent.ConcurrentHashMap<Int, String>()

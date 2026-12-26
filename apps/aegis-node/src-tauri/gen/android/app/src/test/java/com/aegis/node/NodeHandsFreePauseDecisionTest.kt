@@ -71,6 +71,14 @@ class NodeHandsFreePauseDecisionTest {
         assertTrue(rig.calls.last().startsWith("rearm"))
     }
 
+    // The word check pauses her about 2 s after the first sound; that old voice must not read as noise.
+    @Test fun aShortParaPausedLongAfterHisFirstSoundIsNotTakenAsNoise() {
+        val rig = Rig().apply { now = 5_000; voiceUntil = 3_000; completeAt = 5_900; answerAt = 6_000; answer = stop }
+        rig.run()
+        assertNull(rig.at("resume:noise_only"))
+        assertNotNull(rig.at("stop:stop_requested"))
+    }
+
     @Test fun shortAhamResumesAsSoonAsTheClassifierSaysSo() {
         val rig = Rig().apply { voiceUntil = 400; completeAt = 1_000; answerAt = 2_000 }
         rig.run()

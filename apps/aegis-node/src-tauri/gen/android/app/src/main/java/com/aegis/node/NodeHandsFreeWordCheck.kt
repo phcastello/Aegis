@@ -1,6 +1,7 @@
 package com.aegis.node
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 internal enum class HandsFreeCheckStart { CHECKING, PAUSE, IGNORE }
 
@@ -8,11 +9,12 @@ internal enum class HandsFreeCheckStart { CHECKING, PAUSE, IGNORE }
 internal interface HandsFreeWordCheck {
     /** CHECKING: keep talking and keep capturing. PAUSE: old behaviour. IGNORE: keep listening, change nothing. */
     fun begin(prefix: ShortArray, independent: Boolean): HandsFreeCheckStart
-    fun feed(frame: ShortArray)
-    /** PAUSE (a word came), CLOSE (the check ended without one) or NONE. */
+    /** One frame of the sound with the echo canceller's verdict for it. */
+    fun feed(frame: ShortArray, independent: Boolean)
+    /** PAUSE (a word came), CLOSE (the check ended without one) or NONE. Never blocks. */
     fun poll(): HandsFreeWordGate.Step
-    /** His sound ended while still checking: ask the transcription for its last word and decide now. */
-    fun settle(): HandsFreeWordGate.Step
+    /** His sound ended while still checking: ask the transcription for its last word; poll() then decides. */
+    fun soundEnded()
     fun close()
 }
 
@@ -27,22 +29,25 @@ internal class HandsFreeRealtimeWordCheck(
     private val spoken: () -> String,
     private val duck: (Boolean) -> Unit,
     private val record: (reason: String, firstTextMs: Long, decisionMs: Long) -> Unit,
-    private val gate: HandsFreeWordGate = HandsFreeWordGate()
+    private val gate: HandsFreeWordGate = HandsFreeWordGate(),
+    /** Shared by every check of the owner, so a pause does not forget that transcription is down. */
+    private val unavailableUntil: AtomicLong = AtomicLong(0)
 ) : HandsFreeWordCheck {
     private val texts = ConcurrentLinkedQueue<String>()
     private var source: HandsFreeWordSource? = null
     private var soundAt = 0L
     @Volatile private var firstTextAt = -1L
-    private var independent = false
+    private var frames = 0
+    private var independentFrames = 0
+    private var soundEndedAt = -1L
     private var ignoredReason = ""
-    private var unavailableUntil = 0L
 
     override fun begin(prefix: ShortArray, independent: Boolean): HandsFreeCheckStart {
         val now = clock()
-        val step = gate.onSound(now, playing = true, transcriptionAvailable = now >= unavailableUntil)
+        val step = gate.onSound(now, playing = true, transcriptionAvailable = now >= unavailableUntil.get())
         if (step.action == HandsFreeWordGate.Action.NONE) { record("spaced_out", -1, -1); return HandsFreeCheckStart.IGNORE }
         if (step.action == HandsFreeWordGate.Action.PAUSE) { record(step.reason, -1, 0); return HandsFreeCheckStart.PAUSE }
-        soundAt = now; firstTextAt = -1; ignoredReason = ""; this.independent = independent; texts.clear()
+        soundAt = now; firstTextAt = -1; ignoredReason = ""; soundEndedAt = -1; frames = 1; independentFrames = if (independent) 1 else 0; texts.clear()
         val opened = try { open { text -> if (firstTextAt < 0) firstTextAt = clock(); texts.add(text) } } catch (_: Exception) { null }
         if (opened == null) return fail(now)
         source = opened
@@ -51,7 +56,10 @@ internal class HandsFreeRealtimeWordCheck(
         return HandsFreeCheckStart.CHECKING
     }
 
-    override fun feed(frame: ShortArray) { source?.append(frame, frame.size) }
+    override fun feed(frame: ShortArray, independent: Boolean) {
+        source?.append(frame, frame.size)
+        frames++; if (independent) independentFrames++
+    }
 
     override fun poll(): HandsFreeWordGate.Step {
         val live = source ?: return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
@@ -60,28 +68,33 @@ internal class HandsFreeRealtimeWordCheck(
             val step = judge(text)
             if (step.action != HandsFreeWordGate.Action.NONE) return finish(step)
         }
-        if (live.failed()) return finish(gate.fallback().also { unavailableUntil = clock() + UNAVAILABLE_MS })
-        return gate.tick(clock()).let { if (it.action == HandsFreeWordGate.Action.NONE) it else finish(it) }
+        val now = clock()
+        // A stalled connection is as bad as a broken one: he must still be able to interrupt her.
+        if (live.failed() || !live.ready() && now - soundAt >= READY_MS) return unavailable()
+        if (soundEndedAt >= 0) {
+            val final = live.finalText()
+                ?: return if (now - soundEndedAt >= FINAL_MS) unavailable() else HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+            if (firstTextAt < 0 && final.isNotBlank()) firstTextAt = now
+            val step = judge(final)
+            // The spacing counts from the end of his sound, not from the end of the wait.
+            return finish(if (step.action != HandsFreeWordGate.Action.NONE) step else gate.end(soundEndedAt))
+        }
+        return gate.tick(now).let { if (it.action == HandsFreeWordGate.Action.NONE) it else finish(it) }
     }
 
-    override fun settle(): HandsFreeWordGate.Step {
-        val live = source ?: return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+    override fun soundEnded() {
+        val live = source ?: return
+        if (soundEndedAt >= 0) return
+        soundEndedAt = clock()
         live.commit()
-        val final = live.awaitFinal()
-        if (final == null) return finish(gate.fallback().also { unavailableUntil = clock() + UNAVAILABLE_MS })
-        if (firstTextAt < 0 && final.isNotBlank()) firstTextAt = clock()
-        texts.add(final)
-        while (true) {
-            val step = judge(texts.poll() ?: break)
-            if (step.action != HandsFreeWordGate.Action.NONE) return finish(step)
-        }
-        return finish(gate.end(clock()))
     }
+
+    private fun unavailable() = finish(gate.fallback().also { unavailableUntil.set(clock() + UNAVAILABLE_MS) })
 
     override fun close() { if (source != null) { duck(false); source?.close(); source = null } }
 
     private fun judge(text: String): HandsFreeWordGate.Step {
-        val heard = HandsFreeInterruptionWords.classify(text, spoken(), independent)
+        val heard = HandsFreeInterruptionWords.classify(text, spoken(), independentFrames * 2 > frames)
         if (heard != HandsFreeHeard.WORD) ignoredReason = heard.name.lowercase().takeIf { it != "no_word" } ?: ignoredReason
         return gate.onText(heard)
     }
@@ -95,7 +108,7 @@ internal class HandsFreeRealtimeWordCheck(
     }
 
     private fun fail(now: Long): HandsFreeCheckStart {
-        unavailableUntil = now + UNAVAILABLE_MS
+        unavailableUntil.set(now + UNAVAILABLE_MS)
         gate.fallback()
         record("transcription_unavailable", -1, 0)
         return HandsFreeCheckStart.PAUSE
@@ -104,5 +117,9 @@ internal class HandsFreeRealtimeWordCheck(
     companion object {
         /** After a failed connection (old server, offline) the present behaviour holds this long before retrying. */
         const val UNAVAILABLE_MS = 60_000L
+        /** The server must accept the session this fast, or the old immediate pause takes over. */
+        const val READY_MS = 900L
+        /** After his sound ends the transcription gets this long for its last word. */
+        const val FINAL_MS = 1_200L
     }
 }

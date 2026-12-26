@@ -342,6 +342,18 @@ internal class HandsFreeBargeInCapture internal constructor(
     @Volatile var lastActiveAt:Long?=null
         private set
     fun isComplete()=completed.count==0L
+    /** True while a sound is checked for a word; the owner waits for it before closing the microphone. */
+    @Volatile var checkRunning=false
+        private set
+    /** Set when the answer ended during a check: a word then still counts as the next command. */
+    @Volatile var closeAfterCheck=false
+        private set
+    fun closeWhenIdle() { closeAfterCheck=true; if(!checkRunning)close() }
+    /** Waits (bounded) for a running check to resolve; a word then has already asked the owner to pause. */
+    fun awaitCheckEnd(timeoutMs:Long) {
+        val until=System.nanoTime()+timeoutMs*1_000_000
+        while(checkRunning && System.nanoTime()<until) try{Thread.sleep(20)}catch(_:InterruptedException){Thread.currentThread().interrupt();return}
+    }
 
     fun awaitCommand():BargeInCommand? {
         // Root calls only after its approved interruption. A decision callback can
@@ -421,6 +433,10 @@ internal class HandsFreeBargeInCapture internal constructor(
         // True while a voice-like sound is checked for a word: she keeps talking, the command audio is kept.
         var checking = false
         var checkPeak = 0.0
+        // His sound ended and the last word is awaited while the microphone keeps being read.
+        var settling = false
+        // Voice that began while the last word was awaited: it opens the next check.
+        var heldPrefix: ShortArray? = null
         fun clearAmbiguousRun() {
             ambiguousRun = 0
             ambiguousRunPeak = 0.0
@@ -548,7 +564,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                     if(!checking) {
                     if (clearOnsetVotes()) onset.clearVotes()
                     if (learnedEvidence && evidence == HandsFreeBargeInEvidence.INDEPENDENT) independentFrames++
-                    val prefix=onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
+                    val prefix=(heldPrefix?.also{heldPrefix=null})?:onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
                         learnedEvidence && keepForOnset())
                     val voiceAvailable = (learnedEvidence || levels.calibrated) && evidence != HandsFreeBargeInEvidence.UNAVAILABLE && voicePathReady()
                     if (voiceAvailable) voiceReadyFrames++
@@ -583,7 +599,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                             continue
                         }
                         if(start==HandsFreeCheckStart.CHECKING) {
-                            checking=true;checkPeak=prefixPeak(prefix)
+                            checking=true;checkRunning=true;checkPeak=prefixPeak(prefix);settling=false
                         } else {
                             val approved=try{onSpeech()}catch(_:Exception){false}
                             if(!approved) {
@@ -610,26 +626,39 @@ internal class HandsFreeBargeInCapture internal constructor(
                     }
                 }
                 val capture=checkNotNull(state)
-                // While checking she still plays: the frame is already echo-cleaned by the evidence step above.
-                if(!checking)afterInterruption(frame)
-                commandFrames++
-                try { onCommandFrame(frame) } catch (_: Exception) { }
-                val ended=capture.append(frame,frame.size)
-                capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
+                var ended=false
+                if(checking&&settling) {
+                    // Keep reading while the last word is awaited, so nothing he says in the wait is overwritten.
+                    onset.process(frame,evidence,evidence==HandsFreeBargeInEvidence.INDEPENDENT)?.let{heldPrefix?.fill(0);heldPrefix=it}
+                } else {
+                    // While checking she still plays: the frame is already echo-cleaned by the evidence step above.
+                    if(!checking)afterInterruption(frame)
+                    commandFrames++
+                    try { onCommandFrame(frame) } catch (_: Exception) { }
+                    ended=capture.append(frame,frame.size)
+                    capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
+                }
                 if(checking) {
                     val check=checkNotNull(wordCheck)
-                    check.feed(frame)
-                    // His sound ended before any word: the transcription gets its last say, never longer.
-                    val step=if(ended) check.settle() else check.poll()
+                    if(!settling) {
+                        check.feed(frame,evidence==HandsFreeBargeInEvidence.INDEPENDENT)
+                        if(ended){settling=true;onset.reset();check.soundEnded()}
+                    }
+                    val step=check.poll()
                     if(step.action==HandsFreeWordGate.Action.CLOSE) {
-                        checking=false;state=null;command?.fill(0);command=null;trace=null;lastActiveAt=null
+                        checking=false;settling=false;state=null;command?.fill(0);command=null;trace=null;lastActiveAt=null
                         vad.reset();onset.reset();clearAmbiguousRun()
+                        checkRunning=false
                         reportDetection("no_word",levels.floorRms,checkPeak)
+                        if(closeAfterCheck)close()
                         continue
                     }
                     if(step.action==HandsFreeWordGate.Action.PAUSE) {
-                        checking=false
+                        ended=ended||settling
+                        checking=false;settling=false
+                        heldPrefix?.fill(0);heldPrefix=null
                         val approved=try{onSpeech()}catch(_:Exception){false}
+                        checkRunning=false
                         if(!approved) {
                             outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
                             reportDetection("stale",levels.floorRms,checkPeak)
@@ -668,6 +697,7 @@ internal class HandsFreeBargeInCapture internal constructor(
             publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
             try{classifier?.close()}catch(_:Exception){}
             try{wordCheck?.close()}catch(_:Exception){}
+            checkRunning=false;heldPrefix?.fill(0)
             if (!accepted.get()) ambiguousDetection?.let { (floorRms, peakRms) ->
                 reportDetection("ambiguous", floorRms, peakRms)
             }

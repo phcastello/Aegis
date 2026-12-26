@@ -135,10 +135,21 @@ Caminho real: microfone, detector de voz (`HandsFreeBargeInCapture`), `HandsFree
 | Volume zero | Só palavra conta, igual | Igual a "para" |
 
 Regra de eco (regra 3): compara as palavras ouvidas com o texto do trecho que toca e
-os vizinhos. Se todas existem nele (tolerando 1 letra errada), é eco, salvo quando o
-cancelador de eco marca o som como independente. Limite conhecido: uma única palavra
-igual a uma da fala dela, com evidência ambígua, não pausa sozinha; outra palavra
-ou a evidência independente pausa.
+os vizinhos (na retomada, com o texto da resposta lembrada; na pesquisa o aparelho não
+tem o texto, então só vale a evidência do cancelador). O veredito "é dele" vem da maioria
+dos quadros do som durante a checagem, não do quadro do início. Se todas as palavras
+existem no texto dela (tolerando 1 letra errada), é eco; uma ou duas palavras repetidas
+só são dele quando a maioria dos quadros é independente, mas 3 ou mais palavras dela em
+sequência são eco sempre.
+
+Transcrição parada (rodada de revisão): se o servidor não responde `ready` em 0,9 s, ou
+a última palavra não vem em 1,2 s depois do fim do som, vale a pausa de antes e a
+memória "indisponível" (60 s) fica no controlador, não no ouvinte. O relógio de ruído da
+pausa começa na pausa, não no último som. Quando o som dele termina, o microfone
+continua lido enquanto se espera a palavra final; voz nova nessa espera abre a próxima
+checagem, e o espaçamento conta do fim do som. Se a resposta termina durante uma
+checagem (ou antes do primeiro som), o microfone só fecha depois dela, no máximo 2,5 s;
+uma palavra nesse momento ainda vira interrupção.
 
 Orçamento do "para" (estimado, não medido): detector 0,1 a 0,2 s, primeiro parcial do
 provedor mais rede 0,3 a 0,7 s, decisão em 20 ms por quadro, pausa quase imediata.

@@ -55,7 +55,8 @@ internal class HandsFreePauseDecision(
         while (!capture.isComplete()) {
             if (!host.owns()) { capture.release(); return }
             val now = clock()
-            if (now - (capture.lastVoiceAt() ?: start) >= NOISE_MS) { noise = true; break }
+            // Voice from before the pause (the word check) must not make the first pass look like noise.
+            if (now - maxOf(capture.lastVoiceAt() ?: start, start) >= NOISE_MS) { noise = true; break }
             if (now - start >= CAPTURE_GUARD_MS) break
             sleep(POLL_MS)
         }
