@@ -853,6 +853,15 @@ class NodeHandsFreeBackend internal constructor(
 
   private fun requireUuid(value:String) {require(isUuid(value))}
 
+  /** Records, in the conversation the answer belongs to, that it was not heard past this position (volume stayed at zero).
+   * The server keeps it with the answer, so any later turn of that conversation tells the model. Blocking; call off the main thread. */
+  internal fun recordUnheard(position: HandsFreePlaybackInterruption) {
+    if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
+    val body = JSONObject().put("conversationId", position.conversationId).put("playback", position.toJson())
+      .toString().toByteArray(Charsets.UTF_8)
+    try { request("/api/voice/unheard", body, "application/json", 1024, 8, cleanup = true).fill(0) } finally { body.fill(0) }
+  }
+
   /** The reply can finish saving its transcript and facts without a PCM consumer. */
   internal fun stopReading() {
     readingStopped.set(true)

@@ -259,7 +259,6 @@ internal class HandsFreeRuntime(private val context:Context) {
         reply
     }
     private fun cancelBackend(){val active=synchronized(lock){val value=backend;backend=null;value};if(active!=null){active.requestCancellation();cleanup.execute{active.cancel()}}}
-    private val unheard = HandsFreeUnheardMark()
     private fun ownsSession(generation:Int,session:String) =
         current(generation) && !sessionCancelled && sessionId==session
     private fun ownsTurn(generation:Int,session:String,owner:NodeHandsFreeBackend) =
@@ -879,6 +878,14 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         collection.finish(id,finalState,reason,transcription)
     }
+    /** Best effort and off the turn: the server stores the answer after the stream ends, so a miss is retried. */
+    private fun recordUnheard(owner:NodeHandsFreeBackend?,position:HandsFreePlaybackInterruption?) {
+        if(owner==null || position==null)return
+        Thread({
+            val recorded=sendUnheardWithRetry(position,owner::recordUnheard)
+            metrics.event(if(recorded)"unheard_recorded" else "unheard_record_failed")
+        },"AegisUnheard").apply{isDaemon=true;start()}
+    }
     private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);val why=panelReason;panelReason=null;main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed,why)}}}
     private fun beep(wakeLatency:HandsFreeWakeLatency?=null):HandsFreeCueCompletion {
         val identity=metrics.identityToken()
@@ -1380,6 +1387,8 @@ internal class HandsFreeRuntime(private val context:Context) {
                     if(research==null)capturedSpeechFloor else null) else null
                 var turnOutcome="failed"
                 var answerHeard=false
+                // Where the volume hold gave up; told to the server once the turn has settled, so the answer is stored.
+                var unheardAt:HandsFreePlaybackInterruption?=null
                 var turnBackend:NodeHandsFreeBackend?=null
                 // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
                 val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -1404,8 +1413,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         },
                         onGaveUp = {
                             metrics.event("output_volume_hold_gave_up")
-                            // The unheard position rides on his next message so the model does not assume he heard it.
-                            unheard.keep(active.playbackInterruption(playedClock?.invoke() ?: 0L))
+                            unheardAt=active.playbackInterruption(playedClock?.invoke() ?: 0L)
                             explain(HANDSFREE_REASON_NO_VOLUME)
                             setState("processing",HANDSFREE_REASON_NO_VOLUME)
                             active.stopReading()
@@ -1508,7 +1516,6 @@ internal class HandsFreeRuntime(private val context:Context) {
                         HandsFreeTurn(conversationId,true,false)
                     } else active.execute(command,session,conversationId,sink,trace,incremental=true,
                         onProcessing=startProcessing,
-                        interruptedPlayback=unheard.take(conversationId,prepared!=null),
                         preparedInterruption=prepared) { destination ->
                         response?.destination = destination
                     }
@@ -1582,6 +1589,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                 }finally {
                     command.fill(0)
+                    recordUnheard(turnBackend,unheardAt)
                     volumeOver.set(true); setOutputHeld(false)
                     response?.playing = false
                     try {

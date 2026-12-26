@@ -381,6 +381,36 @@ public sealed class FinalSpeechSegmentTests
     }
 
     [Fact]
+    public async Task UnheardAnswerRecordedInItsConversationReachesTheModelOnTheOrdinaryPath()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var initial = new List<ChatStreamEvent>();
+        await foreach (var item in fixture.Chat.StreamMessageAsync(fixture.Request())) initial.Add(item);
+        var first = initial.Single(x => x.Type == "final_segment" && x.Sequence == 0);
+        var pointer = new VoicePlaybackInterruption(first.TurnId!.Value, first.AssistantMessageId!.Value,
+            first.SegmentId!.Value, 0, 0, null);
+        // Another conversation, or a message that is not part of the answer, never records anything.
+        Assert.False(await fixture.Chat.RecordUnheardPlaybackAsync(Guid.NewGuid(), pointer));
+        Assert.False(await fixture.Chat.RecordUnheardPlaybackAsync(first.ConversationId!.Value,
+            pointer with { AssistantMessageId = Guid.NewGuid() }));
+        Assert.True(await fixture.Chat.RecordUnheardPlaybackAsync(first.ConversationId!.Value, pointer));
+        // The next ordinary turn of that conversation carries no pointer at all.
+        var request = new SendMessageRequest
+        {
+            TurnId = Guid.NewGuid(), ConversationId = first.ConversationId, Origin = "hands_free",
+            VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, Content = "O que você falou?"
+        };
+        await foreach (var _ in fixture.Chat.StreamMessageAsync(request)) { }
+        var context = fixture.Model.Requests[1].Request.InputItems!
+            .Select(x => x.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+                ? content.GetString() : null).Single(x => x?.Contains("milissegundosOuvidosNoTrecho") == true)!;
+        Assert.Contains("\"unidadesIntegralmenteOuvidas\":0", context);
+        Assert.Contains("\"trechoIntegralmenteOuvido\":false", context);
+        Assert.Contains("volume zerado", context);
+    }
+
+    [Fact]
     public async Task InterruptedPlaybackSurvivesAnInterveningQuestionInModelContext()
     {
         using var fixture = new Fixture();

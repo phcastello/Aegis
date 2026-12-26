@@ -147,6 +147,20 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  @Test fun unheardPositionIsSentToTheConversationItBelongsToEvenWhenTheNextTurnStartsAnother() {
+    val position=HandsFreePlaybackInterruption(conversation,UUID.randomUUID().toString(),message,UUID.randomUUID().toString(),0,0L,null)
+    Fixture(respond={request,normal->
+      if(request.path=="/api/voice/unheard")Reply(bytes=ByteArray(0)) else normal
+    }).use { fixture ->
+      fixture.backend().recordUnheard(position)
+      val sent=fixture.requests.single{it.path=="/api/voice/unheard"}
+      val body=JSONObject(sent.text())
+      assertEquals(conversation,body.getString("conversationId"))
+      assertEquals(position.assistantMessageId,body.getJSONObject("playback").getString("assistantMessageId"))
+      assertEquals(0,body.getJSONObject("playback").getInt("sequence"))
+    }
+  }
+
   @Test fun stoppingSpeechWhileAnAnswerGeneratesDrainsConversationWithoutRequestingTts() {
     val researchJob=UUID.randomUUID().toString()
     val preserved=mutableListOf<String>()
