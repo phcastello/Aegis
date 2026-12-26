@@ -10,7 +10,8 @@ interface HandsFreePcmSink : AutoCloseable {
     fun write(bytes: ByteArray, offset: Int, count: Int)
     /** Freeze queued device audio without discarding frames or releasing ownership. */
     fun pausePlayback(): Boolean = false
-    fun resumePlayback() = Unit
+    /** True when audio is playing again after the call; false when the stream is gone or the device refused. */
+    fun resumePlayback(): Boolean = false
     /** EOF is validated by the producer; this waits for actual playback, not merely queued writes. */
     fun finish()
     /** May run concurrently with write/finish; it must unblock them and discard pending samples. */
@@ -248,17 +249,23 @@ internal class HandsFreeStreamingPcmSink(
         }
         true
     }
-    override fun resumePlayback() {
-        synchronized(playbackLock) {
-            if (!paused || closed.get() || cancelled.get() || !stillCurrent()) return
-            val target = device
-            if (target != null) {
+    override fun resumePlayback(): Boolean = synchronized(playbackLock) {
+        if (closed.get() || cancelled.get() || !stillCurrent()) return@synchronized false
+        if (!paused) return@synchronized true
+        val target = device
+        if (target != null) {
+            try {
                 target.play()
-                onPlaybackEvent("player_play_called")
+            } catch (_: Exception) {
+                // A refused play() must not leave the writer parked on a pause that cannot end.
+                abort()
+                return@synchronized false
             }
-            paused = false
-            playbackLock.notifyAll()
+            onPlaybackEvent("player_play_called")
         }
+        paused = false
+        playbackLock.notifyAll()
+        true
     }
     override fun abort() {
         if (!cancelled.compareAndSet(false, true)) return

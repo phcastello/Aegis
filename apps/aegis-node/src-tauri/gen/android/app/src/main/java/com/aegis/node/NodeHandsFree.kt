@@ -989,11 +989,15 @@ internal class HandsFreeRuntime(private val context:Context) {
                                         setState("processing","Concluindo resposta…")
                                     }
                                     VoiceInterruptionDisposition.RESUME -> {
-                                        sink.resumePlayback()
                                         transcriptionStatus="final"
-                                        if (response.playing) setState("speaking","Aegis respondendo…")
-                                        else setState("processing","Processando pedido…")
-                                        rearm=released
+                                        if (!sink.resumePlayback()) {
+                                            // The stream was aborted by the failed device; the answer stays in the conversation.
+                                            setState("session_failed","Não consegui continuar a resposta. Ela está na conversa.")
+                                        } else {
+                                            if (response.playing) setState("speaking","Aegis respondendo…")
+                                            else setState("processing","Processando pedido…")
+                                            rearm=released
+                                        }
                                     }
                                 }
                             }
