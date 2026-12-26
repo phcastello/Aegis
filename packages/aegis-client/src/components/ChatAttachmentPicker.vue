@@ -27,17 +27,21 @@ function selectFiles(event: Event): void {
   input.value = '';
 }
 
+function place(): void {
+  const bounds = trigger.value?.getBoundingClientRect();
+  if (bounds && menu.value) position.value = {
+    left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - menu.value.offsetWidth - 8))}px`,
+    top: `${Math.max(8, bounds.top - menu.value.offsetHeight - 8)}px`,
+  };
+}
+
 async function toggle(): Promise<void> {
   if (!touch) return picker.value?.click();
   if (open.value) return close();
   open.value = true;
   release = navigationLayer(() => close());
   await nextTick();
-  const bounds = trigger.value?.getBoundingClientRect();
-  if (bounds && menu.value) position.value = {
-    left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - menu.value.offsetWidth - 8))}px`,
-    top: `${Math.max(8, bounds.top - menu.value.offsetHeight - 8)}px`,
-  };
+  place();
 }
 
 function close(restore = true): void {
@@ -58,8 +62,10 @@ function outside(event: PointerEvent): void {
   if (open.value && event.target instanceof Node && !root.value?.contains(event.target)) close(false);
 }
 
-onMounted(() => document.addEventListener('pointerdown', outside));
-onBeforeUnmount(() => { release?.(); document.removeEventListener('pointerdown', outside); });
+// The keyboard hiding or a rotation moves the button; keep the open menu next to it.
+const reposition = () => { if (open.value) place(); };
+onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('resize', reposition); });
+onBeforeUnmount(() => { release?.(); document.removeEventListener('pointerdown', outside); window.removeEventListener('resize', reposition); });
 </script>
 
 <template>
