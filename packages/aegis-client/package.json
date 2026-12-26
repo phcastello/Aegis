@@ -23,7 +23,8 @@
     "test:markdown-stream": "node tests/markdown-stream-browser.mjs",
     "test:chat-model-picker": "node tests/chat-model-picker-browser.mjs",
     "test:chat-attach-menu": "node tests/chat-attach-menu-browser.mjs",
-    "test:chat-edit": "node tests/chat-edit-browser.mjs"
+    "test:chat-edit": "node tests/chat-edit-browser.mjs",
+    "test:chat-images": "node tests/chat-images-browser.mjs"
   },
   "dependencies": {
     "dompurify": "^3.4.8",

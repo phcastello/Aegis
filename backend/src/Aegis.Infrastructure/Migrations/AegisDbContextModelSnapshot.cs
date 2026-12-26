@@ -174,6 +174,9 @@ namespace Aegis.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<int?>("Height")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("MessageId")
                         .HasColumnType("uuid");
 
@@ -181,6 +184,13 @@ namespace Aegis.Infrastructure.Migrations
                         .HasColumnType("integer");
 
                     b.Property<int>("SizeBytes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<int?>("Width")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
