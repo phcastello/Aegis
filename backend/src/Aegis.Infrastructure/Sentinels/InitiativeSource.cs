@@ -308,6 +308,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private static SentinelSourceBatch Finish(State state, string? failure, List<SentinelObservation> observations, string round,
         DateOnly today, DateTimeOffset now)
     {
+        // A round that found a notice worked, even if one question failed.
+        if (observations.Count > 0) failure = null;
         var failures = state.Day == today ? state.Failures : 0;
         DateOnly? since = failure is null ? null : state.FailingSince ?? today;
         var reported = failure is not null && state.Reported;

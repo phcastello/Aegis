@@ -12,6 +12,9 @@ using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
 using Aegis.Infrastructure.Sentinels;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Aegis.Infrastructure;
 using Xunit;
 
 namespace Aegis.Application.Tests;
@@ -104,6 +107,42 @@ public sealed class InitiativeEndToEndPostgresTests
                 Assert.True(status.Pool > 200);
             }
         });
+
+    [NodePostgresTests.PostgresFact]
+    public Task ThreeFailingDaysTellTheOwnerOnceInTheConversation() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new MovingClock(Start);
+            var model = new ScriptedModel(Enumerable.Repeat(InvalidAnswer, 6).ToArray());
+            var researcher = new PageResearcher();
+            var conversationId = await SeedAsync(create);
+            await using (var db = create())
+                await new SentinelService(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher)], clock)
+                    .CreateAsync(conversationId, "", ["initiative"], null, default);
+            async Task<int> DayAsync(int day)
+            {
+                clock.Set(Start.AddDays(day));
+                Assert.True(await RoundAsync(create, clock, model, researcher));
+                await using var check = create();
+                return await check.ChatMessages.CountAsync(message => message.Content.Contains("não conseguiu pesquisar"));
+            }
+            Assert.Equal(0, await DayAsync(0));
+            Assert.Equal(0, await DayAsync(1));
+            Assert.Equal(1, await DayAsync(2));
+            Assert.Equal(1, await DayAsync(3));
+        });
+
+    // The real registrations: the worker finds the initiative among its sources, with every dependency resolvable.
+    [Fact]
+    public void TheRealRegistrationsProvideTheInitiativeSource()
+    {
+        var values = new Dictionary<string, string?> { ["ConnectionStrings:AegisDatabase"] = "Host=unused;Database=unused" };
+        using var services = new ServiceCollection().AddLogging().AddApplication()
+            .AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(values).Build()).BuildServiceProvider();
+        using var scope = services.CreateScope();
+        Assert.Contains(scope.ServiceProvider.GetServices<ISentinelSource>(), source => source is InitiativeSource);
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<SentinelProcessor>());
+    }
 
     private static InitiativeSource Source(AegisDbContext db, TimeProvider clock, IAegisModelClient model, ISentinelTaskResearcher researcher) =>
         new(researcher, model, (now, ct) => InitiativeSource.ReadContextAsync(new MemoryStore(db), db, now, ct),
