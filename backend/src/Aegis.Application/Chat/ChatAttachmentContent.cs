@@ -50,10 +50,10 @@ public sealed partial class ChatAttachmentContent
     }
 
     // An edit keeps the replaced message's files: the model reads them after the replacement's own files.
-    public async Task<ChatAttachmentContent> WithKeptAsync(IAegisDbContext database, IReadOnlyList<ChatAttachment> kept,
+    public async Task<ChatAttachmentContent> WithKeptAsync(IAegisDbContext database, IReadOnlyList<ChatAttachment>? kept,
         CancellationToken ct)
     {
-        if (kept.Count == 0) return this;
+        if (kept is not { Count: > 0 }) return this;
         hasKept = true;
         for (int i = 0; i < kept.Count; i++)
         {
