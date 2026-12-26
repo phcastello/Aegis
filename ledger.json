@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000029,
+  "highWaterMark": 10000030,
   "reservations": [
     {
       "schema": 2,
@@ -3400,6 +3400,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000029
+    },
+    {
+      "schema": 2,
+      "sha": "758a075723c6287730899382030fdecfc84b5fa7",
+      "branch": "feat/v0.10.0-memory-recall",
+      "number": 35,
+      "platform": "both",
+      "version": "0.10.0-unstable.35",
+      "kind": "normal",
+      "sourceCommit": "758a075723c6287730899382030fdecfc84b5fa7",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "758a075723c6287730899382030fdecfc84b5fa7",
+        "backend": "758a075723c6287730899382030fdecfc84b5fa7",
+        "pwa": "27d49b2247297eb7da4c8f5b7b26eefbb7c119d4",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-26T15:23:55.157Z",
+      "repository": "phcastello/Aegis",
+      "runId": "51967667634",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000030
     }
   ],
   "recommended": {
