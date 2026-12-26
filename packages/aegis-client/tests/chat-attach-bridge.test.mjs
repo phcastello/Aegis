@@ -35,7 +35,7 @@ test('every command registered in lib.rs is listed in the build.rs app manifest'
   const handler = lib.slice(lib.indexOf('generate_handler!['), lib.indexOf('\n        ])', lib.indexOf('generate_handler![')));
   const manifestStart = build.indexOf('AppManifest::new().commands(&[');
   const listed = new Set(build.slice(manifestStart, build.indexOf(']),', manifestStart)).match(/"[a-z0-9_]+"/g));
-  const registered = [...handler.replace(/#\[.*\]/g, '').matchAll(/([a-z_][a-z0-9_]*)\s*,/g)].map(match => match[1]);
+  const registered = [...`${handler.replace(/#\[.*\]/g, '')},`.matchAll(/([a-z_][a-z0-9_]*)\s*,/g)].map(match => match[1]);
   assert.ok(registered.length > 0);
   assert.deepEqual(registered.filter(name => !listed.has(`"${name}"`)), []);
 });
