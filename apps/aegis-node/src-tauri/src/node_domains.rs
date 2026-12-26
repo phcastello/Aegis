@@ -398,6 +398,26 @@ pub async fn node_read_visibility(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub async fn node_pick_media(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Galeria indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async("pickMedia", ())
+            .await
+            .map_err(|_| "Não foi possível abrir a galeria.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Galeria indisponível.".into())
+    }
+}
+
+#[tauri::command]
 pub async fn node_take_shared_attachments(app: AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
