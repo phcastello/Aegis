@@ -231,6 +231,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<string>("RuntimeContextSnapshot")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
