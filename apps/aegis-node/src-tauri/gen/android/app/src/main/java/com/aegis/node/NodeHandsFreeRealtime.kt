@@ -14,12 +14,11 @@ import java.util.concurrent.TimeUnit
 /** What the word check needs from a transcription; a fake in tests. */
 internal interface HandsFreeWordSource : AutoCloseable {
     fun append(samples: ShortArray, count: Int)
+    /** Asks for the text of the audio sent since the last commit; the answer arrives through the open callback. */
     fun commit()
     fun failed(): Boolean
     /** True once the server accepted the session; a stalled connection never becomes ready. */
     fun ready(): Boolean
-    /** The final text if it already arrived, else null. Never blocks. */
-    fun finalText(): String?
 }
 
 /** One capture attempt. Never exposes partial text as a command. No passive connection. */
@@ -32,9 +31,12 @@ internal class HandsFreeRealtimeTranscription(
     private val finalTimeoutMilliseconds: Long = 12000,
     private val checkActive: () -> Unit = {},
     private val onPartial: (String) -> Unit = {},
-    /** Asks the server for partial text (opt-in) and gets it raw; the caller judges it and never keeps it. */
-    private val onRawPartial: ((String) -> Unit)? = null
+    /** Word-check session (mode=check): literal text, several commits; every answer goes here and the caller never keeps it. */
+    private val onAnswer: ((String) -> Unit)? = null
 ) : HandsFreeWordSource {
+    private val checkMode = onAnswer != null
+    private var commitsSent = 0
+    private var answered = 0
     private val lock = Any()
     private val completed = CountDownLatch(1)
     private var socket: WebSocket? = null
@@ -55,7 +57,7 @@ internal class HandsFreeRealtimeTranscription(
         checkIdentity()
         trace?.transcription(requestId); trace?.mark("stt_realtime_connect_started")
         val request = Request.Builder().url(identity.origin + "/api/voice/transcriptions/realtime?transcriptionRequestId=" + requestId +
-            if (onRawPartial != null) "&partials=true" else "")
+            if (checkMode) "&mode=check" else "")
             .header("Authorization", "AegisNode ${identity.credential}")
             .header("Cache-Control", "no-store")
             .apply { trace?.let { header("X-Aegis-Turn-Id", it.turnId) } }.build()
@@ -77,13 +79,13 @@ internal class HandsFreeRealtimeTranscription(
                                 }
                                 if (committed) check(webSocket.send("{\"type\":\"commit\"}"))
                             }
-                            "partial" -> if(ready) {
-                                val text = event.getString("text")
-                                onRawPartial?.let { try { it(text) } catch (_: Exception) { /* The check cannot fail STT. */ } }
-                                partialDisplay.offer(text)?.let{displayPartial(it)}
+                            "partial" -> if(ready && !checkMode) partialDisplay.offer(event.getString("text"))?.let{displayPartial(it)}
+                            "text" -> {
+                                check(checkMode && ready && event.getInt("commit") == ++answered && answered <= commitsSent)
+                                try { onAnswer?.invoke(event.getString("text")) } catch (_: Exception) { /* The check cannot fail STT. */ }
                             }
                             "final" -> {
-                                check(committed && finalText == null)
+                                check(!checkMode && committed && finalText == null)
                                 finalText = event.getString("text")
                                 partialDisplay.clear();displayPartial("")
                                 completed.countDown()
@@ -107,8 +109,9 @@ internal class HandsFreeRealtimeTranscription(
         synchronized(lock) {
             if (closed || failed) return
             try {
-                checkActive(); check(!committed)
-                require(totalBytes + count * 2 <= 720000) // Transport ceiling; controller applies its 20s post-activation bound.
+                checkActive(); check(checkMode || !committed)
+                // Transport ceiling (the server's own 8 s for a check); controller applies its 20s post-activation bound.
+                require(totalBytes + count * 2 <= if (checkMode) 256000 else 720000)
                 val bytes = ByteArray(count * 2)
                 for (i in 0 until count) { bytes[i * 2] = samples[i].toByte(); bytes[i * 2 + 1] = (samples[i].toInt() shr 8).toByte() }
                 totalBytes += bytes.size
@@ -134,7 +137,13 @@ internal class HandsFreeRealtimeTranscription(
     override fun commit() = synchronized(lock) {
         if (closed || failed) return@synchronized
         try {
-            checkIdentity(); check(!committed); committed = true
+            checkIdentity()
+            if (checkMode) {
+                // One commit at a time and only when ready: the server closes the session otherwise.
+                check(ready && commitsSent == answered && commitsSent < 6); commitsSent++
+                check(checkNotNull(socket).send("{\"type\":\"commit\"}")); return@synchronized
+            }
+            check(!committed); committed = true
             trace?.mark("stt_commit_requested")
             // Explicit manual commit supports short real utterances. Never wait or pad audio.
             if (totalBytes == 0L) { failLocked("empty_capture"); return@synchronized }
@@ -145,7 +154,7 @@ internal class HandsFreeRealtimeTranscription(
     /** null authorizes one batch attempt using the already captured WAV, never a second chat. */
     override fun failed(): Boolean = synchronized(lock) { failed }
     override fun ready(): Boolean = synchronized(lock) { ready }
-    override fun finalText(): String? = synchronized(lock) { if (failed || closed) null else finalText }
+    fun finalText(): String? = synchronized(lock) { if (failed || closed) null else finalText }
     fun awaitFinal(): String? {
         if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail("final_timeout")
         checkIdentity()
@@ -164,7 +173,9 @@ internal class HandsFreeRealtimeTranscription(
         if (closed) return@synchronized
         closed = true; pending.forEach { it.fill(0) }; pending.clear(); pendingBytes = 0
         partialDisplay.clear();displayPartial("")
-        socket?.cancel(); completed.countDown()
+        // A check ends with a normal close so the server logs it as completed, not as a fault.
+        if (checkMode) socket?.close(1000, null) else socket?.cancel()
+        completed.countDown()
     }
 }
 

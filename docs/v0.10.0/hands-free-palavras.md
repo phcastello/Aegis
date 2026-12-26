@@ -144,61 +144,67 @@ Todos em `RealtimeTranscriptionTests`, com socket de provedor falso:
 - `CheckHasItsOwnSlotAndARateThatAllowsTheSpacingOfTheSpec`: vaga própria e taxa, com relógio falso.
 - Não coberto por teste: o limite de 15 s da sessão (relógio real) e o provedor real.
 
-> A seção a seguir descreve o primeiro mecanismo (parciais) no Android e será trocada pela faixa de
-> dispositivo para seguir o contrato acima.
-
 ## Android: o que ele ouve e em quanto tempo (regras 1 a 8, 10 e 11)
 
 Caminho real: microfone, detector de voz (`HandsFreeBargeInCapture`), `HandsFreeRealtimeWordCheck`
-(porta `HandsFreeWordCheck`, com o portão `HandsFreeWordGate`), transcrição separada com
-`partials=true`, regra de texto `HandsFreeInterruptionWords`, e só então `onSpeech` e
+(porta `HandsFreeWordCheck`, com o portão `HandsFreeWordGate`), sessão de checagem (`mode=check`) em
+`HandsFreeRealtimeTranscription`, regra de texto `HandsFreeInterruptionWords`, e só então `onSpeech` e
 `HandsFreePauseDecision`. O volume do aparelho nunca muda: só o ganho do áudio dela
-(`HandsFreeDuck`, -8 dB, rampa de 100 ms, uma constante).
+(`HandsFreeDuck`, -8 dB, rampa de 100 ms, uma constante). Os tempos abaixo contam do início do som dele
+e são de projeto (relógio falso nos testes), não medidos no aparelho.
+
+Cadência de commits (`HandsFreeRealtimeWordCheck.COMMIT_AT_MS`): 500, 900, 1400 e 2000 ms de som (a
+pré-gravação de 120 ms vai no áudio, mas não conta), só com a sessão pronta, só com a resposta anterior
+chegada e nunca com menos de 350 ms de áudio novo. Se o som acaba antes do primeiro commit, um commit no
+fim, desde que haja 300 ms de áudio, completado com silêncio até 350 ms de áudio novo; menos que isso fecha
+sem commit. Depois de commits, uma cauda real (150 ms ou mais) ganha um último commit. Cada resposta é
+julgada sozinha e também junto das anteriores (uma frase pode vir partida). Sem resposta em 1,2 s, ou
+sessão não pronta em 0,9 s, ou erro: vale a pausa de antes e a memória "indisponível" (60 s) fica no
+controlador. Nenhum texto parcial é pedido nem usado.
 
 | Cena | O que ele ouve | Depois de quanto tempo |
 |---|---|---|
-| Vento por 10 s | Ela abaixa 8 dB e volta; nunca para | Abaixa em 0,1 s; volta aos 2,5 s; nova tentativa após 0,25 s, depois 0,5 s e 1 s |
-| Cachorro a cada 2 s, 1 min | Abaixa e volta a cada latido; nunca para | 1 tentativa por latido, fecha ao fim do latido |
-| Celular vibrando, `[som]` | Nada além do abaixar | Fecha sem palavra |
-| "aham" | Nada (ela segue) | Fecha ao fim do som; só vale como fala se vier mais palavra |
-| "para" | Ela para | Primeiro parcial do provedor (medir; ver abaixo) |
-| "espera, não é isso" | Ela para na primeira palavra, sem esperar a frase | Primeiro parcial com "espera" |
+| Vento por 10 s | Ela abaixa 8 dB e volta; nunca para | Abaixa em 0,1 s; commits em 0,5, 0,9, 1,4 e 2 s sem texto; volta aos 2,5 s; nova tentativa após 0,25 s, depois 0,5 s, 1 s e 1,5 s |
+| Cachorro a cada 2 s, 1 min | Abaixa e volta a cada latido; nunca para | 1 tentativa por latido: commit no fim do latido, fecha com a resposta (cerca de 0,2 s depois) |
+| Celular vibrando, `[som]`, "Aplausos", "Risos", "Aaah!" | Nada além do abaixar | Fecha sem palavra |
+| "aham" ("Hum.", "Sim.") | Nada (ela segue) | Fecha ao fim do som; só vale como fala se vier mais palavra |
+| "para" ("Pera.") | Ela para | Cerca de 0,5 s de som mais 0,2 s da resposta, estimado 0,7 s |
+| "espera, não é isso" | Ela para na primeira resposta, sem esperar a frase | Igual a "para" |
 | Palavra que ela também diz | Para só se o cancelador marcar que o som é dele ou se vier outra palavra | Igual a "para" |
 | A própria voz dela (eco) | Nada | Fecha como `echo`; a regra tolera 1 letra errada em palavra de 4+ letras |
 | TV falando na sala | Ela para (é palavra, não é a fala dela) | Igual a "para"; limite conhecido |
 | Sem transcrição (offline, servidor antigo) | Ela para no primeiro som, como antes | Imediato; fica assim por 60 s |
+| Resposta que não chega | Ela para | 1,2 s depois do commit |
 | Segunda interrupção logo depois | Checa de novo na hora | Sem espera, o intervalo zera com palavra |
 | Ruído enquanto ela pensa | Nada cancela nem reinicia; não há o que abaixar | Fecha em 2,5 s |
 | Volume zero | Só palavra conta, igual | Igual a "para" |
 
-Regra de eco (regra 3): compara as palavras ouvidas com o texto do trecho que toca e
-os vizinhos (na retomada, com o texto da resposta lembrada; na pesquisa o aparelho não
-tem o texto, então só vale a evidência do cancelador). O veredito "é dele" vem da maioria
-dos quadros do som durante a checagem, não do quadro do início. Se todas as palavras
-existem no texto dela (tolerando 1 letra errada), é eco; uma ou duas palavras repetidas
-só são dele quando a maioria dos quadros é independente, mas 3 ou mais palavras dela em
-sequência são eco sempre.
+Regra de palavra (regras 3 e 4, medida em 2026-12-26): não é palavra texto vazio, pontuação, descrição entre
+colchetes, parênteses ou asteriscos, letras soltas, rótulos de som sem colchetes (`SOUND_LABELS`: aplausos,
+risos, música e parecidos, vocabulário do serviço de transcrição), vocalização esticada (a mesma letra 3 ou
+mais vezes: "aaah", "eeeh") e texto que só repete a fala dela (eco). Sozinhas, são reconhecimento e não
+pausam: "aham", "uhum", "hum", "sim", "isso", "tá" e parecidas (`ACKNOWLEDGEMENTS`); com mais palavras junto
+é fala. Os 13 textos distintos do banco de 500 ms (`stt-o500`: seis frases e 72 ruídos) são testes de tabela:
+as seis frases ("Além.", "Tá bom, tchau.", "Não.", "Espera.", "Pera.", "E amanhã?") são palavra, os rótulos e
+"Aaah!"/"Eeeeeh." não, "Sim." e "Hum." são reconhecimento. "Além." é o "aham" mal ouvido: a regra não tem
+como saber e deixa passar como palavra.
 
-Transcrição parada (rodada de revisão): se o servidor não responde `ready` em 0,9 s, ou
-a última palavra não vem em 1,2 s depois do fim do som, vale a pausa de antes e a
-memória "indisponível" (60 s) fica no controlador, não no ouvinte. O relógio de ruído da
-pausa começa na pausa, não no último som. Quando o som dele termina, o microfone
-continua lido enquanto se espera a palavra final; voz nova nessa espera abre a próxima
-checagem, e o espaçamento conta do fim do som. Se a resposta termina durante uma
-checagem (ou antes do primeiro som), o microfone só fecha depois dela, no máximo 2,5 s;
-uma palavra nesse momento ainda vira interrupção.
+Regra de eco: compara as palavras ouvidas com o texto do trecho que toca e os vizinhos (na retomada, com o
+texto da resposta lembrada; na pesquisa o aparelho não tem o texto, então só vale a evidência do cancelador).
+O veredito "é dele" vem da maioria dos quadros do som durante a checagem, não do quadro do início. Se todas as
+palavras existem no texto dela (tolerando 1 letra errada), é eco; uma ou duas palavras repetidas só são dele
+quando a maioria dos quadros é independente, mas 3 ou mais palavras dela em sequência são eco sempre.
 
-Orçamento do "para" (estimado, não medido): detector 0,1 a 0,2 s, primeiro parcial do
-provedor mais rede 0,3 a 0,7 s, decisão em 20 ms por quadro, pausa quase imediata.
-Total estimado 0,5 a 0,9 s; antes era 0,15 a 0,3 s. O abaixar de 8 dB já ocorre aos 0,1 s.
-Medido: nada com o provedor real. A medição fica com o coordenador usando o teste
-`MeasureLiveProviderFromWavWhenConfigured`.
+Quando o som dele termina, o microfone continua lido enquanto se espera a última resposta; voz nova nessa
+espera abre a próxima checagem, e o espaçamento conta do fim do som. O relógio de ruído da pausa começa na
+pausa, não no último som. Se a resposta termina durante uma checagem (ou antes do primeiro som), o microfone
+só fecha depois dela, no máximo 2,5 s; uma palavra nesse momento ainda vira interrupção.
 
-Métricas (regra 11): `word_check_<motivo>` e o evento `word_check` com motivo, ms até o
-primeiro parcial e ms até a decisão. Motivos: word, no_word, echo, acknowledgement,
-transcription_unavailable, spaced_out. O texto é julgado e descartado: nunca guardado nem logado.
+Orçamento do "para" (estimado, não medido no aparelho): detector 0,15 s, commit com 0,5 s de som, resposta
+0,17 a 0,19 s depois (medido no banco), decisão em 20 ms por quadro: pausa em cerca de 0,7 s do início do som;
+antes era 0,15 a 0,3 s. O abaixar de 8 dB já ocorre aos 0,1 s. A medição com o provedor real fica com o
+coordenador, usando o teste `MeasureLiveProviderFromWavWhenConfigured`.
 
-Provas: `NodeHandsFreeWordCheckTest` (cenas, relógio e transcrição falsos),
-`NodeHandsFreeBargeInCaptureTest` (captura real com a checagem real: vento sem palavra
-nunca pausa, "Para" pausa), `NodeHandsFreeWordGateTest`, `NodeHandsFreeDuckTest`,
-`NodeHandsFreeVolumeHoldSinkTest`, `NodeHandsFreeRealtimeTest`.
+Métricas (regra 11): `word_check_<motivo>` e o evento `word_check` com motivo, ms até o primeiro texto não
+vazio e ms até a decisão. Motivos: word, no_word, echo, acknowledgement, transcription_unavailable,
+spaced_out. O texto é julgado e descartado: nunca guardado nem logado.

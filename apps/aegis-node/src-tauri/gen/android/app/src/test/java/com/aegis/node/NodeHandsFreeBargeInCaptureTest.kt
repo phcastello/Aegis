@@ -180,12 +180,11 @@ class NodeHandsFreeBargeInCaptureTest {
 
     private class WordSource(val onText:(String)->Unit,val wordAfter:Int,val word:String,val ready:Boolean=true):HandsFreeWordSource {
         var total=0;var closed=false
-        override fun append(samples:ShortArray,count:Int){val before=total;total+=count;if(before<wordAfter&&total>=wordAfter&&word.isNotEmpty())onText(word)}
-        @Volatile var committed=false
-        override fun commit(){committed=true}
+        override fun append(samples:ShortArray,count:Int){total+=count}
+        // Every commit is answered at once; the word comes with the first commit that covers wordAfter samples.
+        override fun commit(){onText(if(total>=wordAfter)word else "")}
         override fun failed()=false
         override fun ready()=ready
-        override fun finalText():String?=if(committed&&ready)"" else null
         override fun close(){closed=true}
     }
     private fun realCheck(input:Input,word:String,records:MutableList<String>,ducks:MutableList<Boolean>,sources:MutableList<WordSource>,
@@ -202,7 +201,7 @@ class NodeHandsFreeBargeInCaptureTest {
         assertEquals(0,spoken.get());assertEquals("no_word",records.first());assertEquals(listOf(true,false),ducks.take(2));assertTrue(sources.first().closed)
     }
 
-    @Test(timeout=5000) fun throughTheRealCheckAWordPausesAtItsFirstPartial() {
+    @Test(timeout=5000) fun throughTheRealCheckAWordPausesAtItsFirstCommit() {
         for ((word,pauses) in listOf("Para" to 1)) {
             val input=Input(burst(40),AtomicLong());val spoken=AtomicInteger();val records=mutableListOf<String>();val ducks=mutableListOf<Boolean>();val gate=CountDownLatch(1)
             val capture=capture(input,Classifier{true},beforePlayback=true,sustainedSpeechFloor=1000.0,

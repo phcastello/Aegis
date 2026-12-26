@@ -72,4 +72,46 @@ class NodeHandsFreeInterruptionWordsTest {
         assertEquals(HandsFreeHeard.ECHO, heard("Sóbre", playing = "sobre o farol"))
         assertEquals(HandsFreeHeard.ACKNOWLEDGEMENT, heard("Ahã"))
     }
+
+    @Test fun soundLabelsWrittenWithoutBracketsAreNoWord() {
+        listOf("Aplausos", "Risos.", "Música", "risos, aplausos").forEach { assertEquals(it, HandsFreeHeard.NO_WORD, heard(it)) }
+    }
+
+    @Test fun stretchedVocalisationsAreNoWordButAWordNextToOneStays() {
+        listOf("Aaah!", "Eeeeeh.", "ahhh eeeh").forEach { assertEquals(it, HandsFreeHeard.NO_WORD, heard(it)) }
+        assertEquals(HandsFreeHeard.WORD, heard("aaah espera"))
+    }
+
+    @Test fun shortAnswersAloneAreAcknowledgementAndWithMoreWordsAreSpeech() {
+        listOf("Sim.", "isso", "tá", "Tá.", "sim, isso").forEach { assertEquals(it, HandsFreeHeard.ACKNOWLEDGEMENT, heard(it)) }
+        assertEquals(HandsFreeHeard.WORD, heard("sim, para"))
+        assertEquals(HandsFreeHeard.WORD, heard("Tá bom, tchau."))
+    }
+
+    @Test fun labelsAndInterjectionsTogetherAreNoSpeech() {
+        assertEquals(HandsFreeHeard.ACKNOWLEDGEMENT, heard("Risos Hum."))
+    }
+
+    // Texts the real provider returned in literal mode at 500 ms (measurement of 2026-12-26: 6 phrases, 72 noises).
+    @Test fun measuredProviderTextsFollowTheWordRule() {
+        val table = listOf(
+            "Além." to HandsFreeHeard.WORD,            // his "aham" misheard: a real word, nothing in the rule can know
+            "Tá bom, tchau." to HandsFreeHeard.WORD,
+            "Não." to HandsFreeHeard.WORD,
+            "Espera." to HandsFreeHeard.WORD,
+            "Pera." to HandsFreeHeard.WORD,
+            "E amanhã?" to HandsFreeHeard.WORD,
+            "" to HandsFreeHeard.NO_WORD,              // wind, rain, dog, knock, keyboard, cough, engine and the rest
+            "Aplausos" to HandsFreeHeard.NO_WORD,
+            "Risos" to HandsFreeHeard.NO_WORD,
+            "Aaah!" to HandsFreeHeard.NO_WORD,
+            "Eeeeeh." to HandsFreeHeard.NO_WORD,
+            "Sim." to HandsFreeHeard.ACKNOWLEDGEMENT,
+            "Hum." to HandsFreeHeard.ACKNOWLEDGEMENT
+        )
+        for ((text, expected) in table) {
+            assertEquals(text, expected, heard(text, playing = ""))
+            assertEquals(text, expected, heard(text, playing = "o tempo hoje vai ficar bom", independent = true))
+        }
+    }
 }

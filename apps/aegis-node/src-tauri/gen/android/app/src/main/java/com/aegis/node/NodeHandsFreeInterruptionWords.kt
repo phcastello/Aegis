@@ -13,7 +13,11 @@ internal enum class HandsFreeHeard { WORD, NO_WORD, ECHO, ACKNOWLEDGEMENT }
 internal object HandsFreeInterruptionWords {
     /** Closed set of interjections that mean "I am listening", not "stop". */
     private const val ECHO_RUN_WORDS = 3
-    private val ACKNOWLEDGEMENTS = setOf("aham", "aha", "uhum", "hum", "hmm", "mm", "ahn", "uhn", "ah", "eh")
+    private val ACKNOWLEDGEMENTS = setOf("aham", "aha", "uhum", "hum", "hmm", "mm", "ahn", "uhn", "ah", "eh", "sim", "isso", "ta")
+    /** Sound labels the transcription service writes without brackets (Portuguese, accents folded): vocabulary of the service, not words. */
+    private val SOUND_LABELS = setOf("aplausos", "aplauso", "palmas", "risos", "riso", "risada", "risadas", "musica", "ruido", "silencio")
+    /** "aaah", "eeeh": the same letter three or more times in a row. */
+    private val STRETCHED = Regex("""(\p{L})\1{2,}""")
     private val DESCRIPTION = Regex("""\[[^\]]*\]|\([^)]*\)|\*[^*]*\*""")
     private val LETTERS = Regex("""\p{L}+""")
     private val MARKS = Regex("""\p{Mn}+""")
@@ -24,8 +28,9 @@ internal object HandsFreeInterruptionWords {
      */
     fun classify(heard: String, playing: String, independentOfPlayback: Boolean): HandsFreeHeard {
         val words = tokens(heard.replace(DESCRIPTION, " "))
-        if (words.isEmpty()) return HandsFreeHeard.NO_WORD
-        if (words.all { it in ACKNOWLEDGEMENTS }) return HandsFreeHeard.ACKNOWLEDGEMENT
+        if (words.isEmpty() || words.all { it in SOUND_LABELS }) return HandsFreeHeard.NO_WORD
+        // Labels and interjections together (joined answers) are still no speech.
+        if (words.all { it in ACKNOWLEDGEMENTS || it in SOUND_LABELS }) return HandsFreeHeard.ACKNOWLEDGEMENT
         val spoken = tokens(playing).toSet()
         // A run of her own words is echo whatever the canceller says; one or two repeated words stay his.
         if (words.all { w -> spoken.any { near(w, it) } } && (!independentOfPlayback || words.size >= ECHO_RUN_WORDS)) return HandsFreeHeard.ECHO
@@ -40,9 +45,9 @@ internal object HandsFreeInterruptionWords {
         return long.indices.any { long.removeRange(it, it + 1) == short }
     }
 
-    /** Letters only, lowercase, accents folded; one-letter fragments are noise. */
+    /** Letters only, lowercase, accents folded; one-letter fragments and stretched vocalisations are noise. */
     private fun tokens(text: String): List<String> =
-        LETTERS.findAll(fold(text.lowercase())).map { it.value }.filter { it.length > 1 }.toList()
+        LETTERS.findAll(fold(text.lowercase())).map { it.value }.filter { it.length > 1 && !STRETCHED.containsMatchIn(it) }.toList()
 
     private fun fold(text: String) = Normalizer.normalize(text, Normalizer.Form.NFD).replace(MARKS, "")
 }

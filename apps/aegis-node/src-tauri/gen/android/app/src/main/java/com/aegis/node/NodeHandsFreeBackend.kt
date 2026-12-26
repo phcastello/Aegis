@@ -269,12 +269,12 @@ class NodeHandsFreeBackend internal constructor(
   }
   private val segmentTexts = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
-  /** A separate realtime transcription that returns partial text, for the word check. Null when it cannot open. */
+  /** A separate literal-mode transcription (mode=check) that answers each commit, for the word check. Null when it cannot open. */
   internal fun openWordSource(onText: (String) -> Unit): HandsFreeWordSource? = try {
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
     checkCurrent()
     HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, finalTimeoutMilliseconds = 1200,
-      checkActive = { if (cancelled.get()) throw CancellationException() }, onRawPartial = onText)
+      checkActive = { if (cancelled.get()) throw CancellationException() }, onAnswer = onText)
   } catch (_: Exception) { null }
   internal fun abortCapture() { realtime?.close(); realtime = null }
 

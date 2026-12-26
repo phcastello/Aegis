@@ -18,13 +18,13 @@ internal class HandsFreeWordGate {
     fun onSound(now: Long, playing: Boolean, transcriptionAvailable: Boolean): Step {
         if (!playing || checkingSince != null) return Step(Action.NONE)
         if (now < quietUntil) return Step(Action.NONE, "spaced_out")
-        // Without partials the old behaviour is the only way he can still interrupt her.
+        // Without the check transcription the old behaviour is the only way he can still interrupt her.
         if (!transcriptionAvailable) return Step(Action.PAUSE, "transcription_unavailable")
         checkingSince = now
         return Step(Action.OPEN)
     }
 
-    /** A partial or final text from the transcription. Only a real word pauses her. */
+    /** The text answering one commit. Only a real word pauses her. */
     fun onText(heard: HandsFreeHeard): Step {
         if (checkingSince == null || heard != HandsFreeHeard.WORD) return Step(Action.NONE, heard.name.lowercase())
         checkingSince = null
