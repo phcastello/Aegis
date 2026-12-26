@@ -3,8 +3,8 @@
 //! Opt-in Fedora wake word and native audio session.
 use crate::{
     desktop_volume_hold::HoldEvent,
-    desktop_word_check::{CheckEvent, WordCheck},
-    desktop_word_gate::{Action, CheckEnd, WordGate, NO_WORD_MS},
+    desktop_word_check::{loud, CheckEvent, WordCheck},
+    desktop_word_gate::{Action, CheckEnd, Step, WordGate, NONE, NO_WORD_MS},
     desktop_wake_report::{
         claim_skip_outcome, turn_outcome, TurnPath, TurnRecorder, WakeAttempt, WakeHistory,
     },
@@ -659,8 +659,8 @@ struct HeldVoice {
     app: AppHandle,
 }
 
-/// How long a finished utterance waits for its final text before the old behaviour applies.
-const FINAL_WAIT: Duration = Duration::from_secs(3);
+/// How long a finished utterance waits for its last text before the old behaviour applies.
+const FINAL_WAIT: Duration = Duration::from_millis(1_500);
 /// Audio kept from before the speech began, sent first to the transcription.
 const PREROLL_SAMPLES: usize = 24_000;
 
@@ -701,7 +701,9 @@ impl HeldVoice {
                             heard.drain(..heard.len() - PREROLL_SAMPLES);
                         }
                         if let Some(check) = rule.check.as_mut() {
-                            check.push(&block);
+                            if check.push(&block, loud(&block, self.noise)) {
+                                rule.gate.on_commit(rule.clock.elapsed().as_millis() as u64);
+                            }
                         }
                         match endpoint.push(&block) {
                             Capture::More => {}
@@ -736,7 +738,7 @@ impl HeldVoice {
         let now = rule.clock.elapsed().as_millis() as u64;
         let mut step = rule.gate.tick(now);
         if rule.check.is_some() {
-            while let Some(event) = rule.check.as_ref().and_then(WordCheck::poll) {
+            while let Some(event) = rule.check.as_mut().and_then(WordCheck::poll) {
                 let next = self.judge(rule, event, now);
                 if next.action != Action::None {
                     step = next;
@@ -758,44 +760,49 @@ impl HeldVoice {
         self.report(step.ended);
     }
 
-    fn judge(&self, rule: &mut WordRule, event: CheckEvent, now: u64) -> crate::desktop_word_gate::Step {
+    fn judge(&self, rule: &mut WordRule, event: CheckEvent, now: u64) -> Step {
         match event {
+            CheckEvent::Ready => {
+                rule.gate.on_ready(now);
+                NONE
+            }
             // Nothing plays here, so there is no echo to compare with.
-            CheckEvent::Partial(text) | CheckEvent::Final(text) => rule.gate.on_transcript(now, &text, ""),
+            CheckEvent::Text(text) => rule.gate.on_transcript(now, &text, "", true),
             CheckEvent::Unavailable => rule.gate.on_unavailable(now),
         }
     }
 
     /// His utterance is over: it counts only if a word was heard. Without transcription it counts, as before.
     fn is_a_word(&self, rule: &mut WordRule, done: &CancellationToken) -> bool {
-        if !rule.accepted && rule.check.is_some() {
-            if let Some(check) = &rule.check {
-                check.commit();
-            }
-            let started = Instant::now();
-            while !rule.accepted && rule.check.is_some() && started.elapsed() < FINAL_WAIT && !done.is_cancelled() {
-                let now = rule.clock.elapsed().as_millis() as u64;
-                match rule.check.as_ref().and_then(WordCheck::poll) {
-                    Some(event) => {
-                        let final_text = matches!(event, CheckEvent::Final(_));
-                        let step = self.judge(rule, event, now);
-                        rule.accepted = step.action == Action::Pause;
-                        self.report(step.ended);
-                        if final_text && !rule.accepted {
-                            // The final text had no word: close the check with what it heard.
-                            self.report(rule.gate.tick(now + NO_WORD_MS).ended);
-                            rule.check = None;
-                        }
+        if rule.accepted || rule.check.is_none() {
+            return rule.accepted;
+        }
+        let now = |rule: &WordRule| rule.clock.elapsed().as_millis() as u64;
+        if rule.check.as_mut().is_some_and(WordCheck::flush) {
+            rule.gate.on_commit(now(rule));
+        }
+        let started = Instant::now();
+        while !rule.accepted && started.elapsed() < FINAL_WAIT && !done.is_cancelled() {
+            let Some(check) = rule.check.as_mut() else { break };
+            match check.poll() {
+                Some(event) => {
+                    let step = self.judge(rule, event, now(rule));
+                    rule.accepted = step.action == Action::Pause;
+                    self.report(step.ended);
+                    if rule.accepted {
+                        rule.check = None;
                     }
-                    None => thread::sleep(Duration::from_millis(10)),
                 }
+                // Every asked text has come back: nothing left to wait for.
+                None if !check.pending() => break,
+                None => thread::sleep(Duration::from_millis(10)),
             }
-            if !rule.accepted && rule.check.is_some() {
-                // No final in time: treat the transcription as unavailable.
-                rule.accepted = true;
-                let now = rule.clock.elapsed().as_millis() as u64;
-                self.report(rule.gate.on_unavailable(now).ended);
-            }
+        }
+        if !rule.accepted {
+            // A text still owed or a session never ready is the old behaviour; otherwise the check closes with what it heard.
+            let step = rule.gate.tick(now(rule) + NO_WORD_MS);
+            rule.accepted = step.action == Action::Pause;
+            self.report(step.ended);
         }
         rule.accepted
     }
@@ -805,7 +812,7 @@ impl HeldVoice {
         if let Some(end) = ended {
             let _ = self.app.emit(
                 "aegis-linux-voice-word-check",
-                json!({"reason": end.reason, "firstPartialMs": end.first_partial_ms, "pauseMs": end.pause_ms}),
+                json!({"reason": end.reason, "firstTextMs": end.first_text_ms, "pauseMs": end.pause_ms}),
             );
         }
     }

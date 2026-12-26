@@ -13,8 +13,13 @@ pub(crate) enum Heard {
 }
 
 /// Closed set of interjections that mean "I am listening", not "stop".
-const ACKNOWLEDGEMENTS: [&str; 10] =
-    ["aham", "aha", "uhum", "hum", "hmm", "mm", "ahn", "uhn", "ah", "eh"];
+const ACKNOWLEDGEMENTS: [&str; 14] =
+    ["aham", "aha", "uhum", "hum", "hmm", "mm", "ahn", "uhn", "ah", "eh", "sim", "isso", "ta", "ne"];
+/// Sound labels the transcription service writes without brackets (its vocabulary, in Portuguese).
+const SOUND_LABELS: [&str; 10] =
+    ["aplausos", "aplauso", "palmas", "risos", "risada", "risadas", "musica", "ruido", "tosse", "suspiro"];
+/// A word of his own that is also in her sentence counts as echo only from this many words on.
+const ECHO_RUN_WORDS: usize = 3;
 
 /// Lowercase letters only; accents folded; one-letter fragments are noise.
 /// shortcut: folds Latin-1 and Portuguese accents only, not full Unicode; upgrade for other languages.
@@ -71,21 +76,44 @@ fn without_descriptions(text: &str) -> String {
     out
 }
 
-/// [independent] is the echo canceller's verdict that the sound is his: a repeated word then still counts.
-/// shortcut: echo is an exact folded-word match, not tolerant to recognition errors; upgrade if real echo leaks through.
+/// The same letter three times in a row ("aaah", "eeeh"): a vocalisation, not a word.
+fn stretched(word: &str) -> bool {
+    let letters: Vec<char> = word.chars().collect();
+    letters.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
+}
+
+/// One wrong letter is tolerated in words of 4+ letters (recognition errors); shorter words match exactly.
+fn near(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len() < 4 || b.len() < 4 || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    if a.len() == b.len() {
+        return a.iter().zip(&b).filter(|(x, y)| x != y).count() <= 1;
+    }
+    let (long, short) = if a.len() > b.len() { (a, b) } else { (b, a) };
+    (0..long.len()).any(|skip| long.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, c)| c).eq(short.iter()))
+}
+
+/// [independent] is the echo canceller's verdict that the sound is his: one or two repeated words still count.
+/// shortcut: a run of her own words is echo whatever the canceller says; upgrade if a real repeated phrase is missed.
 pub(crate) fn classify(heard: &str, playing: &str, independent: bool) -> Heard {
-    let words = tokens(&without_descriptions(heard));
+    let words: Vec<String> = tokens(&without_descriptions(heard))
+        .into_iter()
+        .filter(|w| !stretched(w) && !SOUND_LABELS.contains(&w.as_str()))
+        .collect();
     if words.is_empty() {
         return Heard::NoWord;
     }
     if words.iter().all(|w| ACKNOWLEDGEMENTS.contains(&w.as_str())) {
         return Heard::Acknowledgement;
     }
-    if !independent {
-        let spoken = tokens(playing);
-        if words.iter().all(|w| spoken.contains(w)) {
-            return Heard::Echo;
-        }
+    let spoken = tokens(playing);
+    if words.iter().all(|w| spoken.iter().any(|s| near(w, s))) && (!independent || words.len() >= ECHO_RUN_WORDS) {
+        return Heard::Echo;
     }
     Heard::Word
 }
@@ -102,7 +130,7 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CheckEnd {
     pub reason: &'static str,
-    pub first_partial_ms: Option<u64>,
+    pub first_text_ms: Option<u64>,
     pub pause_ms: Option<u64>,
 }
 
@@ -112,7 +140,7 @@ pub(crate) struct Step {
     pub ended: Option<CheckEnd>,
 }
 
-const NONE: Step = Step { action: Action::None, ended: None };
+pub(crate) const NONE: Step = Step { action: Action::None, ended: None };
 
 /// About 2.5 s of sound with no word ends the check.
 pub(crate) const NO_WORD_MS: u64 = 2_500;
@@ -121,12 +149,16 @@ const BASE_SPACING_MS: u64 = 250;
 const MAX_SPACING_MS: u64 = 1_500;
 /// After a failed transcription the old pause is used for this long before trying again.
 const RETRY_MS: u64 = 60_000;
+/// The server must accept the session this fast, or the old immediate pause takes over.
+const READY_MS: u64 = 900;
+/// One commit must be answered this fast (the provider answers in about 0.2 s), or the same fallback applies.
+const ANSWER_MS: u64 = 1_200;
 
 /// Decides when a sound may open a transcription check and when a word may pause her.
 #[derive(Default)]
 pub(crate) struct WordGate {
     pub(crate) since: Option<u64>,
-    first_partial: Option<u64>,
+    first_text: Option<u64>,
     /// The strongest non-word thing heard in this check, for the reason when it times out.
     seen: Option<&'static str>,
     quiet_until: u64,
@@ -134,6 +166,11 @@ pub(crate) struct WordGate {
     spaced_reported: bool,
     /// After a failed transcription the old pause is used until then.
     off_until: u64,
+    ready: bool,
+    /// When the unanswered commit was asked for.
+    pending_since: Option<u64>,
+    /// The texts of this check joined, since one phrase may be split between commits. Dropped with the check.
+    joined: String,
 }
 
 impl WordGate {
@@ -146,7 +183,7 @@ impl WordGate {
             let first = !std::mem::replace(&mut self.spaced_reported, true);
             return Step {
                 action: Action::None,
-                ended: first.then_some(CheckEnd { reason: "spaced_out", first_partial_ms: None, pause_ms: None }),
+                ended: first.then_some(CheckEnd { reason: "spaced_out", first_text_ms: None, pause_ms: None }),
             };
         }
         self.spaced_reported = false;
@@ -154,24 +191,42 @@ impl WordGate {
         if now < self.off_until {
             return Step {
                 action: Action::Pause,
-                ended: Some(CheckEnd { reason: "transcription_unavailable", first_partial_ms: None, pause_ms: Some(0) }),
+                ended: Some(CheckEnd { reason: "transcription_unavailable", first_text_ms: None, pause_ms: Some(0) }),
             };
         }
         self.since = Some(now);
-        self.first_partial = None;
+        self.first_text = None;
         self.seen = None;
+        self.ready = false;
+        self.pending_since = None;
+        self.joined.clear();
         Step { action: Action::Open, ended: None }
     }
 
-    /// A partial or final text, already judged. Only a real word pauses her.
+    /// The server accepted the session: the wait for its answer counts from here.
+    pub fn on_ready(&mut self, now: u64) {
+        self.ready = true;
+        if self.pending_since.is_some() {
+            self.pending_since = Some(now);
+        }
+    }
+
+    /// A commit was asked for; its answer is due within [ANSWER_MS].
+    pub fn on_commit(&mut self, now: u64) {
+        self.pending_since = Some(now);
+    }
+
+    /// The text of one commit, already judged. Only a real word pauses her.
     pub fn on_text(&mut self, now: u64, heard: Heard) -> Step {
+        self.pending_since = None;
         let Some(since) = self.since else { return NONE };
         let elapsed = now.saturating_sub(since);
-        self.first_partial.get_or_insert(elapsed);
+        self.first_text.get_or_insert(elapsed);
         match heard {
             Heard::Word => {
-                let end = CheckEnd { reason: "word", first_partial_ms: self.first_partial, pause_ms: Some(elapsed) };
+                let end = CheckEnd { reason: "word", first_text_ms: self.first_text, pause_ms: Some(elapsed) };
                 self.since = None;
+                self.joined.clear();
                 self.attempts = 0;
                 Step { action: Action::Pause, ended: Some(end) }
             }
@@ -186,19 +241,25 @@ impl WordGate {
         NONE
     }
 
-    /// A transcript text judged against what she is saying right now.
-    /// shortcut: the echo canceller's verdict is not exposed, so a repeated word of hers stays echo.
-    pub fn on_transcript(&mut self, now: u64, text: &str, spoken: &str) -> Step {
-        self.on_text(now, classify(text, spoken, false))
+    /// The text of one commit judged against what she is saying right now, alone and joined with the earlier ones.
+    pub fn on_transcript(&mut self, now: u64, text: &str, spoken: &str, independent: bool) -> Step {
+        let piece = classify(text, spoken, independent);
+        if self.since.is_some() && !text.trim().is_empty() {
+            self.joined.push(' ');
+            self.joined.push_str(text);
+        }
+        let heard = if piece != Heard::Word && classify(&self.joined, spoken, independent) == Heard::Word { Heard::Word } else { piece };
+        self.on_text(now, heard)
     }
 
     /// The transcription failed during a check: the old pause must still be possible.
     pub fn on_unavailable(&mut self, now: u64) -> Step {
         self.off_until = now + RETRY_MS;
+        self.joined.clear();
         let Some(since) = self.since.take() else { return NONE };
         let end = CheckEnd {
             reason: "transcription_unavailable",
-            first_partial_ms: self.first_partial,
+            first_text_ms: self.first_text,
             pause_ms: Some(now.saturating_sub(since)),
         };
         Step { action: Action::Pause, ended: Some(end) }
@@ -207,16 +268,23 @@ impl WordGate {
     /// Ends a check that heard no word within [NO_WORD_MS] and spaces the next one out.
     pub fn tick(&mut self, now: u64) -> Step {
         let Some(since) = self.since else { return NONE };
+        // A stalled transcription is as bad as a broken one: he must still be able to interrupt her.
+        let stalled = (!self.ready && now.saturating_sub(since) >= READY_MS)
+            || self.pending_since.is_some_and(|asked| now.saturating_sub(asked) >= ANSWER_MS);
+        if stalled {
+            return self.on_unavailable(now);
+        }
         if now.saturating_sub(since) < NO_WORD_MS {
             return NONE;
         }
         self.since = None;
+        self.joined.clear();
         self.attempts += 1;
         // shortcut: fixed doubling gap, no jitter; upgrade if a real dog barking still opens too many sessions.
         self.quiet_until = now + MAX_SPACING_MS.min(BASE_SPACING_MS << (self.attempts - 1).min(4));
         let end = CheckEnd {
             reason: self.seen.unwrap_or("no_word"),
-            first_partial_ms: self.first_partial,
+            first_text_ms: self.first_text,
             pause_ms: None,
         };
         Step { action: Action::Close, ended: Some(end) }
@@ -288,7 +356,11 @@ mod tests {
     }
 
     fn open(gate: &mut WordGate, now: u64) -> Step {
-        gate.on_sound(now)
+        let step = gate.on_sound(now);
+        if step.action == Action::Open {
+            gate.on_ready(now);
+        }
+        step
     }
 
     #[test]
@@ -301,7 +373,7 @@ mod tests {
         }
         let step = g.on_text(450, Heard::Word);
         assert_eq!(step.action, Action::Pause);
-        assert_eq!(step.ended, Some(CheckEnd { reason: "word", first_partial_ms: Some(300), pause_ms: Some(450) }));
+        assert_eq!(step.ended, Some(CheckEnd { reason: "word", first_text_ms: Some(300), pause_ms: Some(450) }));
     }
 
     #[test]
@@ -369,6 +441,70 @@ mod tests {
     }
 
     #[test]
+    fn measured_noises_are_no_word_and_measured_phrases_are_words() {
+        // From the 2026-12-26 bench with the real provider (literal mode, one commit at 500 ms).
+        for t in ["Aplausos", "Risos", "Aaah!", "Eeeeeh.", "[Risos]", "Aplausos. Risos."] {
+            assert_eq!(heard(t), Heard::NoWord, "{t}");
+        }
+        for t in ["Hum.", "Sim.", "Tá.", "Isso.", "Hum. Aplausos"] {
+            assert_eq!(heard(t), Heard::Acknowledgement, "{t}");
+        }
+        for t in ["Além.", "Tá bom, tchau.", "Não.", "Espera.", "Pera.", "E amanhã?", "Aplausos, para"] {
+            assert_eq!(heard(t), Heard::Word, "{t}");
+        }
+    }
+
+    #[test]
+    fn echo_tolerates_one_wrong_letter_and_a_run_of_her_words_is_echo_even_when_the_sound_is_his() {
+        assert_eq!(heard("Farou da Barra"), Heard::Echo);
+        assert_eq!(heard("faról"), Heard::Echo);
+        assert_eq!(heard("Pera."), Heard::Word);
+        assert_eq!(classify("vou falar sobre", ANSWER, true), Heard::Echo);
+        assert_eq!(classify("farol da", ANSWER, true), Heard::Word);
+    }
+
+    #[test]
+    fn texts_of_one_check_are_judged_one_by_one_and_joined() {
+        let mut g = WordGate::default();
+        open(&mut g, 0);
+        assert_eq!(g.on_transcript(500, "Hum.", ANSWER, false).action, Action::None);
+        let step = g.on_transcript(900, "farol", ANSWER, false);
+        assert_eq!((step.action, step.ended.unwrap().reason), (Action::Pause, "word"));
+        // The next check starts with nothing joined.
+        open(&mut g, 1_000);
+        assert_eq!(g.on_transcript(1_500, "farol", ANSWER, false).action, Action::None);
+    }
+
+    #[test]
+    fn a_session_not_ready_in_900_ms_keeps_the_old_pause() {
+        let mut g = WordGate::default();
+        g.on_sound(0);
+        assert_eq!(g.tick(899).action, Action::None);
+        let step = g.tick(900);
+        assert_eq!((step.action, step.ended.unwrap().reason), (Action::Pause, "transcription_unavailable"));
+        assert_eq!(g.on_sound(1_000).action, Action::Pause);
+    }
+
+    #[test]
+    fn a_commit_not_answered_in_1200_ms_keeps_the_old_pause_and_an_answer_clears_the_wait() {
+        let mut g = WordGate::default();
+        open(&mut g, 0);
+        g.on_commit(500);
+        g.on_transcript(700, "", ANSWER, false);
+        assert_eq!(g.tick(1_900).action, Action::None, "answered in time");
+        g.on_commit(1_000);
+        assert_eq!(g.tick(2_199).action, Action::None);
+        assert_eq!(g.tick(2_200).action, Action::Pause);
+        // A commit asked before the session was ready waits from the moment it became ready.
+        let mut g = WordGate::default();
+        g.on_sound(0);
+        g.on_commit(500);
+        g.on_ready(800);
+        assert_eq!(g.tick(1_999).action, Action::None);
+        assert_eq!(g.tick(2_000).action, Action::Pause);
+    }
+
+    #[test]
     fn the_ramp_lowers_eight_decibels_and_returns() {
         let mut down = [10_000i16; 100];
         assert_eq!(ramp_gain(&mut down, 1.0, DUCK_GAIN), DUCK_GAIN);
@@ -389,19 +525,23 @@ mod tests {
         speaking: bool,
         ducked: bool,
         paused: bool,
+        ready: bool,
         opened: u32,
         reasons: Vec<&'static str>,
     }
 
     impl Room {
         fn new(speaking: bool) -> Self {
-            Room { gate: WordGate::default(), now: 0, speaking, ducked: false, paused: false, opened: 0, reasons: vec![] }
+            Room { gate: WordGate::default(), now: 0, speaking, ducked: false, paused: false, ready: true, opened: 0, reasons: vec![] }
         }
         fn apply(&mut self, step: Step) {
             match step.action {
                 Action::Open => {
                     self.opened += 1;
                     self.ducked = self.speaking;
+                    if self.ready {
+                        self.gate.on_ready(self.now);
+                    }
                 }
                 Action::Pause => {
                     self.paused = true;
@@ -417,7 +557,7 @@ mod tests {
             self.apply(step);
         }
         fn text(&mut self, text: &str, spoken: &str) {
-            let step = self.gate.on_transcript(self.now, text, spoken);
+            let step = self.gate.on_transcript(self.now, text, spoken, false);
             self.apply(step);
         }
         /// Time passes in 20 ms blocks; `noise` says whether a sound is present at each instant.
@@ -485,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_para_pauses_at_the_first_partial_not_at_the_end_of_the_sentence() {
+    fn scene_para_pauses_at_the_first_text_not_at_the_end_of_the_sentence() {
         let mut room = Room::new(true);
         room.sound();
         room.now += 300;

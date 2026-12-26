@@ -4,7 +4,7 @@
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{
     desktop_volume_hold::{HoldEvent, VolumeHold},
-    desktop_word_check::{CheckEvent, WordCheck},
+    desktop_word_check::{loud, CheckEvent, WordCheck},
     desktop_word_gate::{Action, CheckEnd, WordGate},
     desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     windows_barge_in_signal::{BargeInSignal, RenderReference},
@@ -255,12 +255,12 @@ impl Shared {
     fn reason(&self, code: &'static str) {
         let _ = self.app.emit("aegis-windows-voice-reason", json!({"reason": code}));
     }
-    /// Only a reason and times, never text (rule: partial text is not kept).
+    /// Only a reason and times, never text (rule: the checked text is not kept).
     fn word_check_ended(&self, ended: Option<CheckEnd>) {
         if let Some(end) = ended {
             let _ = self.app.emit(
                 "aegis-windows-voice-word-check",
-                json!({"reason": end.reason, "firstPartialMs": end.first_partial_ms, "pauseMs": end.pause_ms}),
+                json!({"reason": end.reason, "firstTextMs": end.first_text_ms, "pauseMs": end.pause_ms}),
             );
         }
     }
@@ -1123,7 +1123,8 @@ fn listen_for_interruption(
     let mut check = None::<(WordCheck, Vec<i16>)>;
     let _unduck = Unduck(audio);
     loop {
-        if capture.is_none() && work_finished() {
+        // A word being checked as her speech ends is awaited: the check closes by itself within seconds.
+        if capture.is_none() && check.is_none() && work_finished() {
             return Ok(None);
         }
         let mut block = mic.read(cancel)?;
@@ -1195,12 +1196,19 @@ fn listen_for_interruption(
         } else if let Some((word, heard)) = check.as_mut() {
             signal.clean_tail(&mut block, reference, mic.pending());
             heard.extend_from_slice(&block);
-            word.push(&block);
             let now = clock.elapsed().as_millis() as u64;
+            if word.push(&block, loud(&block, levels.noise)) {
+                gate.on_commit(now);
+            }
             let mut step = gate.tick(now);
             while let Some(event) = word.poll() {
                 let next = match event {
-                    CheckEvent::Partial(text) | CheckEvent::Final(text) => gate.on_transcript(now, &text, &spoken()),
+                    CheckEvent::Ready => {
+                        gate.on_ready(now);
+                        continue;
+                    }
+                    // The detector latched only on the canceller's evidence that the sound is his.
+                    CheckEvent::Text(text) => gate.on_transcript(now, &text, &spoken(), true),
                     CheckEvent::Unavailable => gate.on_unavailable(now),
                 };
                 if next.action != Action::None {

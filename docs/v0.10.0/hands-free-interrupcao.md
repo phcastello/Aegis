@@ -96,25 +96,51 @@ os parciais (`partials=true`) e as métricas por motivo ficam para a próxima et
 ## Só palavra interrompe nos computadores
 Windows e Fedora usam a mesma regra do celular, escrita uma vez em
 `desktop_word_gate.rs` (palavra, interjeição, eco, portão com relógio falso) e
-`desktop_word_check.rs` (transcrição em tempo real, `partials=true`, aberta só
-durante a checagem e fechada ao fim).
+`desktop_word_check.rs` (sessão de checagem `mode=check`, literal, com vários
+commits, aberta só durante a checagem e fechada ao fim). Não há texto parcial:
+o contrato do servidor está em `hands-free-palavras.md`.
+- Cadência dos commits (`CommitSchedule`, no módulo da checagem): o primeiro com
+  500 ms de som (a pré-gravação não entra na conta); depois perto de 900, 1400 e
+  2000 ms enquanto não houve palavra e ele ainda faz som (um silêncio de até
+  200 ms dentro do som não o encerra); nunca com menos de 350 ms de áudio novo e
+  nunca com resposta pendente. Se o som acaba antes de 500 ms, um commit no fim,
+  com 300 ms ou mais de áudio, já com o silêncio que vem depois. Se o som acaba
+  depois do primeiro commit com áudio ainda não pedido, um último commit. No
+  máximo 4 commits. Os textos são julgados um a um e também juntos.
+- Regra de palavra: some o que não é palavra (vazio, pontuação, descrição entre
+  colchetes, parênteses ou asteriscos, letra solta), os rótulos de som que o
+  serviço escreve sem colchetes (aplausos, risos, música e parecidos) e as
+  vocalizações esticadas (a mesma letra três vezes seguidas: "aaah", "eeeh").
+  Sozinhas, "aham", "uhum", "hum", "sim", "isso", "tá" e parecidas são
+  reconhecimento e não pausam. O resto é palavra, salvo eco (abaixo).
 - Windows: um som que o detector toma por voz não pausa. O ganho dela cai 8 dB
   (rampa de um bloco de 100 ms, só no áudio dela, nunca o volume do aparelho) e
-  o microfone alimenta a transcrição. A primeira palavra de um parcial ou final
-  pausa; daí em diante é como antes. Antes do primeiro som dela não há o que
-  baixar e nada é cancelado. Com volume zero vale a mesma regra.
+  o microfone alimenta a transcrição. A primeira palavra de um texto pausa; daí
+  em diante é como antes. Antes do primeiro som dela não há o que baixar e nada
+  é cancelado. Com volume zero vale a mesma regra. Se a fala dela acaba com uma
+  checagem aberta, a checagem é esperada (fecha sozinha em até 2,5 s) em vez de
+  ser largada: nenhuma palavra se perde no fim da fala.
 - Fedora: ela não é interrompida durante a fala. Só o ouvinte do volume zero
-  segue a regra: a fala só vale se a transcrição ouviu palavra; sem resposta em
-  3 s ou sem transcrição, vale como antes.
-- Sem transcrição (erro, desligada, servidor antigo) o som pausa na hora, como
-  antes, por 60 s, e depois tenta de novo.
-- Limites escritos no código (`shortcut:`): o eco é palavra exata sem acento e o
-  veredito do cancelador de eco não chega até aqui, então uma palavra que ela
-  também diz só vence junto de outra palavra; o texto dela comparado é o do
+  segue a regra: a fala só vale se a transcrição ouviu palavra. Ao fim da fala
+  dele, pede-se o que faltou e espera-se até 1,5 s pelos textos; sem resposta
+  nesse prazo ou sem transcrição, vale como antes.
+- Transcrição travada vale como transcrição quebrada: sem sessão pronta em
+  900 ms depois do som, ou com um commit sem resposta por 1,2 s, o som pausa
+  como antes, por 60 s, e depois tenta de novo. O mesmo vale para erro,
+  desligada ou servidor antigo.
+- Eco: o detector do Windows só trava o som quando o cancelador de eco diz que é
+  dele; por isso o texto é julgado como independente do que ela toca: uma ou
+  duas palavras que ela também diz ainda valem como palavra dele, e uma
+  sequência de 3 ou mais palavras dela é eco de qualquer jeito. A comparação
+  tolera uma letra errada em palavras de 4 letras ou mais. No Fedora não há fala
+  dela para comparar.
+- Limites escritos no código (`shortcut:`): o texto dela comparado é o do
   trecho que toca e o anterior; a rampa chega com até 4 blocos de atraso, pela
-  fila do aparelho. TV falando é palavra, como no pause antigo.
+  fila do aparelho; "som" na cadência é o bloco com volume de pelo menos o
+  dobro do ruído medido. TV falando é palavra, como no pause antigo.
 - Métricas: o evento `aegis-windows-voice-word-check` (e `aegis-linux-...`) leva
   só o motivo (word, no_word, echo, acknowledgement, transcription_unavailable,
-  spaced_out) e os tempos do som ao primeiro parcial e à pausa. Nenhum texto.
+  spaced_out) e os tempos do som ao primeiro texto (`firstTextMs`) e à pausa.
+  Nenhum texto.
 - Cada checagem abre uma conexão nova; o tempo real até a palavra (conexão
   incluída) ainda não foi medido com o provedor.
