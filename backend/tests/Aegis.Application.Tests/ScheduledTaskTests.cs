@@ -378,6 +378,24 @@ public sealed class ScheduledTaskToolTests
         Assert.Equal(noted, Warnings(result).Any(note => note.Contains("a cada 5 minutos")));
     }
 
+    [Theory]
+    [InlineData(720, false)]
+    [InlineData(288, false)]
+    [InlineData(240, true)]
+    public async Task AnInitiativeAskedForMoreThanFiveLooksADayGetsANoteSayingSo(int interval, bool noted)
+    {
+        var refs = new SentinelToolReferences(TimeProvider.System);
+        var service = new TaskService { UpdateInterval = interval, UpdateSources = ["initiative"] };
+        var created = await new SentinelCreateTool(service, refs).ExecuteAsync(
+            JsonSerializer.SerializeToElement(new { objective = Context.UserContent, sources = new[] { "task" }, intervalMinutes = 5 }), Context);
+        var id = JsonDocument.Parse(created.Content).RootElement.GetProperty("sentinel").GetProperty("id").GetGuid();
+        var result = await new SentinelUpdateTool(service, refs)
+            .ExecuteAsync(JsonSerializer.SerializeToElement(new { sentinelId = id, intervalMinutes = interval }), Context);
+
+        Assert.True(result.Success);
+        Assert.Equal(noted, Warnings(result).Any(note => note.Contains("no máximo 5 vezes por dia")));
+    }
+
     [Fact]
     public void SchemasOfferTheTaskSourceAndTheOptionalLimit()
     {
@@ -422,10 +440,11 @@ public sealed class ScheduledTaskToolTests
         public Task<SentinelView> EnableGeneralGmailAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<SentinelView> EnableTechnologyNewsAsync(string? interests, CancellationToken ct) => throw new NotSupportedException();
         public int UpdateInterval { get; set; } = 1440;
+        public string[] UpdateSources { get; set; } = ["task"];
 
         public Task<SentinelView> UpdateAsync(Guid id, string? objective, IReadOnlyList<string>? sources, int? intervalMinutes,
             string? state, CancellationToken ct, DateTimeOffset? endsAt = null, int? maxNoticesPerDay = null, bool clearNoticeLimit = false) =>
-            Task.FromResult(new SentinelView(id, "Acompanhe", ["task"], UpdateInterval, state ?? "active", DateTimeOffset.UnixEpoch, null));
+            Task.FromResult(new SentinelView(id, "Acompanhe", UpdateSources, UpdateInterval, state ?? "active", DateTimeOffset.UnixEpoch, null));
         public Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct) => throw new NotSupportedException();
         public Task<SentinelHistoryItem> AcknowledgeAsync(Guid id, Guid decisionId, CancellationToken ct) => throw new NotSupportedException();
     }

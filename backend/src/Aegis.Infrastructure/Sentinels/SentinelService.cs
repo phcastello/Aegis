@@ -35,7 +35,7 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         if (kinds.Contains(TechnologyNewsSource.SourceKind))
             throw NewsScope();
         var initiative = kinds.Contains(InitiativeSource.SourceKind);
-        // The initiative has a fixed objective, runs once a day and exists once.
+        // The initiative has a fixed objective, looks at drawn times of the day and exists once.
         objective = initiative ? InitiativeSource.Objective : ValidateObjective(objective);
         if (initiative) RequireDaily(intervalMinutes);
         var task = kinds.Contains(SentinelTasks.SourceKind);
@@ -374,10 +374,11 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         return values;
     }
 
+    // The initiative's interval is the longest gap between its routine looks: from 4 to 24 hours.
     private static void RequireDaily(int? interval)
     {
-        if (interval is not null && interval != SentinelTasks.DefaultIntervalMinutes)
-            throw new SentinelException("sentinel_invalid_interval", "A iniciativa roda uma vez por dia.");
+        if (interval is not null && interval is < 240 or > 1440)
+            throw new SentinelException("sentinel_invalid_interval", "A iniciativa olha ao longo do dia: use um intervalo de 4 a 24 horas.");
     }
 
     private static string ValidateObjective(string value) =>
