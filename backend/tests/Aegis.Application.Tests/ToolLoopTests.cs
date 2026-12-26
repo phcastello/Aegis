@@ -487,6 +487,24 @@ public sealed class ToolLoopTests
     }
 
     [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public async Task AttachImageIsOfferedOnlyWithWebSearchAndNotHandsFree(bool enabled, bool handsFree, bool offered)
+    {
+        var model = new FakeModelClient([Reply("Resposta")]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([new AttachImageTool(null!, null!)]),
+            NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions { Enabled = enabled });
+        var request = new ModelRequest("identity", "pedido");
+
+        await loop.RunAsync(request, new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input,
+            Origin: handsFree ? "hands_free" : null));
+
+        Assert.Equal(offered, Assert.Single(model.Requests).Tools.Any(tool => tool.Name == AttachImageTool.ToolName));
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public async Task PublicPageReaderIsOfferedOnlyWhenWebSearchIsEnabled(bool enabled, bool offered)
