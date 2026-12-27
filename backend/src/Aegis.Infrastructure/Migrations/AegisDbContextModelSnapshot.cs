@@ -1570,6 +1570,26 @@ namespace Aegis.Infrastructure.Migrations
                     b.ToTable("node_location_profiles", (string)null);
                 });
 
+            modelBuilder.Entity("Aegis.Domain.Entities.NodeMusicTest", b =>
+                {
+                    b.Property<Guid>("NodeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("NodeId", "Id");
+
+                    b.ToTable("node_music_tests", (string)null);
+                });
+
             modelBuilder.Entity("Aegis.Domain.Entities.NodePairingAttempt", b =>
                 {
                     b.Property<Guid>("Id")

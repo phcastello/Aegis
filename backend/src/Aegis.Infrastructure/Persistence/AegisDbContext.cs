@@ -238,6 +238,8 @@ public sealed class AegisDbContext(
 
     public DbSet<WebSearchUsageEntry> WebSearchUsage => Set<WebSearchUsageEntry>();
 
+    public DbSet<NodeMusicTest> NodeMusicTests => Set<NodeMusicTest>();
+
     public DbSet<EmailAccountConnection> EmailAccountConnections => Set<EmailAccountConnection>();
 
     public DbSet<PendingCalendarAction> PendingCalendarActions => Set<PendingCalendarAction>();
@@ -997,6 +999,13 @@ public sealed class AegisDbContext(
             entity.HasOne<Conversation>().WithMany().HasForeignKey(job => job.ConversationId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.UserMessageId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.ResultMessageId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<NodeMusicTest>(entity =>
+        {
+            entity.ToTable("node_music_tests");
+            entity.HasKey(item => new { item.NodeId, item.Id });
+            entity.Property(item => item.Result).IsRequired();
         });
 
         modelBuilder.Entity<WebSearchUsageEntry>(entity =>
