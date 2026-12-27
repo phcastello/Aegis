@@ -199,8 +199,8 @@ export async function sendMessageStream(
   }
 }
 
-export async function cancelTurn(turnId: string): Promise<void> {
-  await requestJson<void>(`/api/chat/turns/${encodeURIComponent(turnId)}`, { method: 'DELETE' });
+export async function cancelTurn(turnId: string, signal?: AbortSignal): Promise<void> {
+  await requestJson<void>(`/api/chat/turns/${encodeURIComponent(turnId)}`, { method: 'DELETE', signal });
 }
 
 export async function getHealth(signal?: AbortSignal): Promise<boolean | null> {
