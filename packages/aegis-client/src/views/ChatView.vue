@@ -220,6 +220,9 @@ type ActiveTurn = {
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
 const selectedHasActiveTurn = computed(() => !!selectedTurn.value);
+// Conversations whose running turn is being stopped to send an edit: a second send waits.
+const stoppingForEdit = shallowReactive(new Set<ConversationContext>());
+let editSentAt = 0;
 const hasActiveTurn = computed(() => activeTurns.size > 0);
 const turnStatus = computed(() => selectedTurn.value?.status ?? 'idle');
 const generatingConversationIds = computed(() => [...activeTurns.values()].flatMap(turn => turn.owner.id ? [turn.owner.id] : []));
@@ -359,7 +362,9 @@ function proactiveForeground(): void { void syncProactiveMessages(); void markVi
 watch(() => [conversationId.value, messages.value.length, isSidebarOpen.value, isRestoring.value], async () => { await nextTick(); observeProactiveMessages(); proactiveVisibilityChanged(); });
 
 const deletingSelectedConversation = computed(() => isDeletingConversation.value && deleteTarget.value?.id === conversationId.value);
-const canSend = computed(() => hasDraft(selected.value) && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
+const canSend = computed(() => hasDraft(selected.value) && (!selectedHasActiveTurn.value || !!selected.value.editing) && !stoppingForEdit.has(selected.value) && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
+// While an answer runs, the round button sends a pending edit (which stops the answer) and otherwise stops.
+const stopMode = computed(() => selectedHasActiveTurn.value && !(selected.value.editing && hasDraft(selected.value)));
 const showErrorMessage = computed(() => !!errorMessage.value && ![
   emailConnectionState.value === 'failed' ? emailConnectionMessage.value : null,
   transcription.errorMessage.value,
@@ -1582,11 +1587,11 @@ async function readSavedOutcome(conversationId: string, content: string, before:
   return replaceId && !conversation.messages.some(message => message.id === replaceId) ? 'gone' : 'unknown';
 }
 
-// Own prompts the server knows; editing or resending needs an idle conversation.
+// Own prompts the server knows. Editing is also possible while an answer runs (sending stops it); resending needs an idle conversation.
 function canEditMessage(message: LocalChatMessage): boolean {
   const id = message.serverId ?? message.id;
   return message.role === 'user' && !message.isProactive && !message.pending && !id.startsWith('local-') &&
-    !selectedHasActiveTurn.value && !props.nativeVoiceActive;
+    !props.nativeVoiceActive;
 }
 
 // Resend is offered only when no answer follows the prompt (none, or an empty one).
@@ -1602,7 +1607,7 @@ const editNotice = computed(() => {
   if (index < 0) return 'Editando mensagem.';
   const leaves = owner.messages.slice(index + 1).some(message => !message.isProactive);
   const files = owner.messages[index]!.attachments?.length ? ' Os anexos continuam nesta mensagem.' : '';
-  return `Editando mensagem.${leaves ? ' As mensagens seguintes saem da conversa.' : ''}${files}`;
+  return `Editando mensagem.${selectedHasActiveTurn.value ? ' Enviar interrompe a resposta.' : ''}${leaves ? ' As mensagens seguintes saem da conversa.' : ''}${files}`;
 });
 
 function startEdit(message: LocalChatMessage): void {
@@ -1623,7 +1628,7 @@ function cancelEdit(): void {
 }
 
 function resendMessage(message: LocalChatMessage): void {
-  if (!canEditMessage(message)) return;
+  if (selectedHasActiveTurn.value || !canEditMessage(message)) return;
   const owner = selected.value;
   const keep = owner.draft;
   owner.draft = message.content;
@@ -1632,8 +1637,38 @@ function resendMessage(message: LocalChatMessage): void {
   owner.draft = keep;
 }
 
+// Stops the running turn of the owner so its edit can go out. The edit's own text and files stay in the composer; what the stop
+// gives back (a turn still uploading) waits in the stash and in `back`, never mixed with the edit.
+async function stopForEdit(owner: ConversationContext): Promise<{ files: DraftAttachment[]; replyToMessageId: string | null } | null> {
+  const turn = selectedTurn.value;
+  const editing = owner.editing;
+  if (!turn || !editing) return { files: [], replyToMessageId: null };
+  const mine = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  owner.draft = '';
+  owner.files = [];
+  owner.replyToMessageId = null;
+  stoppingForEdit.add(owner);
+  let stopped = false;
+  try { stopped = await stopActiveTurn('user_stop', turn); }
+  finally { stoppingForEdit.delete(owner); }
+  const back = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  editing.stash = [editing.stash, back.draft].filter(Boolean).join('\n');
+  owner.draft = mine.draft;
+  owner.files = stopped && selected.value === owner ? mine.files : [...back.files, ...mine.files];
+  owner.replyToMessageId = mine.replyToMessageId;
+  if (!stopped) owner.error = 'Não foi possível parar a resposta. Tente enviar de novo.';
+  // The text stays in the composer as an edit; sending again goes on without a second stop.
+  return stopped && selected.value === owner ? { files: back.files, replyToMessageId: back.replyToMessageId } : null;
+}
+
 async function handleSubmit(resendId?: string): Promise<void> {
   if (!canSend.value) return;
+  let back: { files: DraftAttachment[]; replyToMessageId: string | null } | null = null;
+  if (!resendId && selectedHasActiveTurn.value && selected.value.editing) {
+    back = await stopForEdit(selected.value);
+    if (!back) return;
+    editSentAt = Date.now();
+  }
   const owner = selected.value;
   const editing = resendId ? null : owner.editing;
   const replaceMessageId = resendId ?? editing?.messageId ?? null;
@@ -1691,8 +1726,8 @@ async function handleSubmit(resendId?: string): Promise<void> {
   // Sent: a restart right now must not bring it back as a draft.
   if (!owner.draft) drafts.forget(owner.id);
   if (!resendId) {
-    owner.replyToMessageId = null;
-    owner.files = [];
+    owner.replyToMessageId = back?.replyToMessageId ?? null;
+    owner.files = back?.files ?? [];
   }
   owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
@@ -1835,8 +1870,9 @@ async function handleSubmit(resendId?: string): Promise<void> {
   }
 }
 
-async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): Promise<void> {
-  if (!turn) return;
+// False only when the server could not be told to cancel.
+async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): Promise<boolean> {
+  if (!turn) return true;
   // Invalidate only this turn before abort/cancel crosses an async boundary.
   activeTurns.delete(turn.id);
   clearToolStatus(turn.owner);
@@ -1858,7 +1894,7 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
       files.forEach(file => releaseAttachment(file, true));
       owner.retry = null;
     }
-    return;
+    return true;
   }
   turn.owner.retry?.files.forEach(file => releaseAttachment(file));
   turn.assistant.pending = false;
@@ -1867,7 +1903,7 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   turn.user.pending = false;
   turn.owner.retry = null;
   if (reason === 'user_stop') turn.owner.error = null;
-  await cancelTurn(turn.id).catch(() => undefined);
+  return cancelTurn(turn.id).then(() => true, () => false);
 }
 
 function stopPlayback(): void {
@@ -2596,7 +2632,7 @@ onBeforeUnmount(() => {
             :research-sites="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id ? selectedResearchSites : null"
             :resolve-video="resolveVideo"
             :can-edit="canEditMessage(message)"
-            :can-resend="canEditMessage(message) && hasNoAnswer(message)"
+            :can-resend="!selectedHasActiveTurn && canEditMessage(message) && hasNoAnswer(message)"
             @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
@@ -2621,7 +2657,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <form class="composer" @submit.prevent="!nativeComposerActive && (selectedHasActiveTurn ? stopActiveTurn() : handleSubmit())">
+      <form class="composer" @submit.prevent="!nativeComposerActive && (stopMode ? Date.now() - editSentAt > 700 && stopActiveTurn() : handleSubmit())">
         <p v-if="unsentConversation && unsentConversation !== selected" class="background-turn-notice" role="status">
           Uma mensagem não pôde ser enviada.
           <button type="button" @click="recoverUnsentConversation">Recuperar mensagem</button>
@@ -2670,8 +2706,8 @@ onBeforeUnmount(() => {
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
               </button>
 
-              <button class="send-button" :class="{ 'send-button--stop': selectedHasActiveTurn }" type="submit" :disabled="(!selectedHasActiveTurn && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="selectedHasActiveTurn ? 'Interromper geração' : 'Enviar mensagem'">
-                <svg v-if="selectedHasActiveTurn" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
+              <button class="send-button" :class="{ 'send-button--stop': stopMode }" type="submit" :disabled="(!stopMode && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="stopMode ? 'Interromper geração' : 'Enviar mensagem'">
+                <svg v-if="stopMode" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
                 <svg v-else viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 16V4m0 0L5.8 8.2M10 4l4.2 4.2" /></svg>
               </button>
             </div>

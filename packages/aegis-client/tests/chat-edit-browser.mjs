@@ -27,6 +27,13 @@ const vite = await createServer({ root: join(root, 'apps/aegis-node'), logLevel:
   resolveId(id) { if (id === '/__chat-edit-entry') return '\0chat-edit'; },
   load(id) { if (id === '\0chat-edit') return entry; },
   configureServer(server) { server.middlewares.use((req, res, next) => {
+    // A stream the test keeps open: the page's route lets it through and the scenario writes its events.
+    if (req.url === '/api/chat/messages/stream' && req.method === 'POST') {
+      let data = '';
+      req.on('data', chunk => { data += chunk; });
+      req.on('end', () => globalThis.__chatEditLive(JSON.parse(data), res));
+      return;
+    }
     if (req.url !== '/__chat-edit') return next();
     res.setHeader('Content-Type', 'text/html');
     res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module" src="/__chat-edit-entry"></script></body></html>');
@@ -71,6 +78,45 @@ function createState() {
     state.messages.push({ id, conversationId: 'c1', role: 'user', content: body.content, createdAt: day, isProactive: false, attachments: moved });
     return id;
   };
+  // A live run: the stream stays open until the scenario accepts, writes tokens, finishes or the turn is cancelled.
+  state.runs = [];
+  state.log = [];
+  state.cancelFail = false;
+  state.cancelGate = null;
+  state.saveInterruptedOnCancel = false;
+  state.research = [];
+  state.live = (body, res) => {
+    const run = { body, res, userMessageId: null, cancelled: false };
+    run.accept = () => {
+      run.userMessageId = state.accept(body);
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      res.write(line({ type: 'conversation', turnId: body.turnId, conversationId: 'c1', userMessageId: run.userMessageId }));
+    };
+    run.token = text => res.write(line({ type: 'token', turnId: body.turnId, content: text }));
+    run.finish = () => {
+      run.done = true;
+      const answerId = `a${++state.seq}`;
+      state.messages.push({ id: answerId, conversationId: 'c1', role: 'assistant', content: 'Resposta de teste.', createdAt: day, isProactive: false });
+      res.write(line({ type: 'token', turnId: body.turnId, content: 'Resposta de teste.' }));
+      res.end(line({ type: 'done', turnId: body.turnId, conversationId: 'c1', assistantMessageId: answerId, conversationTitle: 'Conversa de teste' }));
+    };
+    state.runs.push(run);
+    state.log.push(`stream:${body.replaceMessageId ?? 'new'}`);
+  };
+  state.cancel = async turnId => {
+    state.log.push('cancel');
+    const run = state.runs.find(item => item.body.turnId === turnId);
+    // The worst case of a cancelled turn: its interrupted answer is saved at once and visible until an edit hides it.
+    if (run && state.saveInterruptedOnCancel) state.messages.push({ id: `i${++state.seq}`, conversationId: 'c1', role: 'assistant', content: 'Resposta interrompida salva', createdAt: day, isProactive: false });
+    if (state.cancelGate) await state.cancelGate;
+    if (state.cancelFail) return false;
+    if (run && !run.cancelled && !run.done) {
+      run.cancelled = true;
+      run.res.end();
+    }
+    state.log.push('cancelled');
+    return true;
+  };
   state.answer = (route, body, userMessageId) => {
     const answerId = `a${++state.seq}`;
     state.messages.push({ id: answerId, conversationId: 'c1', role: 'assistant', content: 'Resposta de teste.', createdAt: day, isProactive: false });
@@ -112,12 +158,14 @@ const plans = {
   },
   editRefused: (state, route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Não foi possível editar esta mensagem.', code: 'invalid_message_edit' }) }),
   transport: (state, route) => route.abort('failed'),
-  hold: (state, route, body) => { state.held = { route, body }; }
+  hold: (state, route, body) => { state.held = { route, body }; },
+  live: (state, route) => route.continue()
 };
 
 async function openPage(browser, viewport, mobile, state) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 2, isMobile: mobile, hasTouch: mobile });
   const page = await context.newPage();
+  globalThis.__chatEditLive = (body, res) => state.live(body, res);
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
@@ -142,7 +190,11 @@ async function openPage(browser, viewport, mobile, state) {
       return plans[plan](state, route, body);
     }
     if (url.pathname.includes('/attachments/')) return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG, 'base64') });
-    if (url.pathname.startsWith('/api/chat/turns/')) return route.fulfill({ status: 204 });
+    if (url.pathname.startsWith('/api/chat/turns/')) {
+      if (!await state.cancel(decodeURIComponent(url.pathname.split('/').pop()))) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'falhou' }) });
+      return route.fulfill({ status: 204 });
+    }
+    if (url.pathname === '/api/chat/research-jobs' && method === 'GET') return json(state.research);
     return route.fulfill({ status: 204 });
   });
   await page.goto(`${origin}/__chat-edit`);
@@ -405,17 +457,211 @@ const scenarios = {
     equal(await composer(page).inputValue(), 'segunda pergunta', 'Enter on the focused pencil starts the edit');
   },
 
-  async 'nothing is offered while an answer runs'(page, state) {
-    state.plans = ['hold'];
+  async 'the pencil stays while she thinks and answers, from the moment the server knows the message'(page, state, shotName) {
+    state.plans = ['live'];
     await send(page, 'Pergunta em curso');
     await page.waitForSelector('.message-row--user:has-text("Pergunta em curso")', { timeout: 15000 });
-    await page.waitForTimeout(300);
-    equal(await editButtons(page).count(), 0, 'no pencil while the answer runs');
+    await page.waitForFunction(() => globalThis.document, null);
+    while (!state.runs.length) await page.waitForTimeout(50);
+    const run = state.runs[0];
+    equal(await editButtons(page).count(), 2, 'the older messages have the pencil while she thinks');
+    equal(await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').count(), 0, 'no pencil on a message the server does not know yet');
+    run.accept();
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
     equal(await resendButton(page).count(), 0, 'no resend while the answer runs');
-    const { route, body } = state.held;
-    await state.answer(route, body, state.accept(body));
+    equal(await sendButton(page).getAttribute('aria-label'), 'Interromper geração', 'the round button stops');
+    if (shotName) await shot(page, `pencil-thinking-${shotName}`);
+    run.token('Começo da resposta');
+    await page.waitForSelector('.message-row--assistant:has-text("Começo da resposta")', { timeout: 15000 });
+    equal(await editButtons(page).count(), 3, 'the pencils stay while she answers');
+    run.finish();
     await waitAnswer(page);
-    ok(await editButtons(page).count() > 0, 'pencils come back after the answer');
+    equal(await editButtons(page).count(), 3, 'and after she finishes');
+  },
+
+  async 'editing while she answers stops that answer, then sends the edit once and replaces'(page, state, shotName) {
+    state.plans = ['live', 'live'];
+    state.saveInterruptedOnCancel = true;
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    state.runs[0].token('Parte da resposta');
+    await page.waitForSelector('.message-row--assistant:has-text("Parte da resposta")', { timeout: 15000 });
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    equal(await composer(page).inputValue(), 'primeira pergunta', 'the pencil puts the text in the composer');
+    const notice = await page.locator('.composer-edit').innerText();
+    ok(notice.includes('Enviar interrompe a resposta.'), 'the notice says that sending stops the answer');
+    equal(await sendButton(page).getAttribute('aria-label'), 'Enviar mensagem', 'the round button is send, not stop');
+    equal(state.log.includes('cancel'), false, 'nothing is stopped by opening the edit');
+    await composer(page).fill('primeira pergunta corrigida');
+    if (shotName) await shot(page, `editing-answering-${shotName}`);
+    let release;
+    state.cancelGate = new Promise(resolve => { release = resolve; });
+    await sendButton(page).click();
+    await sendButton(page).click({ timeout: 1000 }).catch(() => undefined);
+    await page.waitForTimeout(400);
+    equal(state.runs.length, 1, 'the edit waits for the cancel to finish');
+    release();
+    while (state.runs.length < 2) await page.waitForTimeout(50);
+    await page.waitForTimeout(300);
+    equal(state.runs.length, 2, 'a double tap sends once');
+    equal(state.log.filter(entry => entry === 'cancel').length, 1, 'the old turn is cancelled once');
+    equal(state.log.join(','), 'stream:new,cancel,cancelled,stream:m1', 'the stop finished before the edit went out');
+    equal(state.runs[1].body.replaceMessageId, 'm1', 'the edit replaces the chosen message');
+    equal(state.runs[1].body.content, 'primeira pergunta corrigida', 'the edit text is sent');
+    ok(state.runs[1].body.turnId !== state.runs[0].body.turnId, 'the edit is a new turn');
+    equal(await page.locator('.message-row').filter({ hasText: 'Parte da resposta' }).count(), 0, 'the interrupted answer is gone');
+    equal(await userRow(page, 'Pergunta em curso').count(), 0, 'the old turn message left the screen');
+    equal(await userRow(page, 'segunda pergunta').count(), 0, 'everything after the edited message left');
+    state.runs[1].accept();
+    state.runs[1].finish();
+    await waitAnswer(page);
+    if (shotName) await shot(page, `after-sending-${shotName}`);
+    await page.reload();
+    await page.waitForSelector('.message-row--user', { timeout: 15000 });
+    equal(await userRow(page, 'primeira pergunta corrigida').count(), 1, 'one own message after the reload');
+    equal(await page.locator('.message-row--assistant:has-text("Resposta de teste.")').count(), 1, 'one answer after the reload');
+    equal(await page.locator('.message-row--assistant:has-text("interrompida")').count(), 0, 'no orphan answer after the reload');
+  },
+
+  async 'the answer ending while editing makes it a normal edit'(page, state) {
+    state.plans = ['live'];
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    state.runs[0].token('Parte');
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    state.runs[0].finish();
+    await waitAnswer(page);
+    ok(!(await page.locator('.composer-edit').innerText()).includes('interrompe'), 'the notice no longer mentions stopping');
+    equal(await composer(page).inputValue(), 'primeira pergunta', 'the text stays');
+    state.plans = ['success'];
+    await sendButton(page).click();
+    await page.waitForFunction(() => document.querySelectorAll('.message-row--assistant').length > 0 && !document.querySelector('.message-row--user')?.textContent.includes('segunda'), null, { timeout: 15000 });
+    equal(state.runs[0].cancelled, false, 'nothing was cancelled');
+    equal(state.bodies.at(-1).replaceMessageId, 'm1', 'a plain edit went out');
+  },
+
+  async 'cancelling the edit while she answers changes nothing and brings the draft back'(page, state) {
+    state.plans = ['live'];
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    await composer(page).fill('rascunho');
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await page.locator('button[aria-label="Cancelar edição"]').click();
+    equal(await composer(page).inputValue(), 'rascunho', 'the draft is back');
+    equal(await sendButton(page).getAttribute('aria-label'), 'Interromper geração', 'the answer still runs');
+    equal(state.log.includes('cancel'), false, 'nothing was cancelled');
+    state.runs[0].finish();
+    await waitAnswer(page);
+    equal(await userRow(page, 'segunda pergunta').count(), 1, 'nothing left the screen');
+  },
+
+  async 'the round button turns from stop to send and back while editing'(page, state) {
+    state.plans = ['live'];
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    equal(await sendButton(page).getAttribute('aria-label'), 'Interromper geração', 'stop before editing');
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    equal(await sendButton(page).getAttribute('aria-label'), 'Enviar mensagem', 'send while editing');
+    await composer(page).fill('');
+    equal(await sendButton(page).getAttribute('aria-label'), 'Interromper geração', 'stop again with nothing to send');
+    await composer(page).fill('texto novo');
+    equal(await sendButton(page).getAttribute('aria-label'), 'Enviar mensagem', 'send again');
+    if (page.viewportSize().width >= 1000) {
+      state.plans = ['live'];
+      await composer(page).press('Enter');
+      while (state.runs.length < 2) await page.waitForTimeout(50);
+      equal(state.runs[1].body.replaceMessageId, 'm1', 'Enter on the desktop sends the edit');
+      equal(state.log.slice(0, 3).join(','), 'stream:new,cancel,cancelled', 'and stops the answer first');
+    } else {
+      await page.locator('button[aria-label="Cancelar edição"]').click();
+      equal(await sendButton(page).getAttribute('aria-label'), 'Interromper geração', 'stop after cancelling the edit');
+    }
+  },
+
+  async 'a cancel that fails keeps the text as an edit and nothing is lost'(page, state) {
+    state.plans = ['live', 'live'];
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('primeira pergunta corrigida');
+    state.cancelFail = true;
+    await sendButton(page).click();
+    await waitError(page);
+    equal(state.runs.length, 1, 'no edit went out');
+    equal(await composer(page).inputValue(), 'primeira pergunta corrigida', 'the text is back in the composer');
+    ok(await page.locator('.composer-edit').isVisible(), 'as an edit');
+    state.cancelFail = false;
+    await sendButton(page).click();
+    while (state.runs.length < 2) await page.waitForTimeout(50);
+    equal(state.runs[1].body.replaceMessageId, 'm1', 'the next try replaces the same message');
+  },
+
+  async 'a push between the stop and the edit brings no row back'(page, state) {
+    state.plans = ['live', 'live'];
+    state.saveInterruptedOnCancel = true;
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    state.runs[0].token('Parte');
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('primeira pergunta corrigida');
+    let release;
+    state.cancelGate = new Promise(resolve => { release = resolve; });
+    await sendButton(page).click();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(500);
+    release();
+    while (state.runs.length < 2) await page.waitForTimeout(50);
+    await page.waitForTimeout(600);
+    equal(await page.locator('.message-row').filter({ hasText: 'interrompida' }).count(), 0, 'the interrupted answer does not reappear');
+    equal(await userRow(page, 'segunda pergunta').count(), 0, 'the old rows do not reappear');
+    equal(await userRow(page, 'Pergunta em curso').count(), 0, 'nor the old turn message');
+    state.runs[1].accept();
+    state.runs[1].finish();
+    await waitAnswer(page);
+    await page.waitForTimeout(500);
+    equal(await userRow(page, 'primeira pergunta corrigida').count(), 1, 'one edited message');
+    equal(await page.locator('.message-row--assistant').filter({ hasText: 'interrompida' }).count(), 0, 'still no orphan answer');
+  },
+
+  async 'a research running for the old turn goes away with the edit and a second edit works'(page, state) {
+    state.plans = ['live', 'live', 'live'];
+    await send(page, 'Pergunta em curso');
+    while (!state.runs.length) await page.waitForTimeout(50);
+    state.runs[0].accept();
+    state.research = [{ id: 'r1', conversationId: 'c1', userMessageId: state.runs[0].userMessageId, state: 'running', phase: 'searching', createdAt: day, updatedAt: day, sources: [] }];
+    state.runs[0].token('Vou pesquisar');
+    await userRow(page, 'Pergunta em curso').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    await userRow(page, 'primeira pergunta').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('primeira pergunta corrigida');
+    await sendButton(page).click();
+    while (state.runs.length < 2) await page.waitForTimeout(50);
+    state.research = [];
+    state.runs[1].accept();
+    state.runs[1].token('Outra parte');
+    await userRow(page, 'primeira pergunta corrigida').locator('button[aria-label="Editar mensagem"]').waitFor({ timeout: 15000 });
+    equal(await page.locator('button[aria-label="Cancelar pesquisa em segundo plano"]').count(), 0, 'the old research is not shown');
+    await userRow(page, 'primeira pergunta corrigida').locator('button[aria-label="Editar mensagem"]').click();
+    await composer(page).fill('primeira pergunta de novo');
+    await sendButton(page).click();
+    while (state.runs.length < 3) await page.waitForTimeout(50);
+    equal(state.runs[2].body.replaceMessageId, state.runs[1].userMessageId, 'the second edit replaces the first edit');
+    equal(state.log.filter(entry => entry === 'cancel').length, 2, 'each turn was stopped once');
+    state.runs[2].accept();
+    state.runs[2].finish();
+    await waitAnswer(page);
+    equal(await page.locator('.message-row--user').filter({ hasText: 'primeira pergunta' }).count(), 1, 'one own message');
   },
 
   async 'long edited text does not overflow the page'(page) {
