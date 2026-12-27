@@ -18,6 +18,7 @@ const date='2026-10-01T12:00:00Z';
 const data=new Map([a,b].map((id,index)=>[id,{id,title:index?'Beta':'Alfa',createdAt:date,updatedAt:date,titleSource:'manual',messages:[{id:`${id}-initial`,conversationId:id,role:'assistant',createdAt:date,content:Array.from({length:35},(_,i)=>`Parágrafo ${i} do histórico ${index?'Beta':'Alfa'}.`).join('\n\n')}]}]));
 const summary=row=>({...row,messages:undefined,messageCount:row.messages.length,lastMessagePreview:row.messages.at(-1)?.content});
 let hold=null, held=null, failReads=0, failHeads=0, stream=null, reads=0, heads=0;
+const readsOf=new Map(); // per conversation: a title retry of another one may run at any time
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label){for(let i=0;i<200;i++){if(fn())return;await delay(20);}throw Error(`timeout: ${label}`);}
 const vite=await createServer({root:join(root,'apps/aegis-node'),resolve:{alias:{'@aegis/client':join(root,'packages/aegis-client/src')}},server:{host:'127.0.0.1',port:await ephemeralPort(),strictPort:false}});await vite.listen();
@@ -48,7 +49,7 @@ const server=http.createServer(async(req,res)=>{
   if(match){
     const row=data.get(match[1]);if(!row)return json(res,{},404);
     if(match[2]){row.title=body.title;row.titleSource='manual';row.updatedAt=new Date().toISOString();return json(res,summary(row));}
-    reads++;if(failReads>0){failReads--;return json(res,{error:'temporary'},503);}
+    reads++;readsOf.set(row.id,(readsOf.get(row.id)??0)+1);if(failReads>0){failReads--;return json(res,{error:'temporary'},503);}
     const snapshot=structuredClone(row);
     if(hold===row.id){hold=null;await new Promise(release=>{held={release,id:row.id};});held=null;}
     return json(res,snapshot);
@@ -102,7 +103,7 @@ try{
   // A newer navigation read also supersedes an older native snapshot of the same context.
   hold=b;append(b,'Antes da leitura de navegação.');await publish(b);await until(()=>!!held,'older sync vs navigation');append(b,'Leitura de navegação mais recente.');await select('Conversa hands-free');await select('Beta renomeada');await visible('Leitura de navegação mais recente.').waitFor();held.release();await delay(260);equal(await visible('Leitura de navegação mais recente.').count(),1,'newer navigation snapshot wins against older native fetch');
   // Remote invalidation waits while a local turn owns transient messages.
-  await composer().fill('Turno local concorrente');await page.getByRole('button',{name:'Enviar mensagem',exact:true}).click();await until(()=>!!stream,'active local stream');await visible('Resposta local em andamento.').waitFor();append(b,'Hands-free durante turno local.');const readsBefore=reads;await publish(b);await delay(180);equal(reads,readsBefore,'native reconciliation defers while a local turn is active');equal(await visible('Resposta local em andamento.').count(),1,'local streaming message remains intact');stream.done();await visible('Hands-free durante turno local.').waitFor();equal(await visible('Turno local concorrente').count(),1,'completed local prompt deduplicates by its persisted assistant anchor');equal(await visible('Resposta local em andamento.').count(),1,'completed local response keeps its single UI row');
+  await composer().fill('Turno local concorrente');await page.getByRole('button',{name:'Enviar mensagem',exact:true}).click();await until(()=>!!stream,'active local stream');await visible('Resposta local em andamento.').waitFor();append(b,'Hands-free durante turno local.');const readsBefore=readsOf.get(b);await publish(b);await delay(180);equal(readsOf.get(b),readsBefore,'native reconciliation defers while a local turn is active');equal(await visible('Resposta local em andamento.').count(),1,'local streaming message remains intact');stream.done();await visible('Hands-free durante turno local.').waitFor();equal(await visible('Turno local concorrente').count(),1,'completed local prompt deduplicates by its persisted assistant anchor');equal(await visible('Resposta local em andamento.').count(),1,'completed local response keeps its single UI row');
   await page.evaluate(()=>{window.fixtureJournalFailures=1;});append(b,'Recuperada após falha da ponte nativa.');await publish(b);await visible('Recuperada após falha da ponte nativa.').waitFor();equal(await visible('Recuperada após falha da ponte nativa.').count(),1,'bounded retry recovers a native snapshot failure while app stays open');
   // A native process/identity epoch can restart its revision counter independently.
   await page.evaluate(()=>{window.fixtureJournal={generation:'80000000-0000-4000-8000-000000000008',changes:[]};});append(b,'Nova geração nativa.');await publish(b,{sequence:1});await visible('Nova geração nativa.').waitFor();equal(await visible('Nova geração nativa.').count(),1,'journal epoch reset accepts lower revision after restart');
