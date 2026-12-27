@@ -11,7 +11,7 @@ Decisão: editar uma mensagem do próprio usuário substitui essa mensagem e tud
 - Os arquivos da mensagem substituída passam para a nova mensagem. Arquivos novos podem ser anexados na edição.
 - Extrações de memória pendentes ou em espera das mensagens ocultas são canceladas. Memórias já aprendidas permanecem. Pesquisas em segundo plano pendentes dessas mensagens são canceladas na mesma transação e mudam a revisão, então um trabalhador que termina no mesmo instante perde. Uma tarefa que ainda apontar para mensagem oculta é cancelada ao ser pega e nunca trava a fila.
 - Resultados de ferramentas vistos nas mensagens ocultas (referências de memória, listas de lembretes, agenda, e-mail) são aposentados na mesma transação e não entram no próximo prompt. Resultados anteriores à mensagem editada continuam.
-- Se a resposta do turno antigo for gravada depois da edição, ela e sua pesquisa são ocultadas logo após a gravação.
+- Se a resposta do turno antigo for gravada depois da edição, ela e sua pesquisa são ocultadas logo após a gravação. O mesmo vale para os resultados de ferramentas que o turno antigo guardar tarde. Essa verificação trava a linha da mensagem antiga: se a edição ainda está aberta, a gravação tardia espera por ela e depois vê que foi substituída. Um trabalho de memória que já estava em andamento para a mensagem substituída perde a vaga e não grava nada.
 - Opiniões dadas a respostas depois editadas continuam na lista de opiniões.
 - O evento `conversation` do stream traz `userMessageId`. Ele chega antes da chamada ao modelo e é o único sinal de que o turno foi aceito.
 - Falha do modelo depois da aceitação mantém a edição e grava a auditoria da chamada (status, motivo e tipo do erro, sem corpos).
@@ -20,6 +20,8 @@ Decisão: editar uma mensagem do próprio usuário substitui essa mensagem e tud
 
 ## No app
 
+- O lápis fica disponível enquanto a Aegis pensa ou responde, em toda mensagem própria que o servidor já conhece (a que ainda está sendo enviada não tem lápis). Tocar nele abre a edição e o aviso diz que enviar interrompe a resposta; nada é interrompido ao abrir. Se a resposta termina antes, vira uma edição comum. Cancelar a edição não muda nada. Reenviar continua só com a conversa parada.
+- Durante a resposta, o botão redondo envia a edição quando há algo para enviar, e interrompe quando não há. Ao enviar, o app interrompe o turno desta conversa e espera o servidor confirmar o cancelamento; só então manda a edição. A resposta interrompida e tudo depois da mensagem editada saem da tela, e a fala em andamento para. Se o cancelamento falhar, o texto continua na caixa como edição e o envio não segue. Um turno ainda enviando arquivos devolve seu texto e seus arquivos para a caixa depois da edição, sem misturar com ela.
 - Reenviar manda só a mensagem que falhou: os arquivos e a resposta a aviso que estão na caixa de texto não vão junto. Se o reenvio for recusado, o texto volta para a caixa como edição da mesma mensagem, então enviar de novo substitui em vez de duplicar.
 - Depois de uma falha de resultado incerto (erro 5xx, 409, edição recusada ou conexão perdida), o app lê a conversa antes de mostrar o texto de volta: se a mensagem já foi gravada, mostra uma vez e não reenvia; se a mensagem editada não existe mais, fecha a edição e deixa o texto como rascunho comum.
 - Outro aparelho que receba o aviso de conversa alterada remove as mensagens que a edição ocultou.
