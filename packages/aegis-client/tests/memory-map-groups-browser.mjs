@@ -62,6 +62,7 @@ async function newPage(context, platform) {
     } };
   }, { info: { version, platform, backendUrl: `http://127.0.0.1:${port}` } });
   const page = await context.newPage();
+  page.setDefaultTimeout(180_000); // a full-size frame in software WebGL can take longer than the default 30 s to capture
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(devUrl);
   await page.locator('.chat-panel').waitFor();
@@ -113,6 +114,8 @@ async function run(tag, { viewport, platform, throttle = 1, entities, facts, mut
   out.captions = (await page.evaluate(() => window.__mapa.caps())).filter(c => c.a > 0.3).map(c => c.nm);
   // frame time of the engine itself while animating (CPU parts and the draw call, software GL)
   const frames = await page.evaluate(() => window.__mapa.cpuRun(90));
+  // Software WebGL still has those 90 draws in its queue, well over 30 s on a slow host: let it drain before the next timed step.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const cpu = frames.map(f => f[0] + f[2]), draw = frames.map(f => f[1]);
   out.frameCpuMs = { median: round(median(cpu)), p95: round(pct(cpu, .95)) };
   out.frameDrawCallMs = { median: round(median(draw)), p95: round(pct(draw, .95)) };

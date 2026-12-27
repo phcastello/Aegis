@@ -101,6 +101,24 @@ const overlapsAny = boxes => {
   }
   return null;
 };
+// Two names may cross while one fades out and the other fades in (0.12 s time constant, gone in 26 frames), and a
+// placed name keeps its spot with up to 2.5 px of intrusion so that it does not flicker. Anything beyond that is a collision.
+const lastingOverlap = page => page.evaluate(() => {
+  const m = window.__mapa, run = new Map(); let found = null;
+  m.hold(true);
+  for (let f = 0; f < 600 && !found; f++) {
+    m.updOnly(1); m.prepOnly(1); m.textOnly(1);
+    const l = m.labels(), now = new Set();
+    for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
+      const p = l[i], q = l[j];
+      if (p.b !== q.b && Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > 3 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > 3) now.add(`${p.t} / ${q.t}`);
+    }
+    for (const k of run.keys()) if (!now.has(k)) run.delete(k);
+    for (const k of now) { run.set(k, (run.get(k) || 0) + 1); if (run.get(k) > 30) found = k; }
+  }
+  m.hold(false);
+  return found;
+});
 const isOn = (page, sel) => page.locator(sel).evaluate(el => el.classList.contains('on') || el.classList.contains('open'));
 
 async function dragFrom(page, platform, from, dx, dy) {
@@ -197,9 +215,10 @@ async function runMapSuite(platform, viewport) {
   await page.locator('#bSearch').click();
   await page.locator('#q').fill('MARINA');
   await page.locator('#res [role="option"]').first().waitFor();
-  assert.ok((await page.locator('#res [role="option"]').count()) >= 2, 'the homonym gives two results');
+  // Groups come first in the results and open a list; a memory focuses its star.
+  assert.ok((await page.locator('#res [data-id]').count()) >= 2, 'the homonym gives two results');
   await page.screenshot({ path: join(shots, `${platform}-search.png`) });
-  await page.locator('#res [role="option"]').first().click();
+  await page.locator('#res [data-id]').first().click();
   await page.waitForFunction(() => window.__mapa.state().focus !== null);
   for (let i = 0; i < 3 && (await page.evaluate(() => window.__mapa.state().focus)) !== null; i++) { await page.keyboard.press('Escape'); await pause(500); }
   assert.equal(await page.evaluate(() => window.__mapa.state().focus), null, 'Escape peels the search and the focus');
@@ -277,7 +296,7 @@ async function runStateSuite() {
     await page.locator('.mm-root[data-state="ready"]').waitFor({ timeout: 30000 });
     await page.waitForFunction(() => window.__mapa, null, { timeout: 30000 });
     await pause(3000);
-    assert.equal(overlapsAny(await labels(page)), null, `no overlapping labels with ${count} memories`);
+    assert.equal(await lastingOverlap(page), null, `no overlapping labels with ${count} memories`);
     const seen = (await nodes(page)).filter(n => n.v > 0.5);
     const out = seen.filter(n => n.sx < -2 || n.sy < -2 || n.sx > viewportW(page) || n.sy > 915);
     assert.deepEqual(out.map(n => n.id), [], `all ${count} memories are on screen at open`);
