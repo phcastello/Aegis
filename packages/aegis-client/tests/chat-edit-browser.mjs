@@ -86,6 +86,7 @@ function createState() {
   state.cancelGate = null;
   state.uploadGate = null;
   state.deleted = false;
+  state.historyGate = null;
   state.saveInterruptedOnCancel = false;
   state.research = [];
   state.live = (body, res) => {
@@ -183,6 +184,7 @@ async function openPage(browser, viewport, mobile, state) {
     if (url.pathname === '/api/chat/conversations') return json({ hasMore: false, items: [{ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: new Date(Date.parse(day) + state.messages.length * 1000).toISOString(), messageCount: state.messages.length }] });
     if (url.pathname === '/api/chat/conversations/primary') return json({ conversationId: 'c1' });
     if (state.deleted && url.pathname === '/api/chat/conversations/c1') return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) });
+    if (state.historyGate && url.pathname === '/api/chat/conversations/c1') await state.historyGate;
     if (url.pathname === '/api/chat/conversations/c1' && method === 'GET') return json({ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: day, titleSource: null, messages: state.messages });
     if (url.pathname === '/api/chat/proactive-activity') return json([]);
     if (url.pathname === '/api/voice/status') return json({ enabled: false, available: false });
@@ -753,9 +755,90 @@ const scenarios = {
     await page.waitForFunction(() => !document.querySelector('.message-row'), null, { timeout: 15000 });
     release();
     await page.waitForTimeout(500);
-    equal(await composer(page).inputValue(), 'primeira corrigida', 'the text is recovered as a draft');
+    equal(await composer(page).inputValue(), 'primeira corrigida\nrascunho', 'the edit text and the draft are recovered');
     equal(await page.locator('.attachment-preview').count(), 1, 'with its file');
     equal(state.runs.length, 1, 'nothing goes to the deleted conversation');
+  },
+
+  async 'a send that fails while another edit is open waits with the draft'(page, state) {
+    state.plans = ['hold', 'live'];
+    await attach(page, 'novo.txt');
+    await send(page, 'Mensagem nova');
+    for (let i = 0; i < 100 && !state.held; i++) await page.waitForTimeout(50);
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await plans.http502(state, state.held.route);
+    await waitError(page);
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the open edit keeps its own text');
+    equal(await page.locator('.attachment-preview').count(), 0, 'and takes no file');
+    await page.locator('button[aria-label="Cancelar edição"]').click();
+    equal(await composer(page).inputValue(), 'Mensagem nova', 'the failed message is back after closing the edit');
+    equal(await page.locator('.attachment-preview').count(), 1, 'with its file');
+    await pencil(page, 'primeira pergunta').click();
+    await page.locator('button[aria-label="Cancelar edição"]').click();
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    equal(state.runs[0].body.content, 'Mensagem nova', 'and can be sent again');
+    equal(state.runs[0].body.replaceMessageId, undefined, 'as a new message');
+  },
+
+  async 'an edit that fails while another edit is open does not swap them'(page, state) {
+    state.plans = ['hold', 'live'];
+    await pencil(page, 'segunda pergunta').click();
+    await composer(page).fill('segunda corrigida');
+    await sendButton(page).click();
+    for (let i = 0; i < 100 && !state.held; i++) await page.waitForTimeout(50);
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await plans.http502(state, state.held.route);
+    await waitError(page);
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the open edit keeps its text');
+    equal(await userRow(page, 'segunda pergunta').count(), 1, 'the message whose edit failed is back');
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    equal(state.runs[0].body.replaceMessageId, 'm1', 'the open edit replaces its own message');
+    equal(state.runs[0].body.content, 'primeira corrigida', 'with its own text');
+    equal(await composer(page).inputValue(), 'segunda corrigida', 'the text that failed waits in the bar');
+  },
+
+  async 'an edit that failed does not come back over a newer one'(page, state) {
+    state.plans = ['http502', 'live'];
+    let release;
+    await pencil(page, 'segunda pergunta').click();
+    await composer(page).fill('segunda corrigida');
+    state.historyGate = new Promise(resolve => { release = resolve; });
+    await sendButton(page).click();
+    await page.waitForTimeout(300);
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    release();
+    await page.waitForTimeout(500);
+    state.runs[0].accept();
+    await page.waitForTimeout(300);
+    equal(await userRow(page, 'primeira corrigida').count(), 1, 'the newer edit stays on screen');
+    equal(await page.locator('.message-row--user').count(), 1, 'and no replaced message returns');
+    equal(await page.locator('.composer-edit').count(), 0, 'the failed edit does not reopen');
+    equal(await composer(page).inputValue(), 'segunda corrigida', 'its text waits in the bar');
+  },
+
+  async 'stopping an upload while an edit is open keeps the stopped text out of the edit'(page, state) {
+    let release;
+    state.uploadGate = new Promise(resolve => { release = resolve; });
+    await attach(page, 'do-turno.txt');
+    await send(page, 'Pergunta com arquivo');
+    await userRow(page, 'Pergunta com arquivo').waitFor({ timeout: 15000 });
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('');
+    await sendButton(page).click();
+    await userRow(page, 'Pergunta com arquivo').waitFor({ state: 'detached', timeout: 15000 });
+    release();
+    equal(await composer(page).inputValue(), '', 'the edit stays as it was');
+    equal(await page.locator('.attachment-preview').count(), 0, 'without the stopped file');
+    await page.locator('button[aria-label="Cancelar edição"]').click();
+    equal(await composer(page).inputValue(), 'Pergunta com arquivo', 'the stopped text is back after closing the edit');
+    equal(await page.locator('.attachment-preview').count(), 1, 'with its file');
   },
 
   async 'a turn still uploading gives its text and files back without mixing them with the edit'(page, state) {
