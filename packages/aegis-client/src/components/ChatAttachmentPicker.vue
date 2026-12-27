@@ -7,7 +7,7 @@ import { navigationLayer } from '../services/navigation';
 
 // Touch devices get a small menu (camera, photos, files); a computer keeps the direct click to files.
 const touch = window.matchMedia('(pointer: coarse)').matches;
-const emit = defineEmits<{ files: [files: File[]]; gallery: [] }>();
+const emit = defineEmits<{ files: [files: File[]]; gallery: []; camera: [] }>();
 const root = ref<HTMLElement | null>(null);
 const trigger = ref<HTMLButtonElement | null>(null);
 const menu = ref<HTMLElement | null>(null);
@@ -49,10 +49,11 @@ function close(restore = true): void {
   if (restore) trigger.value?.focus({ preventScroll: true });
 }
 
-// Camera and files are answered by the native host's file chooser; photos use the Android picker when the host has it.
+// Camera and photos use native handlers when the host has them; files and the web fallback use the file chooser.
 function choose(kind: 'camera' | 'photos' | 'files'): void {
   close(false);
   if (kind === 'photos' && clientEnvironment().pickSharedMedia) return emit('gallery');
+  if (kind === 'camera' && clientEnvironment().takePhoto) return emit('camera');
   ({ camera, photos: gallery, files: picker })[kind].value?.click();
 }
 

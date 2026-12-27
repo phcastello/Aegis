@@ -10,6 +10,8 @@ export interface ClientEnvironment {
   takeSharedAttachments?: () => Promise<{ files: SharedAttachment[]; texts?: string[]; error?: string }>;
   // Android photo picker; the chosen files are then read with takeSharedAttachments.
   pickSharedMedia?: () => Promise<void>;
+  // Native camera; the photo arrives through takeSharedAttachments, like the Android photo picker.
+  takePhoto?: () => Promise<void>;
   uploadSharedChunk?: (handle: string, uploadId: string, index: number, chunkSize: number, signal: AbortSignal) => Promise<number>;
   releaseSharedAttachment?: (handle: string) => Promise<void>;
   // Native hosts can distinguish Activity/window visibility from WebView input

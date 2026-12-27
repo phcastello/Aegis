@@ -1,0 +1,57 @@
+package com.aegis.node
+
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+// Native camera captures. A marker file in the capture directory remembers the pending photo,
+// so the result still finds its file after the activity is recreated.
+internal object CameraCapture {
+    sealed interface Outcome {
+        object Cancelled : Outcome
+        object Unreadable : Outcome
+        class Photo(val file: File) : Outcome
+    }
+
+    private const val MARKER = "pending.txt"
+    private val NAME = Regex("photo-[0-9a-f-]{36}\\.jpg")
+    private val swept = AtomicBoolean(false)
+
+    fun directory(cacheDir: File): File = File(cacheDir, "camera-capture").apply { mkdirs() }
+
+    // A new capture replaces an unfinished one; photos already attached stay until released.
+    fun begin(dir: File): File {
+        claim(dir)?.delete()
+        val file = File(dir, "photo-${UUID.randomUUID()}.jpg")
+        File(dir, MARKER).writeText(file.name)
+        return file
+    }
+
+    // Returns the pending file once and clears the marker.
+    fun claim(dir: File): File? {
+        val marker = File(dir, MARKER)
+        if (!marker.isFile) return null
+        val name = marker.readText().trim()
+        marker.delete()
+        return File(dir, name).takeIf { name.matches(NAME) && it.isFile }
+    }
+
+    // A cancelled capture leaves nothing behind and shows no error; a saved but empty file is unreadable.
+    fun finish(dir: File, saved: Boolean, maxBytes: Long): Outcome {
+        val file = claim(dir) ?: return Outcome.Cancelled
+        if (!saved) { file.delete(); return Outcome.Cancelled }
+        if (file.length() == 0L || file.length() > maxBytes) { file.delete(); return Outcome.Unreadable }
+        return Outcome.Photo(file)
+    }
+
+    // Deletes photos left by a previous process. The pending capture is kept: its result is still due.
+    fun sweep(dir: File) {
+        val pending = File(dir, MARKER).takeIf { it.isFile }?.readText()?.trim()
+        dir.listFiles()?.forEach { if (it.name.matches(NAME) && it.name != pending) it.delete() }
+    }
+
+    // Once per process: a recreated activity in the same process still owns its photos.
+    fun sweepOncePerProcess(dir: File) {
+        if (swept.compareAndSet(false, true)) sweep(dir)
+    }
+}

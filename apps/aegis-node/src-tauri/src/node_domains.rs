@@ -416,6 +416,26 @@ pub async fn node_pick_media(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn node_take_photo(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Câmera indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async("takePhoto", ())
+            .await
+            .map_err(|_| "Não foi possível abrir a câmera.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Câmera indisponível.".into())
+    }
+}
+
+#[tauri::command]
 pub async fn node_take_shared_attachments(app: AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {

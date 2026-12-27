@@ -58,6 +58,38 @@ Os testes `AttachmentImagePreview` e `ChatAttachmentController` rodaram também 
 
 Parte 2, mesmo contêiner e arquivos inventados (PNG 1x1 e GIF de dois quadros): `ffprobe -count_frames` com `nb_read_frames` 1 para o PNG e acima de 1 para o GIF animado (recusado); `ffmpeg` gera WebP válido (`RIFF....WEBP`) sem metadados.
 
+## Foto da câmera no app Android
+
+Problema relatado: a câmera abria e tirava a foto, mas a foto não aparecia anexada.
+
+O que o código mostra (provado):
+- Antes, "Câmera" usava o seletor de arquivo do WebView (wry 0.57, `RustWebChromeClient.kt`). O retorno ficava num callback só em memória; se o Android recriasse a atividade com a câmera aberta, o retorno se perdia.
+
+Hipóteses (sem aparelho para testar):
+- Um Samsung S20 FE com pouca memória pode encerrar o processo com a câmera aberta.
+- A página recarregada pode perder o evento se o retorno chegar antes dela.
+- Alguns apps de câmera devolvem OK com arquivo vazio; hoje isso é descartado sem erro.
+
+Mudança: a câmera usa o mesmo caminho nativo de "Fotos".
+- `ActivityResultContracts.TakePicture` é registrado em `MainActivity` com chave fixa (`aegis-take-photo`), para o retorno cair no mesmo callback depois de recriar a atividade.
+- O arquivo pendente é lembrado por um marcador em `cacheDir/camera-capture/pending.txt`, que sobrevive à recriação.
+- O plugin nativo é um singleton do processo e guarda a primeira atividade, que pode já estar destruída. Por isso `takePhoto` abre a câmera pela atividade viva (`PluginManager.activity`), como o comando "Fotos" faz. Um teste confere isso no código.
+- Segundo toque com a câmera aberta não abre outra câmera (`photoOpen` em `MainActivity`).
+- O app não declara `CAMERA` (a permissão é removida do manifesto): com `ACTION_IMAGE_CAPTURE`, declarar sem conceder dá erro de segurança. Foto salva mas vazia mostra "Não foi possível ler a foto".
+- A foto entra por `SharedChatAttachments.acceptPhoto` e sai em `take()` igual a "Fotos": miniatura, máximo de 20 anexos e 512 MiB, orientação pelo `ImageDecoder`.
+- Captura cancelada ou vazia: apaga o arquivo e não mostra erro. Foto grande demais ou ilegível: "Não foi possível ler a foto. Tente tirar outra."
+- Soltar o anexo apaga o arquivo. Restos de processo anterior são apagados uma vez por processo, menos o pendente.
+- Rascunho e outros anexos não são tocados.
+
+Fontes:
+- Android Developers, "Take photos with a camera app" (developer.android.com/media/camera/camera-intents): captura por Intent com arquivo de saída. Conferida nesta sessão.
+- AndroidX, Activity Result API (`registerForActivityResult`, chave fixa, `TakePicture`): registro antes da criação e chave estável. Não foi possível ler a página oficial nesta sessão; conferir antes de publicar.
+- Capacitor Camera e Chromium SelectFileDialog: não consultados.
+
+Limites:
+- Se o processo morrer antes de o Android devolver o resultado, o marcador fica e é descartado na próxima captura. shortcut: foto de processo morto sem resultado não é recuperada, reavaliar se o aparelho mostrar perda.
+- Nada disso foi rodado num Samsung S20 FE. Testes: `CameraCaptureTest` (JVM) e `chat-attach-menu-browser.mjs` (botão "Câmera" com handler nativo) e `chat-camera-browser.mjs` (ChatView real: miniatura no compositor, rascunho mantido, página recarregada antes da foto chegar).
+
 ## Limites conhecidos
 
 - JPEG com mais de 512 KiB de metadados antes do tamanho fica sem largura e altura no envio e ganha na primeira prévia.

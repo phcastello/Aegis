@@ -434,6 +434,7 @@ pub fn run() {
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
             node_domains::node_pick_media,
+            node_domains::node_take_photo,
             node_domains::node_shared_attachment,
             install_android_update
         ])
