@@ -23,7 +23,7 @@ public sealed class MusicTestStore(AegisDbContext db)
         var text = body.GetRawText();
         if (node == Guid.Empty || id == Guid.Empty || body.ValueKind != JsonValueKind.Object ||
             System.Text.Encoding.UTF8.GetByteCount(text) > MaximumBytes ||
-            !body.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number || version.GetInt32() != 1 ||
+            !body.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 1 ||
             !Plain(body))
             throw new NodeException("invalid_music_test", "O resultado do teste com música é inválido.");
 

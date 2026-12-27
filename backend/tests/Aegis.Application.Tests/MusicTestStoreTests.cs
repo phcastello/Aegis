@@ -41,6 +41,8 @@ public sealed class MusicTestStoreTests : IDisposable
     [Theory]
     [InlineData("[]")]
     [InlineData("""{"schemaVersion":2}""")]
+    [InlineData("""{"schemaVersion":1.5}""")]
+    [InlineData("""{"schemaVersion":99999999999}""")]
     [InlineData("""{"status":"finished"}""")]
     [InlineData("""{"schemaVersion":1,"note":"this text is much too long to be a short code at all"}""")]
     [InlineData("""{"schemaVersion":1,"a_key_that_is_far_too_long_to_be_a_short_code_name":1}""")]

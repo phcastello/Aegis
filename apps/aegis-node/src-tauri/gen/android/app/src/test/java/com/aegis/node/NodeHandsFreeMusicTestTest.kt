@@ -33,9 +33,16 @@ class NodeHandsFreeMusicTestTest {
         var current: MusicWay? = null
         var reads = 0
         var onRead: () -> Unit = {}
+        var onState: () -> Unit = {}
+        /** The effect is on only while the way that turns it on is open; a test can turn it off or silence the microphone. */
+        var effectOn = false
+        var silenced = false
+        var enteredDuringCall = false
 
-        override fun readiness() = block
-        override fun state() = MusicAudioState(mode, volume, 15, false, route, playing)
+        // Same rule as the phone: any audio mode but normal is "in call" before a way starts.
+        override fun readiness() = block ?: if (mode != 0) "in_call" else null
+        override fun inCall() = musicCallRinging(mode)
+        override fun state(): MusicAudioState { onState(); return MusicAudioState(mode, volume, 15, false, route, playing) }
         override fun reference() = MusicReference(false, 0, 0, null)
         override fun acquireListening(): Boolean {
             if (busy) return false
@@ -49,32 +56,41 @@ class NodeHandsFreeMusicTestTest {
             if (way == MusicWay.COMMUNICATION_AEC) return MusicOpen.Unavailable("no_maker_aec")
             openCaptures++
             current = way
+            effectOn = false; silenced = false
+            if (way == MusicWay.COMMUNICATION_AEC_MODE && mode != 0) enteredDuringCall = true
             val before = Triple(mode, volume, route)
             if (way == MusicWay.COMMUNICATION_AEC_MODE) {
                 mode = 3
                 if (modeDisturbsVolume) volume = 9
                 route = "media=true;comm=2"
+                effectOn = true
             }
-            return MusicOpen.Ready(object : MusicCapture {
-                override fun read(buffer: ShortArray, count: Int): Int {
+            // The same capture class as the phone, so the facts are what its probes say and not what the way is called.
+            return MusicOpen.Ready(ProbedCapture(
+                source = { buffer, count ->
                     reads++; onRead()
-                    if (failRead == way) return 0
-                    // Music alone at 1000, plus a loud tone while "calling" is not modelled: constant is enough.
-                    for (i in 0 until count) buffer[i] = if (way == MusicWay.MIC) 2000 else 1000
-                    return count
-                }
-                override fun facts() = mapOf<String, Any>("effect" to (way == MusicWay.COMMUNICATION_AEC_MODE))
-                override fun close() { openCaptures--; mode = before.first; volume = before.second; route = before.third; current = null }
-            })
+                    if (failRead == way) 0 else {
+                        // Music alone at 1000, plus a loud tone while "calling" is not modelled: constant is enough.
+                        for (i in 0 until count) buffer[i] = if (way == MusicWay.MIC) 2000 else 1000
+                        count
+                    }
+                },
+                routed = { 7 }, effectActive = { effectOn }, silenced = { silenced },
+                lost = { if (way == MusicWay.COMMUNICATION_AEC_MODE && !effectOn) "effect_lost" else null },
+                release = { openCaptures--; mode = before.first; volume = before.second; route = before.third; current = null }
+            ))
         }
     }
 
-    private class Scores(var wake: Boolean = true, var boom: Boolean = false) : MusicScorer {
+    private class Scores(var wake: Boolean = true, var boom: Boolean = false, var aloneWakes: Boolean = false) : MusicScorer {
         val windows = mutableListOf<Int>()
+        val leads = mutableListOf<Int>()
+        var alone = 0
         var closed = 0
-        override fun score(window: ShortArray, count: Int): MusicCallScore {
+        override fun score(window: ShortArray, count: Int, from: Int): MusicCallScore {
             if (boom) error("scorer")
-            windows.add(count)
+            if (from == 0) { alone++; return MusicCallScore(0.1f, null, aloneWakes) }
+            windows.add(count); leads.add(from)
             return MusicCallScore(0.62f, 0.81f, wake)
         }
         override fun close() { closed++ }
@@ -94,7 +110,9 @@ class NodeHandsFreeMusicTestTest {
             assertEquals(4, phone.opened.size)
             // 3 distances x 2 calls per way that opened (3 ways here; the maker canceller was missing)
             assertEquals(3 * 6, scores.windows.size)
-            assertTrue(scores.windows.all { it == HandsFreeMusicTest.CALL_SECONDS * 16000 })
+            // Prompt then call: 5 s of walking at the first call of a distance, 2 s at the second.
+            assertEquals(listOf(9, 6, 9, 6, 9, 6).map { it * 16000 }, scores.windows.take(6))
+            assertEquals(listOf(5, 2, 5, 2, 5, 2).map { it * 16000 }, scores.leads.take(6))
             phone.opened.toList()
         }
         assertTrue("order must change with the seed", orders.toSet().size > 3)
@@ -262,6 +280,141 @@ class NodeHandsFreeMusicTestTest {
         assertEquals(listOf("much", "none", "none", "none"), given)
     }
 
+    private fun wayJson(engine: HandsFreeMusicTest, id: String): JSONObject {
+        val ways = engine.result().getJSONArray("ways")
+        return (0 until ways.length()).map { ways.getJSONObject(it) }.first { it.getString("way") == id }
+    }
+
+    @Test fun theEffectFactComesFromTheCaptureNotFromTheWay() {
+        val engine = test(FakePhone())
+        engine.run()
+        assertTrue(wayJson(engine, "communication_aec_mode").getJSONObject("facts").getBoolean("effect"))
+        assertFalse(wayJson(engine, "mic").getJSONObject("facts").getBoolean("effect"))
+        // The effect turns off in the middle of the shipped way: its facts must say so, and the way is not measured.
+        val phone = FakePhone()
+        val lost = test(phone)
+        phone.onRead = { if (phone.current == MusicWay.COMMUNICATION_AEC_MODE && phone.reads % 50 == 0) phone.effectOn = false }
+        lost.run()
+        val way = wayJson(lost, "communication_aec_mode")
+        assertEquals("effect_lost", way.getString("unavailable"))
+        assertFalse(way.getJSONObject("facts").getBoolean("effect"))
+        assertEquals(0, way.getJSONArray("calls").length())
+        assertEquals("finished", lost.status)
+        assertGivenBack(phone)
+    }
+
+    @Test fun aMicrophoneSilencedMidWayMakesThatWayUnavailableNotAMissedCall() {
+        val phone = FakePhone()
+        val engine = test(phone)
+        var seen = 0
+        phone.onRead = { if (phone.current == MusicWay.VOICE_RECOGNITION && ++seen == 60) phone.silenced = true }
+        engine.run()
+        val way = wayJson(engine, "voice_recognition")
+        assertEquals("silenced", way.getString("unavailable"))
+        assertTrue(way.getJSONObject("facts").getBoolean("silenced"))
+        assertEquals(0, way.getJSONArray("calls").length())
+        assertEquals("finished", engine.status)
+        assertGivenBack(phone)
+    }
+
+    @Test fun aCallBetweenTwoWaysEndsTheWholeTestAndTheModeIsNeverEnteredDuringIt() {
+        // 1 is ringing; 3 is another app's call in communication mode, which only the readiness check can see.
+        for ((seed, callMode) in (1L..12L).flatMap { listOf(it to 1, it to 3) }) {
+            val phone = FakePhone()
+            val engine = test(phone, Scores(), seed)
+            var rang = false
+            phone.onSleep = { if (!rang && engine.progress().getJSONObject("step").getString("kind") == "pause") { rang = true; phone.mode = callMode } }
+            engine.run()
+            assertEquals("seed $seed", "stopped", engine.status)
+            assertEquals("in_call", engine.progress().getString("reason"))
+            assertEquals("seed $seed: only the first way ran", 1, phone.opened.size)
+            assertFalse("seed $seed", phone.enteredDuringCall)
+            assertTrue(phone.listening && !phone.screenOn && phone.openCaptures == 0)
+        }
+    }
+
+    @Test fun aCallThatArrivesWhileCapturingOrAskingEndsTheTestWithTheSameReason() {
+        for (where in listOf("read", "question")) {
+            val phone = FakePhone()
+            val engine = test(phone)
+            if (where == "read") phone.onRead = { if (phone.reads == 70) phone.mode = 2 }
+            else phone.onSleep = { if (engine.progress().getJSONObject("step").getString("kind") == "question") phone.mode = 1 }
+            engine.run()
+            assertEquals(where, "stopped", engine.status)
+            assertEquals(where, "in_call", engine.progress().getString("reason"))
+            assertTrue(phone.listening && !phone.screenOn && phone.openCaptures == 0)
+        }
+    }
+
+    @Test fun theMicrophonePolicyIsTheShippedOne() {
+        assertFalse(musicMicrophoneBlocked(0, false, false))
+        assertFalse(musicMicrophoneBlocked(0, false, true))
+        assertTrue(musicMicrophoneBlocked(0, true, false))
+        for (mode in listOf(1, 2)) { assertTrue(musicMicrophoneBlocked(mode, false, false)); assertTrue(musicMicrophoneBlocked(mode, false, true)) }
+        // Communication mode is allowed only for the way's own capture, never when the mode is someone else's.
+        assertTrue(musicMicrophoneBlocked(3, false, false))
+        assertFalse(musicMicrophoneBlocked(3, false, true))
+        assertTrue(musicCallRinging(1) && musicCallRinging(2) && !musicCallRinging(0) && !musicCallRinging(3))
+    }
+
+    @Test fun theFinalStatusComesOnlyAfterTheRestorationCheck() {
+        val phone = FakePhone()
+        val engine = test(phone)
+        val seen = mutableListOf<String>()
+        phone.onState = { seen.add(engine.status) }
+        engine.run()
+        assertEquals("finished", engine.status)
+        assertTrue(seen.isNotEmpty())
+        assertTrue("status while the phone is still being checked: ${seen.toSet()}", seen.all { it == "running" })
+        assertNotNull(engine.result().optJSONObject("restored"))
+    }
+
+    @Test fun theMusicAloneIsScoredAsAControl() {
+        val quiet = test(FakePhone(), Scores())
+        quiet.run()
+        assertFalse(wayJson(quiet, "mic").getBoolean("musicAloneWakes"))
+        val scores = Scores(aloneWakes = true)
+        val loud = test(FakePhone(), scores)
+        loud.run()
+        assertTrue(wayJson(loud, "mic").getBoolean("musicAloneWakes"))
+        assertEquals(3, scores.alone)
+    }
+
+    @Test fun musicThatStopsAndComesBackInTheMiddleOfAWayIsRecorded() {
+        val phone = FakePhone()
+        val engine = test(phone)
+        phone.onRead = {
+            if (phone.reads == 40) phone.playing = false
+            if (phone.reads == 80) phone.playing = true
+        }
+        engine.run()
+        val first = engine.result().getJSONArray("ways").getJSONObject(0)
+        assertTrue(first.getJSONObject("changes").getBoolean("playerStopped"))
+        assertTrue(first.getJSONObject("after").getBoolean("playerActive"))
+    }
+
+    @Test fun theWholeTestFitsTheTenMinuteLease() {
+        val phone = FakePhone()
+        test(phone).run()
+        val seconds = phone.reads * 1280 / 16000.0 + 3 * HandsFreeMusicTest.PAUSE_MS / 1000 + 4 * HandsFreeMusicTest.QUESTION_MS / 1000
+        assertTrue("worst case $seconds s", seconds < 560)
+    }
+
+    @Test fun aDetectionInsideThePromptIsIgnoredAndOneAfterItIsVerified() {
+        val verifier = Verifier(0.9f)
+        val prompt = 5 * 16000
+        val early = HandsFreeMusicScorer(Detector(3000, 0.97f), verifier).score(ShortArray(9 * 16000), 9 * 16000, prompt)
+        assertFalse(early.wouldWake)
+        assertNull(early.verifierScore)
+        assertEquals(0, verifier.calls)
+        // The prompt fired and then the call did too: the call is what counts.
+        val both = HandsFreeMusicScorer(Detector(3000, 0.97f, later = prompt + 8000L), verifier).score(ShortArray(9 * 16000), 9 * 16000, prompt)
+        assertTrue(both.wouldWake)
+        assertEquals(1, verifier.calls)
+        // The verifier still gets the audio before the call window, as in real listening.
+        assertEquals(HandsFreeWakeVerifier.PRE_SAMPLES, verifier.candidate)
+    }
+
     @Test fun theResultHoldsOnlyNumbersAndShortCodes() {
         val phone = FakePhone()
         val engine = test(phone)
@@ -290,14 +443,14 @@ class NodeHandsFreeMusicTestTest {
     }
 
     // The scorer: the real detector, then the real verifier around the first event.
-    private class Detector(val eventAt: Long, val peak: Float) : MusicDetectorPort {
+    private class Detector(val eventAt: Long, val peak: Float, val later: Long = -1) : MusicDetectorPort {
         var resets = 0
         var seen = 0L
         override fun reset(): Boolean { resets++; seen = 0; return true }
         override fun process(samples: ShortArray, count: Int): Long {
             val start = seen
             seen += count
-            return if (eventAt in start until seen) eventAt else -1
+            return listOf(eventAt, later).firstOrNull { it in start until seen } ?: -1
         }
         override fun peak() = peak
     }
@@ -310,7 +463,7 @@ class NodeHandsFreeMusicTestTest {
     @Test fun theVerifierSeesOnlyTheWindowAroundTheFirstEvent() {
         val verifier = Verifier(0.9f)
         val scorer = HandsFreeMusicScorer(Detector(60000, 0.97f), verifier)
-        val score = scorer.score(ShortArray(64000), 64000)
+        val score = scorer.score(ShortArray(64000), 64000, 0)
         assertEquals(0.97f, score.detectorPeak, 0f)
         assertEquals(0.9f, score.verifierScore!!, 0f)
         assertTrue(score.wouldWake)
@@ -319,14 +472,14 @@ class NodeHandsFreeMusicTestTest {
         assertEquals(HandsFreeWakeVerifier.PRE_SAMPLES, verifier.candidate)
         // An early event: no pre-roll to take, and the window ends where the audio ends.
         val early = Verifier(0.9f)
-        HandsFreeMusicScorer(Detector(3000, 0.9f), early).score(ShortArray(4000), 4000)
+        HandsFreeMusicScorer(Detector(3000, 0.9f), early).score(ShortArray(4000), 4000, 0)
         assertEquals(4000, early.size)
         assertEquals(3000, early.candidate)
     }
 
     @Test fun noDetectorEventMeansNoVerifierAndNoWake() {
         val verifier = Verifier(0.99f)
-        val score = HandsFreeMusicScorer(Detector(-1, 0.31f), verifier).score(ShortArray(20000), 20000)
+        val score = HandsFreeMusicScorer(Detector(-1, 0.31f), verifier).score(ShortArray(20000), 20000, 0)
         assertEquals(0.31f, score.detectorPeak, 0f)
         assertNull(score.verifierScore)
         assertFalse(score.wouldWake)
@@ -334,18 +487,18 @@ class NodeHandsFreeMusicTestTest {
     }
 
     @Test fun aWeakVerifierScoreMeansItWouldNotHaveWoken() {
-        val score = HandsFreeMusicScorer(Detector(8000, 0.9f), Verifier(0.2f)).score(ShortArray(20000), 20000)
+        val score = HandsFreeMusicScorer(Detector(8000, 0.9f), Verifier(0.2f)).score(ShortArray(20000), 20000, 0)
         assertNotNull(score.verifierScore)
         assertFalse(score.wouldWake)
-        val noVerifier = HandsFreeMusicScorer(Detector(8000, 0.9f), null).score(ShortArray(20000), 20000)
+        val noVerifier = HandsFreeMusicScorer(Detector(8000, 0.9f), null).score(ShortArray(20000), 20000, 0)
         assertTrue(noVerifier.wouldWake)
     }
 
     @Test fun theDetectorStartsEveryCallFromAResetAndNotFromThePreviousOne() {
         val detector = Detector(100, 0.5f)
         val scorer = HandsFreeMusicScorer(detector, null)
-        scorer.score(ShortArray(2000), 2000)
-        scorer.score(ShortArray(2000), 2000)
+        scorer.score(ShortArray(2000), 2000, 0)
+        scorer.score(ShortArray(2000), 2000, 0)
         assertEquals(2, detector.resets)
     }
 

@@ -85,3 +85,15 @@ test('every reason code is plain Portuguese and an unknown one falls back to a s
   assert.equal(reasonText('anything'), reasonText('unexpected'));
   assert.equal(reasonText(null), reasonText('unexpected'));
 });
+
+test('the summary says when the music stopped mid-way or woke her alone, and only then', () => {
+  const state = parseMusicTestState(musicTestFixture().state ?? musicTestFixture());
+  const plain = summarize(state.result).flatMap(row => row.lines).join('\n');
+  assert.ok(!plain.includes('A música parou') && !plain.includes('também acordaria'));
+  const ways = state.result.ways.map(way => (way.unavailable ? way : { ...way, musicAloneWakes: true, changes: { ...way.changes, playerStopped: true } }));
+  const text = summarize({ ...state.result, ways }).flatMap(row => row.lines).join('\n');
+  assert.match(text, /A música parou no meio desta etapa/);
+  assert.match(text, /a Aegis também acordaria/);
+  const lost = summarize({ ...state.result, ways: [{ ...state.result.ways[0], unavailable: 'silenced' }] })[0].lines[0];
+  assert.match(lost, /tomou o microfone/);
+});

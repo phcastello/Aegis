@@ -100,7 +100,7 @@ try {
     await screen.first().waitFor();
     assert.ok(!(await operations()).some(name => name === 'musicTestStart'), 'nothing starts by itself');
     assert.equal(await page.locator('.music-test-steps li').count(), 3);
-    await page.getByText('Leva uns 5 minutos', { exact: false }).waitFor();
+    await page.getByText('Leva uns 6 minutos', { exact: false }).waitFor();
     await page.getByText('Nada é gravado', { exact: false }).waitFor();
     const start = page.getByRole('button', { name: 'Começar o teste', exact: true });
     assert.equal(await start.isEnabled(), true);

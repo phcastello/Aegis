@@ -34,7 +34,36 @@ internal interface MusicCapture : AutoCloseable {
     fun read(buffer: ShortArray, count: Int): Int
     /** Flags the platform reports about this capture (effect enabled, silenced, ...). Never audio. */
     fun facts(): Map<String, Any>
+    /** A closed code when this capture no longer measures what its way promises (silenced, effect lost, ...). */
+    fun problem(): String?
 }
+
+/** One capture whose facts and problems come from live probes, so a test can drive the same code the phone runs. */
+internal class ProbedCapture(
+    private val source: (ShortArray, Int) -> Int,
+    private val routed: () -> Int,
+    private val effectActive: () -> Boolean,
+    private val silenced: () -> Boolean,
+    private val lost: () -> String? = { null },
+    private val release: () -> Unit
+) : MusicCapture {
+    override fun read(buffer: ShortArray, count: Int) = source(buffer, count)
+    override fun facts(): Map<String, Any> = linkedMapOf("routed" to routed(), "effect" to effectActive(), "silenced" to silenced())
+    override fun problem(): String? = if (silenced()) "silenced" else lost()
+    override fun close() = release()
+}
+
+/** Same rule as hands-free (NodeHandsFree.microphoneBlocked) for the audio mode: only the way's own communication mode may be on. */
+internal fun musicMicrophoneBlocked(mode: Int, muted: Boolean, allowCommunication: Boolean): Boolean =
+    muted || (mode != MODE_NORMAL && !(allowCommunication && mode == MODE_COMMUNICATION))
+
+internal fun musicCallRinging(mode: Int) = mode == MODE_RINGTONE || mode == MODE_CALL
+
+// Values of android.media.AudioManager.MODE_*, kept here so this file stays free of the platform.
+private const val MODE_NORMAL = 0
+private const val MODE_RINGTONE = 1
+private const val MODE_CALL = 2
+private const val MODE_COMMUNICATION = 3
 
 internal sealed class MusicOpen {
     class Ready(val capture: MusicCapture) : MusicOpen()
@@ -47,6 +76,8 @@ internal data class MusicReference(val consent: Boolean, val hits: Int, val trie
 internal interface MusicTestHost {
     /** Null when the test may start, otherwise a closed reason code. */
     fun readiness(): String?
+    /** True while a call is ringing or answered. The way's own communication mode is not a call. */
+    fun inCall(): Boolean
     fun state(): MusicAudioState
     fun reference(): MusicReference
     /** Pauses the normal hands-free listening. False when the assistant is busy. */
@@ -60,7 +91,8 @@ internal interface MusicTestHost {
 internal data class MusicCallScore(val detectorPeak: Float, val verifierScore: Float?, val wouldWake: Boolean)
 
 internal interface MusicScorer : AutoCloseable {
-    fun score(window: ShortArray, count: Int): MusicCallScore
+    /** [audio] holds the prompt first and the call after it; detections before [from] belong to the prompt and are ignored. */
+    fun score(audio: ShortArray, count: Int, from: Int): MusicCallScore
 }
 
 internal interface MusicDetectorPort {
@@ -80,15 +112,15 @@ internal class HandsFreeMusicScorer(
     private val verifier: MusicVerifierPort?,
     private val onClose: () -> Unit = {}
 ) : MusicScorer {
-    override fun score(window: ShortArray, count: Int): MusicCallScore {
+    override fun score(audio: ShortArray, count: Int, from: Int): MusicCallScore {
         check(detector.reset()) { "detector_reset" }
         var event = -1L
         var fed = 0
         while (fed < count) {
             val n = min(BLOCK, count - fed)
-            val result = detector.process(window.copyOfRange(fed, fed + n), n)
+            val result = detector.process(audio.copyOfRange(fed, fed + n), n)
             check(result != -2L) { "detector_inference" }
-            if (result >= 0 && event < 0) event = result
+            if (result >= from && event < 0) event = result
             fed += n
         }
         val peak = detector.peak().let { if (it.isFinite()) it else 0f }
@@ -96,7 +128,7 @@ internal class HandsFreeMusicScorer(
         val at = event.toInt().coerceIn(0, count)
         val from = max(0, at - HandsFreeWakeVerifier.PRE_SAMPLES)
         val to = min(count, at + HandsFreeWakeVerifier.POST_SAMPLES)
-        val checked = verifier?.score(window.copyOfRange(from, to), to - from, at - from)
+        val checked = verifier?.score(audio.copyOfRange(from, to), to - from, at - from)
         return MusicCallScore(peak, checked, checked == null || checked >= verifier!!.threshold)
     }
 
@@ -106,7 +138,7 @@ internal class HandsFreeMusicScorer(
 }
 
 internal class MusicStopped(val why: String) : RuntimeException(why, null, false, false)
-private class MusicCaptureFailed : RuntimeException("capture_failed", null, false, false)
+private class MusicCaptureFailed(val code: String = "capture_failed") : RuntimeException(code, null, false, false)
 
 internal class HandsFreeMusicTest(
     private val host: MusicTestHost,
@@ -121,6 +153,9 @@ internal class HandsFreeMusicTest(
         var facts: Map<String, Any> = emptyMap()
         var musicAloneDb: Double? = null
         var musicAlonePeakDb: Double? = null
+        /** Control: the music alone, with nobody calling, went through the same detector and verifier. */
+        var musicAloneWakes = false
+        var playerDropped = false
         val calls = mutableListOf<Call>()
         var before: MusicAudioState? = null
         var during: MusicAudioState? = null
@@ -133,10 +168,13 @@ internal class HandsFreeMusicTest(
         const val RATE = 16000
         const val SETTLE_SECONDS = 2
         const val MUSIC_SECONDS = 4
+        /** Between two calls at the same distance. */
         const val PROMPT_SECONDS = 2
+        /** When the distance changes he has to walk. */
+        const val PROMPT_MOVE_SECONDS = 5
         const val CALL_SECONDS = 4
         const val PAUSE_MS = 3000L
-        const val QUESTION_MS = 12000L
+        const val QUESTION_MS = 25000L
         val DISTANCES = listOf(1, 2, 3)
         val ANSWERS = setOf("same", "little", "much")
         const val SCHEMA = 1
@@ -179,6 +217,10 @@ internal class HandsFreeMusicTest(
     private var initial: MusicAudioState? = null
     private var restored: JSONObject? = null
     private var restoreFailed = false
+    private var outcome = "failed"
+    private var outcomeReason: String? = null
+    private var watched: WayResult? = null
+    private var ticks = 0
     private val totalWays = MusicWay.values().size
 
     fun cancel(why: String) { if (cancelReason == null) cancelReason = why }
@@ -189,7 +231,10 @@ internal class HandsFreeMusicTest(
         return true
     }
 
-    private fun checkCancelled() { cancelReason?.let { throw MusicStopped(it) } }
+    private fun checkCancelled() {
+        cancelReason?.let { throw MusicStopped(it) }
+        if (host.inCall()) throw MusicStopped("in_call")
+    }
 
     private fun step(kind: String, seconds: Int = 0, distance: Int = 0, attempt: Int = 0) {
         stepKind = kind; stepSeconds = seconds; stepDistance = distance; stepAttempt = attempt
@@ -213,13 +258,17 @@ internal class HandsFreeMusicTest(
             val order = MusicWay.values().toMutableList().also { Collections.shuffle(it, random) }
             for ((index, way) in order.withIndex()) {
                 checkCancelled()
-                if (index > 0) { step("pause"); pause(PAUSE_MS) }
+                if (index > 0) {
+                    step("pause"); pause(PAUSE_MS)
+                    // A call, or a muted microphone, since the last way: stop before anything touches the audio mode.
+                    host.readiness()?.let { throw MusicStopped(it) }
+                }
                 wayNumber = index + 1
                 measure(way, index, scorer)
             }
-            status = "finished"
+            outcome = "finished"
         } catch (stop: MusicStopped) {
-            status = "stopped"; reason = stop.why
+            outcome = "stopped"; outcomeReason = stop.why
         } catch (_: Throwable) {
             fail("unexpected")
         } finally {
@@ -228,12 +277,13 @@ internal class HandsFreeMusicTest(
             if (listening) try { host.releaseListening() } catch (_: Throwable) { restoreFailed = true }
             try { host.keepScreenOn(false) } catch (_: Throwable) {}
             try { checkRestored() } catch (_: Throwable) { restoreFailed = true }
-            if (status == "running") status = "failed"
+            // Only now: the screen stops polling at the first final status and must then see the restoration too.
+            reason = outcomeReason; status = outcome
             step("done")
         }
     }
 
-    private fun fail(code: String) { status = "failed"; reason = code }
+    private fun fail(code: String) { outcome = "failed"; outcomeReason = code }
 
     private fun checkRestored() {
         val before = initial ?: return
@@ -250,6 +300,7 @@ internal class HandsFreeMusicTest(
     private fun measure(way: MusicWay, order: Int, scorer: MusicScorer) {
         val result = WayResult(way, order)
         results.add(result)
+        watched = result
         result.before = host.state()
         step("opening")
         try {
@@ -257,30 +308,38 @@ internal class HandsFreeMusicTest(
                 is MusicOpen.Unavailable -> result.unavailable = open.reason
                 is MusicOpen.Ready -> open.capture.use { capture -> record(capture, result, scorer) }
             }
-        } catch (_: MusicCaptureFailed) {
-            result.unavailable = "capture_failed"
+        } catch (lost: MusicCaptureFailed) {
+            result.unavailable = lost.code
+            result.calls.clear()
         }
         result.after = host.state()
         ask(result)
     }
 
     private fun record(capture: MusicCapture, result: WayResult, scorer: MusicScorer) {
-        result.facts = capture.facts()
-        step("settle", SETTLE_SECONDS)
-        read(capture, SETTLE_SECONDS, keep = false)
-        result.during = host.state()
-        step("music", MUSIC_SECONDS)
-        val music = read(capture, MUSIC_SECONDS, keep = true)
-        levels(music, music.size).let { result.musicAloneDb = it.first; result.musicAlonePeakDb = it.second }
-        for (distance in DISTANCES) for (attempt in 1..callsPerDistance) {
-            step("prompt", PROMPT_SECONDS, distance, attempt)
-            read(capture, PROMPT_SECONDS, keep = false)
-            step("call", CALL_SECONDS, distance, attempt)
-            val window = read(capture, CALL_SECONDS, keep = true)
-            val (rms, peak) = levels(window, window.size)
-            result.calls.add(Call(distance, attempt, rms, peak, scorer.score(window, window.size)))
+        try {
+            step("settle", SETTLE_SECONDS)
+            read(capture, SETTLE_SECONDS, keep = false)
+            result.during = host.state()
+            step("music", MUSIC_SECONDS)
+            val music = read(capture, MUSIC_SECONDS, keep = true)
+            levels(music, music.size).let { result.musicAloneDb = it.first; result.musicAlonePeakDb = it.second }
+            result.musicAloneWakes = scorer.score(music, music.size, 0).wouldWake
+            for (distance in DISTANCES) for (attempt in 1..callsPerDistance) {
+                val lead = if (attempt == 1) PROMPT_MOVE_SECONDS else PROMPT_SECONDS
+                step("prompt", lead, distance, attempt)
+                // The detector hears the prompt too, as in real listening; only the call window counts.
+                val prompt = read(capture, lead, keep = true)
+                step("call", CALL_SECONDS, distance, attempt)
+                val window = read(capture, CALL_SECONDS, keep = true)
+                val (rms, peak) = levels(window, window.size)
+                result.calls.add(Call(distance, attempt, rms, peak, scorer.score(prompt + window, prompt.size + window.size, prompt.size)))
+            }
+            result.duringEnd = host.state()
+        } finally {
+            // Read again at the end: the first read can come before the platform reports the recording.
+            try { result.facts = capture.facts() } catch (_: RuntimeException) {}
         }
-        result.duringEnd = host.state()
     }
 
     private fun read(capture: MusicCapture, seconds: Int, keep: Boolean): ShortArray {
@@ -292,6 +351,8 @@ internal class HandsFreeMusicTest(
             checkCancelled()
             val n = capture.read(chunk, min(chunk.size, total - done))
             if (n <= 0) throw MusicCaptureFailed()
+            capture.problem()?.let { throw MusicCaptureFailed(it) }
+            if (++ticks % 12 == 0 && !host.state().playerActive) watched?.playerDropped = true
             if (keep) System.arraycopy(chunk, 0, out, done, n)
             done += n
             stepSeconds = (total - done + RATE - 1) / RATE
@@ -328,7 +389,7 @@ internal class HandsFreeMusicTest(
             .put("modeChanged", inside.any { it.mode != a.mode })
             .put("volumeChanged", inside.any { it.volume != a.volume || it.muted != a.muted })
             .put("routeChanged", inside.any { it.route != a.route })
-            .put("playerStopped", a.playerActive && inside.any { !it.playerActive })
+            .put("playerStopped", a.playerActive && (way.playerDropped || inside.any { !it.playerActive }))
     }
 
     /** Numbers and closed codes only. Safe to store and to send. */
@@ -347,6 +408,7 @@ internal class HandsFreeMusicTest(
                 .put("facts", JSONObject(way.facts))
                 .put("musicAloneDb", way.musicAloneDb?.let { number(it) } ?: JSONObject.NULL)
                 .put("musicAlonePeakDb", way.musicAlonePeakDb?.let { number(it) } ?: JSONObject.NULL)
+                .put("musicAloneWakes", way.musicAloneWakes)
                 // Negative: this way hears less of the music than the present capture does.
                 .put("musicVsMicDb", if (way.musicAloneDb != null && mic != null) number(way.musicAloneDb!! - mic) else JSONObject.NULL)
                 .put("calls", calls)

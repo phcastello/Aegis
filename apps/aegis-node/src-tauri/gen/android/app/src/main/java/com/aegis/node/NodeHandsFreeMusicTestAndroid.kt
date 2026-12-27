@@ -43,6 +43,8 @@ internal class AndroidMusicTestHost(private val context: Context, private val ac
         else -> null
     }
 
+    override fun inCall() = musicCallRinging(manager.mode)
+
     override fun state(): MusicAudioState {
         val route = StringBuilder("media=").append(handsFreeMediaSpeakerAnticipated(manager, handsFreeSpeechMediaAttributes()))
         if (Build.VERSION.SDK_INT >= 31) route.append(";comm=").append(manager.communicationDevice?.type ?: -1)
@@ -112,7 +114,7 @@ internal class AndroidMusicTestHost(private val context: Context, private val ac
         val record = record(source, null)
         val ok = try { started(record) } catch (error: RuntimeException) { record.release(); throw error }
         if (!ok) { record.release(); return MusicOpen.Unavailable("record_unavailable") }
-        return MusicOpen.Ready(Capture(record) { record.release() })
+        return MusicOpen.Ready(capture(record, { false }) { record.release() })
     }
 
     /** Maker's echo canceller on VOICE_COMMUNICATION, with the audio mode left alone. */
@@ -130,7 +132,8 @@ internal class AndroidMusicTestHost(private val context: Context, private val ac
             if (created.descriptor.uuid == AOSP_AEC || !created.hasControl()) return MusicOpen.Unavailable("no_maker_aec")
             if (created.setEnabled(true) != AudioEffect.SUCCESS || !created.enabled) return MusicOpen.Unavailable("aec_not_enabled")
             ready = true
-            return MusicOpen.Ready(Capture(record, created) { created.release(); record.release() })
+            val on = { created.hasControl() && created.enabled }
+            return MusicOpen.Ready(capture(record, on, { if (on()) null else "effect_lost" }) { created.release(); record.release() })
         } finally {
             if (!ready) { effect?.release(); record.release() }
         }
@@ -139,27 +142,22 @@ internal class AndroidMusicTestHost(private val context: Context, private val ac
     /** The shipped path: communication mode, speaker, VOICE_COMMUNICATION and the maker's canceller. */
     private fun withMode(): MusicOpen {
         var why = "mode_unavailable"
-        val audio = HandsFreeConversationAudio.tryOpen(context, { manager.isMicrophoneMute }, {}, onUnavailable = { why = it })
+        val audio = HandsFreeConversationAudio.tryOpen(context, { allow -> musicMicrophoneBlocked(manager.mode, manager.isMicrophoneMute, allow) }, {}, onUnavailable = { why = it })
             ?: return MusicOpen.Unavailable(why)
         val ok = try { started(audio.record) } catch (error: RuntimeException) { audio.close(); throw error }
         if (!ok) { audio.close(); return MusicOpen.Unavailable("record_unavailable") }
-        return MusicOpen.Ready(Capture(audio.record, null) { audio.close() })
+        return MusicOpen.Ready(capture(audio.record, { audio.usable() }, { audio.unavailableReason() }) { audio.close() })
     }
 
-    private class Capture(private val record: AudioRecord, private val effect: AcousticEchoCanceler? = null, private val release: () -> Unit) : MusicCapture {
-        override fun read(buffer: ShortArray, count: Int): Int = record.read(buffer, 0, count)
-        override fun facts(): Map<String, Any> {
-            val facts = linkedMapOf<String, Any>()
-            facts["routed"] = record.routedDevice?.type ?: -1
-            facts["effect"] = effect?.let { it.hasControl() && it.enabled } ?: false
-            if (Build.VERSION.SDK_INT >= 29) facts["silenced"] = record.activeRecordingConfiguration?.isClientSilenced == true
-            return facts
-        }
-        override fun close() {
-            try { record.stop() } catch (_: RuntimeException) {}
-            release()
-        }
-    }
+    private fun capture(record: AudioRecord, effectActive: () -> Boolean, lost: () -> String? = { null }, release: () -> Unit) = ProbedCapture(
+        source = { buffer, count -> record.read(buffer, 0, count) },
+        routed = { record.routedDevice?.type ?: -1 },
+        effectActive = effectActive,
+        // Android delivers zeros while another app or a call holds the microphone; read() keeps returning counts.
+        silenced = { Build.VERSION.SDK_INT >= 29 && record.activeRecordingConfiguration?.isClientSilenced == true },
+        lost = lost,
+        release = { try { record.stop() } catch (_: RuntimeException) {}; release() }
+    )
 
     private companion object {
         const val TRIES = 10

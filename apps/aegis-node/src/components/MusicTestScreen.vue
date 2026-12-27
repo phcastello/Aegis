@@ -23,11 +23,13 @@ const stepText = computed(() => {
   if (!current) return { big: 'Preparando…', small: '' };
   const meters = `${current.distance} ${current.distance === 1 ? 'metro' : 'metros'}`;
   switch (current.kind) {
-    case 'music': return { big: 'Fique em silêncio', small: 'Só a música. Não fale.' };
-    case 'prompt': return { big: `Vá para ${meters} do celular`, small: `Prepare-se. Chamada ${current.attempt} de ${current.attempts}.` };
+    case 'music': return { big: 'Fique em silêncio', small: 'Só a música. Não fale. Depois você anda até o primeiro ponto.' };
+    case 'prompt': return current.attempt === 1
+      ? { big: `Vá para ${meters} do celular`, small: `Ande agora e fique parado. Chamada ${current.attempt} de ${current.attempts}.` }
+      : { big: `Continue a ${meters} do celular`, small: `Não ande. Chamada ${current.attempt} de ${current.attempts}.` };
     case 'call': return { big: 'Agora: diga “Aegis”', small: `A ${meters} do celular. Chamada ${current.attempt} de ${current.attempts}.` };
     case 'pause': return { big: 'Um instante', small: 'Já vem a próxima etapa. A música continua tocando.' };
-    case 'question': return { big: 'A música mudou?', small: 'Pense nesta última etapa.' };
+    case 'question': return { big: 'A música mudou?', small: 'Volte ao celular e responda. Pense nesta última etapa.' };
     case 'opening': case 'settle': return { big: 'Preparando o microfone', small: 'Deixe a música tocando. Fique em silêncio.' };
     default: return { big: 'Preparando…', small: '' };
   }
@@ -74,7 +76,7 @@ onBeforeUnmount(() => {
         <li>Deixe o celular onde você o deixa.</li>
         <li>Quando eu pedir, diga “Aegis” de longe: 1, 2 e 3 metros.</li>
       </ol>
-      <p class="music-test-note">Leva uns 5 minutos. Você pode parar quando quiser. Nada é gravado: ficam só números. Deixe a tela ligada.</p>
+      <p class="music-test-note">Leva uns 6 minutos. Você pode parar quando quiser. Nada é gravado: ficam só números. Deixe a tela ligada.</p>
       <p v-if="blocker" class="music-test-warn" role="alert">{{ blocker }}</p>
       <p v-if="failed" class="music-test-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
       <div class="music-test-actions">

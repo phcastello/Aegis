@@ -14,7 +14,7 @@ export interface MusicTestCall { distance: number; attempt: number; rmsDb: numbe
 export interface MusicTestChanges { modeChanged?: boolean; volumeChanged?: boolean; routeChanged?: boolean; playerStopped?: boolean }
 export interface MusicTestWay {
   way: 'mic' | 'voice_recognition' | 'communication_aec' | 'communication_aec_mode';
-  order: number; unavailable: string | null; musicAloneDb: number | null; musicVsMicDb: number | null;
+  order: number; unavailable: string | null; musicAloneDb: number | null; musicVsMicDb: number | null; musicAloneWakes: boolean;
   calls: MusicTestCall[]; changes: MusicTestChanges; answer: MusicTestAnswer | 'none' | null;
 }
 export interface MusicTestReference { consent: boolean; hits: number; tries: number; rmsDb: number | null }
@@ -53,7 +53,7 @@ function result(value: unknown): MusicTestResult {
     if (answer !== null && !['same', 'little', 'much', 'none'].includes(answer)) bad();
     return {
       way: way.way as MusicTestWay['way'], order: finite(way.order), unavailable: typeof way.unavailable === 'string' ? way.unavailable : null,
-      musicAloneDb: nullableNumber(way.musicAloneDb), musicVsMicDb: nullableNumber(way.musicVsMicDb), calls,
+      musicAloneDb: nullableNumber(way.musicAloneDb), musicVsMicDb: nullableNumber(way.musicVsMicDb), musicAloneWakes: way.musicAloneWakes === true, calls,
       changes: way.changes && typeof way.changes === 'object' ? way.changes as MusicTestChanges : {}, answer: answer as MusicTestWay['answer']
     };
   });
@@ -104,7 +104,7 @@ export const WAY_NAMES: Record<MusicTestWay['way'], string> = {
 const UNAVAILABLE: Record<string, string> = {
   no_maker_aec: 'este celular não tem cancelador de eco do fabricante', no_aec: 'este celular não tem cancelador de eco',
   sdk_too_old: 'o Android deste celular é antigo demais', capture_failed: 'o microfone parou de responder', record_unavailable: 'o microfone não abriu',
-  open_failed: 'não foi possível abrir', aec_not_enabled: 'o cancelador não ligou', native_aec_non_speaker_route: 'a música não está saindo pelo alto-falante do celular'
+  open_failed: 'não foi possível abrir', silenced: 'uma chamada ou outro aplicativo tomou o microfone no meio da etapa', effect_lost: 'o cancelador de eco desligou no meio da etapa', aec_not_enabled: 'o cancelador não ligou', native_aec_non_speaker_route: 'a música não está saindo pelo alto-falante do celular'
 };
 const ANSWERS: Record<string, string> = { same: 'Você disse que a música não mudou.', little: 'Você disse que a música mudou um pouco.', much: 'Você disse que a música mudou muito.', none: 'Você não respondeu se a música mudou.' };
 const DISTANCE = (m: number) => `${m} ${m === 1 ? 'metro' : 'metros'}`;
@@ -127,8 +127,10 @@ export function summarize(value: MusicTestResult): MusicTestSummary[] {
     lines.push(`No total: ${total} de ${way.calls.length}.`);
     if (way.musicAloneDb !== null) lines.push(`A música sozinha chega ao microfone a ${dB(way.musicAloneDb)}${way.way !== 'mic' && way.musicVsMicDb !== null ? `, ${dB(Math.abs(way.musicVsMicDb))} ${way.musicVsMicDb < 0 ? 'menos' : 'mais'} que hoje` : ''}.`);
     const changes = way.changes;
-    const moved = [changes.volumeChanged && 'o volume', changes.routeChanged && 'o caminho do som', changes.playerStopped && 'o tocador'].filter(Boolean);
+    const moved = [changes.volumeChanged && 'o volume', changes.routeChanged && 'o caminho do som'].filter(Boolean);
     lines.push(moved.length ? `O celular mudou ${moved.join(' e ')}.` : 'O celular não mudou volume nem caminho do som.');
+    if (changes.playerStopped) lines.push('A música parou no meio desta etapa. As chamadas dela podem não valer.');
+    if (way.musicAloneWakes) lines.push('Só com a música, sem ninguém falar, a Aegis também acordaria. Estas chamadas não provam nada.');
     if (way.answer) lines.push(ANSWERS[way.answer]);
     return { title: WAY_NAMES[way.way], lines };
   });
