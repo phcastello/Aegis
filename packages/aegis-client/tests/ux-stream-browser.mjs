@@ -194,11 +194,17 @@ let assertions = 0;
 const equal = (actual, expected, message) => { assert.equal(actual, expected, message); assertions++; };
 const ok = (value, message) => { assert.ok(value, message); assertions++; };
 async function checkAttachmentPreviews(page, platform, width) {
-  const add = page.getByRole('button', { name: 'Anexar arquivos', exact: true });
+  const add = page.getByRole('button', { name: 'Anexar', exact: true });
   const list = page.getByRole('list', { name: 'Anexos da mensagem' });
   const textarea = page.getByRole('textbox', { name: 'Mensagem', exact: true });
   const [addBox, textBox] = await Promise.all([add.boundingBox(), textarea.boundingBox()]);
-  ok(addBox.x + addBox.width <= textBox.x + 1, 'add button appears to the left of the text field');
+  if (platform === 'android') ok(addBox.x + addBox.width <= textBox.x + 1, 'add button appears to the left of the text field');
+  else {
+    // A computer always shows two rows: the text on top, the buttons below it with "+" first.
+    const sendBox = await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).boundingBox();
+    ok(addBox.y >= textBox.y + textBox.height - 1, 'add button appears below the text field');
+    ok(Math.abs(addBox.x - textBox.x) <= 1 && addBox.x + addBox.width <= sendBox.x + 1, 'add button starts the row, left of the send button');
+  }
   ok(await add.evaluate(button => {
     if (button.textContent.trim() === '+') return true;
     const svg = button.querySelector('svg');
@@ -224,6 +230,8 @@ async function checkAttachmentPreviews(page, platform, width) {
   ];
   const chooser = page.waitForEvent('filechooser');
   await add.click();
+  // Touch devices open the menu first; a computer goes straight to the files chooser.
+  if (platform === 'android') await page.getByRole('menuitem', { name: 'Arquivos', exact: true }).click();
   await (await chooser).setFiles(files);
   await list.waitFor();
   equal(await list.getByRole('listitem').count(), 3, 'each file gets its own preview card');
@@ -446,7 +454,8 @@ try {
       const inputlessReading = await scroll();
       streaming.token('Tokens enquanto a rolagem assistiva está pausada.\n\n'); await delay(120);
       ok(Math.abs((await scroll()).top - inputlessReading.top) <= 2, 'scrollbar or assistive upward movement suspends following without wheel events');
-      await page.locator('.messages').evaluate(el => { el.scrollTop = el.scrollHeight; }); await delay(80);
+      // The text grows in the same instant as the return, before the scroll event.
+      await page.locator('.messages').evaluate(el => { el.scrollTop = el.scrollHeight; el.querySelector('.message-row:last-of-type').style.paddingBottom = '40px'; }); await delay(80);
       streaming.token('Acompanhamento retomado pela rolagem assistiva.\n\n'); await delay(120);
       await page.locator('.messages').getByText('Acompanhamento retomado pela rolagem assistiva.', { exact: true }).waitFor();
       await page.waitForFunction(() => { const el = document.querySelector('.messages'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 4; });
@@ -509,7 +518,7 @@ try {
           window.dispatchEvent(new Event('aegis-shared-attachments'));
         }, zipBase64);
       } else {
-        await page.locator('input[type=file]').setInputFiles({ name: 'aula.zip', mimeType: 'application/zip', buffer: Buffer.from(zipBase64, 'base64') });
+        await page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles({ name: 'aula.zip', mimeType: 'application/zip', buffer: Buffer.from(zipBase64, 'base64') });
       }
       await page.getByRole('button', { name: 'Remover aula.zip' }).waitFor();
       equal(await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).isEnabled(), true, 'a file-only turn can be sent');
@@ -524,7 +533,8 @@ try {
       await select('Beta'); await select('Alfa');
       equal(await composer().inputValue(), 'Texto recuperável antes da aceitação', 'recoverable prompt remains associated with its conversation');
       const retried = await send('Texto recuperável antes da aceitação');
-      equal(retried.request.turnId, failedRequest.turnId, 'manual retry preserves the existing idempotency key');
+      // Only a lost connection keeps the turn ID (chat-edit-browser covers it); a server answer ends it.
+      ok(retried.request.turnId && retried.request.turnId !== failedRequest.turnId, 'manual retry after a server answer uses a new idempotency key');
       assert.deepEqual(retried.request.attachmentUploadIds, failedRequest.attachmentUploadIds);
       equal(fixture.uploads.size, uploadCount, 'a chat retry reuses the uploaded ZIP');
       equal(uploadedZip.count, chunkCount, 'a chat retry does not resend acknowledged chunks');
@@ -569,7 +579,7 @@ try {
 
       if (width === 1440) {
         const names = Array.from({ length: 18 }, (_, n) => `nota-${n}.txt`);
-        await page.locator('.composer input[type=file]').setInputFiles(names.map(name => ({
+        await page.locator('.composer input[aria-label="Selecionar arquivos"]').setInputFiles(names.map(name => ({
           name, mimeType: 'text/plain', buffer: Buffer.from(name),
         })));
         await page.evaluate(() => {
@@ -581,7 +591,7 @@ try {
         });
         const previews = page.getByRole('list', { name: 'Anexos da mensagem' });
         equal(await previews.getByRole('listitem').count(), 20, 'file picker, clipboard and drag-and-drop share the same allowance');
-        await page.locator('.composer input[type=file]').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('extra') });
+        await page.locator('.composer input[aria-label="Selecionar arquivos"]').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('extra') });
         await page.getByText('Adicione até 20 anexos por mensagem.').waitFor();
         equal(await previews.getByRole('listitem').count(), 20, 'a rejected 21st file preserves the rest of the draft');
         const batch = await send('Leia os vinte anexos.');
@@ -594,11 +604,11 @@ try {
         const resize = size => { const fd = openSync(path, 'w'); try { ftruncateSync(fd, size); } finally { closeSync(fd); } };
         try {
           resize(limit + 1);
-          await page.locator('input[type=file]').setInputFiles(path);
+          await page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles(path);
           await page.getByText('limite.bin excede 512 MiB por arquivo.').waitFor();
           fixture.holdChunk(1);
           resize(limit);
-          await page.locator('input[type=file]').setInputFiles(path);
+          await page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles(path);
           await page.getByRole('button', { name: 'Remover limite.bin' }).waitFor();
           await page.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
           await page.waitForFunction(() => document.querySelector('.messages')?.textContent.includes('Enviando limite.bin'));
@@ -706,7 +716,7 @@ try {
         equal(await restored.getByRole('button', { name: 'Enviar mensagem', exact: true }).isEnabled(), true, 'composer remains usable after missing-history restoration');
       } finally { await restored.close(); }
       if (width <= 900 && await page.locator('#conversation-sidebar').evaluate(el => !el.inert)) await page.getByRole('button', { name: 'Fechar histórico', exact: true }).click();
-      await page.locator('input[type=file]').setInputFiles({ name: 'gravacao.webm', mimeType: 'application/octet-stream', buffer: videoBytes });
+      await page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles({ name: 'gravacao.webm', mimeType: 'application/octet-stream', buffer: videoBytes });
       const videoTurn = await send('Em que momento aparece a tela azul?');
       videoTurn.accept();
       videoTurn.token(`A gravação mostra azul em [00:02](aegis-video:${videoUser}/${videoFile}#t=2). ` +

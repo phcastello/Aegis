@@ -823,6 +823,66 @@ const scenarios = {
     equal(await composer(page).inputValue(), 'segunda corrigida', 'its text waits in the bar');
   },
 
+  async 'stopping an edit whose file is still uploading keeps it as an edit'(page, state) {
+    state.plans = ['live'];
+    let release;
+    state.uploadGate = new Promise(resolve => { release = resolve; });
+    await composer(page).fill('rascunho');
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await attach(page, 'da-edicao.txt');
+    await sendButton(page).click();
+    await userRow(page, 'primeira corrigida').waitFor({ timeout: 15000 });
+    await page.waitForTimeout(800);
+    await sendButton(page).click();
+    await page.locator('.composer-edit').waitFor({ timeout: 15000 });
+    equal(await userRow(page, 'primeira pergunta').count(), 1, 'the original message is back');
+    equal(await userRow(page, 'segunda pergunta').count(), 1, 'and so is what follows it');
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the text is back as an edit');
+    release();
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    equal(state.runs[0].body.replaceMessageId, 'm1', 'sending again replaces instead of duplicating');
+    equal(state.runs[0].body.attachmentUploadIds?.join(), 'up-da-edicao.txt', 'with its file');
+    equal(await composer(page).inputValue(), 'rascunho', 'and the draft comes back');
+  },
+
+  async 'files already in the bar wait with the draft while an edit is open'(page, state) {
+    state.plans = ['live'];
+    await composer(page).fill('rascunho');
+    await attach(page, 'do-rascunho.txt');
+    await page.locator('.attachment-preview').waitFor({ timeout: 15000 });
+    await pencil(page, 'segunda pergunta').click();
+    equal(await page.locator('.attachment-preview').count(), 0, 'the edit starts without the draft file');
+    await pencil(page, 'primeira pergunta').click();
+    equal(await composer(page).inputValue(), 'primeira pergunta', 'another pencil opens its own message');
+    await page.locator('button[aria-label="Cancelar edição"]').click();
+    equal(await composer(page).inputValue(), 'rascunho', 'cancelling brings the draft back');
+    equal(await page.locator('.attachment-preview').count(), 1, 'with its file, once');
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    equal(state.runs[0].body.attachmentUploadIds, undefined, 'the edit does not take the draft file');
+    equal(await page.locator('.attachment-preview').count(), 1, 'which still waits in the bar');
+  },
+
+  async 'the reply target of the draft does not go with an edit'(page, state) {
+    state.plans = ['success', 'success'];
+    await page.evaluate(() => window.__chatView.value.openConversation('c1', 'p1'));
+    await page.waitForTimeout(500);
+    await composer(page).fill('sim');
+    await pencil(page, 'segunda pergunta').click();
+    await composer(page).fill('segunda corrigida');
+    await sendButton(page).click();
+    await waitAnswer(page);
+    equal(state.bodies[0].replyToMessageId, undefined, 'the edit is not a reply to the notice');
+    equal(await composer(page).inputValue(), 'sim', 'the draft is back');
+    await sendButton(page).click();
+    for (let i = 0; i < 100 && state.bodies.length < 2; i++) await page.waitForTimeout(50);
+    equal(state.bodies[1].replyToMessageId, 'p1', 'and still answers the notice');
+  },
+
   async 'stopping an upload while an edit is open keeps the stopped text out of the edit'(page, state) {
     let release;
     state.uploadGate = new Promise(resolve => { release = resolve; });

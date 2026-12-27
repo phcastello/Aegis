@@ -88,8 +88,8 @@ type ConversationContext = {
   researchActive: boolean;
   researchSites: Map<string, number>;
   retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null; replaceMessageId: string | null } | null;
-  // stash: the draft typed before the edit, back in the composer on cancel or send. files and replyToMessageId: the same for what the stop
-  // of a running answer gave back or what arrived during it.
+  // What waits while the edit uses the bar: the draft (stash), its files and reply target, plus what a stopped or failed send gave back.
+  // It returns to the bar on cancel or send.
   editing: { messageId: string; stash: string; files: DraftAttachment[]; replyToMessageId: string | null } | null;
 };
 function createConversationContext(id: string | null = null, draft = loadDraft(id)): ConversationContext {
@@ -217,6 +217,8 @@ const MAX_CONCURRENT_TURNS = 3;
 type ActiveTurn = {
   id: string; owner: ConversationContext; user: LocalChatMessage; assistant: LocalChatMessage;
   controller: AbortController; accepted: boolean; uploading: boolean; status: 'thinking' | 'responding';
+  // Of an edit or resend: the message it replaces and what was on screen before it.
+  replaced: { id: string; before: LocalChatMessage[] } | null;
 };
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
@@ -582,8 +584,9 @@ function handleMessagesScroll(): void {
   // events. Stable geometry distinguishes them from reflow/keyboard resizing.
   const stableGeometry = measuredScrollOwner === selected.value && container.scrollHeight === lastScrollHeight && container.clientHeight === lastViewportHeight;
   const movingUp = top < lastScrollTop - 1;
-  const upwardDuringGrowth = measuredScrollOwner === selected.value && top < lastScrollTop - 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
-  const userScroll = recentInput || stableGeometry || upwardDuringGrowth;
+  // A growing tail moves scrollTop neither way, so a jump during growth is the user's, up or back to the end.
+  const jumpDuringGrowth = measuredScrollOwner === selected.value && Math.abs(top - lastScrollTop) > 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
+  const userScroll = recentInput || stableGeometry || jumpDuringGrowth;
   if (!ownScroll && userScroll && movingUp) selected.value.following = false;
   if (nearEnd && !ownScroll && userScroll && !movingUp && (recentInput ? manualDirection >= 0 : top > lastScrollTop + 1)) selected.value.following = true;
   measuredScrollOwner = selected.value;
@@ -1630,10 +1633,18 @@ const editNotice = computed(() => {
 function startEdit(message: LocalChatMessage): void {
   const owner = selected.value;
   if (sentEdit.value || !canEditMessage(message)) return;
-  owner.editing = { files: [], replyToMessageId: null, stash: owner.draft, ...owner.editing, messageId: message.serverId ?? message.id };
-  owner.draft = message.content;
+  cancelEdit();
+  openEdit(owner, message.serverId ?? message.id, message.content, [], null);
   resizeComposer();
   void nextTick(() => composerInput.value?.focus());
+}
+
+// The edit takes the bar; the draft, its files and its reply target wait aside.
+function openEdit(owner: ConversationContext, messageId: string, content: string, files: DraftAttachment[], replyToMessageId: string | null): void {
+  owner.editing = { messageId, stash: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  owner.draft = content;
+  owner.files = files.slice();
+  owner.replyToMessageId = replyToMessageId;
 }
 
 function cancelEdit(): void {
@@ -1747,7 +1758,8 @@ async function handleSubmit(resendId?: string): Promise<void> {
   const assistantMessage = createLocalAssistantMessage(owner.id);
   const controller = new AbortController();
   const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
-    accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking' });
+    accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking',
+    replaced: replaceMessageId ? { id: replaceMessageId, before: messagesBeforeEdit } : null });
   activeTurns.set(turnId, turn);
   // Consume the submitted draft, including the unsaved-conversation slot.
   if (newConversation === owner) newConversation = createConversationContext(null, '');
@@ -1874,14 +1886,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
         if (!resendId || outcome === 'gone') setAside(owner.editing, content, files, replyToMessageId);
       } else if (replaceMessageId && outcome !== 'gone' && !superseded) {
         // A refused edit or resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
-        owner.editing = resendId
-          ? { messageId: resendId, stash: owner.draft, files: [], replyToMessageId: null }
-          : { messageId: replaceMessageId, stash: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
-        owner.draft = content;
-        if (!resendId) {
-          owner.files = files.slice();
-          owner.replyToMessageId = replyToMessageId;
-        }
+        openEdit(owner, replaceMessageId, content, files, replyToMessageId);
       } else {
         owner.draft = [content, owner.draft].filter(Boolean).join('\n');
         owner.files = [...files, ...owner.files];
@@ -1922,9 +1927,10 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, s
   if (turn.uploading && turn.owner.retry) {
     const { files, content, replyToMessageId } = turn.owner.retry;
     const owner = turn.owner;
-    owner.messages = owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
+    owner.messages = turn.replaced?.before ?? owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
     if (reason === 'user_stop') {
       if (owner.editing) setAside(owner.editing, content, files, replyToMessageId);
+      else if (turn.replaced) openEdit(owner, turn.replaced.id, content, files, replyToMessageId);
       else {
         owner.files = [...files, ...owner.files];
         owner.draft = [content, owner.draft].filter(Boolean).join('\n');
