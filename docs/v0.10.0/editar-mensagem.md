@@ -33,3 +33,7 @@ Diagnóstico de memória, "como você sabe disso" e a lista de contexto esquecid
 - Os arquivos da mensagem editada seguem com a nova mensagem e vão ao modelo na própria resposta da edição (ver [imagens](imagens.md)).
 - O título gerado não é recalculado quando a primeira mensagem é editada depois que o título já existe.
 - Não verificado em aparelho: o contrato é coberto por testes de servidor sobre PostgreSQL e memória.
+
+## Texto que ainda não foi enviado
+
+O que está sendo escrito fica guardado por conversa, só no aparelho, e volta quando o app é fechado e aberto de novo. Vale para textos de 6 a 99.999 caracteres. O texto some do aparelho quando a mensagem é enviada, quando é apagado da barra ou quando a conversa é excluída. Durante uma edição, o que fica guardado é o rascunho que estava na barra antes dela. Arquivos anexados ainda não enviados não são guardados. Se o espaço do aparelho acabar, os rascunhos mais antigos saem primeiro. O conteúdo não vai para o servidor nem para a memória da Aegis.

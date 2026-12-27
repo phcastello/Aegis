@@ -21,6 +21,7 @@ import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
+import { draftSaver, loadDraft } from '../services/draftStore';
 import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
@@ -90,8 +91,8 @@ type ConversationContext = {
   // stash: the draft typed before the edit, back in the composer on cancel or send.
   editing: { messageId: string; stash: string } | null;
 };
-function createConversationContext(id: string | null = null): ConversationContext {
-  return reactive({ id, messages: [], draft: '', replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
+function createConversationContext(id: string | null = null, draft = loadDraft(id)): ConversationContext {
+  return reactive({ id, messages: [], draft, replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
     loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, editing: null, toolMessage: null, toolState: null,
     researchActive: false, researchSites: new Map<string, number>() });
 }
@@ -148,6 +149,9 @@ const draft = computed({
     if (hadDraft && !hasDraft(owner)) owner.replyToMessageId = null;
   }
 });
+// During an edit the bar holds the edited message, so the draft to keep is the one set aside.
+const drafts = draftSaver();
+watch(() => [selected.value.id, selected.value.editing?.stash ?? selected.value.draft] as const, ([id, text]) => drafts.change(id, text));
 const isLoading = computed(() => selectedHasActiveTurn.value);
 const isRestoring = ref(false);
 const errorMessage = computed({ get: () => selected.value.error, set: value => { selected.value.error = value; } });
@@ -1191,10 +1195,11 @@ function applyRemoteConversationDeletion(id: string): void {
   summaryRevisions.set(id, ++summaryRevision);
   const owner = contexts.get(id);
   contexts.delete(id);
+  drafts.forget(id);
   conversations.value = conversations.value.filter(row => row.id !== id);
   let recovery: ConversationContext | undefined;
   if (owner && hasDraft(owner)) {
-    recovery = createConversationContext();
+    recovery = createConversationContext(null, '');
     recovery.draft = owner.draft;
     recovery.files = owner.files;
     unsentConversations.value = [...unsentConversations.value.filter(context => context !== owner), recovery];
@@ -1681,8 +1686,10 @@ async function handleSubmit(resendId?: string): Promise<void> {
     accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking' });
   activeTurns.set(turnId, turn);
   // Consume the submitted draft, including the unsaved-conversation slot.
-  if (newConversation === owner) newConversation = createConversationContext();
+  if (newConversation === owner) newConversation = createConversationContext(null, '');
   owner.draft = editing?.stash ?? '';
+  // Sent: a restart right now must not bring it back as a draft.
+  if (!owner.draft) drafts.forget(owner.id);
   if (!resendId) {
     owner.replyToMessageId = null;
     owner.files = [];
@@ -2246,6 +2253,7 @@ async function confirmDeleteConversation(): Promise<void> {
     pendingResearchReads.get(targetId)?.controller.abort();
     contexts.get(targetId)?.files.forEach(file => releaseAttachment(file, true));
     contexts.delete(targetId);
+    drafts.forget(targetId);
     conversations.value = conversations.value.filter((conversation) => conversation.id !== targetId);
     if (conversationId.value === targetId) {
       startNewConversation(false);
@@ -2365,6 +2373,7 @@ onMounted(() => {
   configureSpokenReminders();
   document.addEventListener('visibilitychange', serverForeground);
   document.addEventListener('visibilitychange', flushPresentationOnHidden);
+  document.addEventListener('visibilitychange', drafts.flush); window.addEventListener('pagehide', drafts.flush);
   window.addEventListener('focus', serverForeground);
   window.addEventListener('aegis-app-visibility', serverForeground);
   window.addEventListener('online', serverNetworkChanged);
@@ -2436,6 +2445,7 @@ onBeforeUnmount(() => {
   stopSpokenReminder();
   window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);
   document.removeEventListener('visibilitychange', flushPresentationOnHidden);
+  document.removeEventListener('visibilitychange', drafts.flush); window.removeEventListener('pagehide', drafts.flush); drafts.flush();
   for (const p of textPresentations.values()) clearTimeout(p.timer);
   textPresentations.clear(); nativeVoiceTurns.clear(); closedNativeVoiceTurns.clear();
   disposed = true;

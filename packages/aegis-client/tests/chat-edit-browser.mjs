@@ -173,6 +173,25 @@ async function waitError(page) {
 
 // Each scenario gets a fresh page; the plans queue decides what the fake server does per request.
 const scenarios = {
+  async 'what he was typing survives leaving the app, and is gone once sent'(page, state) {
+    await composer(page).fill('Ainda vou terminar este texto');
+    await page.waitForTimeout(500);
+    await page.reload();
+    await composer(page).waitFor();
+    equal(await composer(page).inputValue(), 'Ainda vou terminar este texto', 'the draft is back after a restart');
+    // An edit shows another text in the bar; the draft kept is still his own.
+    await editButtons(page).first().click();
+    await page.waitForTimeout(500);
+    await page.reload();
+    await composer(page).waitFor();
+    equal(await composer(page).inputValue(), 'Ainda vou terminar este texto', 'an edit does not replace the draft');
+    state.plans = ['success'];
+    await send(page, 'Ainda vou terminar este texto');
+    await waitAnswer(page);
+    await page.reload();
+    await composer(page).waitFor();
+    equal(await composer(page).inputValue(), '', 'a sent text does not come back');
+  },
   async 'failure after acceptance keeps the bubble and offers resend'(page, state, shotName) {
     state.plans = ['acceptedThenError', 'success'];
     await send(page, 'Quero ajuda com a agenda');
