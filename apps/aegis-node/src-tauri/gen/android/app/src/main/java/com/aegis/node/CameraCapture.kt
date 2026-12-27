@@ -36,11 +36,11 @@ internal object CameraCapture {
         return File(dir, name).takeIf { name.matches(NAME) && it.isFile }
     }
 
-    // Cancelled captures and empty files leave nothing behind and show no error.
+    // A cancelled capture leaves nothing behind and shows no error; a saved but empty file is unreadable.
     fun finish(dir: File, saved: Boolean, maxBytes: Long): Outcome {
         val file = claim(dir) ?: return Outcome.Cancelled
-        if (!saved || file.length() == 0L) { file.delete(); return Outcome.Cancelled }
-        if (file.length() > maxBytes) { file.delete(); return Outcome.Unreadable }
+        if (!saved) { file.delete(); return Outcome.Cancelled }
+        if (file.length() == 0L || file.length() > maxBytes) { file.delete(); return Outcome.Unreadable }
         return Outcome.Photo(file)
     }
 

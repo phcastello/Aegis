@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The camera app takes the photo (ACTION_IMAGE_CAPTURE): declaring CAMERA here would require granting it first. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Spoken reminders with the screen off: media foreground service, alarm-usage audio, and a full-screen fallback. -->

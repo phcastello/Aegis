@@ -41,11 +41,11 @@ class CameraCaptureTest {
     }
 
     @Test
-    fun emptyFileIsDiscardedWithoutError() {
+    fun savedEmptyFileIsUnreadable() {
         val dir = dir()
         val target = CameraCapture.begin(dir)
         target.createNewFile()
-        assertEquals(CameraCapture.Outcome.Cancelled, CameraCapture.finish(dir, saved = true, maxBytes = max))
+        assertEquals(CameraCapture.Outcome.Unreadable, CameraCapture.finish(dir, saved = true, maxBytes = max))
         assertFalse(target.exists())
     }
 
@@ -99,5 +99,30 @@ class CameraCaptureTest {
         CameraCapture.sweep(dir)
         assertFalse(stale.exists())
         assertTrue(pending.exists())
+    }
+
+    private fun source(relative: String): String {
+        val path = "src/main/$relative"
+        return listOf(File(path), File("app/$path"), File("apps/aegis-node/src-tauri/gen/android/app/$path"))
+            .first { it.isFile }.readText()
+    }
+
+    // The plugin singleton keeps its first activity forever; launching from it loses every photo after a recreation.
+    @Test
+    fun takePhotoLaunchesFromTheLiveActivity() {
+        val plugin = source("java/com/aegis/node/NodeNotificationsPlugin.kt")
+        val command = plugin.substringAfter("fun takePhoto").substringBefore("@Command fun takeSharedAttachments")
+        assertTrue(command.contains("PluginManager.activity as MainActivity"))
+        assertFalse(command.contains("activity as MainActivity)"))
+        assertFalse(command.contains("getUriForFile(activity"))
+    }
+
+    // ACTION_IMAGE_CAPTURE fails with a security error if the app declares CAMERA without it being granted.
+    @Test
+    fun manifestNeverDeclaresCameraPermission() {
+        val manifest = source("AndroidManifest.xml")
+        val camera = manifest.lines().filter { it.contains("permission.CAMERA") }
+        assertTrue(camera.isNotEmpty() && camera.all { it.contains("tools:node=\"remove\"") })
+        assertTrue(manifest.contains("android.media.action.IMAGE_CAPTURE"))
     }
 }
