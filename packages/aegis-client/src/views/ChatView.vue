@@ -141,7 +141,7 @@ const noticeMessageDates = computed(() => {
   });
 });
 const draft = computed({
-  get: () => selected.value.draft,
+  get: () => sentEdit.value?.draft ?? selected.value.draft,
   set: value => {
     const owner = selected.value;
     const hadDraft = hasDraft(owner);
@@ -220,9 +220,12 @@ type ActiveTurn = {
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
 const selectedHasActiveTurn = computed(() => !!selectedTurn.value);
-// Conversations whose running turn is being stopped to send an edit: a second send waits.
-const stoppingForEdit = shallowReactive(new Set<ConversationContext>());
+// An edit already sent, waiting for the running answer to stop. The bar shows it locked; what arrives meanwhile goes to the owner, for the next message.
+const stoppingForEdit = shallowReactive(new Map<ConversationContext, { draft: string; files: DraftAttachment[]; replyToMessageId: string | null }>());
+const sentEdit = computed(() => stoppingForEdit.get(selected.value) ?? null);
+const composerFiles = computed(() => sentEdit.value?.files ?? selected.value.files);
 let editSentAt = 0;
+const EDIT_STOP_TIMEOUT_MS = 8000;
 const hasActiveTurn = computed(() => activeTurns.size > 0);
 const turnStatus = computed(() => selectedTurn.value?.status ?? 'idle');
 const generatingConversationIds = computed(() => [...activeTurns.values()].flatMap(turn => turn.owner.id ? [turn.owner.id] : []));
@@ -362,7 +365,7 @@ function proactiveForeground(): void { void syncProactiveMessages(); void markVi
 watch(() => [conversationId.value, messages.value.length, isSidebarOpen.value, isRestoring.value], async () => { await nextTick(); observeProactiveMessages(); proactiveVisibilityChanged(); });
 
 const deletingSelectedConversation = computed(() => isDeletingConversation.value && deleteTarget.value?.id === conversationId.value);
-const canSend = computed(() => hasDraft(selected.value) && (!selectedHasActiveTurn.value || !!selected.value.editing) && !stoppingForEdit.has(selected.value) && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
+const canSend = computed(() => hasDraft(selected.value) && (!selectedHasActiveTurn.value || !!selected.value.editing) && !sentEdit.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
 // While an answer runs, the round button sends a pending edit (which stops the answer) and otherwise stops.
 const stopMode = computed(() => selectedHasActiveTurn.value && !(selected.value.editing && hasDraft(selected.value)));
 const showErrorMessage = computed(() => !!errorMessage.value && ![
@@ -374,6 +377,7 @@ const showErrorMessage = computed(() => !!errorMessage.value && ![
 watch(() => hasActiveTurn.value || transcription.isBusy.value || voice.isBusy.value, active => emit('activityChanged', active));
 const canStartRecording = computed(() =>
   !selectedHasActiveTurn.value &&
+  !sentEdit.value &&
   !isRestoring.value &&
   !deletingSelectedConversation.value &&
   !savingSpokenAction.value &&
@@ -903,13 +907,13 @@ async function pickGalleryMedia(): Promise<void> {
   void receiveSharedFiles();
 }
 
-function createLocalUserMessage(content: string, files: DraftAttachment[]): LocalChatMessage {
+function createLocalUserMessage(content: string, files: DraftAttachment[], conversation: string | null): LocalChatMessage {
   // Transport stores chunked files first and links after them. Match that history order
   // when reconciling the provisional message, even if the draft interleaved both kinds.
   const attachments = [...files.filter(file => file.kind === 'file'), ...files.filter(file => file.kind === 'link')];
   return reactive({
     id: createLocalMessageId(),
-    conversationId: conversationId.value ?? 'pending',
+    conversationId: conversation ?? 'pending',
     role: 'user',
     content,
     attachments: attachments.map(file => {
@@ -926,10 +930,10 @@ function createLocalUserMessage(content: string, files: DraftAttachment[]): Loca
   });
 }
 
-function createLocalAssistantMessage(): LocalChatMessage {
+function createLocalAssistantMessage(conversation: string | null): LocalChatMessage {
   return reactive({
     id: createLocalMessageId(),
-    conversationId: conversationId.value ?? 'pending',
+    conversationId: conversation ?? 'pending',
     role: 'assistant',
     content: '',
     createdAt: new Date().toISOString(),
@@ -1612,7 +1616,7 @@ const editNotice = computed(() => {
 
 function startEdit(message: LocalChatMessage): void {
   const owner = selected.value;
-  if (!canEditMessage(message)) return;
+  if (sentEdit.value || !canEditMessage(message)) return;
   owner.editing = { messageId: message.serverId ?? message.id, stash: owner.editing?.stash ?? owner.draft };
   owner.draft = message.content;
   resizeComposer();
@@ -1621,14 +1625,14 @@ function startEdit(message: LocalChatMessage): void {
 
 function cancelEdit(): void {
   const owner = selected.value;
-  if (!owner.editing) return;
+  if (!owner.editing || sentEdit.value) return;
   owner.draft = owner.editing.stash;
   owner.editing = null;
   resizeComposer();
 }
 
 function resendMessage(message: LocalChatMessage): void {
-  if (selectedHasActiveTurn.value || !canEditMessage(message)) return;
+  if (selectedHasActiveTurn.value || sentEdit.value || !canEditMessage(message)) return;
   const owner = selected.value;
   const keep = owner.draft;
   owner.draft = message.content;
@@ -1637,39 +1641,38 @@ function resendMessage(message: LocalChatMessage): void {
   owner.draft = keep;
 }
 
-// Stops the running turn of the owner so its edit can go out. The edit's own text and files stay in the composer; what the stop
-// gives back (a turn still uploading) waits in the stash and in `back`, never mixed with the edit.
+// Stops the running turn of the owner so its edit can go out, even if another conversation is opened meanwhile. What the stop gives
+// back (a turn still uploading) and what arrives during it wait in the stash and in the result, never mixed with the edit.
 async function stopForEdit(owner: ConversationContext): Promise<{ files: DraftAttachment[]; replyToMessageId: string | null } | null> {
   const turn = selectedTurn.value;
   const editing = owner.editing;
   if (!turn || !editing) return { files: [], replyToMessageId: null };
   const mine = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  stoppingForEdit.set(owner, mine);
   owner.draft = '';
   owner.files = [];
   owner.replyToMessageId = null;
-  stoppingForEdit.add(owner);
-  let stopped = false;
-  try { stopped = await stopActiveTurn('user_stop', turn); }
-  finally { stoppingForEdit.delete(owner); }
-  const back = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
-  editing.stash = [editing.stash, back.draft].filter(Boolean).join('\n');
+  const stopped = await stopActiveTurn('user_stop', turn, AbortSignal.timeout(EDIT_STOP_TIMEOUT_MS));
+  const back = { files: owner.files, replyToMessageId: owner.replyToMessageId };
+  editing.stash = [editing.stash, owner.draft].filter(Boolean).join('\n');
   owner.draft = mine.draft;
-  owner.files = stopped && selected.value === owner ? mine.files : [...back.files, ...mine.files];
+  owner.files = stopped ? mine.files : [...back.files, ...mine.files];
   owner.replyToMessageId = mine.replyToMessageId;
-  if (!stopped) owner.error = 'Não foi possível parar a resposta. Tente enviar de novo.';
+  stoppingForEdit.delete(owner);
   // The text stays in the composer as an edit; sending again goes on without a second stop.
-  return stopped && selected.value === owner ? { files: back.files, replyToMessageId: back.replyToMessageId } : null;
+  if (!stopped) owner.error = 'Não foi possível parar a resposta. Tente enviar de novo.';
+  return stopped && !deletedConversations.has(owner.id!) ? back : null;
 }
 
 async function handleSubmit(resendId?: string): Promise<void> {
   if (!canSend.value) return;
+  const owner = selected.value;
   let back: { files: DraftAttachment[]; replyToMessageId: string | null } | null = null;
-  if (!resendId && selectedHasActiveTurn.value && selected.value.editing) {
-    back = await stopForEdit(selected.value);
+  if (!resendId && selectedHasActiveTurn.value && owner.editing) {
+    back = await stopForEdit(owner);
     if (!back) return;
     editSentAt = Date.now();
   }
-  const owner = selected.value;
   const editing = resendId ? null : owner.editing;
   const replaceMessageId = resendId ?? editing?.messageId ?? null;
   const reminderAction = currentSpokenAction(owner);
@@ -1683,7 +1686,8 @@ async function handleSubmit(resendId?: string): Promise<void> {
     owner.error = 'Já há três conversas respondendo. Aguarde uma terminar para enviar.';
     return;
   }
-  stopPlayback();
+  const visible = selected.value === owner;
+  if (visible) stopPlayback();
   owner.revision++;
   const content = owner.draft.trim();
   // Resend sends only what belongs to the failed message: the files stay with it on the server, and the composer's files and reply target are not its own.
@@ -1697,15 +1701,17 @@ async function handleSubmit(resendId?: string): Promise<void> {
   }
   if (editing) owner.editing = null;
   unsentConversations.value = unsentConversations.value.filter(context => context !== owner);
-  cancelMemoryActivityPolling();
-  cancelRecording();
+  if (visible) {
+    cancelMemoryActivityPolling();
+    cancelRecording();
+  }
   const retry = owner.retry?.content === content && owner.retry.replyToMessageId === replyToMessageId &&
     owner.retry.replaceMessageId === replaceMessageId &&
     owner.retry.files.length === files.length &&
     files.every((file, index) => file === owner.retry!.files[index]) ? owner.retry : null;
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
-  const localMessage = createLocalUserMessage(content, files);
+  const localMessage = createLocalUserMessage(content, files, owner.id);
   // The server moves the files of a replaced message to the new one, after the new files; show them at once.
   const keptFiles = replaceMessageId ? messagesBeforeEdit.find(message => (message.serverId ?? message.id) === replaceMessageId)?.attachments : undefined;
   if (keptFiles?.length) {
@@ -1715,7 +1721,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
       ? { ...file, localPreviewUrl: chatAttachmentUrl(oldId, file.id, '?preview=true') } : file);
     localMessage.attachments = [...(localMessage.attachments ?? []), ...known];
   }
-  const assistantMessage = createLocalAssistantMessage();
+  const assistantMessage = createLocalAssistantMessage(owner.id);
   const controller = new AbortController();
   const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
     accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking' });
@@ -1732,11 +1738,11 @@ async function handleSubmit(resendId?: string): Promise<void> {
   owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
   owner.error = null;
-  clearToolStatus();
+  clearToolStatus(owner);
   if (emailConnectionState.value === 'connected') emailConnectionMessage.value = null;
   owner.messages.push(localMessage, assistantMessage);
   owner.following = true;
-  scrollToLatest();
+  if (visible) scrollToLatest();
   const presentation = createPresentation(owner, assistantMessage);
   const owns = (): boolean => activeTurns.get(turnId) === turn && !controller.signal.aborted;
 
@@ -1871,7 +1877,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
 }
 
 // False only when the server could not be told to cancel.
-async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): Promise<boolean> {
+async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, signal?: AbortSignal): Promise<boolean> {
   if (!turn) return true;
   // Invalidate only this turn before abort/cancel crosses an async boundary.
   activeTurns.delete(turn.id);
@@ -1903,7 +1909,7 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   turn.user.pending = false;
   turn.owner.retry = null;
   if (reason === 'user_stop') turn.owner.error = null;
-  return cancelTurn(turn.id).then(() => true, () => false);
+  return cancelTurn(turn.id, signal).then(() => true, () => false);
 }
 
 function stopPlayback(): void {
@@ -2632,7 +2638,8 @@ onBeforeUnmount(() => {
             :research-sites="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id ? selectedResearchSites : null"
             :resolve-video="resolveVideo"
             :can-edit="canEditMessage(message)"
-            :can-resend="!selectedHasActiveTurn && canEditMessage(message) && hasNoAnswer(message)"
+            :edit-locked="!!sentEdit"
+            :can-resend="!selectedHasActiveTurn && !sentEdit && canEditMessage(message) && hasNoAnswer(message)"
             @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
@@ -2666,12 +2673,12 @@ onBeforeUnmount(() => {
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
         <div v-if="selected.editing" class="composer-edit" role="status">
           <span>{{ editNotice }}</span>
-          <button type="button" aria-label="Cancelar edição" title="Cancelar edição" @click="cancelEdit">×</button>
+          <button type="button" aria-label="Cancelar edição" title="Cancelar edição" :disabled="!!sentEdit" @click="cancelEdit">×</button>
         </div>
         <p v-if="spokenActionFeedback && spokenActionFeedback.conversationId === conversationId" class="composer-hint" role="status">{{ spokenActionFeedback.text }}</p>
-        <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
-          <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
-            <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
+        <div class="composer-box" :class="{ 'composer-box--with-files': composerFiles.length }">
+          <ul v-if="composerFiles.length" class="attachment-previews" :inert="!!sentEdit" aria-label="Anexos da mensagem">
+            <AttachmentPreview v-for="(file, index) in composerFiles" :key="file.localId" :file="file"
               @remove="releaseAttachment(selected.files.splice(index, 1)[0]!, true)" />
           </ul>
           <div v-show="nativeComposerActive"><slot name="native-voice-composer" /></div>
@@ -2684,6 +2691,7 @@ onBeforeUnmount(() => {
               <textarea
                 v-model="draft"
                 rows="1"
+                :readonly="!!sentEdit"
                 :placeholder="composerHint"
                 aria-label="Mensagem"
                 :class="{ 'composer-input--scrollable': isComposerScrollable, 'composer-input--empty': !draft }"

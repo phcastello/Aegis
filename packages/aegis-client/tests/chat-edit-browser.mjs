@@ -21,6 +21,7 @@ import Chat from '${file('packages/aegis-client/src/views/ChatView.vue')}';
 import '${file('packages/aegis-client/src/styles.css')}';
 const view = ref();
 createApp({ render: () => h(Chat, { ref: view }) }).mount('#app');
+window.__chatView = view;
 `;
 const vite = await createServer({ root: join(root, 'apps/aegis-node'), logLevel: 'error', server: { host: '127.0.0.1', port: 0, strictPort: false, fs: { allow: [root] } }, plugins: [{
   name: 'chat-edit-fixture',
@@ -83,6 +84,7 @@ function createState() {
   state.log = [];
   state.cancelFail = false;
   state.cancelGate = null;
+  state.uploadGate = null;
   state.saveInterruptedOnCancel = false;
   state.research = [];
   state.live = (body, res) => {
@@ -189,6 +191,12 @@ async function openPage(browser, viewport, mobile, state) {
       const plan = state.plans.shift() ?? 'success';
       return plans[plan](state, route, body);
     }
+    if (url.pathname === '/api/chat/conversations/c2' && method === 'GET') return json({ id: 'c2', title: 'Outra conversa', createdAt: day, updatedAt: day, titleSource: null, messages: [{ id: 'o1', conversationId: 'c2', role: 'user', content: 'mensagem da outra', createdAt: day, isProactive: false }] });
+    if (url.pathname === '/api/chat/uploads' && method === 'POST') {
+      const upload = JSON.parse(route.request().postData());
+      return json({ id: `up-${upload.fileName}`, chunkSize: 1024, sizeBytes: upload.sizeBytes });
+    }
+    if (url.pathname.startsWith('/api/chat/uploads/') && method === 'PUT' && state.uploadGate) await state.uploadGate;
     if (url.pathname.includes('/attachments/')) return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG, 'base64') });
     if (url.pathname.startsWith('/api/chat/turns/')) {
       if (!await state.cancel(decodeURIComponent(url.pathname.split('/').pop()))) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'falhou' }) });
@@ -217,6 +225,34 @@ async function send(page, text) {
 
 async function waitAnswer(page) {
   await page.waitForSelector('.message-row--assistant:has-text("Resposta de teste.")', { timeout: 15000 });
+}
+
+async function waitRuns(page, state, count) {
+  for (let i = 0; i < 100 && state.runs.length < count; i++) await page.waitForTimeout(50);
+  equal(state.runs.length, count, `${count} requests reached the server`);
+}
+
+const attach = (page, name) => page.locator('input[type=file]').first().setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) });
+const openConversation = (page, id) => page.evaluate(id => window.__chatView.value.openConversation(id), id);
+const pencil = (page, text) => userRow(page, text).locator('button[aria-label="Editar mensagem"]');
+
+// An answer is running, an older message was edited and sent, and the server holds the stop until release().
+async function sendEditWithHeldStop(page, state, target, text, prepare) {
+  state.plans = ['live', 'live'];
+  await send(page, 'Pergunta em curso');
+  await waitRuns(page, state, 1);
+  state.runs[0].accept();
+  await pencil(page, 'Pergunta em curso').waitFor({ timeout: 15000 });
+  await composer(page).fill('rascunho');
+  await pencil(page, target).click();
+  await composer(page).fill(text);
+  await prepare?.();
+  let release;
+  state.cancelGate = new Promise(resolve => { release = resolve; });
+  await sendButton(page).click();
+  await page.waitForTimeout(200);
+  equal(state.log.at(-1), 'cancel', 'the stop is waiting for the server');
+  return release;
 }
 
 async function waitError(page) {
@@ -603,6 +639,93 @@ const scenarios = {
     await sendButton(page).click();
     while (state.runs.length < 2) await page.waitForTimeout(50);
     equal(state.runs[1].body.replaceMessageId, 'm1', 'the next try replaces the same message');
+  },
+
+  async 'X and Escape do nothing while the stop runs, and the draft comes back'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'segunda pergunta', 'segunda corrigida');
+    await page.locator('button[aria-label="Cancelar edição"]').click({ force: true });
+    await composer(page).press('Escape');
+    release();
+    await waitRuns(page, state, 2);
+    equal(state.runs[1].body.replaceMessageId, 'm2', 'the edit still replaces its message');
+    equal(state.runs[1].body.content, 'segunda corrigida', 'with the text that was sent');
+    await page.waitForTimeout(300);
+    equal(await composer(page).inputValue(), 'rascunho', 'the draft is back');
+    equal(await page.locator('.composer-edit').count(), 0, 'the edit is closed');
+    equal(await userRow(page, 'segunda').count(), 1, 'only the corrected message is on screen');
+  },
+
+  async 'the other pencils do nothing while the stop runs'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'segunda pergunta', 'segunda corrigida');
+    await pencil(page, 'primeira pergunta').click({ force: true });
+    release();
+    await waitRuns(page, state, 2);
+    equal(state.runs[1].body.replaceMessageId, 'm2', 'the edit replaces the message it was opened on');
+    equal(state.runs[1].body.content, 'segunda corrigida', 'with its own text');
+    equal(await userRow(page, 'primeira pergunta').count(), 1, 'the other message stays');
+  },
+
+  async 'the text stays visible during the stop, and a stop that hangs ends in 8 seconds as an edit'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'primeira pergunta', 'primeira corrigida', () => attach(page, 'nota.txt'));
+    const started = Date.now();
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the text is visible while stopping');
+    equal(await page.locator('.attachment-preview').count(), 1, 'and so is its file');
+    equal(await composer(page).evaluate(field => field.readOnly), true, 'the text is locked');
+    await waitError(page);
+    const waited = Date.now() - started;
+    ok(waited > 6000 && waited < 10000, `the error came after about 8 seconds (${waited} ms)`);
+    equal(state.runs.length, 1, 'no edit went out');
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the text is still in the bar');
+    equal(await composer(page).evaluate(field => field.readOnly), false, 'and can be changed');
+    ok(await page.locator('.composer-edit').isVisible(), 'as an edit');
+    release();
+    await sendButton(page).click();
+    await waitRuns(page, state, 2);
+    equal(state.runs[1].body.replaceMessageId, 'm1', 'the next try replaces the same message');
+    equal(state.runs[1].body.attachmentUploadIds?.join(), 'up-nota.txt', 'with its file');
+    equal(await composer(page).inputValue(), 'rascunho', 'and the draft comes back');
+  },
+
+  async 'switching conversations during the stop sends the edit and mixes no files'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'primeira pergunta', 'primeira corrigida', () => attach(page, 'da-edicao.txt'));
+    await attach(page, 'para-depois.txt');
+    await openConversation(page, 'c2');
+    await userRow(page, 'mensagem da outra').waitFor({ timeout: 15000 });
+    await composer(page).fill('texto da outra');
+    await attach(page, 'da-outra.txt');
+    release();
+    await waitRuns(page, state, 2);
+    const { body } = state.runs[1];
+    equal(body.conversationId, 'c1', 'the edit goes to its own conversation');
+    equal(body.replaceMessageId, 'm1', 'and replaces its message');
+    equal(body.attachmentUploadIds?.join(), 'up-da-edicao.txt', 'with only its own file');
+    equal(await composer(page).inputValue(), 'texto da outra', 'the other conversation keeps its text');
+    equal(await page.locator('.attachment-preview').count(), 1, 'and only its file');
+    ok((await page.locator('.attachment-preview').innerText()).includes('da-outra'), 'which is the right one');
+    equal(await page.locator('.message-row--user').count(), 1, 'no message of the first conversation shows up here');
+    await openConversation(page, 'c1');
+    await userRow(page, 'primeira corrigida').waitFor({ timeout: 15000 });
+    equal(await composer(page).inputValue(), 'rascunho', 'the first conversation has its draft back');
+    equal(await page.locator('.attachment-preview').count(), 1, 'and the file that arrived during the stop');
+    ok((await page.locator('.attachment-preview').innerText()).includes('para-depois'), 'waiting for the next message');
+  },
+
+  async 'a turn still uploading gives its text and files back without mixing them with the edit'(page, state) {
+    state.plans = ['live'];
+    let release;
+    state.uploadGate = new Promise(resolve => { release = resolve; });
+    await attach(page, 'do-turno.txt');
+    await send(page, 'Pergunta com arquivo');
+    await userRow(page, 'Pergunta com arquivo').waitFor({ timeout: 15000 });
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    release();
+    equal(state.runs[0].body.replaceMessageId, 'm1', 'the edit goes out');
+    equal(state.runs[0].body.attachmentUploadIds, undefined, 'without the file of the stopped turn');
+    equal(await composer(page).inputValue(), 'Pergunta com arquivo', 'the stopped text is back in the bar');
+    equal(await page.locator('.attachment-preview').count(), 1, 'with its file');
   },
 
   async 'a push between the stop and the edit brings no row back'(page, state) {
