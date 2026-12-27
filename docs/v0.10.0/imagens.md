@@ -85,7 +85,7 @@ Fontes:
 
 Limites:
 - Se o processo morrer antes de o Android devolver o resultado, o marcador fica e é descartado na próxima captura. shortcut: foto de processo morto sem resultado não é recuperada, reavaliar se o aparelho mostrar perda.
-- Nada disso foi rodado num Samsung S20 FE. Testes: `CameraCaptureTest` (JVM) e `chat-attach-menu-browser.mjs` (botão "Câmera" com handler nativo).
+- Nada disso foi rodado num Samsung S20 FE. Testes: `CameraCaptureTest` (JVM) e `chat-attach-menu-browser.mjs` (botão "Câmera" com handler nativo) e `chat-camera-browser.mjs` (ChatView real: miniatura no compositor, rascunho mantido, página recarregada antes da foto chegar).
 
 ## Limites conhecidos
 

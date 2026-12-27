@@ -14,6 +14,10 @@ test('the web bridge calls the Rust command that calls the Android picker', () =
   assert.match(read('apps/aegis-node/src/main.ts'), /pickSharedMedia: runtime\.platform === 'android' \? \(\) => invoke\('node_pick_media'\)/);
   assert.match(read('apps/aegis-node/src-tauri/src/node_domains.rs'), /pub async fn node_pick_media[\s\S]*run_mobile_plugin_async\("pickMedia"/);
   assert.match(read('apps/aegis-node/src-tauri/src/lib.rs'), /node_domains::node_pick_media,/);
+  assert.match(read('apps/aegis-node/src/main.ts'), /takePhoto: runtime\.platform === 'android' \? \(\) => invoke\('node_take_photo'\)/);
+  assert.match(read('apps/aegis-node/src-tauri/src/node_domains.rs'), /pub async fn node_take_photo[\s\S]*run_mobile_plugin_async\("takePhoto"/);
+  assert.match(read('apps/aegis-node/src-tauri/src/lib.rs'), /node_domains::node_take_photo,/);
+  assert.match(read('apps/aegis-node/src-tauri/capabilities/share-inbox.json'), /allow-node-take-photo/);
 });
 
 test('the picker command is allowed on Android and declared in the app manifest', () => {
