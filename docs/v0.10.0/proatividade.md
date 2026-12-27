@@ -69,7 +69,7 @@ Três dias seguidos com falha geram uma mensagem na conversa com o motivo da úl
 - **Frequência.** `sentinel_update` aceita para a iniciativa `intervalMinutes` de 240 a 1440. Quer dizer quantas olhadas de rotina por dia: 1440 é uma, 720 são duas (de 12 em 12 horas), até 5. Vale na hora (as olhadas do dia são sorteadas de novo) e cada olhada lê uma parte proporcionalmente menor da memória, dentro do mesmo orçamento do dia. Se ele pedir mais que 5 por dia (menos de 288 minutos), a Aegis olha 5 e diz isso a ele na resposta.
 - **Estado.** Os campos novos ficam no cursor da fonte (`watermark`, `lastLookAt`, `lastModelAt`, `lastRevisitAt`, `nextQuietAt`, `period`, contadores do dia local, `daySpent`, `held` e `looks`). Um cursor antigo continua valendo: a primeira checagem depois da atualização não olha novidade, e a rotina cai numa hora sorteada do dia. Uma versão antiga lê o cursor novo ignorando os campos desconhecidos: na primeira vez roda uma rodada a mais e depois volta à rodada diária.
 
-Custo (estimativa, não medida). Os preços são premissas do plano interno da versão, ajustadas para que o dia de antes (uma rodada de 40 mil caracteres e 1,2 pergunta) custasse perto de US$ 0,50 com o modelo atual: o pensar custa `0,04 + 0,28 × caracteres / 40.000` e uma pergunta (pesquisa e juiz) custa `0,15`. Uma nova tentativa de pesquisa custa outra pergunta. Antes de publicar, meça no ambiente de teste.
+Custo. Os preços vêm dos tokens de um ensaio de três dias com 1.163 memórias inventadas e o modelo de segundo plano (Sonnet, 26/12/2026): 0,27 dólar por dia, quase tudo na pesquisa. O pensar custa cerca de `0,01 + 0,03 × caracteres / 40.000` e uma pergunta (pesquisa, busca na internet e juiz) cerca de `0,23`. Uma nova tentativa de pesquisa custa outra pergunta. A primeira versão desta conta usava o preço do Opus por engano.
 
 O código gasta essas contas de um orçamento do dia local, com teto de US$ 0,95, e recusa o que não cabe. Por isso o pior dia é limitado pela construção: no máximo 5 olhadas e US$ 0,95, falhas e repetições incluídas, sem depender de a aritmética estar certa. Se os preços reais forem maiores que os supostos, o teto em dólares deixa de valer em dinheiro real; a medida é ajustar as constantes.
 
@@ -77,14 +77,14 @@ Simulação de 60 dias (`InitiativeSimulationTests`, pelo código real da fonte,
 
 | Dia | Olhadas por dia | Custo médio | Custo máximo |
 |---|---|---|---|
-| Quieto | 1,1 (em horas diferentes) | 0,35 | 0,51 |
-| Comum (conversa e uma memória nova) | 2,7 | 0,48 | 0,93 |
-| Movimentado (3 memórias novas e uma data) | 5,0 (o limite) | 0,79 | 0,85 |
-| Com falha (o modelo não responde) | 2,0 (o orçamento barra a terceira) | 0,69 | 0,71 |
-| Com conversa à noite | 1,0 | 0,33 | 0,50 |
-| Os 60 dias | 1,9 | 0,449 | 0,93 |
+| Quieto | 1,0 (em horas diferentes) | 0,14 | 0,27 |
+| Comum (conversa e uma memória nova) | 2,3 | 0,30 | 0,51 |
+| Movimentado (3 memórias novas e uma data) | 4,8 | 0,64 | 0,76 |
+| Com falha (o modelo não responde) | 4,0 | 0,17 | 0,17 |
+| Com conversa à noite | 1,0 | 0,13 | 0,27 |
+| Os 60 dias | cerca de 1,9 | 0,22 | 0,76 |
 
-Os dias comuns e movimentados ficam acima da média por terem mais de uma olhada; os quietos ficam abaixo. A média geral é a que conta para "não gastar mais que antes". O dia com falha custa mais que o quieto, mas fica abaixo do teto.
+Os dias comuns e movimentados ficam acima da média por terem mais de uma olhada. O dia com falha tenta mais vezes, mas só paga o pensar.
 
 Verificações sem modelo: uma checagem sem novidade custa zero modelo. São cerca de 72 checagens por dia, cada uma com poucas consultas pequenas. Na simulação, 2.535 checagens em 60 dias geraram 112 olhadas.
 

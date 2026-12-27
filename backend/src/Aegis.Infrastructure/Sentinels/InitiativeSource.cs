@@ -66,12 +66,13 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     // Looks wait until the owner has been out of a conversation for this long.
     private static readonly TimeSpan Settle = TimeSpan.FromMinutes(15);
     private const int MaximumLooksPerDay = SentinelTasks.InitiativeMaximumLooks;
-    // Daily budget in US$, counted from what was really done. The prices are the documented estimates: thinking costs ThinkBase plus
-    // ThinkPerChar for each character sent (40,000 characters are 0.32), a question (research and judge, each retry again) QuestionCost.
+    // Daily budget in US$, counted from what was really done. The prices come from the tokens of a rehearsal with the background model
+    // (docs/v0.10.0/proatividade.md): thinking costs ThinkBase plus ThinkPerChar for each character sent (40,000 characters are 0.04),
+    // and a question (research and judge, each retry again) costs QuestionCost, which is most of the bill.
     public const double DayCap = 0.95;
-    public const double ThinkBase = 0.04;
-    public const double ThinkPerChar = 0.28 / 40_000;
-    public const double QuestionCost = 0.15;
+    public const double ThinkBase = 0.01;
+    public const double ThinkPerChar = 0.03 / 40_000;
+    public const double QuestionCost = 0.23;
     // Quiet hours: 22:00 to 07:00 in the owner's zone, a constant until the owner says otherwise.
     private const int QuietStartHour = 22;
     private const int QuietEndHour = 7;

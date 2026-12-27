@@ -28,9 +28,14 @@ OPENAI_API_KEY=<chave-da-openai>
 
 | Tarefa | OpenAI | Anthropic |
 | --- | --- | --- |
-| Conversas, ferramentas, pesquisas e geração de respostas dos Sentinels | `AEGIS_CHAT_MODEL` | `AEGIS_ANTHROPIC_CHAT_MODEL` (Sonnet 5.5) |
-| Esforço do chat | `AEGIS_CHAT_REASONING_EFFORT` | `AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT` (low) |
+| Conversas, ferramentas e pesquisas do chat | `AEGIS_CHAT_MODEL` | Escolha do proprietário no app; o padrão do código é Opus 5.6 com esforço alto |
+| Mãos livres e juízes da voz | `AEGIS_CHAT_MODEL` | `AEGIS_ANTHROPIC_VOICE_MODEL` (Sonnet 5.6, low) |
+| Avisos, tarefas programadas e iniciativa própria | `AEGIS_CHAT_MODEL` | `AEGIS_ANTHROPIC_BACKGROUND_MODEL` (Sonnet 5.6, low) |
 | Títulos, extração de memória e prévias de notificações | Configurações existentes de cada tarefa | `AEGIS_ANTHROPIC_UTILITY_MODEL` (Haiku 5.5) |
+
+O segundo plano passou do Sonnet 5.5 para o 5.6 depois de uma comparação em 26/12/2026 com 94 casos inventados de aviso: 89 certos em cada um.
+O 5.6 acertou uma notícia e uma tarefa que o 5.5 perdeu, e avisou de duas mudanças sem importância que o 5.5 calou.
+O preço por token é o mesmo.
 
 Os identificadores completos e as opções de cada serviço ficam em
 [.env.example](../.env.example). A transcrição usa sua própria configuração

@@ -216,7 +216,7 @@ internal static class AnthropicPayload
 
     private static readonly string[] TopLevelUnions = ["oneOf", "anyOf", "allOf"];
     // claude-sonnet-5 rejects role "system" inside messages, so it keeps the context in the system prompt.
-    private static readonly string[] SystemMessageModels = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5"];
+    private static readonly string[] SystemMessageModels = ["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos-5"];
 
     private static bool SystemMessages(string model) =>
         SystemMessageModels.Any(prefix => model.StartsWith(prefix, StringComparison.Ordinal));

@@ -279,7 +279,7 @@ public sealed class AnthropicPayloadTests
         Assert.Equal("xhigh", chat.GetProperty("output_config").GetProperty("effort").GetString());
 
         var background = Json(AnthropicPayload.Create(new(new ModelRequest("", "question"), []), new AnthropicOptions(), stream: false));
-        Assert.Equal("claude-sonnet-5-5", background.GetProperty("model").GetString());
+        Assert.Equal("claude-sonnet-5-6", background.GetProperty("model").GetString());
         Assert.Equal("low", background.GetProperty("output_config").GetProperty("effort").GetString());
 
         var voice = Json(AnthropicPayload.Create(new(new ModelRequest("", "question", Voice: true), []), new AnthropicOptions(), stream: false));
@@ -392,6 +392,7 @@ public sealed class AnthropicPayloadTests
     }
 
     [Theory]
+    [InlineData("claude-sonnet-5-6", true)]
     [InlineData("claude-sonnet-5-5", true)]
     [InlineData("claude-haiku-5-5", true)]
     [InlineData("claude-opus-5-5", true)]

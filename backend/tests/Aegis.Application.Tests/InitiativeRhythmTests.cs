@@ -360,7 +360,7 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
-    public async Task TheBudgetStopsTheRetriesOfAFailingThinkingStep()
+    public async Task AFailingThinkingStepIsRetriedOnlyAFewTimesADay()
     {
         var lines = Enumerable.Range(0, 1500).Select(index => $"Memória fictícia {index:D4}: " + new string('x', 120)).ToList();
         var memories = lines.Select((line, index) => Mem(line, Now.AddYears(-1), index)).ToList();
@@ -371,10 +371,10 @@ public sealed class InitiativeRhythmTests
             var batch = await CheckAt(cursor, Now.AddHours(hour), model, new FakeWatch(), new FakeResearcher(), draw: () => 1, memories: memories);
             cursor = batch.Cursor;
         }
-        // About US$ 0.32 each: two looks fit under the cap, the third does not.
-        Assert.Equal(2, model.Inputs.Count);
+        // Thinking alone is cheap, so the limit of looks a day stops it, not the budget.
+        Assert.Equal(5, model.Inputs.Count);
         using var state = JsonDocument.Parse(cursor!);
-        Assert.InRange(state.RootElement.GetProperty("daySpent").GetDouble(), 0.6, InitiativeSource.DayCap);
+        Assert.InRange(state.RootElement.GetProperty("daySpent").GetDouble(), 0.05, InitiativeSource.DayCap);
     }
 
     [Fact]

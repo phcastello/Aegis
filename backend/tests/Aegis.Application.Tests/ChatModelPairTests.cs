@@ -61,7 +61,7 @@ public sealed class ChatModelPairTests
     public void BackgroundPairIsTheDefaultAndVoiceAndChatChoicesOverrideIt()
     {
         var options = new AnthropicOptions();
-        Assert.Equal(("claude-sonnet-5-5", "low"), AnthropicPayload.Target(new ModelRequest("", ""), options));
+        Assert.Equal(("claude-sonnet-5-6", "low"), AnthropicPayload.Target(new ModelRequest("", ""), options));
         Assert.Equal(("claude-sonnet-5-6", "low"), AnthropicPayload.Target(new ModelRequest("", "", Voice: true), options));
         Assert.Equal(("claude-opus-5-6", "high"),
             AnthropicPayload.Target(new ModelRequest("", "", Model: "claude-opus-5-6", ReasoningEffort: "high"), options));

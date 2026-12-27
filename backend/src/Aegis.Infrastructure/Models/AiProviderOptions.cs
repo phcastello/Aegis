@@ -21,8 +21,8 @@ public sealed class AnthropicOptions
     // Hands-free turns and their prewarm; "low" is the lowest effort Sonnet 5.6 accepts (no "none").
     public string VoiceModel { get; set; } = "claude-sonnet-5-6";
     public string VoiceReasoningEffort { get; set; } = "low";
-    // Sentinels, notices, news and the voice judges: the pair production ran before the chat picker existed.
-    public string BackgroundModel { get; set; } = "claude-sonnet-5-5";
+    // Sentinels, notices, news, scheduled tasks and the own initiative. Compared with Sonnet 5.5 on 2026-12-26: same score (docs/provedores-ia.md).
+    public string BackgroundModel { get; set; } = "claude-sonnet-5-6";
     public string BackgroundReasoningEffort { get; set; } = "low";
     public int MaxOutputTokens { get; set; } = 15000;
 }

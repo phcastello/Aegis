@@ -254,7 +254,8 @@ public sealed class RefusalReplyClientTests
     private static HttpResponseMessage Raw(string sse) =>
         new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
 
-    private static readonly ModelToolRequest Owner = new(new ModelRequest("sys", "pedido original") { AnswerRefusals = true },
+    // The owner's chat always names its model; without a name the request would go to the background model.
+    private static readonly ModelToolRequest Owner = new(new ModelRequest("sys", "pedido original", Model: "claude-opus-5-6") { AnswerRefusals = true },
         [new ModelToolDefinition("echo", "Eco", JsonSerializer.SerializeToElement(new { type = "object" }))]);
 
     private static async Task<(string? Answer, LlmRequestAuditData Audit)> Stream(AnthropicMessagesClient client, ModelToolRequest request)
