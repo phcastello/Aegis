@@ -128,6 +128,13 @@ class CameraCaptureTest {
 
     // ACTION_IMAGE_CAPTURE fails with a security error if the app declares CAMERA without it being granted.
     @Test
+    fun launcherIsRegisteredWithFixedKeyAtConstruction() {
+        val main = source("java/com/aegis/node/MainActivity.kt")
+        assertTrue(main.contains("val takePhotoLauncher = activityResultRegistry.register(\"aegis-take-photo\""))
+        assertFalse(main.contains("registerForActivityResult(ActivityResultContracts.TakePicture"))
+    }
+
+    @Test
     fun manifestNeverDeclaresCameraPermission() {
         val manifest = source("AndroidManifest.xml")
         val camera = manifest.lines().filter { it.contains("permission.CAMERA") }
