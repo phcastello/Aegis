@@ -416,6 +416,21 @@ public sealed class InitiativeRhythmTests
     }
 
     [Fact]
+    public async Task AnotherEventOfTheSameYearAndCityIsNotTheFollowedOne()
+    {
+        const string followed = "Acompanhar o anúncio do segundo lote (ou de uma nova fase de venda) de ingressos do The Town 2027, em São Paulo, e avisar";
+        async Task<int> Researched(string subject, string question)
+        {
+            var researcher = new FakeResearcher();
+            var watch = new FakeWatch { Result = new(0, null, null, false, 0, false, 0, [followed]) };
+            await CheckAt(null, Now, new QueueModel(Think(subject, question, 30), Judge(notify: false, "not_relevant")), watch, researcher, draw: () => 1);
+            return researcher.Calls.Count;
+        }
+        Assert.Equal(1, await Researched("Ingressos do Lollapalooza Brasil 2027", "Quando começa a venda de ingressos do Lollapalooza Brasil 2027 em São Paulo e quais são os lotes?"));
+        Assert.Equal(0, await Researched("Ingressos do The Town 2027", "Quando abre o segundo lote do The Town 2027 em São Paulo?"));
+    }
+
+    [Fact]
     public async Task ASubjectRefusedAsFollowedIsFreeAgainWhenTheTaskEnds()
     {
         const string cursor = """

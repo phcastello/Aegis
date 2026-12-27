@@ -392,7 +392,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             }
             // The owner already follows this subject in a task or another sentinel: no search and no judge.
             if (question.Followed is { } number && number >= 1 && number <= signals.Followed.Count ||
-                SameSubject(question.Subject + " " + question.PublicQuestion, signals.Followed))
+                SameSubject(question.Subject + ". " + question.PublicQuestion, signals.Followed))
             {
                 ledger = Record(ledger, question with { RevisitDays = 7 }, null, "refused", "already_followed", today);
                 round = "already_followed";
@@ -731,10 +731,19 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var mine = Tokens(text);
         return followed.Any(other =>
         {
+            // Two events of the same year and city share many words; each naming something the other never names makes them different.
+            if (NamesMissingIn(text, other) && NamesMissingIn(other, text)) return false;
             var theirs = Tokens(other);
             var shared = mine.Intersect(theirs).Count();
             return shared >= 2 && shared * 2 >= Math.Min(mine.Count, theirs.Count) || Names(text).Intersect(Names(other)).Count() >= 2;
         });
+    }
+
+    // A capital in the middle of a sentence is a name; at its start it may be any word.
+    private static bool NamesMissingIn(string text, string other)
+    {
+        var words = Regex.Split(Fold(other), @"[^\p{L}\p{N}]+").ToHashSet();
+        return MidSentenceNames().Matches(text).Select(match => Fold(match.Value)).Any(word => word.Length >= 3 && !words.Contains(word));
     }
 
     // The names of a text: words written with a capital letter (three letters or more) and numbers, however short.
@@ -860,6 +869,9 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     // Words written with a capital letter, at a sentence start too, with their original casing.
     [GeneratedRegex(@"\p{Lu}[\p{L}\p{N}]*")]
     private static partial Regex CapitalisedWords();
+
+    [GeneratedRegex(@"(?<=[\p{L}\p{N},] )\p{Lu}[\p{L}\p{N}]*")]
+    private static partial Regex MidSentenceNames();
 
     [GeneratedRegex(@"^[a-z_]{3,40}$")]
     private static partial Regex ReasonCode();
