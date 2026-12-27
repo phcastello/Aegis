@@ -180,9 +180,12 @@ try {
           if (command === 'runtime_info') return { platform, backendUrl: location.origin, version };
           if (command === 'check_backend') return { status: 'connected', message: null };
           if (command === 'node_status') return { state: testSpoken ? 'paired' : 'unpaired', node: null, error: null };
-          if (command === 'node_spoken_reminders_preference') {
+          // Windows keeps the spoken reminder switch in the desktop Node, Android in its reminders bridge.
+          if (platform === 'windows' ? command === 'node_spoken_reminders_preference'
+            : command === 'node_reminders' && args.operation === 'spokenPreference') {
             const reminder = window.syntheticReminder;
-            if (typeof args?.enabled === 'boolean') reminder.preference = { enabled: args.enabled, configured: true };
+            const enabled = platform === 'windows' ? args?.enabled : args.payload?.enabled;
+            if (typeof enabled === 'boolean') reminder.preference = { enabled, configured: true };
             return { ...reminder.preference };
           }
           if (command === 'node_location' && ['homeNetworkStatus', 'saveHomeNetwork', 'removeHomeNetwork', 'setHomeQuietHours'].includes(args.operation)) {
@@ -366,7 +369,7 @@ try {
 
         await page.locator('.composer textarea').fill('Antes');
         const fileBytes = Buffer.from('Laboratório 42');
-        await page.locator('input[type=file]').setInputFiles({ name: 'aula.txt', mimeType: 'text/plain', buffer: fileBytes });
+        await page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles({ name: 'aula.txt', mimeType: 'text/plain', buffer: fileBytes });
         await page.locator('.composer textarea').evaluate(input => input.setSelectionRange(input.value.length, input.value.length));
         await record.click(); await page.waitForTimeout(250);
         await page.getByRole('button', { name: 'Parar, transcrever e enviar', exact: true }).click();
