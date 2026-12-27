@@ -22,3 +22,4 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_aegis_node_MicroWakeWordNative
     if(result)env->SetFloatArrayRegion(result,0,2,scores);
     return result;
 }
+extern "C" JNIEXPORT jfloat JNICALL Java_com_aegis_node_MicroWakeWordNative_peakScore(JNIEnv*,jobject,jlong handle){return handle?aegis_mww_max_score(reinterpret_cast<void*>(handle)):0.0f;}

@@ -53,7 +53,7 @@ test('activation collection controls retain their closed Rust JNI Activity and R
   const bridge = source('src/hands_free.rs');
   const signature = bridge.match(/pub async fn node_hands_free\(([\s\S]*?)\)\s*->\s*Result/)[1];
   const names = [...signature.matchAll(/^\s*(\w+)\s*:/gm)].map(match => match[1]);
-  assert.deepEqual(names, ['app', 'operation', 'enabled', 'diagnostic', 'battery_mode', 'collection_enabled', 'collection_limit_mi_b', 'lease_id', 'audio_kind', 'turn_id', 'assistant_message_id', 'speech_request_id']);
+  assert.deepEqual(names, ['app', 'operation', 'enabled', 'diagnostic', 'battery_mode', 'collection_enabled', 'collection_limit_mi_b', 'lease_id', 'audio_kind', 'turn_id', 'assistant_message_id', 'speech_request_id', 'music_answer']);
   assert.match(signature, /collection_enabled:\s*Option<bool>/);
   assert.match(signature, /collection_limit_mi_b:\s*Option<u32>/);
   const configure = bridge.slice(bridge.indexOf('"collectionConfigure" =>'), bridge.indexOf('"collectionDelete" =>'));

@@ -508,7 +508,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             if(manualLease!=lease)return false
             leaseTimeout?.let{main.removeCallbacks(it)}
             val timeout=Runnable{manualRelease(lease)};leaseTimeout=timeout
-            main.postDelayed(timeout,if(kind=="playback")600000 else 300000)
+            main.postDelayed(timeout,if(kind=="playback" || kind=="music_test")600000 else 300000)
         }
         setState("manual_audio","Áudio em uso pelo chat.")
         return true

@@ -260,8 +260,15 @@ class MainActivity : TauriActivity() {
   fun handsFreeManualAcquire(payload:String):String=NodeHandsFree.manualAcquire(this,payload)
   fun handsFreeManualRelease(payload:String):String=NodeHandsFree.manualRelease(this,payload)
   fun handsFreeCancel(payload:String):String=NodeHandsFree.cancel(this)
+  fun handsFreeMusicTestState(payload:String):String=NodeHandsFreeMusicTest.state()
+  fun handsFreeMusicTestStart(payload:String):String=NodeHandsFreeMusicTest.start(this)
+  fun handsFreeMusicTestAnswer(payload:String):String=NodeHandsFreeMusicTest.answer(payload)
+  fun handsFreeMusicTestStop(payload:String):String=NodeHandsFreeMusicTest.stop()
+  fun handsFreeMusicTestSend(payload:String):String=NodeHandsFreeMusicTest.send(this)
+  // Leaving the app or turning the screen off ends the test: the microphone is not ours in the background.
+  override fun onStop(){NodeHandsFreeMusicTest.stop("left",false);super.onStop()}
   fun handsFreeCollectionConfigure(payload:String):String=NodeHandsFree.configureCollection(this,payload)
   fun handsFreeCollectionDelete(payload:String):String=NodeHandsFree.deleteCollection(this)
-  override fun onDestroy(){NodeExternalPlaybackReference.cancelPendingConsent();NodeManualSpeech.cancel();super.onDestroy();NodeHandsFree.runtime(this).releaseActivityAudio()}
+  override fun onDestroy(){NodeHandsFreeMusicTest.stop("left",false);NodeExternalPlaybackReference.cancelPendingConsent();NodeManualSpeech.cancel();super.onDestroy();NodeHandsFree.runtime(this).releaseActivityAudio()}
 
 }

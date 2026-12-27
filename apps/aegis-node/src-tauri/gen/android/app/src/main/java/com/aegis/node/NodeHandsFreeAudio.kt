@@ -357,4 +357,6 @@ internal object MicroWakeWordNative {
     external fun process(handle:Long,samples:ShortArray,count:Int):Long
     /** Instantaneous score and five-score decision mean at the first returned event; NaN if absent. */
     external fun activationScores(handle:Long):FloatArray
+    /** Highest five-score mean since the last reset: what the detector's decision compares with its threshold. */
+    external fun peakScore(handle:Long):Float
 }

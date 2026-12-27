@@ -21,6 +21,23 @@ fn battery_start_payload(mode: Option<&str>) -> Result<Value, HandsFreeError> {
     Ok(json!({"mode": mode}))
 }
 
+/// Closed controls of the "Teste com música" screen. The answer is one of three fixed words, never free text.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+fn music_test_control(operation: &str, answer: Option<&str>) -> Result<Option<(&'static str, Value)>, HandsFreeError> {
+    Ok(Some(match operation {
+        "musicTestState" => ("handsFreeMusicTestState", json!({})),
+        "musicTestStart" => ("handsFreeMusicTestStart", json!({})),
+        "musicTestStop" => ("handsFreeMusicTestStop", json!({})),
+        "musicTestSend" => ("handsFreeMusicTestSend", json!({})),
+        "musicTestAnswer" => {
+            let answer = answer.ok_or_else(|| HandsFreeError::new("invalid_request"))?;
+            if !matches!(answer, "same" | "little" | "much") { return Err(HandsFreeError::new("invalid_request")); }
+            ("handsFreeMusicTestAnswer", json!({"answer": answer}))
+        }
+        _ => return Ok(None),
+    }))
+}
+
 fn battery_auto_control(operation: &str) -> Result<(&'static str, Value), HandsFreeError> {
     match operation {
         "batteryAutoStart" => Ok(("handsFreeBatteryAutoStart", json!({"validation":false}))),
@@ -171,10 +188,11 @@ pub async fn node_hands_free(
     turn_id: Option<String>,
     assistant_message_id: Option<String>,
     speech_request_id: Option<String>,
+    music_answer: Option<String>,
 ) -> Result<Value, HandsFreeError> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id);
+        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer);
         return tauri::async_runtime::spawn_blocking(move || {
             use tauri::Manager;
             #[cfg(windows)]
@@ -193,6 +211,9 @@ pub async fn node_hands_free(
     #[cfg(not(any(windows, target_os = "linux")))]
     {
     let (method, payload) = match operation.as_str() {
+        "musicTestState" | "musicTestStart" | "musicTestAnswer" | "musicTestStop" | "musicTestSend" => {
+            music_test_control(operation.as_str(), music_answer.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
+        }
         "state" => ("handsFreeState", json!({})),
         "conversationChanges" => ("conversationChanges", json!({})),
         "configure" => (
@@ -329,6 +350,28 @@ mod battery_tests {
     fn missing_unknown_or_unbounded_battery_modes_are_rejected() {
         for mode in [None, Some(""), Some("diagnostic"), Some("off\n"), Some("/private/audio")] {
             assert_eq!(battery_start_payload(mode).unwrap_err().code, "invalid_request");
+        }
+    }
+}
+
+#[cfg(test)]
+mod music_test_tests {
+    use super::*;
+    #[test]
+    fn only_the_five_closed_operations_reach_the_native_music_test() {
+        for (operation, method) in [("musicTestState", "handsFreeMusicTestState"), ("musicTestStart", "handsFreeMusicTestStart"),
+            ("musicTestStop", "handsFreeMusicTestStop"), ("musicTestSend", "handsFreeMusicTestSend")] {
+            assert_eq!(music_test_control(operation, None).unwrap(), Some((method, json!({}))));
+        }
+        assert_eq!(music_test_control("musicTestAnswer", Some("much")).unwrap(), Some(("handsFreeMusicTestAnswer", json!({"answer":"much"}))));
+        assert_eq!(music_test_control("state", None).unwrap(), None);
+        assert_eq!(music_test_control("musicTestStart?x=1", None).unwrap(), None);
+    }
+    #[test]
+    fn the_answer_is_one_of_three_fixed_words() {
+        assert_eq!(music_test_control("musicTestAnswer", None).unwrap_err().code, "invalid_request");
+        for answer in ["", "yes", "same\n", "Same", "none", "/private/audio"] {
+            assert_eq!(music_test_control("musicTestAnswer", Some(answer)).unwrap_err().code, "invalid_request");
         }
     }
 }

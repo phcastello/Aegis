@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { batteryRateDifference, batteryRunsForComparison, latestBatteryRuns, type HandsFreeBatteryMode, type HandsFreeMediaReferenceStatus } from '../services/handsFree';
 import { useHandsFreeSettings } from '../composables/useHandsFreeSettings';
 import WakeDatasetReview from './WakeDatasetReview.vue';
+import MusicTestScreen from './MusicTestScreen.vue';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' | 'linux' }>(), { platform: 'android' });
@@ -54,6 +55,7 @@ const samplesSummary = computed(() => [
 ].filter(Boolean).join(' · '));
 const deleteArmed = ref(false);
 const reviewingWakeDataset = ref(false);
+const musicTestOpen = ref(false);
 let stopVoiceEvents: UnlistenFn | undefined;
 let mounted = false;
 onMounted(async () => {
@@ -133,6 +135,18 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
       <p v-if="diagnosticCode" class="settings-muted">Código: {{ diagnosticCode }}</p>
     </div>
     <template v-if="state">
+      <div v-if="props.platform === 'android'" class="settings-group" role="group" aria-labelledby="hf-music-title">
+        <h4 id="hf-music-title" class="settings-group-title">Música tocando</h4>
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="mic" /></span>
+          <div class="settings-row-text">
+            <button type="button" class="settings-row-title settings-row-action" :aria-expanded="musicTestOpen" :disabled="!canConfigure" @click="musicTestOpen = !musicTestOpen">Teste com música</button>
+            <span class="settings-row-subtitle">Mede se a sua voz passa com música tocando neste celular.</span>
+          </div>
+          <SettingsIcon :name="musicTestOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
+        </div>
+        <MusicTestScreen v-if="musicTestOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="musicTestOpen = false" />
+      </div>
       <details v-if="state.wakeSync || state.collection || props.platform === 'android'" class="settings-expander">
         <summary>
           <span class="settings-row-icon"><SettingsIcon name="database" /></span>

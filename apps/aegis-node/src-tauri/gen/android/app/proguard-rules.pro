@@ -62,6 +62,11 @@
   public java.lang.String handsFreeManualAcquire(java.lang.String);
   public java.lang.String handsFreeManualRelease(java.lang.String);
   public java.lang.String handsFreeCancel(java.lang.String);
+  public java.lang.String handsFreeMusicTestState(java.lang.String);
+  public java.lang.String handsFreeMusicTestStart(java.lang.String);
+  public java.lang.String handsFreeMusicTestAnswer(java.lang.String);
+  public java.lang.String handsFreeMusicTestStop(java.lang.String);
+  public java.lang.String handsFreeMusicTestSend(java.lang.String);
 }
 -keep class com.aegis.node.MicroWakeWordNative { *; }
 -keep class com.aegis.node.HandsFreeSpeechVadNative { *; }

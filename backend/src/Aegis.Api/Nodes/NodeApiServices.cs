@@ -17,6 +17,7 @@ public static class NodeApiServices
             policy.AddAuthenticationSchemes(NodeAuthenticationHandler.SchemeName).RequireAuthenticatedUser()));
         services.AddScoped<NodeApiFilter>();
         services.AddSingleton<WakeDatasetStore>();
+        services.AddSingleton<MusicTestStore>();
         services.AddSingleton<VoiceActivationArbiter>();
         services.AddHostedService<VoiceActivationArbiter>(p => p.GetRequiredService<VoiceActivationArbiter>());
         services.AddDataProtection();
