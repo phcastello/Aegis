@@ -1208,11 +1208,14 @@ function applyRemoteConversationDeletion(id: string): void {
   drafts.forget(id);
   conversations.value = conversations.value.filter(row => row.id !== id);
   let recovery: ConversationContext | undefined;
-  const sent = owner && stoppingForEdit.get(owner);
-  if (owner && (sent || hasDraft(owner))) {
+  // The edit being sent, the bar and the draft set aside: none of the text or files is lost.
+  const parts = owner ? [stoppingForEdit.get(owner), owner, owner.editing && { draft: owner.editing.stash, files: owner.editing.files }].filter(part => !!part) : [];
+  const text = parts.map(part => part.draft).filter(Boolean).join('\n');
+  const files = parts.flatMap(part => part.files);
+  if (text.trim() || files.length) {
     recovery = createConversationContext(null, '');
-    recovery.draft = (sent ?? owner).draft;
-    recovery.files = [...(sent?.files ?? []), ...owner.files, ...(owner.editing?.files ?? [])];
+    recovery.draft = text;
+    recovery.files = files;
     unsentConversations.value = [...unsentConversations.value.filter(context => context !== owner), recovery];
   }
   if (conversationId.value === id) {
@@ -1645,6 +1648,13 @@ function resendMessage(message: LocalChatMessage): void {
   owner.draft = keep;
 }
 
+// What comes back from another send while an edit is open waits with the draft; it never enters the edit.
+function setAside(editing: NonNullable<ConversationContext['editing']>, content: string, files: DraftAttachment[], replyToMessageId: string | null): void {
+  editing.stash = [content, editing.stash].filter(Boolean).join('\n');
+  editing.files = [...files, ...editing.files];
+  editing.replyToMessageId ??= replyToMessageId;
+}
+
 // Stops the running turn of the owner so its edit can go out, even if another conversation is opened meanwhile. What the stop gives
 // back (a turn still uploading) and what arrives during it are set aside with the draft, never mixed with the edit.
 async function stopForEdit(owner: ConversationContext): Promise<boolean> {
@@ -1849,25 +1859,30 @@ async function handleSubmit(resendId?: string): Promise<void> {
     if (!turn.accepted) {
       // No acceptance acknowledgement: retain the prompt for a manual retry.
       // A transport failure keeps the turn ID; never automatically resend a possibly accepted turn.
-      // An edit already holds the earlier draft in its stash; do not append it to the text.
-      const typed = editing && owner.draft === editing.stash ? '' : owner.draft;
-      // A refused resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
-      const resendAsEdit = !!resendId && outcome !== 'gone' && !owner.editing;
-      if (resendAsEdit) {
-        owner.editing = { messageId: resendId!, stash: owner.draft, files: [], replyToMessageId: null };
+      if (owner.editing) {
+        // Another edit was opened while this was going out. A refused resend is still on screen and needs no copy.
+        if (!resendId || outcome === 'gone') setAside(owner.editing, content, files, replyToMessageId);
+      } else if (replaceMessageId && outcome !== 'gone') {
+        // A refused edit or resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
+        owner.editing = resendId
+          ? { messageId: resendId, stash: owner.draft, files: [], replyToMessageId: null }
+          : { messageId: replaceMessageId, stash: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
         owner.draft = content;
-      } else owner.draft = typed ? `${content}\n${typed}` : content;
-      owner.replyToMessageId ??= replyToMessageId;
-      if (editing && outcome !== 'gone') {
-        editing.files = owner.files;
-        owner.files = files.slice();
-      } else owner.files = [...files, ...owner.files];
+        if (!resendId) {
+          owner.files = files.slice();
+          owner.replyToMessageId = replyToMessageId;
+        }
+      } else {
+        owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+        owner.files = [...files, ...owner.files];
+        owner.replyToMessageId ??= replyToMessageId;
+      }
       owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       if (outcome === 'gone') {
         // The edited message no longer exists (another device changed it): keep the text as a normal draft.
         owner.retry = null;
         conversationChanged(conversationId!);
-      } else if (editing) owner.editing = editing;
+      }
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
       if (selected.value === owner) resizeComposer();
     } else {
@@ -1899,9 +1914,12 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, s
     const owner = turn.owner;
     owner.messages = owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
     if (reason === 'user_stop') {
-      owner.files = [...files, ...owner.files];
-      owner.draft = [content, owner.draft].filter(Boolean).join('\n');
-      owner.replyToMessageId ??= replyToMessageId;
+      if (owner.editing) setAside(owner.editing, content, files, replyToMessageId);
+      else {
+        owner.files = [...files, ...owner.files];
+        owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+        owner.replyToMessageId ??= replyToMessageId;
+      }
       owner.error = null;
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
     } else {
