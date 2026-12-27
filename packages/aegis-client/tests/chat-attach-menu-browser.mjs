@@ -85,9 +85,10 @@ for (const width of [412, 320]) {
   await page.waitForSelector('.attachment-menu');
   // The keyboard hiding resizes the page: the menu stays open and follows the button.
   await page.setViewportSize({ width, height: viewport.height - 120 });
-  const moved = await page.locator('.attachment-menu').boundingBox();
-  const movedButton = await page.locator('.attachment-button').boundingBox();
-  ok(moved.y + moved.height <= movedButton.y, `menu follows the button after a resize at ${width}`);
+  // The page handles the resize a moment after the browser reports the new size.
+  const follows = await page.waitForFunction(() => document.querySelector('.attachment-menu').getBoundingClientRect().bottom <=
+    document.querySelector('.attachment-button').getBoundingClientRect().top, null, { timeout: 3000 }).catch(() => null);
+  ok(follows, `menu follows the button after a resize at ${width}`);
   await page.setViewportSize(viewport);
   await page.keyboard.press('Escape');
   await page.waitForSelector('.attachment-menu', { state: 'detached' });
