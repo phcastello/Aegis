@@ -57,6 +57,9 @@ e nove requisições. Os ícones encontrados ficam em cache por 12 horas, e as
 ausências por 15 minutos.
 
 No computador, passar o mouse ou focar uma citação mostra uma prévia com a informação da fonte. No celular, tocar abre a página: o botão de detalhes ao lado de cada citação saiu na v0.10.0 a pedido do proprietário. A lista completa continua na ação de fontes da resposta.
+Tabelas largas têm rolagem lateral própria e mantêm a largura dos parágrafos
+ao redor. As células exibem suas citações quando o endereço citado é explícito
+ou a posição da citação pode ser verificada dentro da célula.
 
 ## Validação e etapas seguintes
 
