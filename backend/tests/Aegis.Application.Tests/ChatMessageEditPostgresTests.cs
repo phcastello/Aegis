@@ -188,4 +188,87 @@ public sealed class ChatMessageEditPostgresTests
             Assert.Equal(2, await check.ChatMessages.CountAsync(m => m.ConversationId == conversation.Id));
             Assert.Equal(2, (await check.GetRecentConversationSummariesAsync(10)).Single().MessageCount);
         });
+
+    // The old turn saves after the edit committed: its tool results, memory job and answer must not become visible.
+    [NodePostgresTests.PostgresFact]
+    public Task OldTurnSavingAfterTheEditLeavesNothingVisible() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+            var conversation = new Conversation("Teste");
+            var first = new ChatMessage(conversation.Id, "user", "U1", now);
+            var old = new ChatMessage(conversation.Id, "user", "U2", now.AddMinutes(2));
+            var running = new MemoryExtractionJob(conversation.Id, old.Id, now);
+            await using (var seed = create())
+            {
+                seed.Conversations.Add(conversation);
+                seed.ChatMessages.AddRange(first, old);
+                await seed.SaveChangesAsync();
+                seed.MemoryExtractionJobs.Add(running);
+                await seed.SaveChangesAsync();
+                // The memory worker claimed the job of the message that is about to be replaced.
+                await seed.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE memory_extraction_jobs SET \"Status\" = 'Processing', \"LeaseId\" = {Guid.NewGuid()}, \"LeaseExpiresAt\" = {now.AddHours(1)} WHERE \"Id\" = {running.Id}");
+            }
+
+            await using (var edit = create())
+            {
+                await using var scope = await edit.BeginMessageEditAsync(old, Guid.NewGuid(), 0, now.AddMinutes(4));
+                await scope.CommitAsync();
+            }
+
+            await using (var late = create())
+            {
+                late.TurnUserMessageId = old.Id;
+                var answer = new ChatMessage(conversation.Id, "assistant", "antiga", now.AddMinutes(5));
+                late.ChatMessages.Add(answer);
+                late.LlmRequestAudits.Add(new LlmRequestAudit(conversation.Id, old.Id, answer.Id, "t", "t", true, 1, "{}", 200, null, null, null));
+                late.ToolContextEntries.Add(new ToolContextEntry(conversation.Id, "memory", "memory_reference", "late", "{}", "t", now.AddDays(1), now.AddMinutes(5)));
+                await late.SaveChangesAsync();
+            }
+
+            await using var check = create();
+            Assert.Empty(await check.ChatMessages.Where(m => m.Role == "assistant").ToListAsync());
+            Assert.Empty(await check.ToolContextEntries.Where(e => e.ReplacedAt == null).ToListAsync());
+            Assert.All(await check.MemoryExtractionJobs.ToListAsync(), j => Assert.Equal(MemoryExtractionStatus.Suppressed, j.Status));
+            Assert.Null((await check.MemoryExtractionJobs.SingleAsync(j => j.Id == running.Id)).LeaseId);
+        });
+
+    // The old turn finishes at the same moment: its save lands while the edit is still open and must wait for it.
+    [NodePostgresTests.PostgresFact]
+    public Task OldTurnFinishingWhileTheEditIsOpenIsHiddenWhenItCommits() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+            var conversation = new Conversation("Teste");
+            var first = new ChatMessage(conversation.Id, "user", "U1", now);
+            var old = new ChatMessage(conversation.Id, "user", "U2", now.AddMinutes(2));
+            await using (var seed = create())
+            {
+                seed.Conversations.Add(conversation);
+                seed.ChatMessages.AddRange(first, old);
+                await seed.SaveChangesAsync();
+            }
+
+            await using var edit = create();
+            var replacement = new ChatMessage(conversation.Id, "user", "NOVA", now.AddMinutes(4));
+            await using var scope = await edit.BeginMessageEditAsync(old, replacement.Id, 0, now.AddMinutes(4));
+            await using var late = create();
+            late.TurnUserMessageId = old.Id;
+            var answer = new ChatMessage(conversation.Id, "assistant", "antiga", now.AddMinutes(5));
+            late.ChatMessages.Add(answer);
+            late.LlmRequestAudits.Add(new LlmRequestAudit(conversation.Id, old.Id, answer.Id, "t", "t", true, 1, "{}", 200, null, null, null));
+            late.ToolContextEntries.Add(new ToolContextEntry(conversation.Id, "memory", "memory_reference", "late", "{}", "t", now.AddDays(1), now.AddMinutes(5)));
+            var saving = late.SaveChangesAsync();
+            await Task.Delay(500);
+            Assert.False(saving.IsCompleted);
+            edit.ChatMessages.Add(replacement);
+            await edit.SaveChangesAsync();
+            await scope.CommitAsync();
+            await saving.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await using var check = create();
+            Assert.Equal(["NOVA", "U1"], (await check.ChatMessages.Select(m => m.Content).ToListAsync()).Order().ToArray());
+            Assert.Empty(await check.ToolContextEntries.Where(e => e.ReplacedAt == null).ToListAsync());
+        });
 }

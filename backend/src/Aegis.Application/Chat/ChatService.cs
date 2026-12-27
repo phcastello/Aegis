@@ -650,6 +650,7 @@ public sealed class ChatService(
         var modelContent = interruptedContent is null ? userContent :
             $"{PriorSpeechLabel}{interruptedContent}{CurrentSpeechLabel}{userContent}";
         var userMessage = new ChatMessage(conversation.Id, ChatRoles.User, content);
+        dbContext.TurnUserMessageId = userMessage.Id;
         var kept = replaced is null ? null : await dbContext.GetMessageAttachmentsAsync(replaced.Id, cancellationToken);
         var attachments = await ChatAttachmentContent.PrepareAsync(dbContext, userMessage.Id, request.Attachments,
             request.AttachmentUploadIds, cancellationToken, request.AttachmentLinks, kept);

@@ -80,6 +80,9 @@ public interface IAegisDbContext
 
     void AddToolContextEntry(ToolContextEntry entry);
 
+    // The user message of the turn served by this context: what the turn saves after an edit replaced it stays hidden.
+    Guid? TurnUserMessageId { get; set; }
+
     Task<ChatMessage?> GetChatMessageAsync(
         Guid messageId,
         CancellationToken cancellationToken = default);

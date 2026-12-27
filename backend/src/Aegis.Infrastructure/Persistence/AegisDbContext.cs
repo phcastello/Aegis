@@ -43,31 +43,44 @@ public sealed class AegisDbContext(
         return count;
     }
 
-    // (user message, answer or null, research job or null) of the turn rows this save adds.
-    private (Guid User, Guid? Answer, Guid? Job)[] CaptureTurnRows() => ChangeTracker.Entries()
+    // The user message of the turn this context serves; rows the turn saves late are tied to it.
+    public Guid? TurnUserMessageId { get; set; }
+
+    private readonly record struct TurnRow(Guid User, Guid? Answer = null, Guid? Job = null, Guid? Entry = null);
+
+    // The turn rows this save adds: answer, research job, observed tool results.
+    private TurnRow[] CaptureTurnRows() => ChangeTracker.Entries()
         .Where(e => e.State == EntityState.Added)
         .Select(e => e.Entity switch
         {
-            LlmRequestAudit { AssistantMessageId: not null } a => ((Guid, Guid?, Guid?)?)(a.UserMessageId, a.AssistantMessageId, null),
-            ResearchJob j => (j.UserMessageId, null, j.Id),
-            _ => null
-        }).OfType<(Guid, Guid?, Guid?)>().ToArray();
+            LlmRequestAudit { AssistantMessageId: not null } a => new TurnRow(a.UserMessageId, Answer: a.AssistantMessageId),
+            ResearchJob j => new TurnRow(j.UserMessageId, Job: j.Id),
+            ToolContextEntry t when TurnUserMessageId is { } user => new TurnRow(user, Entry: t.Id),
+            _ => (TurnRow?)null
+        }).OfType<TurnRow>().ToArray();
 
-    // A turn saved after an edit committed (its text finished while the edit waited for the row lock) lands visible:
-    // checking after the save means either the edit's UPDATE saw these rows or this check sees the edit.
-    private async Task HideRowsOfEditedTurnsAsync((Guid User, Guid? Answer, Guid? Job)[] rows, Guid[] changed)
+    // A turn saved after an edit (its text finished, or a tool answered, while the edit ran) lands visible.
+    // The locking read waits for an edit still in flight and then sees it; an edit that runs later updates these committed rows itself.
+    private async Task HideRowsOfEditedTurnsAsync(TurnRow[] rows, Guid[] changed)
     {
         var users = rows.Select(r => r.User).Distinct().ToArray();
-        var edited = await ChatMessages.IgnoreQueryFilters()
-            .Where(m => users.Contains(m.Id) && m.SupersededAt != null).Select(m => m.Id).ToListAsync();
+        var edited = Database.IsRelational()
+            ? (await ChatMessages.FromSqlInterpolated(
+                    $"SELECT * FROM chat_messages WHERE \"Id\" = ANY({users}) FOR SHARE")
+                .IgnoreQueryFilters().AsNoTracking().Select(m => new { m.Id, m.SupersededAt }).ToListAsync())
+                .Where(m => m.SupersededAt != null).Select(m => m.Id).ToList()
+            : await ChatMessages.IgnoreQueryFilters().Where(m => users.Contains(m.Id) && m.SupersededAt != null).Select(m => m.Id).ToListAsync();
         if (edited.Count == 0) return;
-        var answers = rows.Where(r => r.Answer is not null && edited.Contains(r.User)).Select(r => r.Answer!.Value).ToArray();
-        var jobs = rows.Where(r => r.Job is not null && edited.Contains(r.User)).Select(r => r.Job!.Value).ToArray();
+        var hit = rows.Where(r => edited.Contains(r.User)).ToArray();
+        var answers = hit.Where(r => r.Answer is not null).Select(r => r.Answer!.Value).ToArray();
+        var jobs = hit.Where(r => r.Job is not null).Select(r => r.Job!.Value).ToArray();
+        var entries = hit.Where(r => r.Entry is not null).Select(r => r.Entry!.Value).ToArray();
         var now = DateTimeOffset.UtcNow;
         if (!Database.IsRelational())
         {
             foreach (var m in await ChatMessages.Where(m => answers.Contains(m.Id)).ToListAsync()) m.Supersede(now);
             foreach (var j in await ResearchJobs.Where(j => jobs.Contains(j.Id)).ToListAsync()) j.Cancel(now);
+            foreach (var t in await ToolContextEntries.Where(t => entries.Contains(t.Id)).ToListAsync()) t.Replace(now);
             await base.SaveChangesAsync();
         }
         else
@@ -77,6 +90,8 @@ public sealed class AegisDbContext(
             await ResearchJobs.Where(j => jobs.Contains(j.Id) && (j.State == ResearchJob.Queued || j.State == ResearchJob.Running))
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled).SetProperty(j => j.Phase, (string?)null)
                     .SetProperty(j => j.UpdatedAt, now).SetProperty(j => j.Revision, j => j.Revision + 1));
+            await ToolContextEntries.Where(t => entries.Contains(t.Id) && t.ReplacedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.ReplacedAt, now).SetProperty(t => t.UpdatedAt, now));
         }
         RecordConversationChanges(changed);
     }
@@ -417,10 +432,12 @@ public sealed class AegisDbContext(
                 .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, now), cancellationToken);
             await MemoryExtractionJobs
                 .Where(j => j.ConversationId == replaced.ConversationId &&
-                    (j.Status == MemoryExtractionStatus.Pending || j.Status == MemoryExtractionStatus.Held) &&
+                    (j.Status == MemoryExtractionStatus.Pending || j.Status == MemoryExtractionStatus.Held || j.Status == MemoryExtractionStatus.Processing) &&
                     ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
                 .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, MemoryExtractionStatus.Suppressed)
-                    .SetProperty(j => j.LastError, "superseded_by_edit"), cancellationToken);
+                    .SetProperty(j => j.LastError, "superseded_by_edit")
+                    // A worker already extracting from the replaced message loses its lease.
+                    .SetProperty(j => j.LeaseId, (Guid?)null).SetProperty(j => j.LeaseExpiresAt, (DateTimeOffset?)null), cancellationToken);
             await ResearchJobs
                 .Where(j => j.ConversationId == replaced.ConversationId &&
                     (j.State == ResearchJob.Queued || j.State == ResearchJob.Running) &&
