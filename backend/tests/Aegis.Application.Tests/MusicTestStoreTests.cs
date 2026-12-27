@@ -3,18 +3,20 @@
 using System.Text.Json;
 using Aegis.Api.Nodes;
 using Aegis.Application.Nodes;
-using Microsoft.Extensions.Configuration;
+using Aegis.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Xunit;
 
 namespace Aegis.Application.Tests;
 
 public sealed class MusicTestStoreTests : IDisposable
 {
-    private readonly string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+    private readonly AegisDbContext db = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private readonly Guid node = Guid.NewGuid(), id = Guid.NewGuid();
 
-    private MusicTestStore Store() => new(new ConfigurationBuilder().AddInMemoryCollection(
-        new Dictionary<string, string?> { ["MusicTest:Directory"] = directory }).Build());
+    private MusicTestStore Store() => new(db);
 
     private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
     private const string Good = """{"schemaVersion":1,"status":"finished","ways":[{"way":"mic","musicAloneDb":-24.3,"calls":[{"distance":1,"wouldWake":true}]}]}""";
@@ -24,9 +26,8 @@ public sealed class MusicTestStoreTests : IDisposable
     {
         await Store().SaveAsync(node, id, Json(Good), default);
         await Store().SaveAsync(node, id, Json(Good), default);
-        var files = Directory.GetFiles(Path.Combine(directory, node.ToString("N")), "*.json");
-        Assert.Single(files);
-        Assert.Equal(Good, await File.ReadAllTextAsync(files[0]));
+        var kept = Assert.Single(db.NodeMusicTests.AsNoTracking());
+        Assert.Equal((node, id, Good), (kept.NodeId, kept.Id, kept.Result));
     }
 
     [Fact]
@@ -46,7 +47,7 @@ public sealed class MusicTestStoreTests : IDisposable
     public async Task OnlyNumbersAndShortCodesAreAccepted(string body)
     {
         await Assert.ThrowsAsync<NodeException>(() => Store().SaveAsync(node, id, Json(body), default));
-        Assert.False(Directory.Exists(Path.Combine(directory, node.ToString("N"))) && Directory.GetFiles(Path.Combine(directory, node.ToString("N"))).Length > 0);
+        Assert.Empty(db.NodeMusicTests);
     }
 
     [Fact]
@@ -56,5 +57,20 @@ public sealed class MusicTestStoreTests : IDisposable
         await Assert.ThrowsAsync<NodeException>(() => Store().SaveAsync(node, id, Json(big), default));
     }
 
-    public void Dispose() { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    // Disposable database only: the table is added on top of the previous schema, as in an upgrade.
+    [NodePostgresTests.PostgresFact]
+    public Task TheNumbersSurviveInPostgresAfterTheUpgrade() => NodePostgresTests.WithDatabase(async create =>
+    {
+        await using (var first = create())
+        {
+            await first.GetService<IMigrator>().MigrateAsync();
+            Assert.False(first.Database.HasPendingModelChanges());
+            await new MusicTestStore(first).SaveAsync(node, id, Json(Good), default);
+        }
+        await using var second = create();
+        await new MusicTestStore(second).SaveAsync(node, id, Json(Good), default);
+        Assert.Equal(Good, Assert.Single(await second.NodeMusicTests.ToListAsync()).Result);
+    }, "20261226180000_AddChatAttachmentImageInfo");
+
+    public void Dispose() => db.Dispose();
 }

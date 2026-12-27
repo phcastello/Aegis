@@ -2,6 +2,9 @@
 
 using System.Text.Json;
 using Aegis.Application.Nodes;
+using Aegis.Domain.Entities;
+using Aegis.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace Aegis.Api.Nodes;
 
@@ -9,13 +12,11 @@ namespace Aegis.Api.Nodes;
 /// Keeps the numbers of the app's "Teste com música" for the owner to read. The body is numbers and short codes
 /// only: audio never reaches this server, so any long text or oversized body is refused instead of stored.
 /// </summary>
-public sealed class MusicTestStore(IConfiguration configuration)
+public sealed class MusicTestStore(AegisDbContext db)
 {
     public const int MaximumBytes = 32 * 1024;
     public const int MaximumTextLength = 40;
     public const int MaximumPerNode = 200;
-    private readonly string root = configuration["MusicTest:Directory"] ?? "/var/lib/aegis/music-test";
-    private readonly SemaphoreSlim writer = new(1);
 
     public async Task SaveAsync(Guid node, Guid id, JsonElement body, CancellationToken ct)
     {
@@ -26,25 +27,17 @@ public sealed class MusicTestStore(IConfiguration configuration)
             !Plain(body))
             throw new NodeException("invalid_music_test", "O resultado do teste com música é inválido.");
 
-        var folder = Path.Combine(root, node.ToString("N"));
-        var destination = Path.Combine(folder, id.ToString("N") + ".json");
-        await writer.WaitAsync(ct);
-        try
+        var known = await db.NodeMusicTests.AsNoTracking().FirstOrDefaultAsync(x => x.NodeId == node && x.Id == id, ct);
+        if (known is not null)
         {
-            Directory.CreateDirectory(folder);
-            if (File.Exists(destination))
-            {
-                if (await File.ReadAllTextAsync(destination, ct) != text)
-                    throw new NodeException("music_test_conflict", "Este identificador pertence a outro resultado.", 409);
-                return;
-            }
-            if (Directory.EnumerateFiles(folder, "*.json").Count() >= MaximumPerNode)
-                throw new NodeException("music_test_full", "Há resultados demais guardados.", 507);
-            var temp = destination + ".tmp";
-            await File.WriteAllTextAsync(temp, text, ct);
-            File.Move(temp, destination, true);
+            if (known.Result != text)
+                throw new NodeException("music_test_conflict", "Este identificador pertence a outro resultado.", 409);
+            return;
         }
-        finally { writer.Release(); }
+        if (await db.NodeMusicTests.CountAsync(x => x.NodeId == node, ct) >= MaximumPerNode)
+            throw new NodeException("music_test_full", "Há resultados demais guardados.", 507);
+        db.NodeMusicTests.Add(new NodeMusicTest { NodeId = node, Id = id, Result = text, CreatedAt = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync(ct);
     }
 
     // Only numbers, booleans, null and short codes are allowed anywhere in the document.

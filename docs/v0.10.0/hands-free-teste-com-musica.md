@@ -16,7 +16,7 @@ Em cada uma: nível do microfone com a música sozinha (4 s), depois duas chamad
 ## Garantias
 
 - A escuta normal é suspensa pelo mesmo arrendamento manual do chat (`manualAcquire`, tipo `music_test`, 10 min) e devolvida em qualquer saída: fim, botão parar, sair da tela, tela apagar (`onStop`), `onDestroy`, exceção. Modo do áudio, alto-falante e microfone voltam pelo `close` do arrendamento existente; o teste não mexe em volume. Se o processo morrer, o Android desfaz o modo do áudio do cliente e a escuta volta quando o app reinicia (não provado em aparelho).
-- O áudio fica só em memória, uma janela por vez. O que sai do aplicativo, e o que é guardado, são números e códigos curtos. O envio ("Enviar resultado") usa a credencial do nó e `PUT /api/nodes/me/music-tests/{id}`; o servidor recusa texto longo e corpo grande e guarda um JSON por envio em `MusicTest:Directory`.
+- O áudio fica só em memória, uma janela por vez. O que sai do aplicativo, e o que é guardado, são números e códigos curtos. O envio ("Enviar resultado") usa a credencial do nó e `PUT /api/nodes/me/music-tests/{id}`; o servidor recusa texto longo e corpo grande e guarda um registro por envio na tabela `node_music_tests`.
 - A tela fica ligada durante o teste (sem foreground service próprio: o microfone em segundo plano é silenciado pelo Android).
 
 ## Como ler o resultado

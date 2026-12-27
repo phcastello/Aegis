@@ -112,6 +112,9 @@ SAFE_MIGRATIONS = {
     # No row changes; old images are measured on their first preview.
     "20261226180000_AddChatAttachmentImageInfo":
         "78dcfb5a5b232c81535d9de2b9261bf00451a7209f4b497cf38359684cac1f4b",
+    # Up creates one new table, node_music_tests. No existing table changes.
+    "20261227060000_AddNodeMusicTests":
+        "2df138a0ad0f223b988e0576e0beb3093a4db63ed15dc1474c5172a8d8dc7781",
 }
 
 
