@@ -88,8 +88,9 @@ type ConversationContext = {
   researchActive: boolean;
   researchSites: Map<string, number>;
   retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null; replaceMessageId: string | null } | null;
-  // stash: the draft typed before the edit, back in the composer on cancel or send.
-  editing: { messageId: string; stash: string } | null;
+  // stash: the draft typed before the edit, back in the composer on cancel or send. files and replyToMessageId: the same for what the stop
+  // of a running answer gave back or what arrived during it.
+  editing: { messageId: string; stash: string; files: DraftAttachment[]; replyToMessageId: string | null } | null;
 };
 function createConversationContext(id: string | null = null, draft = loadDraft(id)): ConversationContext {
   return reactive({ id, messages: [], draft, replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
@@ -1215,10 +1216,11 @@ function applyRemoteConversationDeletion(id: string): void {
   drafts.forget(id);
   conversations.value = conversations.value.filter(row => row.id !== id);
   let recovery: ConversationContext | undefined;
-  if (owner && hasDraft(owner)) {
+  const sent = owner && stoppingForEdit.get(owner);
+  if (owner && (sent || hasDraft(owner))) {
     recovery = createConversationContext(null, '');
-    recovery.draft = owner.draft;
-    recovery.files = owner.files;
+    recovery.draft = (sent ?? owner).draft;
+    recovery.files = [...(sent?.files ?? []), ...owner.files, ...(owner.editing?.files ?? [])];
     unsentConversations.value = [...unsentConversations.value.filter(context => context !== owner), recovery];
   }
   if (conversationId.value === id) {
@@ -1625,7 +1627,7 @@ const editNotice = computed(() => {
 function startEdit(message: LocalChatMessage): void {
   const owner = selected.value;
   if (sentEdit.value || !canEditMessage(message)) return;
-  owner.editing = { messageId: message.serverId ?? message.id, stash: owner.editing?.stash ?? owner.draft };
+  owner.editing = { files: [], replyToMessageId: null, stash: owner.draft, ...owner.editing, messageId: message.serverId ?? message.id };
   owner.draft = message.content;
   resizeComposer();
   void nextTick(() => composerInput.value?.focus());
@@ -1635,6 +1637,8 @@ function cancelEdit(): void {
   const owner = selected.value;
   if (!owner.editing || sentEdit.value) return;
   owner.draft = owner.editing.stash;
+  owner.files.push(...owner.editing.files);
+  owner.replyToMessageId ??= owner.editing.replyToMessageId;
   owner.editing = null;
   resizeComposer();
 }
@@ -1650,36 +1654,37 @@ function resendMessage(message: LocalChatMessage): void {
 }
 
 // Stops the running turn of the owner so its edit can go out, even if another conversation is opened meanwhile. What the stop gives
-// back (a turn still uploading) and what arrives during it wait in the stash and in the result, never mixed with the edit.
-async function stopForEdit(owner: ConversationContext): Promise<{ files: DraftAttachment[]; replyToMessageId: string | null } | null> {
+// back (a turn still uploading) and what arrives during it are set aside with the draft, never mixed with the edit.
+async function stopForEdit(owner: ConversationContext): Promise<boolean> {
   const turn = selectedTurn.value;
   const editing = owner.editing;
-  if (!turn || !editing) return { files: [], replyToMessageId: null };
+  if (!turn || !editing) return true;
   const mine = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
   stoppingForEdit.set(owner, mine);
   owner.draft = '';
   owner.files = [];
   owner.replyToMessageId = null;
-  const stopped = await stopActiveTurn('user_stop', turn, AbortSignal.timeout(EDIT_STOP_TIMEOUT_MS));
-  const back = { files: owner.files, replyToMessageId: owner.replyToMessageId };
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), EDIT_STOP_TIMEOUT_MS);
+  const stopped = await stopActiveTurn('user_stop', turn, controller.signal);
+  window.clearTimeout(timeout);
   editing.stash = [editing.stash, owner.draft].filter(Boolean).join('\n');
-  owner.draft = mine.draft;
-  owner.files = stopped ? mine.files : [...back.files, ...mine.files];
-  owner.replyToMessageId = mine.replyToMessageId;
+  editing.files.push(...owner.files);
+  editing.replyToMessageId ??= owner.replyToMessageId;
+  Object.assign(owner, mine);
   stoppingForEdit.delete(owner);
   // The text stays in the composer as an edit; sending again goes on without a second stop.
   if (!stopped) owner.error = 'Não foi possível parar a resposta. Tente enviar de novo.';
-  return stopped && !deletedConversations.has(owner.id!) ? back : null;
+  const deleting = isDeletingConversation.value && deleteTarget.value?.id === owner.id;
+  return stopped && !deleting && !deletedConversations.has(owner.id!);
 }
 
 async function handleSubmit(resendId?: string): Promise<void> {
   if (!canSend.value) return;
   const owner = selected.value;
-  let back: { files: DraftAttachment[]; replyToMessageId: string | null } | null = null;
   if (!resendId && selectedHasActiveTurn.value && owner.editing) {
-    back = await stopForEdit(owner);
-    if (!back) return;
-    editSentAt = Date.now();
+    if (!await stopForEdit(owner)) return;
+    if (selected.value === owner) editSentAt = Date.now();
   }
   const editing = resendId ? null : owner.editing;
   const replaceMessageId = resendId ?? editing?.messageId ?? null;
@@ -1740,8 +1745,8 @@ async function handleSubmit(resendId?: string): Promise<void> {
   // Sent: a restart right now must not bring it back as a draft.
   if (!owner.draft) drafts.forget(owner.id);
   if (!resendId) {
-    owner.replyToMessageId = back?.replyToMessageId ?? null;
-    owner.files = back?.files ?? [];
+    owner.replyToMessageId = editing?.replyToMessageId ?? null;
+    owner.files = editing?.files ?? [];
   }
   owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
@@ -1857,11 +1862,14 @@ async function handleSubmit(resendId?: string): Promise<void> {
       // A refused resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
       const resendAsEdit = !!resendId && outcome !== 'gone' && !owner.editing;
       if (resendAsEdit) {
-        owner.editing = { messageId: resendId!, stash: owner.draft };
+        owner.editing = { messageId: resendId!, stash: owner.draft, files: [], replyToMessageId: null };
         owner.draft = content;
       } else owner.draft = typed ? `${content}\n${typed}` : content;
       owner.replyToMessageId ??= replyToMessageId;
-      owner.files = [...files, ...owner.files];
+      if (editing && outcome !== 'gone') {
+        editing.files = owner.files;
+        owner.files = files.slice();
+      } else owner.files = [...files, ...owner.files];
       owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       if (outcome === 'gone') {
         // The edited message no longer exists (another device changed it): keep the text as a normal draft.

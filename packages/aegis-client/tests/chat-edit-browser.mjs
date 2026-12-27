@@ -85,6 +85,7 @@ function createState() {
   state.cancelFail = false;
   state.cancelGate = null;
   state.uploadGate = null;
+  state.deleted = false;
   state.saveInterruptedOnCancel = false;
   state.research = [];
   state.live = (body, res) => {
@@ -181,6 +182,7 @@ async function openPage(browser, viewport, mobile, state) {
     if (url.pathname === '/api/chat/model-settings') return json({ model: 'claude-opus-5-6', reasoningEffort: 'high', saved: false, revision: 'r1', models: [{ id: 'claude-opus-5-6', label: 'Opus 5.6' }], efforts: [{ id: 'high', label: 'Alto' }] });
     if (url.pathname === '/api/chat/conversations') return json({ hasMore: false, items: [{ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: new Date(Date.parse(day) + state.messages.length * 1000).toISOString(), messageCount: state.messages.length }] });
     if (url.pathname === '/api/chat/conversations/primary') return json({ conversationId: 'c1' });
+    if (state.deleted && url.pathname === '/api/chat/conversations/c1') return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) });
     if (url.pathname === '/api/chat/conversations/c1' && method === 'GET') return json({ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: day, titleSource: null, messages: state.messages });
     if (url.pathname === '/api/chat/proactive-activity') return json([]);
     if (url.pathname === '/api/voice/status') return json({ enabled: false, available: false });
@@ -722,6 +724,38 @@ const scenarios = {
     equal(await composer(page).inputValue(), 'rascunho', 'the first conversation has its draft back');
     equal(await page.locator('.attachment-preview').count(), 1, 'and the file that arrived during the stop');
     ok((await page.locator('.attachment-preview').innerText()).includes('para-depois'), 'waiting for the next message');
+  },
+
+  async 'a file that arrives during a stop that fails stays out of the edit'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'primeira pergunta', 'primeira corrigida', () => attach(page, 'da-edicao.txt'));
+    await attach(page, 'para-depois.txt');
+    state.cancelFail = true;
+    release();
+    await waitError(page);
+    equal(await page.locator('.attachment-preview').count(), 1, 'the edit keeps only its own file');
+    ok((await page.locator('.attachment-preview').innerText()).includes('da-edicao'), 'which is the right one');
+    state.plans = ['http502', 'live'];
+    await sendButton(page).click();
+    await waitError(page);
+    await page.waitForFunction(() => document.querySelector('.composer-edit'), null, { timeout: 15000 });
+    equal(await page.locator('.attachment-preview').count(), 1, 'a refused edit does not take the other file either');
+    await sendButton(page).click();
+    await waitRuns(page, state, 2);
+    equal(state.runs[1].body.attachmentUploadIds?.join(), 'up-da-edicao.txt', 'the edit goes with its own file');
+    ok((await page.locator('.attachment-preview').innerText()).includes('para-depois'), 'and the other file waits in the bar');
+    equal(await composer(page).inputValue(), 'rascunho', 'with the draft');
+  },
+
+  async 'a conversation deleted elsewhere during the stop keeps the edit text and files'(page, state) {
+    const release = await sendEditWithHeldStop(page, state, 'primeira pergunta', 'primeira corrigida', () => attach(page, 'da-edicao.txt'));
+    state.deleted = true;
+    await page.evaluate(() => window.__chatView.value.conversationChanged('c1'));
+    await page.waitForFunction(() => !document.querySelector('.message-row'), null, { timeout: 15000 });
+    release();
+    await page.waitForTimeout(500);
+    equal(await composer(page).inputValue(), 'primeira corrigida', 'the text is recovered as a draft');
+    equal(await page.locator('.attachment-preview').count(), 1, 'with its file');
+    equal(state.runs.length, 1, 'nothing goes to the deleted conversation');
   },
 
   async 'a turn still uploading gives its text and files back without mixing them with the edit'(page, state) {
