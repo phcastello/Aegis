@@ -229,6 +229,7 @@ const scenarios = {
     ok(state.queries.every(query => query === '?preview=true'), `every list request asks for the preview: ${[...new Set(state.queries)]}`);
   },
   async 'a broken preview falls back to the file chip'(page) {
+    await row(page, 'arquivo').locator('.attachment-chip', { hasText: 'quebrada.png' }).waitFor({ timeout: 20000 }); // after the retries
     equal(await row(page, 'arquivo').locator('.image-gallery-open').count(), 0, 'no image tile for the broken preview');
     ok(await row(page, 'arquivo').locator('.attachment-chip', { hasText: 'quebrada.png' }).isVisible(), 'the chip keeps the file name');
     ok(await row(page, 'arquivo').locator('.attachment-chip', { hasText: 'relatorio.pdf' }).isVisible(), 'other files keep their chip');
@@ -317,6 +318,7 @@ const scenarios = {
       return { x: tile.x - rowAt.x, y: tile.y - rowAt.y, width: tile.width, height: tile.height };
     };
     await page.waitForFunction(() => [...document.querySelectorAll('img.attachment-image')].some(img => img.complete && img.naturalWidth > 0 && img.src.startsWith('blob:')));
+    await page.waitForTimeout(500); // the bubble's entry animation must end before the box is measured
     const pending = await inRow();
     ok(await row(page, 'veja esta').locator('img.attachment-image').evaluate(img => img.complete && img.naturalWidth > 0), 'the sent image shows at once from the device');
     ok(Math.abs(pending.width / pending.height - 1.5) < 0.03, 'the sent image has its true 3:2 proportion at once, not a default box');

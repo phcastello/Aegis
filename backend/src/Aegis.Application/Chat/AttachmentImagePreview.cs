@@ -15,6 +15,26 @@ public static class AttachmentImagePreview
     private const int MaxInputBytes = 40 * 1024 * 1024;
     private const int MaxPreviewBytes = 8 * 1024 * 1024;
     private static readonly SemaphoreSlim Slots = new(1, 1);
+    // Made previews stay in memory so a repeated request does not run ffmpeg again (about 1 s for a 12 Mpx photo).
+    // shortcut: the whole cache is dropped when full, and it is lost on restart; use a size-ordered eviction if previews get large.
+    private const long CacheBytes = 32 * 1024 * 1024;
+    private static readonly Dictionary<Guid, byte[]> Made = [];
+    private static long madeBytes;
+
+    public static byte[]? Cached(Guid attachmentId)
+    {
+        lock (Made) return Made.GetValueOrDefault(attachmentId);
+    }
+
+    public static void Remember(Guid attachmentId, byte[] preview)
+    {
+        lock (Made)
+        {
+            if (preview.Length > CacheBytes / 4) return;
+            if (madeBytes + preview.Length > CacheBytes) { Made.Clear(); madeBytes = 0; }
+            if (Made.TryAdd(attachmentId, preview)) madeBytes += preview.Length;
+        }
+    }
 
     public static bool IsRaster(string contentType) =>
         contentType is "image/png" or "image/jpeg" or "image/webp" or "image/gif";

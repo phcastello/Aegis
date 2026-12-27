@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { clientEnvironment, openClientLink } from '../services/clientEnvironment';
 import { dismissKeyboard, navigationLayer } from '../services/navigation';
+import { loadedImages } from '../services/imageLoaded';
 import type { GalleryImage } from '../types/chat';
 
 const props = defineProps<{ items: readonly GalleryImage[]; index: number }>();
@@ -99,6 +100,19 @@ async function save(event: MouseEvent): Promise<void> {
   catch { saveError.value = true; }
 }
 watch(() => props.index, resetZoom);
+// The best picture known shows at once (the local copy, or the tile's preview); the full one replaces it when loaded.
+const placeholder = computed(() => current.value.localSrc ?? (current.value.src && loadedImages.has(current.value.src) ? current.value.src : undefined));
+const stageSrc = computed(() => {
+  const full = current.value.view;
+  return !full || (placeholder.value && !loadedImages.has(full)) ? placeholder.value ?? full : full;
+});
+watch(current, item => {
+  const full = item.view;
+  if (!full || loadedImages.has(full)) return;
+  const loader = new Image();
+  loader.onload = () => loadedImages.add(full);
+  loader.src = full;
+}, { immediate: true });
 onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   void dismissKeyboard();
@@ -131,7 +145,7 @@ onBeforeUnmount(() => {
     <p v-if="saveError" class="image-viewer-error" role="status">Não foi possível abrir a imagem.</p>
     <div ref="stage" class="image-viewer-stage" @pointerdown="onPointerDown" @pointermove="onPointerMove"
       @pointerup="onPointerUp" @pointercancel="onPointerUp">
-      <img v-if="current.view ?? current.localSrc" :key="current.id" :src="current.view ?? current.localSrc" :alt="current.name"
+      <img v-if="stageSrc" :key="current.id" :src="stageSrc" :alt="current.name"
         :style="{ transform }" decoding="async" draggable="false" />
     </div>
     <template v-if="items.length > 1">

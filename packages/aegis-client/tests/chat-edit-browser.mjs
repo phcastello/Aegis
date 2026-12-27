@@ -374,6 +374,20 @@ const scenarios = {
     equal(await composer(page).inputValue(), 'rascunho', 'the draft from before the edit comes back');
   },
 
+  async 'the same message can be edited three times in a row'(page, state) {
+    state.plans = ['success', 'success', 'success'];
+    let text = 'primeira pergunta';
+    for (let round = 1; round <= 3; round++) {
+      await userRow(page, text).locator('button[aria-label="Editar mensagem"]').click();
+      text = `primeira pergunta v${round}`;
+      await composer(page).fill(text);
+      await sendButton(page).click();
+      await waitAnswer(page);
+      equal(await userRow(page, text).count(), 1, `edit ${round} shows the new text`);
+    }
+    equal(state.bodies.length, 3, 'three edits were sent');
+    ok(state.bodies.every(body => body.replaceMessageId), 'every edit names the message it replaces');
+  },
   async 'a refused edit restores the list and keeps the edit open without the old draft'(page, state) {
     state.plans = ['http502', 'success'];
     await composer(page).fill('rascunho');

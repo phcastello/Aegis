@@ -162,6 +162,45 @@ public sealed class ChatMessageEditPostgresTests
         });
 
     [NodePostgresTests.PostgresFact]
+    public Task AMessageCanBeEditedThreeTimesInARow() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var now = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+            var conversation = new Conversation("Teste");
+            var current = new ChatMessage(conversation.Id, "user", "U1", now);
+            await using (var seed = create())
+            {
+                seed.Conversations.Add(conversation);
+                seed.ChatMessages.AddRange(current, new ChatMessage(conversation.Id, "assistant", "A1", now.AddSeconds(1)));
+                await seed.SaveChangesAsync();
+            }
+
+            for (var round = 0; round < 3; round++)
+            {
+                var at = now.AddMinutes(10 * (round + 1));
+                var replacement = new ChatMessage(conversation.Id, "user", $"NOVA-{round}", at);
+                await using (var edit = create())
+                {
+                    var target = await edit.ChatMessages.SingleAsync(m => m.Id == current.Id);
+                    await using var scope = await edit.BeginMessageEditAsync(target, replacement.Id, 0, at);
+                    edit.ChatMessages.Add(replacement);
+                    await edit.SaveChangesAsync();
+                    await scope.CommitAsync();
+                }
+                await using (var work = create())
+                {
+                    work.ChatMessages.Add(new ChatMessage(conversation.Id, "assistant", $"RESP-{round}", at.AddSeconds(69)));
+                    await work.SaveChangesAsync();
+                }
+                current = replacement;
+                await using var check = create();
+                var visible = await check.ChatMessages.Where(m => m.ConversationId == conversation.Id)
+                    .OrderBy(m => m.CreatedAt).ThenBy(m => m.Id).Select(m => m.Content).ToListAsync();
+                Assert.Equal([$"NOVA-{round}", $"RESP-{round}"], visible);
+            }
+        });
+
+    [NodePostgresTests.PostgresFact]
     public Task UncommittedEditHidesNothing() =>
         NodePostgresTests.WithDatabase(async create =>
         {

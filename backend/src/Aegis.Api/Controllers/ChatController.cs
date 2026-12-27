@@ -219,6 +219,8 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         if (preview)
         {
             if (!AttachmentImagePreview.IsRaster(file.ContentType)) return StatusCode(StatusCodes.Status415UnsupportedMediaType);
+            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            if (AttachmentImagePreview.Cached(file.Id) is { } made) return File(made, AttachmentImagePreview.PreviewContentType);
             await using var source = await database.OpenAttachmentContentAsync(file, cancellationToken);
             if (file.Width is null)
             {
@@ -228,8 +230,8 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
                 source.Position = 0;
             }
             var bytes = await AttachmentImagePreview.CreateAsync(source, file.SizeBytes, cancellationToken);
-            if (bytes is null) return NotFound();
-            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            if (bytes is null) { Response.Headers.CacheControl = "private, no-store"; return NotFound(); }
+            AttachmentImagePreview.Remember(file.Id, bytes);
             return File(bytes, AttachmentImagePreview.PreviewContentType);
         }
         if (inline && AttachmentImagePreview.IsRaster(file.ContentType))

@@ -146,6 +146,21 @@ public sealed class ChatAttachmentControllerTests
     }
 
     [Fact]
+    public async Task APreviewAlreadyMadeIsServedWithoutMakingItAgain()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (message, file) = await SeedFileAsync(h, "foto.png", "image/png", Png);
+        // Not a decodable picture: only the cache can have produced these bytes.
+        byte[] made = [1, 2, 3];
+        AttachmentImagePreview.Remember(file, made);
+        var controller = Controller(h);
+        var content = Assert.IsType<FileContentResult>(await controller.GetAttachment(message, file, h.Db, default, preview: true));
+        Assert.Same(made, content.FileContents);
+        Assert.Equal("image/webp", content.ContentType);
+        Assert.Equal("private, max-age=31536000, immutable", controller.Response.Headers.CacheControl);
+    }
+
+    [Fact]
     public async Task NewImageUploadGetsItsSizeAndTheIndexSendsIt()
     {
         await using var h = await ChatEditHarness.CreateAsync();

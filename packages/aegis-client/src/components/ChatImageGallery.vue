@@ -24,10 +24,11 @@ function openImage(item: GalleryImage): void {
 
 <template>
   <ul class="image-gallery" :class="{ 'image-gallery--single': items.length === 1 }" :style="{ '--ratio': ratio }" :aria-label="label">
-    <li v-for="(item, index) in shown" :key="item.id" class="image-gallery-tile">
+    <!-- The name, not the id, keys the tile: the id changes when the server confirms the message, and a new component would lose its load. -->
+    <li v-for="(item, index) in shown" :key="`${index}:${item.name}`" class="image-gallery-tile">
       <button type="button" class="image-gallery-open" :aria-label="`Abrir imagem ${index + 1} de ${items.length}: ${item.name}`"
         @click="openImage(item)">
-        <AttachmentImage :src="item.src" :local-src="item.localSrc" :alt="item.name" @error="emit('broken', item.id)" />
+        <AttachmentImage :src="item.src" :local-src="item.localSrc" :view="item.view" :alt="item.name" @error="emit('broken', item.id)" />
         <span v-if="index === MAX_TILES - 1 && hidden > 0" class="image-gallery-more" aria-hidden="true">+{{ hidden }}</span>
       </button>
     </li>
