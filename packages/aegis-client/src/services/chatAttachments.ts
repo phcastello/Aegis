@@ -41,6 +41,11 @@ export function pickedFile(source: File): DraftFile {
   return { kind: 'file', localId: ++nextDraftId, source, name: source.name, size: source.size, type: source.type || 'application/octet-stream' };
 }
 
+// The preview shown in the sent bubble: a shared Android file has only the small JPEG the native side made, not a Blob.
+export function sentPreviewUrl(file: DraftFile): string | undefined {
+  return typeof file.source === 'string' ? file.previewUrl : URL.createObjectURL(file.source);
+}
+
 export function sharedAttachmentFile(file: SharedAttachment): DraftFile {
   const previewUrl = file.previewUrl?.startsWith('data:image/jpeg;base64,') ? file.previewUrl : undefined;
   return { kind: 'file', localId: ++nextDraftId, source: file.handle, name: file.fileName, size: file.sizeBytes, type: file.contentType, previewUrl };

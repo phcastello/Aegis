@@ -22,7 +22,7 @@ import RenameConversationDialog from '../components/RenameConversationDialog.vue
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
 import { draftSaver, loadDraft } from '../services/draftStore';
-import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, pickedFile, releaseAttachment, sentPreviewUrl, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
@@ -910,7 +910,7 @@ function createLocalUserMessage(content: string, files: DraftAttachment[]): Loca
     attachments: attachments.map(file => {
       const picked = file.kind === 'file' && isImageType(file.type) ? file : undefined;
       // shortcut: the blob URL lives until reload; revoke it when the turn completes if sent images pile up.
-      const localPreviewUrl = picked && typeof picked.source !== 'string' ? URL.createObjectURL(picked.source) : undefined;
+      const localPreviewUrl = picked ? sentPreviewUrl(picked) : undefined;
       return { id: createLocalMessageId(), fileName: file.name, contentType: file.type, sizeBytes: file.size,
         linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl,
         width: picked?.width ?? null, height: picked?.height ?? null };
