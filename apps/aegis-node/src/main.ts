@@ -21,6 +21,7 @@ async function start(): Promise<void> {
     isForeground: runtime.platform === 'android' ? () => invoke<boolean>('node_read_visibility') : undefined,
     takeSharedAttachments: runtime.platform === 'android' ? () => invoke('node_take_shared_attachments') : undefined,
     pickSharedMedia: runtime.platform === 'android' ? () => invoke('node_pick_media') : undefined,
+    takePhoto: runtime.platform === 'android' ? () => invoke('node_take_photo') : undefined,
     uploadSharedChunk: runtime.platform === 'android' ? async (handle, uploadId, index, chunkSize, signal) => {
       const requestId = crypto.randomUUID();
       const cancel = () => { void invoke('node_shared_attachment', { operation: 'cancel', handle, requestId }).catch(() => {}); };

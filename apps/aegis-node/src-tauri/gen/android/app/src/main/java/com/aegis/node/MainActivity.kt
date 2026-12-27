@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -19,6 +20,16 @@ class MainActivity : TauriActivity() {
   private var currentWebView:WebView?=null
   @Volatile private var readResumed=false
   @Volatile private var lastReminderInputAt=0L
+  // Registered with a fixed key at construction: after the activity is recreated, the pending photo
+  // result is delivered to this same callback. The file is found through CameraCapture's marker.
+  val takePhotoLauncher = activityResultRegistry.register("aegis-take-photo", ActivityResultContracts.TakePicture()) { saved ->
+    when (val outcome = CameraCapture.finish(CameraCapture.directory(cacheDir), saved, SharedChatAttachments.MAX_BYTES)) {
+      is CameraCapture.Outcome.Photo -> SharedChatAttachments.acceptPhoto(outcome.file)
+      CameraCapture.Outcome.Unreadable -> SharedChatAttachments.rejectPhoto()
+      CameraCapture.Outcome.Cancelled -> return@register
+    }
+    currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
+  }
   // A cleared WebView input focus does not mean the Activity is in background.
   // Query the current Activity/window state through the existing closed JNI bridge.
   fun readVisibility(payload:String):String = (readResumed && hasWindowFocus()).toString()
@@ -133,6 +144,7 @@ class MainActivity : TauriActivity() {
     NodeNativeNotifications.initialize(this)
     onBackPressedDispatcher.addCallback(this,settingsBack)
     NodeUpdates.cleanup(this)
+    CameraCapture.sweepOncePerProcess(CameraCapture.directory(cacheDir))
     receiveShare(intent)
     openReminder(intent)
   }

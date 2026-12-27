@@ -235,6 +235,15 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
    }
    invoke.resolve(JSObject())
  }
+ // Native camera: the photo is delivered to the shared-file intake when the camera returns (MainActivity).
+ @Command fun takePhoto(invoke:Invoke) {
+   val dir=CameraCapture.directory(activity.cacheDir)
+   try{
+     val uri=androidx.core.content.FileProvider.getUriForFile(activity,"${activity.packageName}.fileprovider",CameraCapture.begin(dir))
+     (activity as MainActivity).takePhotoLauncher.launch(uri)
+     invoke.resolve(JSObject())
+   }catch(_:Exception){CameraCapture.claim(dir)?.delete();invoke.reject("Não foi possível abrir a câmera.")}
+ }
  @Command fun takeSharedAttachments(invoke:Invoke) {
    sharedFilesIo.execute {
      invoke.resolve(JSObject(SharedChatAttachments.take(activity).toString()))

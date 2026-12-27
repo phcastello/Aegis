@@ -20,11 +20,12 @@ import Picker from '${file('packages/aegis-client/src/components/ChatAttachmentP
 import { clientEnvironment, configureClient } from '${file('packages/aegis-client/src/services/clientEnvironment.ts')}';
 import '${file('packages/aegis-client/src/styles.css')}';
 if (new URLSearchParams(location.search).has('native')) configureClient({ apiBaseUrl: 'http://127.0.0.1', externalLinks: 'browser',
-  pickSharedMedia: () => { window.__nativePick = (window.__nativePick ?? 0) + 1; return Promise.resolve(); } });
+  pickSharedMedia: () => { window.__nativePick = (window.__nativePick ?? 0) + 1; return Promise.resolve(); },
+  takePhoto: () => { window.__nativeCamera = (window.__nativeCamera ?? 0) + 1; return Promise.resolve(); } });
 window.__picked = [];
 createApp({ render: () => h('div', { class: 'composer', style: 'position:fixed;left:0;right:0;bottom:0' }, [
   h('div', { class: 'composer-field', id: 'field' }, [
-    h(Picker, { onFiles: files => window.__picked.push(...files.map(file => file.name)), onGallery: () => { window.__gallery = (window.__gallery ?? 0) + 1; void clientEnvironment().pickSharedMedia?.(); } }),
+    h(Picker, { onFiles: files => window.__picked.push(...files.map(file => file.name)), onGallery: () => { window.__gallery = (window.__gallery ?? 0) + 1; void clientEnvironment().pickSharedMedia?.(); }, onCamera: () => { void clientEnvironment().takePhoto?.(); } }),
     h('textarea', { id: 'text', rows: 1, 'aria-label': 'Mensagem', style: 'flex:1' }),
   ]),
 ]) }).mount('#app');
@@ -135,6 +136,21 @@ for (const width of [412, 320]) {
   await page.waitForSelector('.attachment-menu', { state: 'detached' });
   equal(await page.evaluate(() => window.__nativePick ?? 0), 1, 'native host gets the photo picker call');
   equal(await page.evaluate(() => window.__gallery ?? 0), 1, 'native host emits the gallery event, not the input');
+  await page.close();
+}
+
+{
+  const page = await openPage(412, '?native=1');
+  let chooserOpened = false;
+  page.on('filechooser', () => { chooserOpened = true; });
+  await page.click('.attachment-button');
+  await page.waitForSelector('.attachment-menu');
+  await page.click('.attachment-menu [role="menuitem"]:has-text("Câmera")');
+  await page.waitForSelector('.attachment-menu', { state: 'detached' });
+  equal(await page.evaluate(() => window.__nativeCamera ?? 0), 1, 'native host gets the camera call');
+  await page.waitForTimeout(300);
+  equal(chooserOpened, false, 'native camera does not open the web file chooser');
+  assertions += 2;
   await page.close();
 }
 

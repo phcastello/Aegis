@@ -898,6 +898,14 @@ async function pickGalleryMedia(): Promise<void> {
   void receiveSharedFiles();
 }
 
+// The camera answers later through the shared-file event, also after the page is reloaded.
+async function takeNativePhoto(): Promise<void> {
+  const owner = selected.value;
+  const take = clientEnvironment().takePhoto;
+  if (!take) return;
+  try { await take(); } catch { owner.error = 'Não foi possível abrir a câmera.'; }
+}
+
 function createLocalUserMessage(content: string, files: DraftAttachment[]): LocalChatMessage {
   // Transport stores chunked files first and links after them. Match that history order
   // when reconciling the provisional message, even if the draft interleaved both kinds.
@@ -2643,7 +2651,7 @@ onBeforeUnmount(() => {
             <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
               @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
             <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }" @focusout="leaveComposer" @click="settleComposer">
-              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" @gallery="pickGalleryMedia" />
+              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" @gallery="pickGalleryMedia" @camera="takeNativePhoto" />
               <ChatModelPicker @layout="resizeComposer" @active="setPickingModel" />
               <textarea
                 v-model="draft"

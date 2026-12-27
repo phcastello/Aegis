@@ -41,10 +41,11 @@ internal object SharedChatAttachments {
     private const val MAX_SHARED_TEXT = 16_384
     private const val TEXT_TOO_LONG = "O texto compartilhado é longo demais."
     private const val EMPTY_SHARE = "Compartilhe um arquivo, link ou texto."
-    private const val MAX_BYTES = 512L * 1024 * 1024
+    internal const val MAX_BYTES = 512L * 1024 * 1024
     private const val MAX_CHUNK = 4 * 1024 * 1024
     private const val THUMBNAIL_EDGE = 256
     private const val TOO_LARGE = "O arquivo excede 512 MiB."
+    private const val PHOTO_UNREADABLE = "Não foi possível ler a foto. Tente tirar outra."
     private val sources = ConcurrentHashMap<String, Source>()
     private class Transfer {
         private var call: Call? = null
@@ -63,6 +64,8 @@ internal object SharedChatAttachments {
     private var pending = emptyList<Uri>()
     private var pendingText = emptyList<String>()
     private var pendingError: String? = null
+    // Native camera photos. Each file is owned by its Source and deleted on release.
+    private var pendingPhotos = emptyList<File>()
 
     @Synchronized
     @Suppress("DEPRECATION")
@@ -101,7 +104,10 @@ internal object SharedChatAttachments {
 
     // Only URI grants received from the system share intent are registered as sources.
     fun take(context: Context): JSONObject {
+        var photos = emptyList<File>()
         val (uris, texts, error) = synchronized(this) {
+            photos = pendingPhotos
+            pendingPhotos = emptyList()
             val batch = Triple(pending, pendingText, pendingError)
             pending = emptyList()
             pendingText = emptyList()
@@ -147,8 +153,20 @@ internal object SharedChatAttachments {
                 }
                 files.put(file)
             }
+            for (photo in photos) {
+                val source = Source(photo.length(), { photo.inputStream() }, photo)
+                val handle = UUID.randomUUID().toString()
+                sources[handle] = source
+                added.add(handle)
+                val file = JSONObject().put("handle", handle).put("fileName", "foto.jpg")
+                    .put("contentType", "image/jpeg").put("sizeBytes", source.size)
+                // The thumbnail decodes the cached file, so the uri is never read.
+                imageThumbnail(context, Uri.fromFile(photo), source)?.let { file.put("previewUrl", it) }
+                files.put(file)
+            }
         } catch (failure: Exception) {
             added.forEach { sources.remove(it)?.close() }
+            photos.forEach { it.delete() }
             return result.put("files", JSONArray()).put("error", if (failure.message == TOO_LARGE) TOO_LARGE
                 else "Não foi possível ler o arquivo. Compartilhe novamente ou use o botão de anexo.")
         }
@@ -304,6 +322,13 @@ internal object SharedChatAttachments {
     }
 
     fun release(handle: String) { sources.remove(handle)?.close() }
+
+    @Synchronized fun acceptPhoto(photo: File) {
+        if (pending.size + pendingPhotos.size >= MAX_FILES) { photo.delete(); pendingError = TOO_MANY; return }
+        pendingPhotos = pendingPhotos + photo
+    }
+
+    @Synchronized fun rejectPhoto() { pendingError = PHOTO_UNREADABLE }
 
     fun begin(requestId: String) { check(requests.putIfAbsent(requestId, Transfer()) == null) }
     fun cancel(requestId: String) { requests[requestId]?.cancel() }

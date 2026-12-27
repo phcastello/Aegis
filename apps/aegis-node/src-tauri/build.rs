@@ -111,6 +111,7 @@ fn main() {
             "node_consume_reminder_open",
             "node_take_shared_attachments",
             "node_pick_media",
+            "node_take_photo",
             "node_shared_attachment",
             "install_android_update",
         ]),
