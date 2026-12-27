@@ -86,6 +86,7 @@ function createState() {
   state.cancelGate = null;
   state.uploadGate = null;
   state.deleted = false;
+  state.historyGate = null;
   state.saveInterruptedOnCancel = false;
   state.research = [];
   state.live = (body, res) => {
@@ -183,6 +184,7 @@ async function openPage(browser, viewport, mobile, state) {
     if (url.pathname === '/api/chat/conversations') return json({ hasMore: false, items: [{ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: new Date(Date.parse(day) + state.messages.length * 1000).toISOString(), messageCount: state.messages.length }] });
     if (url.pathname === '/api/chat/conversations/primary') return json({ conversationId: 'c1' });
     if (state.deleted && url.pathname === '/api/chat/conversations/c1') return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) });
+    if (state.historyGate && url.pathname === '/api/chat/conversations/c1') await state.historyGate;
     if (url.pathname === '/api/chat/conversations/c1' && method === 'GET') return json({ id: 'c1', title: 'Conversa de teste', createdAt: day, updatedAt: day, titleSource: null, messages: state.messages });
     if (url.pathname === '/api/chat/proactive-activity') return json([]);
     if (url.pathname === '/api/voice/status') return json({ enabled: false, available: false });
@@ -783,6 +785,28 @@ const scenarios = {
     equal(state.runs[0].body.replaceMessageId, 'm1', 'the open edit replaces its own message');
     equal(state.runs[0].body.content, 'primeira corrigida', 'with its own text');
     equal(await composer(page).inputValue(), 'segunda corrigida', 'the text that failed waits in the bar');
+  },
+
+  async 'an edit that failed does not come back over a newer one'(page, state) {
+    state.plans = ['http502', 'live'];
+    let release;
+    await pencil(page, 'segunda pergunta').click();
+    await composer(page).fill('segunda corrigida');
+    state.historyGate = new Promise(resolve => { release = resolve; });
+    await sendButton(page).click();
+    await page.waitForTimeout(300);
+    await pencil(page, 'primeira pergunta').click();
+    await composer(page).fill('primeira corrigida');
+    await sendButton(page).click();
+    await waitRuns(page, state, 1);
+    release();
+    await page.waitForTimeout(500);
+    state.runs[0].accept();
+    await page.waitForTimeout(300);
+    equal(await userRow(page, 'primeira corrigida').count(), 1, 'the newer edit stays on screen');
+    equal(await page.locator('.message-row--user').count(), 1, 'and no replaced message returns');
+    equal(await page.locator('.composer-edit').count(), 0, 'the failed edit does not reopen');
+    equal(await composer(page).inputValue(), 'segunda corrigida', 'its text waits in the bar');
   },
 
   async 'stopping an upload while an edit is open keeps the stopped text out of the edit'(page, state) {

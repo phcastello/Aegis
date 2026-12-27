@@ -1840,9 +1840,11 @@ async function handleSubmit(resendId?: string): Promise<void> {
       (error instanceof AegisApiError && (error.status === 409 || error.status >= 500 || (!!replaceMessageId && error.status === 400))));
     let outcome: 'saved' | 'gone' | 'unknown' = 'unknown';
     if (maybeStored) outcome = await readSavedOutcome(conversationId!, content, messagesBeforeEdit, replaceMessageId);
+    // A newer edit went out during that read and took this message off the screen: only the text and files come back.
+    const superseded = !owner.messages.includes(localMessage);
     if (outcome === 'saved') {
       // The earlier attempt was saved: show the saved prompt instead of sending it twice.
-      owner.retry = null;
+      if (!superseded) owner.retry = null;
       owner.error = null;
       owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       conversationChanged(conversationId!);
@@ -1862,7 +1864,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
       if (owner.editing) {
         // Another edit was opened while this was going out. A refused resend is still on screen and needs no copy.
         if (!resendId || outcome === 'gone') setAside(owner.editing, content, files, replyToMessageId);
-      } else if (replaceMessageId && outcome !== 'gone') {
+      } else if (replaceMessageId && outcome !== 'gone' && !superseded) {
         // A refused edit or resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
         owner.editing = resendId
           ? { messageId: resendId, stash: owner.draft, files: [], replyToMessageId: null }
@@ -1877,10 +1879,10 @@ async function handleSubmit(resendId?: string): Promise<void> {
         owner.files = [...files, ...owner.files];
         owner.replyToMessageId ??= replyToMessageId;
       }
-      owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      if (!superseded) owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
       if (outcome === 'gone') {
         // The edited message no longer exists (another device changed it): keep the text as a normal draft.
-        owner.retry = null;
+        if (!superseded) owner.retry = null;
         conversationChanged(conversationId!);
       }
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
