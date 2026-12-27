@@ -584,8 +584,9 @@ function handleMessagesScroll(): void {
   // events. Stable geometry distinguishes them from reflow/keyboard resizing.
   const stableGeometry = measuredScrollOwner === selected.value && container.scrollHeight === lastScrollHeight && container.clientHeight === lastViewportHeight;
   const movingUp = top < lastScrollTop - 1;
-  const upwardDuringGrowth = measuredScrollOwner === selected.value && top < lastScrollTop - 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
-  const userScroll = recentInput || stableGeometry || upwardDuringGrowth;
+  // A growing tail moves scrollTop neither way, so a jump during growth is the user's, up or back to the end.
+  const jumpDuringGrowth = measuredScrollOwner === selected.value && Math.abs(top - lastScrollTop) > 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
+  const userScroll = recentInput || stableGeometry || jumpDuringGrowth;
   if (!ownScroll && userScroll && movingUp) selected.value.following = false;
   if (nearEnd && !ownScroll && userScroll && !movingUp && (recentInput ? manualDirection >= 0 : top > lastScrollTop + 1)) selected.value.following = true;
   measuredScrollOwner = selected.value;
