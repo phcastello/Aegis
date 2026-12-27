@@ -22,7 +22,10 @@ class MainActivity : TauriActivity() {
   @Volatile private var lastReminderInputAt=0L
   // Registered with a fixed key at construction: after the activity is recreated, the pending photo
   // result is delivered to this same callback. The file is found through CameraCapture's marker.
+  // True while the camera is open: a second tap must not open a second camera over the first.
+  @Volatile var photoOpen=false
   val takePhotoLauncher = activityResultRegistry.register("aegis-take-photo", ActivityResultContracts.TakePicture()) { saved ->
+    photoOpen=false
     when (val outcome = CameraCapture.finish(CameraCapture.directory(cacheDir), saved, SharedChatAttachments.MAX_BYTES)) {
       is CameraCapture.Outcome.Photo -> SharedChatAttachments.acceptPhoto(outcome.file)
       CameraCapture.Outcome.Unreadable -> SharedChatAttachments.rejectPhoto()

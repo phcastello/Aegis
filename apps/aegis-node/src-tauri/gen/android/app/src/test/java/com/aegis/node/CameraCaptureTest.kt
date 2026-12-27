@@ -117,6 +117,15 @@ class CameraCaptureTest {
         assertFalse(command.contains("getUriForFile(activity"))
     }
 
+    // A double tap must not open two cameras: the second one would claim the first one's marker.
+    @Test
+    fun secondTapWhileTheCameraIsOpenDoesNothing() {
+        val command = source("java/com/aegis/node/NodeNotificationsPlugin.kt")
+            .substringAfter("fun takePhoto").substringBefore("@Command fun takeSharedAttachments")
+        assertTrue(command.indexOf("if(live.photoOpen)") in 0 until command.indexOf("CameraCapture.begin"))
+        assertTrue(source("java/com/aegis/node/MainActivity.kt").contains("photoOpen=false"))
+    }
+
     // ACTION_IMAGE_CAPTURE fails with a security error if the app declares CAMERA without it being granted.
     @Test
     fun manifestNeverDeclaresCameraPermission() {

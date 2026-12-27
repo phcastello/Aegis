@@ -74,6 +74,7 @@ Mudança: a câmera usa o mesmo caminho nativo de "Fotos".
 - `ActivityResultContracts.TakePicture` é registrado em `MainActivity` com chave fixa (`aegis-take-photo`), para o retorno cair no mesmo callback depois de recriar a atividade.
 - O arquivo pendente é lembrado por um marcador em `cacheDir/camera-capture/pending.txt`, que sobrevive à recriação.
 - O plugin nativo é um singleton do processo e guarda a primeira atividade, que pode já estar destruída. Por isso `takePhoto` abre a câmera pela atividade viva (`PluginManager.activity`), como o comando "Fotos" faz. Um teste confere isso no código.
+- Segundo toque com a câmera aberta não abre outra câmera (`photoOpen` em `MainActivity`).
 - O app não declara `CAMERA` (a permissão é removida do manifesto): com `ACTION_IMAGE_CAPTURE`, declarar sem conceder dá erro de segurança. Foto salva mas vazia mostra "Não foi possível ler a foto".
 - A foto entra por `SharedChatAttachments.acceptPhoto` e sai em `take()` igual a "Fotos": miniatura, máximo de 20 anexos e 512 MiB, orientação pelo `ImageDecoder`.
 - Captura cancelada ou vazia: apaga o arquivo e não mostra erro. Foto grande demais ou ilegível: "Não foi possível ler a foto. Tente tirar outra."

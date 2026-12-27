@@ -242,8 +242,10 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
    val dir=CameraCapture.directory(context.cacheDir)
    try{
      val live=app.tauri.plugin.PluginManager.activity as MainActivity
+     if(live.photoOpen){invoke.resolve(JSObject());return}
      val uri=androidx.core.content.FileProvider.getUriForFile(live,"${live.packageName}.fileprovider",CameraCapture.begin(dir))
-     live.takePhotoLauncher.launch(uri)
+     live.photoOpen=true
+     try{live.takePhotoLauncher.launch(uri)}catch(e:Exception){live.photoOpen=false;throw e}
      invoke.resolve(JSObject())
    }catch(_:Exception){CameraCapture.claim(dir)?.delete();invoke.reject("Não foi possível abrir a câmera.")}
  }
