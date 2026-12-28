@@ -148,13 +148,14 @@ async function run(tag, { viewport, platform, throttle = 1, entities, facts, mut
     await page.evaluate(() => window.__mapa.settle(2000));
     if (shoot) await page.screenshot({ path: join(shots, `${tag}-2b-tudo-aberto.png`) });
   }
+  // `advance` moves the map and its texts without the GL draw: hundreds of software draws would queue for minutes
   // looking elsewhere: a caption shows only while one of its own stars is on the screen
   out.captionsElsewhere = await page.evaluate(() => {
-    const m = window.__mapa, wrong = [], shown = [], { x, y, s } = m.cam;
+    const m = window.__mapa, advance = () => { m.updOnly(2); m.prepOnly(1); m.textOnly(1); }, wrong = [], shown = [], { x, y, s } = m.cam;
     m.hold(true);
     for (const c of m.caps().slice(0, 8)) {
       const at = m.nodes().find(n => n.id === m.members(c.g)[0]);
-      m.cam.s = 1.3; m.cam.x = at.dx; m.cam.y = at.dy; for (let i = 0; i < 30; i++) m.step(2);
+      m.cam.s = 1.3; m.cam.x = at.dx; m.cam.y = at.dy; for (let i = 0; i < 30; i++) advance();
       const { RG } = m.state(), stars = m.nodes().filter(n => n.v >= .2 && n.sx >= RG.x0 && n.sx <= RG.x1 && n.sy >= RG.y0 && n.sy <= RG.y1).map(n => n.id);
       for (const c of m.caps().filter(c => c.a > .3)) { shown.push(c.nm); if (!m.members(c.g).some(id => stars.includes(id))) wrong.push(c.nm); }
     }
@@ -164,10 +165,10 @@ async function run(tag, { viewport, platform, throttle = 1, entities, facts, mut
   if (out.captionsElsewhere.wrong.length) throw new Error('captions of groups outside the screen: ' + out.captionsElsewhere.wrong.join(', '));
   // the relation under a name keeps its natural width: it is cut with an ellipsis, never squeezed
   out.relationTexts = await page.evaluate(() => {
-    const m = window.__mapa, c = document.createElement('canvas').getContext('2d'), out = { seen: 0, squeezed: [] };
+    const m = window.__mapa, advance = () => { m.updOnly(2); m.prepOnly(1); m.textOnly(1); }, c = document.createElement('canvas').getContext('2d'), out = { seen: 0, squeezed: [] };
     const hubs = m.nodes().sort((a, b) => b.cnt - a.cnt).slice(0, 8).map(n => n.id);
     for (const id of hubs) {
-      m.focus(id); m.settle(1500); for (let i = 0; i < 40; i++) m.step(2);
+      m.focus(id); m.settle(1500); for (let i = 0; i < 40; i++) advance();
       c.font = m.chipFont;
       for (const l of m.labels().filter(l => /^← | →( · |$)/.test(l.t))) { out.seen++; if (c.measureText(l.t).width > l.x1 - l.x0 - 8) out.squeezed.push(l.t.length); }
     }
