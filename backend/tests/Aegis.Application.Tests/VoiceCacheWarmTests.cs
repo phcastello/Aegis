@@ -37,7 +37,7 @@ public sealed class VoiceCacheWarmTests
         await loop.WarmVoiceAsync(prompt, Voice(research));
 
         var real = Payload(Assert.Single(model.Requests), stream: true);
-        var warm = Payload(warmer.Request!, stream: false);
+        var warm = Payload(warmer.Request!, stream: true); // WarmAsync builds the tools as a streamed request and only turns the body flag off
         var prefix = AnthropicPayload.Prefix(real);
         Assert.False(string.IsNullOrEmpty(prefix));
         Assert.Equal(prefix, AnthropicPayload.Prefix(warm));

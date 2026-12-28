@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using Aegis.Application.Llm;
+using Aegis.Application.Chat;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
 using Aegis.Application.Voice;
@@ -157,6 +158,7 @@ public sealed class OpenAIResponsesClient(
         var firstArguments = false;
         var segmentParser = request.Tools.Any(t => t.Name == FinalSpeechSegments.ToolName) ? new FinalSpeechSegmentParser() : null;
         string? terminalItemId = null;
+        var intentReaders = new Dictionary<string, ResearchIntentReader>(StringComparer.Ordinal);
         var functionItemIds = new HashSet<string>(StringComparer.Ordinal);
         var webSearchStates = new Dictionary<string, string>(StringComparer.Ordinal);
         var usageCollector = new WebSearchUsageCollector(webSearchUsage);
@@ -303,6 +305,16 @@ public sealed class OpenAIResponsesClient(
                             // overlap; the terminal call still requires full validation.
                             TurnLatencyProfile.Mark("model.first_argument_delta");
                         }
+                        if (eventType == "response.output_item.added" && root.TryGetProperty("item", out var calledItem) &&
+                            calledItem.TryGetProperty("type", out var calledType) && calledType.GetString() == "function_call" &&
+                            ResearchIntentReader.IsDelegationTool(calledItem.GetProperty("name").GetString()) &&
+                            request.Tools.Any(t => t.Name == calledItem.GetProperty("name").GetString()))
+                            intentReaders[calledItem.GetProperty("id").GetString()!] = new ResearchIntentReader();
+                        if (eventType == "response.function_call_arguments.delta" && intentReaders.Count > 0 &&
+                            root.TryGetProperty("item_id", out var intentItem) && intentItem.GetString() is { } intentItemId &&
+                            intentReaders.TryGetValue(intentItemId, out var intentReader) &&
+                            intentReader.Append(root.GetProperty("delta").GetString() ?? "") is { } earlyIntent)
+                            yield return new ModelToolStreamChunk(null, false, [], [], EarlyIntent: earlyIntent);
                         if (segmentParser is not null && eventType == "response.output_item.added" &&
                             root.TryGetProperty("item", out var outputItem) &&
                             outputItem.TryGetProperty("type", out var outputType) && outputType.GetString() == "function_call")

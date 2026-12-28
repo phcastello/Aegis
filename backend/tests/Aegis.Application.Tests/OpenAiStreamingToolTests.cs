@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Aegis.Application.Llm;
+using Aegis.Application.Chat;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
 using Aegis.Application.Tools;
@@ -160,6 +161,41 @@ public sealed class OpenAiStreamingToolTests
             {
                 Content = new StringContent(body + "\n", Encoding.UTF8, "text/event-stream")
             });
+        }
+    }
+
+    [Fact]
+    public async Task DelegationAnnouncementIsReleasedFromTheArgumentDeltasBeforeTheBriefEnds()
+    {
+        var handler = new DelegationHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
+        using var metrics = new AegisMetrics();
+        var model = new OpenAIResponsesClient(http, Options.Create(new OpenAIOptions { ApiKey = "fake" }), metrics, NullLogger<OpenAIResponsesClient>.Instance);
+        var chunks = new List<ModelToolStreamChunk>();
+        await foreach (var chunk in model.RespondWithToolsStreamAsync(
+            new ModelToolRequest(new ModelRequest("prompt", "pedido"), [ResearchDelegation.Definition])))
+            chunks.Add(chunk);
+        var early = chunks.Where(c => c.EarlyIntent is not null).ToArray();
+        Assert.Equal("Vou conferir o que dizem as fontes.", Assert.Single(early).EarlyIntent);
+        Assert.True(chunks.IndexOf(early[0]) < chunks.FindIndex(c => c.IsDone));
+    }
+
+    private sealed class DelegationHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var args = JsonSerializer.Serialize(new { intent = "Vou conferir o que dizem as fontes.", brief = "Pesquise o que as fontes dizem." });
+            var lines = new object[]
+            {
+                new { type = "response.output_item.added", item = new { type = "function_call", id = "item-1", name = ResearchDelegation.ToolName } },
+                new { type = "response.function_call_arguments.delta", item_id = "item-1", delta = "{\"intent\":\"Vou conferir o que di" },
+                new { type = "response.function_call_arguments.delta", item_id = "item-1", delta = "zem as fontes.\",\"brief\":\"Pesquise" },
+                new { type = "response.function_call_arguments.delta", item_id = "item-1", delta = " o que as fontes dizem.\"}" },
+                new { type = "response.completed", response = new { id = "response-1", model = "gpt-6-luna", output = new[] { new { type = "function_call",
+                    call_id = "call-1", name = ResearchDelegation.ToolName, arguments = args } } } }
+            };
+            var body = string.Concat(lines.Select(line => "data: " + JsonSerializer.Serialize(line) + "\n\n"));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "text/event-stream") });
         }
     }
 

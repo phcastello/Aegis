@@ -250,6 +250,7 @@ public sealed class AegisToolLoop(
             }
             ModelToolStreamChunk? completed = null;
             var finalSegments = new List<string>();
+            string? earlyIntent = null;
             var bufferedVoice = handsFree ? new StringBuilder() : null;
             var roundHasText = false;
             var reader = direct ? new SpokenReplyReader() : null;
@@ -270,6 +271,21 @@ public sealed class AegisToolLoop(
                     yield return new ModelStreamChunk(null, false, ToolStatus: providerStatus);
                 if (chunk.WebResearchSources is { Count: > 0 } sources && !decisionPending && round.NativeSearchActionBudget.HasValue)
                     yield return new ModelStreamChunk(null, false, WebResearchSources: sources);
+                // The announcement of a delegation is spoken when its string closes, while the brief is still being written.
+                if (chunk.EarlyIntent is { } rawIntent && segmented && !webSearchRequested && earlyIntent is null &&
+                    finalSegments.Count == 0 && (!direct || spoken.Count == 0) &&
+                    ResearchIntentReader.TryNormalize(rawIntent, out var announced))
+                {
+                    if (!await AcceptAsync())
+                    {
+                        TurnLatencyProfile.Mark("chat.voice_ignored");
+                        yield return new ModelStreamChunk(null, true, Ignored: true);
+                        yield break;
+                    }
+                    earlyIntent = announced;
+                    TurnLatencyProfile.Mark("model.early_intent", announced.Length);
+                    yield return new ModelStreamChunk(null, false, FinalSpeechSegment: announced);
+                }
                 if (chunk.FinalSpeechSegment is { } finalSegment)
                 {
                     if (!segmented || webSearchRequested) throw new InvalidOperationException("Unexpected speech segment.");
@@ -346,8 +362,26 @@ public sealed class AegisToolLoop(
                 yield break;
             }
 
-            ValidateResearchCalls(round, completed.ToolCalls, webSearchRequested);
-            if (ResearchDelegation.Read(round, completed.ToolCalls) is { } delegation)
+            ResearchDelegation? delegation = null;
+            var announcedThenInvalid = false;
+            try
+            {
+                ValidateResearchCalls(round, completed.ToolCalls, webSearchRequested);
+                delegation = ResearchDelegation.Read(round, completed.ToolCalls);
+            }
+            // She already said what she would research: the turn closes with an honest sentence, not an error.
+            catch (InvalidOperationException) when (earlyIntent is not null) { announcedThenInvalid = true; }
+            if (announcedThenInvalid)
+            {
+                yield return new ModelStreamChunk(null, false, FinalSpeechSegment: "Não consegui iniciar essa pesquisa agora.");
+                stopwatch.Stop();
+                RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
+                yield return new ModelStreamChunk(null, true, completed.Provider, completed.Model, completed.Purpose,
+                    AuditData: CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget),
+                    VoiceContinuation: HandsFreeReply.Close);
+                yield break;
+            }
+            if (delegation is not null)
             {
                 if (finalSegments.Count > 0)
                     throw new InvalidOperationException("Delegação depois de uma resposta de voz já iniciada.");
@@ -361,7 +395,10 @@ public sealed class AegisToolLoop(
                 if (!direct || spoken.Count == 0)
                 {
                     if (segmented)
-                        yield return new ModelStreamChunk(null, false, FinalSpeechSegment: delegation.Intent);
+                    {
+                        if (earlyIntent is null)
+                            yield return new ModelStreamChunk(null, false, FinalSpeechSegment: delegation.Intent);
+                    }
                     else if (string.IsNullOrWhiteSpace(emittedText.ToString()))
                         // One announcement per turn: text already written this turn stands as the announcement.
                         yield return new ModelStreamChunk(delegation.Intent, false);

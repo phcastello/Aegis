@@ -112,6 +112,7 @@ export interface SendMessageRequest {
   content: string;
   attachmentUploadIds?: string[];
   attachmentLinks?: string[];
+  speakAnnouncement?: boolean;
 }
 
 export interface SendMessageResponse {
@@ -136,6 +137,7 @@ export interface ChatStreamHandlers {
   onToken: (turnId: string, content: string) => void;
   onToolStatus?: (turnId: string, status: { category: string; state: 'started' | 'completed' | 'failed'; message: string }) => void;
   onWebResearchSources?: (turnId: string, sources: WebResearchSourceCount[]) => void;
+  onAnnouncement?: (turnId: string, messageId: string) => void;
   onDone: (event: {
     turnId: string;
     conversationId: string;

@@ -20,6 +20,9 @@ public interface IActiveTurnRegistry
     FinalSpeechSegment? FindSpeechSegment(Guid turnId, Guid segmentId);
     bool TryBeginSegmentSpeech(Guid turnId, Guid segmentId, Guid speechRequestId, string nativeRequestId);
     bool CompleteSegmentSpeech(Guid speechRequestId);
+    bool TrySetAnnouncement(Guid turnId, Guid messageId, string text);
+    void MarkAnnouncementSpoken(Guid conversationId, Guid messageId);
+    string? SpokenAnnouncementText(Guid turnId);
     bool TrySetTextCompleted(Guid turnId, Guid assistantMessageId);
     bool TryBeginSpeech(Guid turnId, Guid speechRequestId, string nativeSpeechRequestId);
     bool TrySetStreamingAudio(Guid turnId, Guid speechRequestId);

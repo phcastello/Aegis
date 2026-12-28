@@ -3,6 +3,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aegis.Application.Chat;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
 using Aegis.Application.Voice;
@@ -24,6 +25,7 @@ internal sealed class AnthropicStream(ModelToolRequest request)
     private string? kind;
     private string? id;
     private FinalSpeechSegmentParser? speech;
+    private ResearchIntentReader? intent;
     private int clientCalls;
     private bool firstText;
     private bool firstArguments;
@@ -65,6 +67,9 @@ internal sealed class AnthropicStream(ModelToolRequest request)
                     if (segmented && ++clientCalls > 1) throw Invalid();
                     if (segmented && Required(initial, "name") == FinalSpeechSegments.ToolName)
                         speech = new FinalSpeechSegmentParser();
+                    if (ResearchIntentReader.IsDelegationTool(Required(initial, "name")) &&
+                        request.Tools.Any(tool => tool.Name == Required(initial, "name")))
+                        intent = new ResearchIntentReader();
                 }
                 if (kind == "text" && String(initial, "text") is { Length: > 0 } text)
                     EmitText(text, chunks);
@@ -112,6 +117,8 @@ internal sealed class AnthropicStream(ModelToolRequest request)
                             firstArguments = true;
                             TurnLatencyProfile.Mark("model.first_argument_delta");
                         }
+                        if (intent?.Append(json) is { } early)
+                            chunks.Add(new ModelToolStreamChunk(null, false, [], [], EarlyIntent: early));
                         if (speech is not null)
                         {
                             try
@@ -186,6 +193,7 @@ internal sealed class AnthropicStream(ModelToolRequest request)
         fragments.Clear();
         block = null;
         speech = null;
+        intent = null;
     }
 
     private void CollectSources(JsonElement item, List<ModelToolStreamChunk> chunks)

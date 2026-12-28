@@ -103,11 +103,16 @@ public sealed class VoiceService(
             throw new InvalidOperationException("The turn is no longer eligible for speech.");
         }
 
+        var spoken = SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message);
+        // A typed answer speaks its announcement as soon as it is written, so the end speaks only what came after it.
+        if (playback) turnRegistry.MarkAnnouncementSpoken(message.ConversationId, message.Id);
+        else if (turnRegistry.SpokenAnnouncementText(turn.TurnId) is { } announced && spoken.StartsWith(announced, StringComparison.Ordinal))
+            spoken = spoken[announced.Length..];
         try
         {
             var upstream = await speechClient.StreamSpeechAsync(
                 new SpeechRequest(turn.TurnId, request.SpeechRequestId, nativeRequestId,
-                    new SpeechTextFilter().Append(SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message)),
+                    new SpeechTextFilter().Append(spoken),
                     message.ConversationId),
                 turn.Cancellation.Token);
             if (!turnRegistry.TrySetStreamingAudio(turn.TurnId, request.SpeechRequestId))

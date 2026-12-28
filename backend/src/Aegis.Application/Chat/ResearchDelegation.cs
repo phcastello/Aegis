@@ -68,11 +68,14 @@ internal sealed record ResearchDelegation(string Intent, string Brief, bool Dele
         return new(intent, brief, call.Name == PythonToolName, call.Name == VideoToolName);
     }
 
-    private static bool TryReadText(JsonElement args, string name, int maximum, out string text)
+    internal static bool TryReadIntent(string? raw, out string intent) => ValidText(raw, MaximumIntentLength, out intent);
+
+    private static bool TryReadText(JsonElement args, string name, int maximum, out string text) =>
+        ValidText(args.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null, maximum, out text);
+
+    private static bool ValidText(string? raw, int maximum, out string text)
     {
-        text = args.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()!.Trim()
-            : "";
+        text = raw?.Trim() ?? "";
         return text.Length > 0 && text.Length <= maximum &&
             !text.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t'));
     }

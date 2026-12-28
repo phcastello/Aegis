@@ -152,6 +152,9 @@ export async function sendMessageStream(
         if (event.turnId && sources.length) handlers.onWebResearchSources?.(event.turnId, sources);
         break;
       }
+      case 'announcement':
+        if (event.turnId && event.assistantMessageId) handlers.onAnnouncement?.(event.turnId, event.assistantMessageId);
+        break;
       case 'done':
         if (event.turnId && event.conversationId && (event.assistantMessageId || event.messageId)) {
           receivedDone = true;

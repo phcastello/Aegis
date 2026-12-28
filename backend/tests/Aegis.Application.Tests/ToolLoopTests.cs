@@ -857,6 +857,77 @@ public sealed class ToolLoopTests
         };
     }
 
+    [Fact]
+    public async Task HandsFreeAnnouncementIsReleasedBeforeTheBriefIsFinishedAndSpokenOnce()
+    {
+        const string intent = "Vou comparar as fontes oficiais.";
+        var call = new ModelToolCall("research", "delegate_web_research",
+            JsonSerializer.SerializeToElement(new { intent, brief = "Compare as fontes oficiais de duas cidades." }));
+        var model = new FakeModelClient([Done([call]) with { EarlyIntent = intent }]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions());
+        var request = new ModelRequest("identity", "Compare.");
+        var accepted = 0;
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input, Origin: "hands_free", VoiceSegments: true,
+            AcceptVoiceTurn: (_, _) => { accepted++; return Task.CompletedTask; }, AllowResearchDelegation: true);
+
+        var chunks = new List<ModelStreamChunk>();
+        var finishedWhenSpoken = true;
+        await foreach (var chunk in loop.StreamAsync(request, context))
+        {
+            if (chunk.FinalSpeechSegment is not null) finishedWhenSpoken = model.WritingFinished;
+            chunks.Add(chunk);
+        }
+
+        Assert.False(finishedWhenSpoken);
+        Assert.Equal([intent], chunks.Where(c => c.FinalSpeechSegment is not null).Select(c => c.FinalSpeechSegment));
+        Assert.Equal(1, accepted);
+        Assert.NotNull(chunks[^1].DelegatedResearchBrief);
+    }
+
+    [Fact]
+    public async Task HandsFreeAnnouncementNeverSpokenWhenTheSpeechWasNotForHer()
+    {
+        var call = new ModelToolCall("research", "delegate_web_research",
+            JsonSerializer.SerializeToElement(new { intent = "Vou pesquisar.", brief = "Pesquise algo." }));
+        var model = new FakeModelClient([Done([call]) with { EarlyIntent = "Vou pesquisar." }]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions());
+        var request = new ModelRequest("identity", "Conversa ao fundo.");
+        var direction = Task.FromResult(VoiceDirectionOutcome.NotDirected);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input, Origin: "hands_free", VoiceSegments: true,
+            AcceptVoiceTurn: (_, _) => Task.CompletedTask, AllowResearchDelegation: true) { VoiceDirection = direction };
+
+        var chunks = new List<ModelStreamChunk>();
+        await foreach (var chunk in loop.StreamAsync(request, context)) chunks.Add(chunk);
+
+        Assert.DoesNotContain(chunks, c => c.FinalSpeechSegment is not null);
+        Assert.True(chunks.Single().Ignored);
+    }
+
+    [Fact]
+    public async Task AnnouncementAlreadySpokenThenInvalidCallEndsWithAnHonestSentence()
+    {
+        const string intent = "Vou pesquisar isso.";
+        // The brief is missing, so the finished call is invalid after the announcement was released.
+        var call = new ModelToolCall("research", "delegate_web_research", JsonSerializer.SerializeToElement(new { intent }));
+        var model = new FakeModelClient([Done([call]) with { EarlyIntent = intent }]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions());
+        var request = new ModelRequest("identity", "Pesquise.");
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input, Origin: "hands_free", VoiceSegments: true,
+            AcceptVoiceTurn: (_, _) => Task.CompletedTask, AllowResearchDelegation: true);
+
+        var chunks = new List<ModelStreamChunk>();
+        await foreach (var chunk in loop.StreamAsync(request, context)) chunks.Add(chunk);
+
+        var spoken = chunks.Where(c => c.FinalSpeechSegment is not null).Select(c => c.FinalSpeechSegment).ToArray();
+        Assert.Equal(2, spoken.Length);
+        Assert.Equal(intent, spoken[0]);
+        Assert.True(chunks[^1].IsDone);
+        Assert.Null(chunks[^1].DelegatedResearchBrief);
+    }
+
     private static ModelToolStreamChunk Done(IReadOnlyList<ModelToolCall> calls) =>
         new(null, true, calls, [], Provider: "fake", Model: "fake", Purpose: ModelPurpose.Chat,
             AuditData: new LlmRequestAuditData("fake", "fake", true, 1, "{}", 200, "{}", null, null));
@@ -882,9 +953,13 @@ public sealed class ToolLoopTests
                 yield return new ModelToolStreamChunk(null, false, [], [], ToolStatus: status);
             if (!string.IsNullOrEmpty(response.Content))
                 yield return new ModelToolStreamChunk(response.Content, false, [], []);
+            if (response.EarlyIntent is { } early) yield return new ModelToolStreamChunk(null, false, [], [], EarlyIntent: early);
             await Task.Yield();
+            WritingFinished = true;
             yield return response with { Content = null };
         }
+
+        public bool WritingFinished { get; private set; }
 
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         {

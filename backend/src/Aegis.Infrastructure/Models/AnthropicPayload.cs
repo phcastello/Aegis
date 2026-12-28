@@ -3,6 +3,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aegis.Application.Chat;
 using Aegis.Application.Models;
 using Aegis.Application.Tools;
 using Aegis.Application.Voice;
@@ -245,6 +246,8 @@ internal static class AnthropicPayload
         }
         if (tool.Name is FinalSpeechSegments.ToolName or HandsFreeDirection.IgnoreToolName)
             result["strict"] = true;
+        // Without eager streaming the provider buffers the arguments, and the announcement waits for the brief.
+        if (stream && ResearchIntentReader.IsDelegationTool(tool.Name)) result["eager_input_streaming"] = true;
         if (tool.Name == FinalSpeechSegments.ToolName)
         {
             // Claude strict schemas don't accept these bounds. FinalSpeechSegments

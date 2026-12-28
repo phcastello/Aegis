@@ -300,6 +300,34 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
         }
     }
 
+    public bool TrySetAnnouncement(Guid turnId, Guid messageId, string text)
+    {
+        lock (gate)
+        {
+            if (!turns.TryGetValue(turnId, out var turn) || !IsActiveUnsafe(turn) || turn.Status != TurnStatus.GeneratingText ||
+                turn.Announcement is not null || turn.SpeechSegments.Count > 0) return false;
+            turn.Announcement = new SpokenAnnouncement(messageId, text);
+            return true;
+        }
+    }
+
+    // Speech of the saved announcement: the end of the turn then speaks only what came after it.
+    public void MarkAnnouncementSpoken(Guid conversationId, Guid messageId)
+    {
+        lock (gate)
+        {
+            if (currentByConversation.TryGetValue(conversationId, out var id) && turns.TryGetValue(id, out var turn) &&
+                turn.Announcement is { } announcement && announcement.MessageId == messageId)
+                announcement.Spoken = true;
+        }
+    }
+
+    public string? SpokenAnnouncementText(Guid turnId)
+    {
+        lock (gate)
+            return turns.TryGetValue(turnId, out var turn) && turn.Announcement is { Spoken: true } announcement ? announcement.Text : null;
+    }
+
     public bool TrySetTextCompleted(Guid turnId, Guid assistantMessageId)
     {
         lock (gate)

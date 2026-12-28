@@ -60,7 +60,9 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
     // Same payload as a real request, but no output and no top-level cache entry: only the cache breakpoint on the system block is written.
     public async Task WarmAsync(ModelToolRequest request, CancellationToken cancellationToken)
     {
-        var payload = JsonSerializer.SerializeToNode(AnthropicPayload.Create(request, options.Value, stream: false))!.AsObject();
+        // Built like the streamed request so the tool definitions (eager input streaming) hash to the same cache prefix.
+        var payload = JsonSerializer.SerializeToNode(AnthropicPayload.Create(request, options.Value, stream: true))!.AsObject();
+        payload["stream"] = false;
         payload["max_tokens"] = JsonValue.Create(0);
         payload.Remove("cache_control");
         using var message = CreateRequest(payload.ToJsonString(), options.Value.ApiKey!);

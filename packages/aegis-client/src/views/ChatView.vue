@@ -1782,6 +1782,9 @@ async function handleSubmit(resendId?: string): Promise<void> {
   if (visible) scrollToLatest();
   const presentation = createPresentation(owner, assistantMessage);
   const owns = (): boolean => activeTurns.get(turnId) === turn && !controller.signal.aborted;
+  // The text written before the first tool is spoken at once; the end of the turn then speaks only what came after it.
+  let streamedText = '';
+  const announced: { text: string; played: Promise<boolean> | null } = { text: '', played: null };
 
   try {
     const attachmentUploadIds: string[] = [];
@@ -1802,7 +1805,8 @@ async function handleSubmit(resendId?: string): Promise<void> {
       replyToMessageId: replyToMessageId ?? undefined,
       replaceMessageId: replaceMessageId ?? undefined,
       attachmentUploadIds: attachmentUploadIds.length ? attachmentUploadIds : undefined,
-      attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined }, {
+      attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined,
+      speakAnnouncement: voice.autoSpeak.value || undefined }, {
       onConversation: (eventTurnId, id, userMessageId) => {
         if (!owns() || eventTurnId !== turnId) return;
         if (userMessageId) localMessage.serverId = userMessageId;
@@ -1811,7 +1815,14 @@ async function handleSubmit(resendId?: string): Promise<void> {
       onToken: (eventTurnId, token) => {
         if (!owns() || eventTurnId !== turnId) return;
         turn.status = 'responding';
+        streamedText += token;
         appendPresentation(presentation, token);
+      },
+      onAnnouncement: (eventTurnId, announcementMessageId) => {
+        if (!owns() || eventTurnId !== turnId || announced.played) return;
+        if (!voice.autoSpeak.value || selected.value !== owner || document.visibilityState !== 'visible' || activeSpeechPlaybackId) return;
+        announced.text = streamedText;
+        announced.played = playSpeech(crypto.randomUUID(), announcementMessageId);
       },
       onToolStatus: (eventTurnId, status) => {
         if (!owns() || eventTurnId !== turnId) return;
@@ -1847,7 +1858,15 @@ async function handleSubmit(resendId?: string): Promise<void> {
           startMemoryActivityPolling(assistantMessage);
         }
         // Background completions remain silent and never reclaim navigation/focus.
-        if (voice.autoSpeak.value && selected.value === owner && document.visibilityState === 'visible' && !activeSpeechPlaybackId) void playSpeech(turnId, messageId);
+        const speakNow = (): boolean => voice.autoSpeak.value && selected.value === owner && document.visibilityState === 'visible' && !activeSpeechPlaybackId;
+        if (announced.played) {
+          // Never over the announcement itself, nor over other audio, nor after the owner stopped it.
+          const rest = streamedText.slice(announced.text.length).trim();
+          void announced.played.then(async played => {
+            if (played && rest && speakNow()) await playSpeech(turnId, messageId);
+            else await completeTurnWithoutSpeech(turnId);
+          }).catch(() => undefined);
+        } else if (speakNow()) void playSpeech(turnId, messageId);
         else void completeTurnWithoutSpeech(turnId).catch(() => undefined);
       },
       onError: message => { if (owns()) owner.error = message; }

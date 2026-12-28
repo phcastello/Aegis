@@ -41,6 +41,9 @@ public sealed record ChatStreamEvent(
     public static ChatStreamEvent FinalSegment(Guid turnId, Guid conversationId, Guid messageId, Guid segmentId, int sequence, string content) =>
         new("final_segment", turnId, conversationId, Content: content, AssistantMessageId: messageId, SegmentId: segmentId, Sequence: sequence);
 
+    public static ChatStreamEvent Announcement(Guid turnId, Guid conversationId, Guid messageId, string content) =>
+        new("announcement", turnId, conversationId, Content: content, AssistantMessageId: messageId);
+
     public static ChatStreamEvent ToolStatus(Guid turnId, string category, string state, string message) =>
         new("tool_status", turnId, Category: category, State: state, Message: message);
 

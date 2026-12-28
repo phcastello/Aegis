@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using System.Text.Json;
+using Aegis.Application.Chat;
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Voice;
@@ -236,6 +237,60 @@ public sealed class AnthropicMessageTests
         Assert.DoesNotContain("sensitive", error.Message);
         Assert.Null(stream.Completed);
     }
+
+    // Every way of cutting the arguments into two deltas, with escapes and a non-ASCII letter at the edge.
+    [Theory]
+    [InlineData("{\"intent\":\"Vou ver \\\"isso\\\" em S\\u00e3o Paulo \u00e1.\",\"brief\":\"Pesquise tudo.\"}", "Vou ver \"isso\" em S\u00e3o Paulo \u00e1.")]
+    [InlineData("{\"intent\":\"Oi \\n\\ud83d\\ude00 fim\",\"brief\":\"x\"}", "Oi \n\ud83d\ude00 fim")]
+    public void ReleasesTheAnnouncementOnceWhenItClosesForEveryCutPosition(string json, string expected)
+    {
+        for (var cut = 0; cut <= json.Length; cut++)
+        {
+            var stream = Start(new ModelToolRequest(new ModelRequest("", "Oi"), [ResearchToolDefinition]));
+            IEnumerable<ModelToolStreamChunk> Send(object evt) => stream.Accept(JsonSerializer.SerializeToElement(evt));
+            Send(new { type = "content_block_start", index = 0, content_block = new { type = "tool_use", id = "c", name = "delegate_web_research", input = new { } } });
+            var early = new List<string>();
+            var closingQuote = json.IndexOf("\",\"brief\"", StringComparison.Ordinal);
+            foreach (var part in new[] { json[..cut], json[cut..] })
+            {
+                if (part.Length == 0) continue;
+                early.AddRange(Send(new { type = "content_block_delta", index = 0, delta = new { type = "input_json_delta", partial_json = part } })
+                    .Where(c => c.EarlyIntent is not null).Select(c => c.EarlyIntent!));
+                // Out in the very delta that closes the string, not one delta later.
+                if (part == json[..cut]) Assert.Equal(cut > closingQuote, early.Count == 1);
+            }
+            Assert.Equal([expected], early);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"brief\":\"Antes.\",\"intent\":\"Depois.\"}")]
+    [InlineData("{\"intent\":\"Cortado")]
+    [InlineData("{\"intent\":7,\"brief\":\"x\"}")]
+    [InlineData("[\"intent\"]")]
+    [InlineData("{\"intent\" \"sem dois pontos\"}")]
+    public void ReleasesNothingWhenTheAnnouncementIsNotAClosedFirstString(string json)
+    {
+        var reader = new ResearchIntentReader();
+        foreach (var character in json) Assert.Null(reader.Append(character.ToString()));
+    }
+
+    [Fact]
+    public void AnnouncementComesOutBeforeTheBriefDeltasAndOnlyOnce()
+    {
+        var stream = Start(new ModelToolRequest(new ModelRequest("", "Oi"), [ResearchToolDefinition]));
+        IEnumerable<ModelToolStreamChunk> Send(object evt) => stream.Accept(JsonSerializer.SerializeToElement(evt));
+        Send(new { type = "content_block_start", index = 0, content_block = new { type = "tool_use", id = "c", name = "delegate_web_research", input = new { } } });
+        IEnumerable<ModelToolStreamChunk> Input(string partial_json) =>
+            Send(new { type = "content_block_delta", index = 0, delta = new { type = "input_json_delta", partial_json } });
+        Assert.Empty(Input("{\"intent\":\"Vou pes"));
+        Assert.Equal("Vou pesquisar.", Assert.Single(Input("quisar.\",\"bri")).EarlyIntent);
+        Assert.Empty(Input("ef\":\"Um texto longo"));
+        Assert.Empty(Input(" que continua.\"}"));
+    }
+
+    private static readonly ModelToolDefinition ResearchToolDefinition = new("delegate_web_research", "d",
+        JsonSerializer.SerializeToElement(new { type = "object", properties = new { intent = new { type = "string" }, brief = new { type = "string" } } }));
 
     private static AnthropicStream Start(ModelToolRequest request)
     {
