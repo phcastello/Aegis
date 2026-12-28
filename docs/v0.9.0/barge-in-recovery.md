@@ -122,3 +122,13 @@ Suítes existentes a ampliar: backend `HandsFreeVoiceTests` (wake-only, ignored,
 ## Fronteira de entrega
 
 Uma pequena correção defensiva de STT vazio é possível dentro da nova pausa reversível. Sozinha, ela deixa descobertas as falas alheias, os fragmentos sintetizados pelo STT e as interrupções da geração. A menor entrega completa deve integrar a pausa, o controlador provisório e o backend antes de publicar a correção como resolvida. O trabalho pode ter commits internos por dependência, com testes de contrato antes dos consumidores; ativação para uso real somente depois da composição e dos casos de aceite. Manter a issue #32 aberta até haver evidência dos dois defeitos corrigidos nas plataformas previstas. Melhorias posteriores de VAD, modelos acústicos, cancelamento de eco e detecção de backchannels podem diminuir pausas falsas, mas o requisito inicial é preservar resposta e contexto quando uma pausa falsa ocorrer.
+
+## Reprodução de mensagem salva
+
+Tocar uma mensagem já salva não substitui a resposta em produção. O servidor cria um
+turno próprio de reprodução (`RegisterPlayback`) que não vira o turno atual da conversa,
+então `superseded_by_new_turn` não é aplicado à resposta. Cancelar a reprodução cancela
+só o seu próprio turno, e parar a resposta não deixa a reprodução presa. Uma nova pergunta
+continua substituindo a resposta anterior. Validado por
+`ReplayingSavedMessageKeepsTheAnswerInProgressAndCancelsOnlyItsOwnSpeech`, que falha com
+o comportamento anterior.

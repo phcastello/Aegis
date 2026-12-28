@@ -9,6 +9,8 @@ public interface IActiveTurnRegistry
     VoiceGenerationHandoff BeginVoiceGenerationHandoff(Guid turnId, Guid sessionId, Guid? destination, CancellationToken cancellationToken = default);
     ActiveTurn Register(Guid turnId, Guid conversationId);
     TurnRegistrationInfo RegisterAndGetSuperseded(Guid turnId, Guid conversationId);
+    // Speech of a saved message: owns its own speech but never supersedes the conversation's answer.
+    ActiveTurn RegisterPlayback(Guid turnId, Guid conversationId);
     ActiveTurn? Find(Guid turnId);
     ActiveTurn? FindBySpeechRequest(Guid speechRequestId);
     bool IsCurrent(Guid conversationId, Guid turnId);

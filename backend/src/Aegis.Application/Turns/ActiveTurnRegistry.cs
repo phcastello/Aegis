@@ -175,6 +175,31 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
         }
     }
 
+    public ActiveTurn RegisterPlayback(Guid turnId, Guid conversationId)
+    {
+        if (turnId == Guid.Empty || conversationId == Guid.Empty)
+        {
+            throw new ArgumentException("Turn and conversation identifiers are required.");
+        }
+
+        lock (gate)
+        {
+            ThrowIfStopping();
+            CleanupUnsafe();
+            if (turns.ContainsKey(turnId) || pendingTurns.ContainsKey(turnId) || voiceGenerations.ContainsKey(turnId))
+            {
+                throw new TurnAlreadyUsedException();
+            }
+
+            // Not made current: the answer in progress keeps running and can still be cancelled by its own turn.
+            var turn = new ActiveTurn(turnId, conversationId);
+            turns.Add(turnId, turn);
+            metrics.TurnsStarted.Add(1);
+            metrics.ActiveTurnStarted();
+            return turn;
+        }
+    }
+
     public ActiveTurn? Find(Guid turnId)
     {
         lock (gate)

@@ -249,6 +249,26 @@ public sealed class FinalSpeechSegmentTests
     }
 
     [Fact]
+    public async Task ReplayingSavedMessageKeepsTheAnswerInProgressAndCancelsOnlyItsOwnSpeech()
+    {
+        using var fixture = new Fixture();
+        var conversation = new Conversation("Aegis");
+        var saved = conversation.AddMessage("assistant", "Mensagem salva.");
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        var answer = fixture.Registry.Register(Guid.NewGuid(), conversation.Id);
+        var speechRequestId = Guid.NewGuid();
+
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), speechRequestId, saved.Id));
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+
+        await fixture.Voice.CancelSpeechAsync(speechRequestId);
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task ReplyToNoticeRejectsMissingDestinationOrdinaryMessagesAndInvalidConversationsBeforeSending()
     {
         using var fixture = new Fixture();

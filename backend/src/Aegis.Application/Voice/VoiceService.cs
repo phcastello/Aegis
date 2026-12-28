@@ -78,9 +78,11 @@ public sealed class VoiceService(
         }
 
         var turn = turnRegistry.Find(request.TurnId);
+        var playback = turn is null;
         if (turn is null)
         {
-            turn = await RegisterTurnAsync(request.TurnId, message.ConversationId, cancellationToken);
+            // Replaying a saved message must not supersede the answer being written in this conversation.
+            turn = turnRegistry.RegisterPlayback(request.TurnId, message.ConversationId);
             turnRegistry.TryTransition(turn.TurnId, TurnStatus.Created, TurnStatus.GeneratingText);
             if (!turnRegistry.TrySetTextCompleted(turn.TurnId, message.Id))
             {
@@ -90,7 +92,7 @@ public sealed class VoiceService(
 
         if (turn.ConversationId != message.ConversationId ||
             (turn.AssistantMessageId is { } knownMessage && knownMessage != message.Id) ||
-            !turnRegistry.IsCurrent(turn.ConversationId, turn.TurnId))
+            (playback ? !turnRegistry.IsActive(turn.TurnId) : !turnRegistry.IsCurrent(turn.ConversationId, turn.TurnId)))
         {
             throw new InvalidOperationException("The speech request does not belong to the active conversation turn.");
         }
