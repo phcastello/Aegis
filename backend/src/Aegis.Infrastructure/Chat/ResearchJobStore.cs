@@ -26,7 +26,8 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
     internal const int MaximumSources = 128;
     internal const int MaximumSourceUrlLength = 2_048;
     private const int MaximumRecentJobs = 20;
-    private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(3);
+    // Safety bound for a job that never finishes. The research limit (2 or 10 minutes) ends the tools long before it.
+    private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(20);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const string DelegationKey = "researchDelegation";
     private const string PythonDelegationKey = "pythonDelegation";
@@ -35,7 +36,7 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
     private readonly IDataProtector? instructionsProtector = protection?.CreateProtector("Aegis.ResearchJob.OwnerInstructions.v1");
 
     public void Stage(ChatMessage userMessage, string brief, Guid? voiceSessionId = null, bool isPython = false,
-        bool isVideo = false, InstructionSettings? instructions = null)
+        bool isVideo = false, InstructionSettings? instructions = null, bool deeper = false)
     {
         if (userMessage.Role != ChatRoles.User || db.Entry(userMessage).State != EntityState.Unchanged ||
             string.IsNullOrWhiteSpace(brief) || brief.Length > IResearchDelegationQueue.MaximumBriefLength)
@@ -46,6 +47,7 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         if (previous is not null && previous is not JsonObject) metadata["previousMetadata"] = previous;
         var delegation = new JsonObject { ["version"] = 1, ["brief"] = brief.Trim() };
         if (voiceSessionId is { } session && session != Guid.Empty) delegation["voiceSessionId"] = JsonValue.Create(session);
+        if (deeper) delegation["deeper"] = true;
         metadata[isVideo ? VideoDelegationKey : isPython ? PythonDelegationKey : DelegationKey] = delegation;
         PinInstructions(metadata, instructions);
         userMessage.AttachAuditData(userMessage.Model, userMessage.PromptSnapshot, userMessage.RuntimeContextSnapshot,
@@ -128,12 +130,7 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         if (result is null) return null;
         var delegation = ReadDelegation(result.MetadataJson);
         if (delegation.VoiceSessionId != voiceSessionId) return null;
-        if (result.State == ResearchJob.Failed)
-            return new(result.ConversationId, delegation.IsVideo
-                ? "Tive um problema e não consegui terminar a análise do vídeo."
-                : delegation.IsPython
-                ? "Tive um problema e não consegui concluir a tarefa."
-                : "Tive um problema e não consegui concluir a pesquisa.");
+        if (result.State == ResearchJob.Failed) return new(result.ConversationId, FailureText(delegation.IsVideo, delegation.IsPython));
         if (result.State is ResearchJob.Queued or ResearchJob.Running)
             return new(result.ConversationId, null);
 
@@ -254,7 +251,8 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
             ? new ResearchJobInput(job.Id, job.ConversationId, job.UserMessageId,
                 delegation.IsPython || delegation.IsVideo
                     ? $"Pedido original do usuário\n{message.Content}\n\nContexto da tarefa\n{content}" : content,
-                job.DeadlineAt!.Value, delegation.VoiceSessionId.HasValue, delegation.IsPython, delegation.IsVideo, instructions)
+                job.DeadlineAt!.Value, delegation.VoiceSessionId.HasValue, delegation.IsPython, delegation.IsVideo, instructions,
+                delegation.Deeper)
             : null;
     }
 
@@ -312,7 +310,7 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         : db.ChatMessages.AsNoTracking().Where(message => message.Id == job.UserMessageId)
             .Select(message => message.MetadataJson).SingleOrDefaultAsync(ct);
 
-    private static (string? Brief, Guid? VoiceSessionId, bool IsPython, bool IsVideo) ReadDelegation(string? metadata)
+    private static (string? Brief, Guid? VoiceSessionId, bool IsPython, bool IsVideo, bool Deeper) ReadDelegation(string? metadata)
     {
         if (metadata is null) return default;
         using var document = JsonDocument.Parse(metadata);
@@ -331,7 +329,8 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         Guid? session = delegation.TryGetProperty("voiceSessionId", out var voiceSessionId) &&
             voiceSessionId.ValueKind == JsonValueKind.String && voiceSessionId.TryGetGuid(out var parsed) && parsed != Guid.Empty
                 ? parsed : null;
-        return (text, session, isPython, isVideo);
+        var deeper = delegation.TryGetProperty("deeper", out var deeperValue) && deeperValue.ValueKind == JsonValueKind.True;
+        return (text, session, isPython, isVideo, deeper);
     }
 
     internal Task<bool> IsRunningAsync(Guid id, CancellationToken ct) =>
@@ -375,27 +374,43 @@ public sealed class ResearchJobStore(AegisDbContext db, TimeProvider clock,
         var job = await db.ResearchJobs.SingleOrDefaultAsync(item => item.Id == id && item.State == ResearchJob.Running, ct);
         if (job is null) return;
         if (audit is not null) AddAudit(job, null, audit);
-        job.Fail(errorCode, clock.GetUtcNow());
-        await SaveTransitionAsync(ct);
+        await FailWithNoticeAsync(job, errorCode, clock.GetUtcNow(), ct);
     }
+
+    // The owner is told once, in the conversation, in the same sentence hands-free speaks. Only a running job fails, so it is never repeated.
+    private async Task<bool> FailWithNoticeAsync(ResearchJob job, string errorCode, DateTimeOffset now, CancellationToken ct)
+    {
+        var delegation = ReadDelegation(await ReadMetadataAsync(job, ct));
+        var conversation = await db.Conversations.SingleOrDefaultAsync(item => item.Id == job.ConversationId && item.DeletedAt == null, ct);
+        job.Fail(errorCode, now);
+        if (conversation is not null)
+            db.ChatMessages.Add(conversation.AddMessage(ChatRoles.Assistant, FailureText(delegation.IsVideo, delegation.IsPython), now));
+        return await SaveTransitionAsync(ct);
+    }
+
+    private static string FailureText(bool isVideo, bool isPython) => isVideo
+        ? "Tive um problema e não consegui terminar a análise do vídeo."
+        : isPython ? "Tive um problema e não consegui concluir a tarefa." : "Tive um problema e não consegui concluir a pesquisa.";
 
     private void AddAudit(ResearchJob job, Guid? messageId, LlmRequestAuditData audit) =>
         db.LlmRequestAudits.Add(new LlmRequestAudit(job.ConversationId, job.UserMessageId, messageId,
             audit.Provider, audit.Model, audit.Success, audit.DurationMilliseconds, audit.RequestPayloadJson,
             audit.HttpStatusCode, audit.ResponseBody, audit.FailureReason, audit.ErrorType));
 
-    private async Task ExpireStaleJobsAsync(CancellationToken ct)
+    // At process start no worker is alive, so every running job lost its lease: with the longer safety bound it must not wait for it.
+    internal Task ExpireOrphanedJobsAsync(CancellationToken ct) => ExpireStaleJobsAsync(ct, orphaned: true);
+
+    private async Task ExpireStaleJobsAsync(CancellationToken ct, bool orphaned = false)
     {
         var now = clock.GetUtcNow();
         var expired = await db.ResearchJobs
-            .Where(job => job.State == ResearchJob.Running && job.DeadlineAt <= now)
+            .Where(job => job.State == ResearchJob.Running && (orphaned || job.DeadlineAt <= now))
             .OrderBy(job => job.DeadlineAt).Take(MaximumRecentJobs).ToListAsync(ct);
         foreach (var job in expired)
         {
             // Do not replay an interrupted provider request with unknown billing.
             var delegation = ReadDelegation(await ReadMetadataAsync(job, ct));
-            job.Fail(delegation.IsVideo ? "video_interrupted" : delegation.IsPython ? "python_interrupted" : "research_interrupted", now);
-            if (!await SaveTransitionAsync(ct)) return;
+            if (!await FailWithNoticeAsync(job, delegation.IsVideo ? "video_interrupted" : delegation.IsPython ? "python_interrupted" : "research_interrupted", now, ct)) return;
         }
     }
 

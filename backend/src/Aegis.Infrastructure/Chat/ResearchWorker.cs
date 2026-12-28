@@ -81,7 +81,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             var loop = new AegisToolLoop(services.GetRequiredService<IAegisModelClient>(),
                 new AegisToolRegistry(tools),
                 services.GetRequiredService<ILogger<AegisToolLoop>>(), services.GetRequiredService<AegisMetrics>(),
-                job.IsPython || job.IsVideo ? null : options);
+                job.IsPython || job.IsVideo ? null : options, clock: clock);
             var personality = await PromptBuilder.LoadPersonalityAsync(jobCancellation.Token);
             var instructions = personality + "\n\n" + (job.IsVideo ? VideoInstructions : job.IsPython ? PythonInstructions : WebInstructions);
             var attachments = await store.GetDelegatedAttachmentsAsync(job, jobCancellation.Token);
@@ -104,7 +104,10 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             var request = new ModelRequest(instructions, job.Content, InputItems: input, AuditInputItems: audit,
                 Model: choice.Model, ReasoningEffort: choice.ReasoningEffort) { AnswerRefusals = true };
             var context = new ToolExecutionContext(job.ConversationId, job.UserMessageId, job.Content,
-                AttachmentReader: attachments.OffersReader ? attachments : null);
+                AttachmentReader: attachments.OffersReader ? attachments : null)
+            {
+                ResearchLimit = ResearchTimeLimit.For(job.IsHandsFree, job.Deeper)
+            };
             await using var artifacts = context.Artifacts;
             var content = new StringBuilder();
             var progress = new ResearchProgress(job.IsPython, job.IsVideo);
@@ -122,8 +125,11 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
                     string.IsNullOrWhiteSpace(content.ToString()) || job.IsPython && !progress.HasSuccessfulScript && !chunk.Refused)
                     break;
 
+                // The stop is persisted on the answer, so the next turn knows this research ended at its limit.
+                var stopped = context.Receipts.Where(receipt => receipt.State == AegisToolLoop.ResearchLimitState).ToList();
+                var metadata = stopped.Count > 0 ? ToolReceipts.Merge(chunk.MetadataJson, stopped) : chunk.MetadataJson;
                 await store.CompleteAsync(job, new ResearchJobResult(content.ToString(), chunk.Model,
-                    chunk.MetadataJson, JobAudit(chunk.AuditData)),
+                    metadata, JobAudit(chunk.AuditData)),
                     jobCancellation.Token, artifacts);
                 return true;
             }
@@ -191,6 +197,13 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ResearchJobStore>().ExpireOrphanedJobsAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception e) { logger.LogWarning("Orphaned job recovery failed: {ErrorType}", e.GetType().Name); }
         while (!stoppingToken.IsCancellationRequested)
         {
             try

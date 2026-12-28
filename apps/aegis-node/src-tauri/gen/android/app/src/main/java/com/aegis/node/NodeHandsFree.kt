@@ -205,7 +205,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     }
     private fun watchResearchReply(scope:NodeNativeSession.Session, jobId:String, voiceSessionId:String, destination:String) {
         val reply = ResearchReply(jobId, voiceSessionId, destination, NodeNativeSession.fingerprint(scope),
-            SystemClock.elapsedRealtime() + 600_000)
+            SystemClock.elapsedRealtime() + 1_500_000) // safety bound of the server job is 20 minutes
         synchronized(lock) {
             if (!enabled || diagnostic || researchReplies.size >= 8 || !acceptedResearchJobs.add(jobId)) return
             while (acceptedResearchJobs.size > 64) acceptedResearchJobs.remove(acceptedResearchJobs.first())
@@ -1556,7 +1556,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     val turn = if (research != null) {
                         response?.destination = research.conversationId
                         val played=active.speakResearch(research.jobId,research.voiceSessionId,sink,onProcessing = startProcessing)
-                        HandsFreeTurn(research.conversationId,played,false,readingStopped=!played)
+                        HandsFreeTurn(research.conversationId,played,true,readingStopped=!played)
                     } else if (recover != null) {
                         response?.destination = conversationId
                         active.speakExisting(UUID.randomUUID().toString(),recover.assistantMessageId,UUID.randomUUID().toString(),sink)

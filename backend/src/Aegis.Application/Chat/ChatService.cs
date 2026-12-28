@@ -113,7 +113,7 @@ public sealed class ChatService(
                 promptResult.AuditRuntimeContext ?? promptResult.RuntimeContext,
                 completion.MetadataJson);
             StageResearch(userMessage, completion.DelegatedResearchBrief, promptResult.InstructionsSnapshot,
-                isPython: completion.DelegatePython, isVideo: completion.DelegateVideo);
+                isPython: completion.DelegatePython, isVideo: completion.DelegateVideo, deeper: completion.DelegateDeeper);
             AttachToolReceipts(userMessage, receipts);
             dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(
                 conversation.Id,
@@ -391,7 +391,7 @@ public sealed class ChatService(
                 segments.Count > 0 ? SpeechSegmentMetadata(turn.TurnId, "complete", segments, chunk.MetadataJson) : chunk.MetadataJson);
             var researchVoiceSession = request.IsHandsFree && request.VoiceSegments ? request.VoiceSessionId : null;
             StageResearch(userMessage, chunk.DelegatedResearchBrief, promptResult.InstructionsSnapshot,
-                researchVoiceSession, chunk.DelegatePython, chunk.DelegateVideo);
+                researchVoiceSession, chunk.DelegatePython, chunk.DelegateVideo, chunk.DelegateDeeper);
             AttachToolReceipts(userMessage, receipts);
             dbContext.AddLlmRequestAudit(CreateLlmRequestAudit(conversation.Id, userMessage.Id, assistantMessage.Id,
                 promptResult.ContainsAttachments ? ChatAttachmentContent.PrivateAudit(chunk.AuditData) : chunk.AuditData));
@@ -983,15 +983,16 @@ public sealed class ChatService(
             response.Ignored,
             response.DelegatedResearchBrief,
             response.DelegatePython,
-            response.DelegateVideo);
+            response.DelegateVideo,
+            response.DelegateDeeper);
     }
 
     private void StageResearch(ChatMessage userMessage, string? brief, InstructionSettings? instructions,
-        Guid? voiceSessionId = null, bool isPython = false, bool isVideo = false)
+        Guid? voiceSessionId = null, bool isPython = false, bool isVideo = false, bool deeper = false)
     {
         if (brief is null) return;
         (researchQueue ?? throw new InvalidOperationException("A fila de pesquisa está indisponível."))
-            .Stage(userMessage, brief, voiceSessionId, isPython, isVideo, instructions);
+            .Stage(userMessage, brief, voiceSessionId, isPython, isVideo, instructions, deeper);
     }
 
     private static LlmRequestAudit CreateLlmRequestAudit(

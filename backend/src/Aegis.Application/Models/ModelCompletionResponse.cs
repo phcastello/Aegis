@@ -15,4 +15,4 @@ public sealed record ModelCompletionResponse(
     bool Ignored = false,
     string? DelegatedResearchBrief = null,
     bool DelegatePython = false,
-    bool DelegateVideo = false);
+    bool DelegateVideo = false, bool DelegateDeeper = false);
