@@ -85,6 +85,8 @@ export interface Conversation {
   updatedAt: string;
   titleSource?: string | null;
   messages: ChatMessage[];
+  // Turns still running on the server for this conversation.
+  runningTurnIds?: string[];
 }
 
 export interface ConversationSummary {

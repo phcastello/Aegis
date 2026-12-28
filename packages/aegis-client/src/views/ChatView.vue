@@ -85,6 +85,8 @@ type ConversationContext = {
   scrollTop: number | null;
   toolMessage: string | null;
   toolState: 'started' | 'completed' | 'failed' | null;
+  // Turns the server still runs for this conversation after this client left their stream.
+  runningTurnIds: string[];
   researchActive: boolean;
   researchSites: Map<string, number>;
   retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null; replaceMessageId: string | null } | null;
@@ -94,7 +96,7 @@ type ConversationContext = {
 };
 function createConversationContext(id: string | null = null, draft = loadDraft(id)): ConversationContext {
   return reactive({ id, messages: [], draft, replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
-    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, editing: null, toolMessage: null, toolState: null,
+    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, editing: null, toolMessage: null, toolState: null, runningTurnIds: [],
     researchActive: false, researchSites: new Map<string, number>() });
 }
 const contexts = new Map<string, ConversationContext>();
@@ -222,7 +224,8 @@ type ActiveTurn = {
 };
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
-const selectedHasActiveTurn = computed(() => !!selectedTurn.value);
+const selectedBackgroundRunning = computed(() => !selectedTurn.value && selected.value.runningTurnIds.length > 0);
+const selectedHasActiveTurn = computed(() => !!selectedTurn.value || selectedBackgroundRunning.value);
 // An edit already sent, waiting for the running answer to stop. The bar shows it locked; what arrives meanwhile goes to the owner, for the next message.
 const stoppingForEdit = shallowReactive(new Map<ConversationContext, { draft: string; files: DraftAttachment[]; replyToMessageId: string | null }>());
 const sentEdit = computed(() => stoppingForEdit.get(selected.value) ?? null);
@@ -1269,6 +1272,7 @@ const conversationSync = new ConversationSyncQueue<{ snapshot: Conversation | nu
     owner.messages = mergeConversationMessages(owner.messages, snapshot.messages);
     owner.remoteUpdatedAt = snapshot.updatedAt;
     owner.remoteMessageCount = snapshot.messages.length;
+    setBackgroundRunning(owner, snapshot.runningTurnIds ?? []);
     owner.loaded = true;
     if (owner === selected.value) { resumeMemoryActivityPolling(); void nextTick(observeProactiveMessages); }
   }
@@ -1276,12 +1280,24 @@ const conversationSync = new ConversationSyncQueue<{ snapshot: Conversation | nu
 }, id => disposed || [...activeTurns.values()].some(turn => turn.owner.id === id), schedulePushRecovery);
 let conversationSyncTimer: ReturnType<typeof setTimeout> | undefined;
 const conversationRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// Re-reads a conversation while the server still runs one of its answers; the answer then appears in the sync.
+const backgroundPolls = new Map<string, ReturnType<typeof setTimeout>>();
+const BACKGROUND_POLL_MS = 2500;
+function setBackgroundRunning(owner: ConversationContext, ids: string[]): void {
+  owner.runningTurnIds = ids;
+  if (ids.length && owner.id && !backgroundPolls.has(owner.id)) {
+    const id = owner.id;
+    backgroundPolls.set(id, setTimeout(() => { backgroundPolls.delete(id); conversationChanged(id, false); }, BACKGROUND_POLL_MS));
+  }
+}
 function flushConversationChanges(): void { void conversationSync.flush(); }
 function resetConversationChanges(): void {
   clearNativeVoiceStreams();
   conversationSync.reset(); clearTimeout(conversationSyncTimer); clearTimeout(pushRecoveryTimer); pushRecoveryTimer = undefined;
   for (const timer of conversationRetryTimers.values()) clearTimeout(timer);
   conversationRetryTimers.clear();
+  for (const timer of backgroundPolls.values()) clearTimeout(timer);
+  backgroundPolls.clear();
 }
 function conversationChanged(id: string, awaitTitle = true, refreshAfterTurn = false): void {
   if (deletedConversations.has(id)) return;
@@ -1558,6 +1574,7 @@ async function openConversation(targetConversationId: string, restoring = false,
     owner.messages = mergeConversationMessages(owner.messages, conversation.messages);
     owner.remoteUpdatedAt = conversation.updatedAt;
     owner.remoteMessageCount = conversation.messages.length;
+    setBackgroundRunning(owner, conversation.runningTurnIds ?? []);
     owner.loaded = true;
     resumeMemoryActivityPolling();
   } catch {
@@ -1853,6 +1870,17 @@ async function handleSubmit(resendId?: string): Promise<void> {
       onError: message => { if (owns()) owner.error = message; }
     }, controller.signal);
   } catch (error) {
+    // The client left after the server accepted the turn (connection lost, app suspended, view left): the answer keeps running there.
+    const clientLeft = error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError');
+    if (turn.accepted && clientLeft && activeTurns.get(turnId) === turn) {
+      settlePresentation(presentation, true);
+      activeTurns.delete(turnId);
+      clearToolStatus(owner);
+      localMessage.pending = false;
+      owner.messages = owner.messages.filter(message => message !== assistantMessage);
+      if (owner.id) conversationChanged(owner.id);
+      return;
+    }
     if (!owns()) return;
     // Only a transport failure leaves the outcome unknown; any server answer ends this turn ID.
     if (!(error instanceof TypeError)) owner.retry = null;
@@ -1916,9 +1944,18 @@ async function handleSubmit(resendId?: string): Promise<void> {
   }
 }
 
+// Turns left running on the server: a stop cancels them there, at once.
+async function stopBackgroundTurns(owner: ConversationContext, signal?: AbortSignal): Promise<boolean> {
+  const ids = owner.runningTurnIds.slice();
+  if (!ids.length) return true;
+  setBackgroundRunning(owner, []);
+  const results = await Promise.allSettled(ids.map(id => cancelTurn(id, signal)));
+  if (owner.id) conversationChanged(owner.id);
+  return results.every(result => result.status === 'fulfilled');
+}
 // False only when the server could not be told to cancel.
 async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, signal?: AbortSignal): Promise<boolean> {
-  if (!turn) return true;
+  if (!turn) return stopBackgroundTurns(selected.value, signal);
   // Invalidate only this turn before abort/cancel crosses an async boundary.
   activeTurns.delete(turn.id);
   clearToolStatus(turn.owner);
@@ -2570,7 +2607,11 @@ onBeforeUnmount(() => {
   ++conversationLoad;
   layoutObserver?.disconnect();
   if (streamScrollFrame !== null) cancelAnimationFrame(streamScrollFrame);
-  for (const turn of [...activeTurns.values()]) void stopActiveTurn('view_unmounted', turn);
+  // An accepted answer keeps running on the server; only this client's stream ends. Unaccepted sends are stopped as before.
+  for (const turn of [...activeTurns.values()]) {
+    if (turn.accepted) turn.controller.abort();
+    else void stopActiveTurn('view_unmounted', turn);
+  }
   for (const context of new Set([selected.value, newConversation, ...unsentConversations.value, ...contexts.values()]))
     context.files.forEach(file => releaseAttachment(file, true));
   stopPlayback();
@@ -2714,6 +2755,7 @@ onBeforeUnmount(() => {
           <button type="button" @click="recoverUnsentConversation">Recuperar mensagem</button>
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
+        <p v-if="selectedBackgroundRunning" class="composer-hint" role="status">A Aegis está respondendo.</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
         <div v-if="selected.editing" class="composer-edit" role="status">
           <span>{{ editNotice }}</span>
