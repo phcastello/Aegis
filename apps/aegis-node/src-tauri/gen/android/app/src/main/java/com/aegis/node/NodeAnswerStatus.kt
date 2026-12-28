@@ -47,6 +47,15 @@ object NodeAnswerStatus {
     }
   }
 
+  /** Hands-free spoke this answer on this phone: the phone knows it, so no "ready" notice (shown or still to come) for it. */
+  fun heard(context: Context, work: String, conversation: String) = synchronized(lock) {
+    runCatching { uuid(work); uuid(conversation) }.onFailure { return@synchronized }
+    val model = model(context)
+    model.receive(work, conversation, "spoken", Long.MAX_VALUE, 0, null)
+    save(context, model); render(context, model)
+    NotificationManagerCompat.from(context).cancel("answer-ready:$work", ID + 1)
+  }
+
   /** The app tells which conversation is open (null when none or not on screen) and, optionally, the server's list. */
   fun view(context: Context, conversationId: String?, active: Set<String>?) = synchronized(lock) {
     viewing = conversationId?.takeIf { runCatching { uuid(it) }.isSuccess }

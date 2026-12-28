@@ -65,6 +65,11 @@ const props = defineProps<{ appVersion?: string; conversationPushActive?: boolea
 const emit = defineEmits<{ activityChanged: [active: boolean] }>();
 
 const STORAGE_KEY = 'aegis.currentConversationId';
+// The app shell (phone status notification) learns which conversation is open from this event, not from polling.
+function rememberConversation(id: string | null): void {
+  if (id) localStorage.setItem(STORAGE_KEY, id); else localStorage.removeItem(STORAGE_KEY);
+  window.dispatchEvent(new Event('aegis-current-conversation'));
+}
 
 // These contexts belong to this chat view. A running turn keeps its own context
 // even when the reader selects another conversation (including an unsaved one).
@@ -1547,7 +1552,7 @@ async function openConversation(targetConversationId: string, restoring = false,
   const owner = contexts.get(targetConversationId) ?? createConversationContext(targetConversationId);
   contexts.set(targetConversationId, owner);
   selected.value = owner;
-  localStorage.setItem(STORAGE_KEY, targetConversationId);
+  rememberConversation(targetConversationId);
   feedbackTarget.value = null;
   feedbackErrorMessage.value = null;
   feedbackStatusByMessageId.value = {};
@@ -1583,8 +1588,7 @@ async function openConversation(targetConversationId: string, restoring = false,
     if (!owner.loaded) {
       selected.value = previous !== owner ? previous : newConversation;
       selected.value.error = owner.error;
-      if (selected.value.id) localStorage.setItem(STORAGE_KEY, selected.value.id);
-      else localStorage.removeItem(STORAGE_KEY);
+      rememberConversation(selected.value.id ?? null);
       isRestoring.value = false;
       resizeComposer();
       restoreReadingPosition(selected.value);
@@ -1609,7 +1613,7 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
   turn.accepted = true;
   owner.retry?.files.forEach(file => releaseAttachment(file));
   owner.retry = null;
-  if (owner === selected.value) localStorage.setItem(STORAGE_KEY, id);
+  if (owner === selected.value) rememberConversation(id);
   const previous = conversations.value.find(c => c.id === id);
   mergeConversationSummary({ ...previous, titleSource: titleSource ?? previous?.titleSource, id, title: owner.title ?? previous?.title, createdAt: owner.createdAt,
     updatedAt: new Date().toISOString(), messageCount: Math.max(owner.messages.length, previous?.messageCount ?? 0),
@@ -1801,7 +1805,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
   const owns = (): boolean => activeTurns.get(turnId) === turn && !controller.signal.aborted;
   // The text written before the first tool is spoken at once; the end of the turn then speaks only what came after it.
   let streamedText = '';
-  const announced: { text: string; played: Promise<boolean> | null } = { text: '', played: null };
+  const announced: { text: string; played: Promise<boolean> | null; stops: number } = { text: '', played: null, stops: 0 };
 
   try {
     const attachmentUploadIds: string[] = [];
@@ -1839,6 +1843,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
         if (!owns() || eventTurnId !== turnId || announced.played) return;
         if (!voice.autoSpeak.value || selected.value !== owner || document.visibilityState !== 'visible' || activeSpeechPlaybackId) return;
         announced.text = streamedText;
+        announced.stops = explicitSpeechStops;
         announced.played = playSpeech(crypto.randomUUID(), announcementMessageId);
       },
       onToolStatus: (eventTurnId, status) => {
@@ -1877,11 +1882,17 @@ async function handleSubmit(resendId?: string): Promise<void> {
         // Background completions remain silent and never reclaim navigation/focus.
         const speakNow = (): boolean => voice.autoSpeak.value && selected.value === owner && document.visibilityState === 'visible' && !activeSpeechPlaybackId;
         if (announced.played) {
-          // Never over the announcement itself, nor over other audio, nor after the owner stopped it.
+          // Never over other audio still playing. Silent after an explicit stop, auto-speak off, a hidden app or another conversation.
           const rest = streamedText.slice(announced.text.length).trim();
           void announced.played.then(async played => {
-            if (played && rest && speakNow()) await playSpeech(turnId, messageId);
-            else await completeTurnWithoutSpeech(turnId);
+            if (played) {
+              if (rest && speakNow()) await playSpeech(turnId, messageId);
+              else await completeTurnWithoutSpeech(turnId);
+            } else if (explicitSpeechStops === announced.stops && speakNow()) {
+              // The announcement failed or was replaced by audio that has ended: nothing is skipped unheard, so the whole answer is read.
+              await completeTurnWithoutSpeech(turnId);
+              await playSpeech(crypto.randomUUID(), messageId);
+            } else await completeTurnWithoutSpeech(turnId);
           }).catch(() => undefined);
         } else if (speakNow()) void playSpeech(turnId, messageId);
         else void completeTurnWithoutSpeech(turnId).catch(() => undefined);
@@ -2012,7 +2023,10 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, s
   return cancelTurn(turn.id, signal).then(() => true, () => false);
 }
 
-function stopPlayback(): void {
+// Counts the stops the owner asked for, so a replaced or failed announcement is told from a stopped one.
+let explicitSpeechStops = 0;
+function stopPlayback(explicit = true): void {
+  if (explicit) explicitSpeechStops++;
   activeSpeechPlaybackId = null;
   activeSpeechOwner = null;
   activeSpeechMessageId.value = null;
@@ -2059,7 +2073,7 @@ async function replayMessage(message: LocalChatMessage): Promise<void> {
   if (!messageId) return;
   const owner = selected.value;
   if (owner.replyToMessageId !== messageId) setNoticeReference(owner, null);
-  stopPlayback();
+  stopPlayback(false);
   const played = await playSpeech(crypto.randomUUID(), messageId);
   if (played && !disposed && selected.value === owner) setNoticeReference(owner, messageId);
 }
@@ -2322,7 +2336,7 @@ function startNewConversation(explicit = true): void {
   stopPlayback();
   ++conversationLoad;
   isRestoring.value = false;
-  localStorage.removeItem(STORAGE_KEY);
+  rememberConversation(null);
   selected.value = newConversation;
   selected.value.error = null;
   feedbackTarget.value = null;
@@ -2747,7 +2761,7 @@ onBeforeUnmount(() => {
             @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
-            @stop-playback="stopPlayback"
+            @stop-playback="stopPlayback()"
             @edit="startEdit"
             @resend="resendMessage"
           />

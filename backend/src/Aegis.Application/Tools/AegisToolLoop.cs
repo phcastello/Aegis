@@ -22,9 +22,17 @@ public sealed class AegisToolLoop(
     ILogger<AegisToolLoop> logger,
     AegisMetrics metrics,
     WebSearchOptions? webSearchOptions = null,
-    IModelCacheWarmer? cacheWarmer = null) : IAegisToolLoop
+    IModelCacheWarmer? cacheWarmer = null,
+    TimeProvider? clock = null) : IAegisToolLoop
 {
     private const int DefaultMaxIterations = 20;
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
+    // Sent once the research time ends: the model keeps the turn and its findings, without research tools.
+    private const string ResearchStoppedNote = "O tempo de pesquisa terminou e as ferramentas de pesquisa web foram desligadas neste turno. " +
+        "Responda com o que já encontrou e confirmou, diga em uma frase o que não conseguiu confirmar e não anuncie novas buscas.";
+    private const string ResearchStoppedAskNote = ResearchStoppedNote +
+        " Depois dessa frase, pergunte se o usuário quer uma pesquisa mais aprofundada, como última frase.";
+    public const string ResearchLimitState = "limit";
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,
         "Solicite acesso à pesquisa web quando dados públicos atuais, fontes ou verificação externa forem necessários. " +
@@ -68,10 +76,11 @@ public sealed class AegisToolLoop(
         for (var iteration = 1; iteration <= DefaultMaxIterations + 1; iteration++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var expired = ResearchExpired(context, handsFree);
             var round = CreateRoundRequest(request, tools, inputItems, auditInputItems, iteration, handsFree,
                 HandsFreeReply.Definition, decisionPending, context.AllowResearchDelegation,
                 webSearchRequested, webSearchBudget, argumentFailures,
-                context.AllowPythonDelegation, pythonStarted, videoStarted)
+                context.AllowPythonDelegation, pythonStarted, videoStarted, expired: expired)
                 with { ContinuationProvider = responses.LastOrDefault()?.Provider };
             var response = await TurnLatencyProfile.MeasureAsync("model.round",
                 () => modelClient.RespondWithToolsAsync(round, cancellationToken));
@@ -89,8 +98,8 @@ public sealed class AegisToolLoop(
                 return response with { Content = string.Empty, ToolCalls = [], Ignored = true };
             }
 
-            ValidateResearchCalls(round, response.ToolCalls, webSearchRequested);
-            if (ResearchDelegation.Read(round, response.ToolCalls) is { } delegation)
+            ValidateResearchCalls(round, response.ToolCalls, webSearchRequested, expired is not null);
+            if (ResearchDelegation.Read(round, expired is null ? response.ToolCalls : WithoutResearchDelegation(response.ToolCalls)) is { } delegation)
             {
                 if (decisionPending) await context.AcceptVoiceTurn!(VoiceDirectionOutcome.Directed, cancellationToken);
                 stopwatch.Stop();
@@ -104,6 +113,7 @@ public sealed class AegisToolLoop(
                     DelegatedResearchBrief = delegation.Brief,
                     DelegatePython = delegation.DelegatePython,
                     DelegateVideo = delegation.DelegateVideo,
+                    DelegateDeeper = delegation.DelegateDeeper,
                     AuditData = CombineAuditData(response, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget)
                 };
             }
@@ -156,7 +166,7 @@ public sealed class AegisToolLoop(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 AegisToolResult result;
-                if (call.Name == WebSearchGateName)
+                if (call.Name == WebSearchGateName && expired is null)
                 {
                     webSearchRequested = true;
                     result = new AegisToolResult(true, "{\"status\":\"ready\",\"instruction\":\"Use a pesquisa nativa disponível na próxima rodada.\"}");
@@ -248,6 +258,7 @@ public sealed class AegisToolLoop(
                 yield return new ModelStreamChunk(null, true, Ignored: true);
                 yield break;
             }
+            var expired = ResearchExpired(context, handsFree);
             ModelToolStreamChunk? completed = null;
             var finalSegments = new List<string>();
             string? earlyIntent = null;
@@ -258,7 +269,7 @@ public sealed class AegisToolLoop(
             var round = CreateRoundRequest(request, tools, inputItems, auditInputItems, iteration, handsFree,
                 terminal, decisionPending && context.VoiceDirection is null, context.AllowResearchDelegation,
                 webSearchRequested, webSearchBudget, argumentFailures,
-                context.AllowPythonDelegation, pythonStarted, videoStarted, direct)
+                context.AllowPythonDelegation, pythonStarted, videoStarted, direct, expired)
                 with { ContinuationProvider = responses.LastOrDefault()?.Provider };
             await foreach (var chunk in modelClient.RespondWithToolsStreamAsync(round, cancellationToken))
             {
@@ -366,8 +377,8 @@ public sealed class AegisToolLoop(
             var announcedThenInvalid = false;
             try
             {
-                ValidateResearchCalls(round, completed.ToolCalls, webSearchRequested);
-                delegation = ResearchDelegation.Read(round, completed.ToolCalls);
+                ValidateResearchCalls(round, completed.ToolCalls, webSearchRequested, expired is not null);
+                delegation = ResearchDelegation.Read(round, expired is null ? completed.ToolCalls : WithoutResearchDelegation(completed.ToolCalls));
             }
             // She already said what she would research: the turn closes with an honest sentence, not an error.
             catch (InvalidOperationException) when (earlyIntent is not null) { announcedThenInvalid = true; }
@@ -408,7 +419,8 @@ public sealed class AegisToolLoop(
                 yield return new ModelStreamChunk(null, true, completed.Provider, completed.Model, completed.Purpose,
                     AuditData: CombineStreamAuditData(completed, responses, executions, stopwatch.ElapsedMilliseconds, initialSearchActionBudget),
                     VoiceContinuation: handsFree ? HandsFreeReply.Close : null, DelegatedResearchBrief: delegation.Brief,
-                    DelegatePython: delegation.DelegatePython, DelegateVideo: delegation.DelegateVideo);
+                    DelegatePython: delegation.DelegatePython, DelegateVideo: delegation.DelegateVideo,
+                    DelegateDeeper: delegation.DelegateDeeper);
                 yield break;
             }
 
@@ -544,7 +556,7 @@ public sealed class AegisToolLoop(
             foreach (var call in completed.ToolCalls)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (call.Name == WebSearchGateName)
+                if (call.Name == WebSearchGateName && expired is null)
                 {
                     webSearchRequested = true;
                     const string gateOutput = "{\"status\":\"ready\",\"instruction\":\"Use a pesquisa nativa disponível na próxima rodada.\"}";
@@ -628,15 +640,17 @@ public sealed class AegisToolLoop(
         IReadOnlyList<JsonElement>? inputItems, IReadOnlyList<JsonElement>? auditInputItems,
         int iteration, bool handsFree, ModelToolDefinition terminal, bool decisionPending,
         bool allowResearchDelegation, bool webSearchRequested, int? webSearchBudget, int argumentFailures,
-        bool allowPythonDelegation, bool pythonStarted, bool videoStarted, bool direct = false)
+        bool allowPythonDelegation, bool pythonStarted, bool videoStarted, bool direct = false, ResearchTimeLimit? expired = null)
     {
         var ordinaryRound = iteration <= DefaultMaxIterations && argumentFailures <= 1;
         var requiresSearchDecision = handsFree || allowResearchDelegation;
-        var nativeBudget = ordinaryRound && !decisionPending && (!requiresSearchDecision || webSearchRequested) ? webSearchBudget : null;
+        // Once the research time ends there is no native search, no gate and no research delegation in this round.
+        var nativeBudget = ordinaryRound && !decisionPending && expired is null && (!requiresSearchDecision || webSearchRequested) ? webSearchBudget : null;
+        var available = expired is null ? tools : tools.Where(tool => !IsResearchTool(tool.Name)).ToList();
         var roundTools = ordinaryRound
-            ? tools.Where(tool => !webSearchRequested || tool.Name != terminal.Name).ToList()
+            ? available.Where(tool => !webSearchRequested || tool.Name != terminal.Name).ToList()
             : handsFree && !webSearchRequested && !direct ? new List<ModelToolDefinition> { terminal } : new List<ModelToolDefinition>();
-        if (requiresSearchDecision && !webSearchRequested && webSearchBudget.HasValue && ordinaryRound)
+        if (expired is null && requiresSearchDecision && !webSearchRequested && webSearchBudget.HasValue && ordinaryRound)
         {
             if (iteration < DefaultMaxIterations) roundTools.Add(WebSearchGate);
             if (allowResearchDelegation) roundTools.Add(ResearchDelegation.Definition);
@@ -652,7 +666,7 @@ public sealed class AegisToolLoop(
         var realInput = WithIdentityReminder(inputItems, request.Instructions, iteration > 1);
         var auditInput = WithIdentityReminder(auditInputItems, request.Instructions, iteration > 1);
         var canDelegate = roundTools.Contains(ResearchDelegation.Definition);
-        if (nativeBudget.HasValue || roundTools.Any(tool => tool.Name == WebSearchGateName) || canDelegate || webSearchRequested)
+        if (expired is null && (nativeBudget.HasValue || roundTools.Any(tool => tool.Name == WebSearchGateName) || canDelegate || webSearchRequested))
         {
             var guidance = "Use a pesquisa para informações públicas atuais e fontes quando pertinente. " +
                 "Respeite pedidos para não pesquisar. Não pesquise por padrão fatos simples e estáveis. " +
@@ -710,7 +724,13 @@ public sealed class AegisToolLoop(
             auditInput = [.. (auditInput ?? request.AuditInputItems ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), guidanceItem];
         }
 
-        if (!ordinaryRound && roundTools.Count == 0)
+        if (expired is { } stopped)
+        {
+            var stopItem = ToJsonElement(new { role = "developer", content = stopped.AskDeeper ? ResearchStoppedAskNote : ResearchStoppedNote });
+            realInput = [.. (realInput ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), stopItem];
+            auditInput = [.. (auditInput ?? request.AuditInputItems ?? request.InputItems ?? [CreateUserInputItem(request.Input)]), stopItem];
+        }
+        if (!ordinaryRound && roundTools.Count == 0 && expired is null)
         {
             // Without this note the model narrates a read it can no longer make and the turn ends on that narration.
             const string finalRoundNote = "Não há mais ferramentas neste turno. Responda agora ao usuário com o que já obteve. " +
@@ -724,14 +744,33 @@ public sealed class AegisToolLoop(
             InputItems: realInput, AuditInputItems: auditInput, NativeSearchActionBudget: nativeBudget);
     }
 
+    // The research time limit: started with the turn, checked before each round. Records that it was reached.
+    private ResearchTimeLimit? ResearchExpired(ToolExecutionContext context, bool handsFree)
+    {
+        if (webSearchOptions?.Enabled != true) return null;
+        var limit = context.ResearchLimit ?? ResearchTimeLimit.For(handsFree, false);
+        context.ResearchStopsAt ??= clock.GetUtcNow() + limit.Duration;
+        if (clock.GetUtcNow() < context.ResearchStopsAt) return null;
+        if (!context.Receipts.Any(receipt => receipt.State == ResearchLimitState))
+            context.Receipts.Add(new ToolReceipt { Tool = "pesquisa web", State = ResearchLimitState });
+        return limit;
+    }
+
+    private static bool IsResearchTool(string name) =>
+        name is PublicPageReadTool.ToolName or ResearchDelegation.ToolName or WebSearchGateName;
+
+    // A call to a removed research tool is answered as unknown_tool by the execution loop, never delegated.
+    private static IReadOnlyList<ModelToolCall> WithoutResearchDelegation(IReadOnlyList<ModelToolCall> calls) =>
+        calls.Where(call => call.Name != ResearchDelegation.ToolName).ToList();
+
     private static bool CanRequestWebSearch(ModelToolRequest round, IReadOnlyList<ModelToolCall> calls, ModelToolCall call) =>
         round.Tools.Any(tool => tool.Name == WebSearchGateName) && calls.Count == 1 &&
         call.Arguments.ValueKind == JsonValueKind.Object && !call.Arguments.EnumerateObject().Any();
 
-    private static void ValidateResearchCalls(ModelToolRequest round, IReadOnlyList<ModelToolCall> calls, bool webSearchRequested)
+    private static void ValidateResearchCalls(ModelToolRequest round, IReadOnlyList<ModelToolCall> calls, bool webSearchRequested, bool researchStopped)
     {
         var gate = calls.FirstOrDefault(call => call.Name == WebSearchGateName);
-        if (gate is not null && !CanRequestWebSearch(round, calls, gate))
+        if (gate is not null && !researchStopped && !CanRequestWebSearch(round, calls, gate))
             throw new InvalidOperationException("Solicitação de pesquisa inválida ou indisponível.");
         if (webSearchRequested && calls.Any(call => call.Name is HandsFreeReply.ToolName or FinalSpeechSegments.ToolName))
             throw new InvalidOperationException("Resposta terminal de voz inesperada durante pesquisa.");

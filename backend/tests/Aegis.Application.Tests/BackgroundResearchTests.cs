@@ -377,7 +377,7 @@ public sealed class BackgroundResearchTests
             Assert.Equal("python_incomplete", final.ErrorCode);
             Assert.Null(final.ResultMessageId);
             Assert.Equal("Tive um problema e não consegui concluir a tarefa.", result!.Text);
-            Assert.Equal(0, await dbAfter.ChatMessages.CountAsync(message => message.Role == ChatRoles.Assistant));
+            Assert.Equal(result.Text, (await dbAfter.ChatMessages.SingleAsync(message => message.Role == ChatRoles.Assistant)).Content);
         }
     }
 
@@ -566,8 +566,156 @@ public sealed class BackgroundResearchTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task VoiceResearchStopsAtItsFirstLimitWhileADeeperOneKeepsItsToolsAndTheStopIsKeptOnTheAnswer(bool deeper, bool stopped)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var model = new LimitModel(clock, TimeSpan.FromMinutes(3));
+        await using var services = Services(model, new ConversationChanges(), clock: clock);
+        ChatMessage origin;
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var conversation = new Conversation(Conversation.DefaultTitle);
+            db.Conversations.Add(conversation);
+            origin = conversation.AddMessage(ChatRoles.User, "Pesquise duas coisas.");
+            db.ChatMessages.Add(origin);
+            await db.SaveChangesAsync();
+            scope.ServiceProvider.GetRequiredService<IResearchDelegationQueue>()
+                .Stage(origin, "Pesquise duas coisas e confirme as fontes.", Guid.NewGuid(), deeper: deeper);
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await Worker(services).ProcessNextAsync(CancellationToken.None));
+
+        // The first round searches natively, so the provider cap is part of the limit.
+        Assert.NotNull(model.Rounds[0].NativeSearchActionBudget);
+        var second = model.Rounds[1];
+        Assert.Equal(stopped, second.NativeSearchActionBudget is null);
+        Assert.Equal(stopped, Notes(second).Any(note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal)));
+        await using var finalScope = services.CreateAsyncScope();
+        var snapshot = await finalScope.ServiceProvider.GetRequiredService<ResearchJobStore>().GetAsync(origin.Id, CancellationToken.None);
+        Assert.Equal("completed", snapshot!.State);
+        var message = await finalScope.ServiceProvider.GetRequiredService<AegisDbContext>().ChatMessages
+            .SingleAsync(row => row.Id == snapshot.ResultMessageId);
+        Assert.Equal(LimitModel.Answer, message.Content);
+        var receipt = message.MetadataJson is null ? null
+            : System.Text.Json.Nodes.JsonNode.Parse(message.MetadataJson)?["toolReceipts"]?[0]?["state"]?.GetValue<string>();
+        Assert.Equal(stopped ? "limit" : null, receipt);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AJobAtItsSafetyBoundKeepsTheTextWrittenFollowedByTheFixedSentenceOrOnlyTheSentence(bool withText)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var model = new HangingModel(withText ? "Encontrei a fonte A." : null);
+        await using var services = Services(model, new ConversationChanges(), clock: clock);
+        Guid conversationId;
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var conversation = new Conversation(Conversation.DefaultTitle);
+            db.Conversations.Add(conversation);
+            var origin = conversation.AddMessage(ChatRoles.User, "Pesquise.");
+            db.ChatMessages.Add(origin);
+            await db.SaveChangesAsync();
+            scope.ServiceProvider.GetRequiredService<IResearchDelegationQueue>().Stage(origin, "Pesquise algo.", Guid.NewGuid());
+            await db.SaveChangesAsync();
+            conversationId = conversation.Id;
+        }
+
+        var work = Worker(services).ProcessNextAsync(CancellationToken.None);
+        await model.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(ResearchTimeLimit.SafetyBound + TimeSpan.FromSeconds(1));
+        Assert.True(await work.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var expected = withText ? "Encontrei a fonte A.\n\n" + ResearchTimeLimit.SafetyBoundNotice : ResearchTimeLimit.SafetyBoundNotice;
+        Assert.Equal([expected], await Assistant(services, conversationId));
+    }
+
+    private const string FailureSentence = "Tive um problema e não consegui concluir a pesquisa.";
+
+    private static async Task<(ServiceProvider Services, ChatMessage Origin)> StagedJob(IAegisModelClient model)
+    {
+        var services = Services(model, new ConversationChanges());
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+        var conversation = new Conversation(Conversation.DefaultTitle);
+        db.Conversations.Add(conversation);
+        var origin = conversation.AddMessage(ChatRoles.User, "Pesquise.");
+        db.ChatMessages.Add(origin);
+        await db.SaveChangesAsync();
+        scope.ServiceProvider.GetRequiredService<IResearchDelegationQueue>().Stage(origin, "Pesquise algo.", Guid.NewGuid());
+        await db.SaveChangesAsync();
+        return (services, origin);
+    }
+
+    private static async Task<List<string>> Assistant(ServiceProvider services, Guid conversationId)
+    {
+        await using var scope = services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<AegisDbContext>().ChatMessages
+            .Where(row => row.ConversationId == conversationId && row.Role == ChatRoles.Assistant).Select(row => row.Content).ToListAsync();
+    }
+
+    [Fact]
+    public async Task AFailedJobTellsTheOwnerOnceInTheConversation()
+    {
+        var (services, origin) = await StagedJob(new ThrowingModel());
+        await using var _ = services;
+        Assert.True(await Worker(services).ProcessNextAsync(CancellationToken.None));
+        await using (var scope = services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ResearchJobStore>().ExpireOrphanedJobsAsync(CancellationToken.None);
+            Assert.Equal("failed", (await scope.ServiceProvider.GetRequiredService<ResearchJobStore>().GetAsync(origin.Id, default))!.State);
+        }
+        Assert.Equal([FailureSentence], await Assistant(services, origin.ConversationId));
+    }
+
+    [Fact]
+    public async Task AJobWhoseWorkerDiedWithTheRestartFailsAtStartupInsteadOfWaitingForTheSafetyBound()
+    {
+        var (services, origin) = await StagedJob(new ThrowingModel());
+        await using var _ = services;
+        await using (var scope = services.CreateAsyncScope())
+            Assert.NotNull(await scope.ServiceProvider.GetRequiredService<ResearchJobStore>().ClaimAsync(default));
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<ResearchJobStore>();
+            Assert.Equal("running", (await store.GetAsync(origin.Id, default))!.State);
+            await store.ExpireOrphanedJobsAsync(default);
+            var job = (await store.GetAsync(origin.Id, default))!;
+            Assert.Equal("failed", job.State);
+            Assert.Equal("research_interrupted", job.ErrorCode);
+        }
+        Assert.Equal([FailureSentence], await Assistant(services, origin.ConversationId));
+    }
+
+    private sealed class ThrowingModel : IAegisModelClient
+    {
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("provider down");
+#pragma warning disable CS0162
+            yield break;
+#pragma warning restore CS0162
+        }
+    }
+
+    private static IEnumerable<string> Notes(ModelToolRequest round) =>
+        (round.InputItems ?? []).Where(item => item.TryGetProperty("role", out var role) && role.GetString() == "developer")
+            .Select(item => item.GetProperty("content").GetString() ?? "");
+
     private static ServiceProvider Services(IAegisModelClient model, ConversationChanges changes,
-        IPythonScriptRunner? script = null, bool webEnabled = true)
+        IPythonScriptRunner? script = null, bool webEnabled = true, TimeProvider? clock = null)
     {
         var dbName = Guid.NewGuid().ToString();
         var services = new ServiceCollection();
@@ -576,7 +724,7 @@ public sealed class BackgroundResearchTests
         services.AddDbContext<AegisDbContext>(options => options.UseInMemoryDatabase(dbName));
         services.AddSingleton<IConversationChangePublisher>(changes);
         services.AddSingleton<IAegisModelClient>(model);
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(clock ?? TimeProvider.System);
         services.AddSingleton(new WebSearchOptions { Enabled = webEnabled });
         if (script is not null) services.AddSingleton(script);
         services.AddSingleton<AegisMetrics>();
@@ -592,8 +740,52 @@ public sealed class BackgroundResearchTests
     }
 
     private static ResearchWorker Worker(ServiceProvider services) => new(
-        services.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System,
+        services.GetRequiredService<IServiceScopeFactory>(), services.GetRequiredService<TimeProvider>(),
         services.GetRequiredService<WebSearchOptions>(), NullLogger<ResearchWorker>.Instance);
+
+    // Writes some text (or none) and then waits until its token is cancelled, like a provider that never answers.
+    private sealed class HangingModel(string? text) : IAegisModelClient
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            if (text is not null) yield return new ModelToolStreamChunk(text, false, [], []);
+            Started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+    }
+
+    // Spends time inside its first call (like a provider search) and asks for an unknown tool, so a second round follows.
+    private sealed class LimitModel(ManualTimeProvider clock, TimeSpan firstRoundSpent) : IAegisModelClient
+    {
+        public const string Answer = "Encontrei a fonte A. Não confirmei o item B. Quer uma pesquisa mais aprofundada?";
+        public List<ModelToolRequest> Rounds { get; } = [];
+
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            Rounds.Add(request);
+            var audit = new LlmRequestAuditData("fake", "research", true, 1, "{}", 200, null, null, null);
+            if (Rounds.Count == 1)
+            {
+                clock.Advance(firstRoundSpent);
+                yield return new ModelToolStreamChunk(null, true,
+                    [new ModelToolCall("call_lookup", "fake_lookup", JsonSerializer.SerializeToElement(new { }))], [],
+                    Provider: "fake", Model: "research", AuditData: audit);
+                yield break;
+            }
+            yield return new ModelToolStreamChunk(Answer, false, [], []);
+            yield return new ModelToolStreamChunk(null, true, [], [], Provider: "fake", Model: "research", AuditData: audit);
+        }
+    }
 
     private sealed class ConversationChanges : IConversationChangePublisher
     {

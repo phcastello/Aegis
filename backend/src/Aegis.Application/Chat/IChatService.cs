@@ -8,9 +8,11 @@ public interface IChatService
         SendMessageRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <param name="safetyBound">Cancelled when the answer passes its safety bound; text already written is then saved as incomplete.</param>
     IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
         SendMessageRequest request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        CancellationToken safetyBound = default);
 
     Task<ConversationResponse?> GetConversationAsync(
         Guid conversationId,

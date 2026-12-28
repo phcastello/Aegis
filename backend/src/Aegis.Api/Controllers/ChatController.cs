@@ -110,7 +110,7 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             // Typed turns outlive this connection; hands-free turns keep their direct stream.
             var events = request.IsHandsFree || detachedTurns is null
-                ? chatService.StreamMessageAsync(request, cancellationToken).TrackAnswerWork(answerWork, turnId, TimeSpan.FromMinutes(10), AnswerWorkEnd.Spoken, cancellationToken)
+                ? chatService.StreamMessageAsync(request, cancellationToken).TrackAnswerWork(answerWork, turnId, Aegis.Application.Tools.ResearchTimeLimit.SafetyBound, AnswerWorkEnd.Spoken, cancellationToken)
                 : RelayDetachedAsync(detachedTurns, request, cancellationToken);
             await foreach (var streamEvent in events)
             {

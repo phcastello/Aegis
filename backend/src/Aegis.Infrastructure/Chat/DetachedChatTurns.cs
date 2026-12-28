@@ -17,10 +17,13 @@ public sealed class DetachedChatTurns(
     IServiceScopeFactory scopes,
     IActiveTurnRegistry turnRegistry,
     ILogger<DetachedChatTurns> logger,
-    IAnswerWork? answerWork = null) : IDetachedChatTurns, IHostedService
+    IAnswerWork? answerWork = null,
+    TimeProvider? timeProvider = null) : IDetachedChatTurns, IHostedService
 {
-    // shortcut: one fixed ceiling for every typed answer, not per model or tool chain; raise it if long research answers hit it.
-    public static readonly TimeSpan DefaultMaxDuration = TimeSpan.FromMinutes(10);
+    // Same safety bound as a research job; the research limit (10 minutes) only removes the tools long before it.
+    // shortcut: one fixed ceiling for every typed answer, not per model or tool chain.
+    public static readonly TimeSpan DefaultMaxDuration = Aegis.Application.Tools.ResearchTimeLimit.SafetyBound;
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
 
     private readonly ConcurrentDictionary<Guid, Running> running = new();
@@ -32,14 +35,16 @@ public sealed class DetachedChatTurns(
     public DetachedChatTurn Start(SendMessageRequest request)
     {
         var turnId = request.TurnId ?? throw new ArgumentException("A valid turnId is required for streaming chat.", nameof(request));
-        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-        var entry = new Running(turnId, cancellation, DateTimeOffset.UtcNow + MaxDuration);
+        // The bound is its own source on the injected clock, so tests move it by hand and the chat service can tell it from a stop.
+        var bound = new CancellationTokenSource(MaxDuration, clock);
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token, bound.Token);
+        var entry = new Running(turnId, cancellation, bound);
         if (!running.TryAdd(turnId, entry))
         {
             cancellation.Dispose();
+            bound.Dispose();
             throw new TurnAlreadyUsedException();
         }
-        cancellation.CancelAfter(MaxDuration);
         entry.Completion = Task.Run(() => RunAsync(request, entry));
         return new DetachedChatTurn(turnId, entry.Events.Reader, entry.Completion);
     }
@@ -72,7 +77,7 @@ public sealed class DetachedChatTurns(
             // The scope belongs to this turn alone: the request's scope is disposed when the HTTP response ends.
             await using var scope = scopes.CreateAsyncScope();
             var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
-            await foreach (var streamEvent in chat.StreamMessageAsync(request, entry.Cancellation.Token))
+            await foreach (var streamEvent in chat.StreamMessageAsync(request, entry.Cancellation.Token, entry.Bound.Token))
             {
                 if (streamEvent.Type == "conversation")
                 {
@@ -83,7 +88,7 @@ public sealed class DetachedChatTurns(
                 entry.Events.Writer.TryWrite(streamEvent);
             }
         }
-        catch (OperationCanceledException) when (!shutdown.IsCancellationRequested && DateTimeOffset.UtcNow >= entry.Deadline)
+        catch (OperationCanceledException) when (!shutdown.IsCancellationRequested && entry.Bound.IsCancellationRequested)
         {
             logger.LogWarning("Chat turn {TurnId} stopped at the duration limit.", entry.TurnId);
             outcome = AnswerWorkEnd.Failed;
@@ -98,6 +103,7 @@ public sealed class DetachedChatTurns(
             running.TryRemove(new KeyValuePair<Guid, Running>(entry.TurnId, entry));
             entry.Events.Writer.TryComplete();
             entry.Cancellation.Dispose();
+            entry.Bound.Dispose();
         }
     }
 
@@ -123,11 +129,11 @@ public sealed class DetachedChatTurns(
         }
     }
 
-    private sealed class Running(Guid turnId, CancellationTokenSource cancellation, DateTimeOffset deadline)
+    private sealed class Running(Guid turnId, CancellationTokenSource cancellation, CancellationTokenSource bound)
     {
         public Guid TurnId { get; } = turnId;
         public CancellationTokenSource Cancellation { get; } = cancellation;
-        public DateTimeOffset Deadline { get; } = deadline;
+        public CancellationTokenSource Bound { get; } = bound;
         public Guid ConversationId { get; set; }
         public Task Completion { get; set; } = Task.CompletedTask;
         public Channel<ChatStreamEvent> Events { get; } = Channel.CreateUnbounded<ChatStreamEvent>(

@@ -23,6 +23,20 @@ class AnswerStatusModelTest {
         assertNull(m.shown(null))
     }
 
+    @Test fun anAnswerTheHandsFreeSpokeNeverGetsAReadyNoticeWhateverTheOrder() {
+        val m = model(); val w = id()
+        m.receive(w, chat, "researching", 1, wall + 60_000, null)
+        // The phone spoke it first; the later "done" from the server is not news.
+        assertNull(m.receive(w, chat, "spoken", Long.MAX_VALUE, 0, null))
+        assertNull(m.shown(null))
+        assertNull(m.receive(w, chat, "done", 5, wall + 60_000, null))
+        // A "done" with no speech on this phone still says ready, and the ongoing one is gone with it.
+        val other = id()
+        m.receive(other, chat, "researching", 1, wall + 60_000, null)
+        assertEquals(chat, m.receive(other, chat, "done", 2, wall + 60_000, null))
+        assertNull(m.shown(null))
+    }
+
     @Test fun anEndThatArrivesBeforeTheStartWins() {
         val m = model(); val w = id()
         m.receive(w, chat, "failed", 2, wall + 60_000, null)

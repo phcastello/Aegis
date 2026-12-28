@@ -30,6 +30,10 @@ public sealed record ToolExecutionContext(
     /// <summary>The parallel "was this for Aegis?" decision. Null: the main request decides (hands_free_ignore),
     /// and its own answer is the positive decision.</summary>
     public Task<VoiceDirectionOutcome>? VoiceDirection { get; init; }
+    /// <summary>Research limit of this turn. Null: the loop uses the default for its origin.</summary>
+    public ResearchTimeLimit? ResearchLimit { get; init; }
+    /// <summary>Instant the research tools stop. Set by the loop when the turn starts.</summary>
+    public DateTimeOffset? ResearchStopsAt { get; set; }
 }
 
 /// <summary>Trusted record of a tool call: name and outcome only. "started" stays when the call was cut mid-flight.</summary>
@@ -64,6 +68,7 @@ public static class ToolReceipts
             "ok" => $"{receipt.Tool} (sucesso)",
             "failed" when string.IsNullOrEmpty(receipt.ErrorCode) => $"{receipt.Tool} (falha)",
             "failed" => $"{receipt.Tool} (falha: {receipt.ErrorCode})",
+            "limit" => $"{receipt.Tool} (parou no limite de tempo de pesquisa)",
             _ => $"{receipt.Tool} (resultado desconhecido)"
         });
         return Prefix + " neste pedido foram executadas " + string.Join(", ", items) + ".";

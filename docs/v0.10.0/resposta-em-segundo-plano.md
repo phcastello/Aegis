@@ -22,7 +22,7 @@ As fontes acima foram consultadas como documentação oficial; as condições de
   - parada explícita (`DELETE /api/chat/turns/{id}`): o token do turno registrado no `ActiveTurnRegistry` cancela o token ligado ao turno;
   - nova mensagem que substitui o turno, e edição (que substitui o turno anterior);
   - exclusão da conversa (`DELETE /api/chat/conversations/{id}`), que cancela e aguarda, com limite, os turnos da conversa antes de apagá-la.
-- Limites: 10 minutos por turno (`DetachedChatTurns.DefaultMaxDuration`; ao estourar, a resposta termina com erro e nada é salvo); o limite de turnos pendentes e o de turnos ativos do registro continuam os mesmos; encerramento do servidor cancela todos os turnos e espera até 10 segundos.
+- Limites: 20 minutos por turno (`DetachedChatTurns.DefaultMaxDuration`, o mesmo limite de segurança de um trabalho de pesquisa, acima dos 10 minutos de pesquisa, que só tiram as ferramentas). O relógio do limite é o `TimeProvider` injetado. Ao estourar, o texto já escrito é salvo como resposta, seguido da frase fixa "Passei do tempo limite e esta resposta ficou incompleta."; sem texto, só a frase (`ResearchTimeLimit.WithSafetyNotice`). Trabalhos de pesquisa seguem a mesma regra; o limite de turnos pendentes e o de turnos ativos do registro continuam os mesmos; encerramento do servidor cancela todos os turnos e espera até 10 segundos.
 - Um mesmo `turnId` não roda duas vezes: enquanto estiver ativo, o novo pedido recebe `409 turn_already_used`. Assim a resposta é salva uma única vez.
 - `GET /api/chat/conversations/{id}` traz `runningTurnIds`: os turnos que ainda rodam no servidor para aquela conversa. É a mesma fonte que uma futura notificação fixa no celular deve usar.
 
@@ -47,6 +47,7 @@ As fontes acima foram consultadas como documentação oficial; as condições de
 ## Limites conhecidos
 
 - A notificação fixa no celular ainda não existe; ela virá depois, usando `runningTurnIds`.
-- O limite de 10 minutos é fixo para todos os modelos e ferramentas (atalho declarado no código).
+- Fala do anúncio no chat digitado (`ChatView.vue`): depois do anúncio, o resto é falado também quando a reprodução do anúncio falhou ou foi trocada por outro áudio que já terminou. Se o anúncio não foi ouvido inteiro, a resposta toda é lida de novo (repetir é melhor que perder texto). Fica em silêncio só depois de um pare explícito, com a fala automática desligada, com o app escondido ou em outra conversa. Teste: `chat-speech-browser.mjs`.
+- O limite de 20 minutos é fixo para todos os modelos e ferramentas (atalho declarado no código).
 - Não verificado: celular Android real com a página suspensa pelo sistema, e a retomada depois de reinício do servidor com turno em andamento (o turno não sobrevive a reinício do processo; ao encerrar, ele é cancelado e nada é salvo).
 - Não verificado no aparelho físico: o comportamento de `AbortError`/`TypeError` do WebView do Android ao suspender a página.

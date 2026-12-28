@@ -50,7 +50,7 @@ async function scenario(autoSpeak, run) {
   const state = { messages: [
     { id: 'm1', conversationId: 'c1', role: 'user', content: 'primeira pergunta', createdAt: day, isProactive: false },
     { id: 'a1', conversationId: 'c1', role: 'assistant', content: 'primeira resposta', createdAt: day, isProactive: false }],
-    speech: [], cancels: [], bodies: [], holdSpeechFor: null, release: null, runs: [] };
+    speech: [], cancels: [], bodies: [], holdSpeechFor: null, failSpeechFor: null, release: null, runs: [] };
   globalThis.__chatSpeechLive = (body, res) => {
     state.bodies.push(body);
     const user = { id: 'u1', conversationId: 'c1', role: 'user', content: body.content, createdAt: day, isProactive: false };
@@ -94,6 +94,7 @@ async function scenario(autoSpeak, run) {
     if (url.pathname === '/api/voice/speech' && method === 'POST') {
       const body = route.request().postDataJSON();
       state.speech.push(body);
+      if (state.failSpeechFor === body.assistantMessageId) { state.failSpeechFor = null; return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }); }
       if (state.holdSpeechFor === body.assistantMessageId) await new Promise(resolve => { state.release = resolve; });
       return route.fulfill({ contentType: 'application/octet-stream', body: Buffer.alloc(4800, 16), headers: {
         'X-Aegis-Audio-Format': 'pcm_s16le', 'X-Aegis-Sample-Rate': '24000', 'X-Aegis-Channels': '1' } });
@@ -168,6 +169,64 @@ try {
     await page.waitForTimeout(300);
     equal(state.speech.length, 1, 'the end does not talk over it either');
     equal(state.cancels.length, 0, 'the answer was never cancelled');
+  });
+
+  // The announcement could not be played: the whole answer is read at the end, nothing is skipped unheard.
+  await scenario(true, async (page, state) => {
+    await send(page, 'Confira isso');
+    await until(page, () => state.runs.length === 1, 'the request reached the server');
+    const run = state.runs[0];
+    state.failSpeechFor = 'ann';
+    run.token('Vou conferir.');
+    run.tool();
+    run.announcement('Vou conferir.');
+    await until(page, () => state.speech.length === 1, 'the announcement was tried');
+    await page.waitForTimeout(300);
+    run.token('\n\nPronto.');
+    run.done('Vou conferir.\n\nPronto.');
+    await until(page, () => state.speech.length === 2, 'the answer is spoken after the failed announcement');
+    equal(state.speech[1].assistantMessageId, 'ann', 'the whole answer message is read');
+    ok(state.speech[1].turnId !== run.turnId, 'as a full playback, so the announcement is repeated rather than lost');
+  });
+
+  // Another audio took over the announcement and has ended by the time the answer is complete.
+  await scenario(true, async (page, state) => {
+    await send(page, 'Confira isso');
+    await until(page, () => state.runs.length === 1, 'the request reached the server');
+    const run = state.runs[0];
+    run.token('Vou conferir.');
+    run.tool();
+    state.holdSpeechFor = 'ann';
+    run.announcement('Vou conferir.');
+    await until(page, () => state.speech.length === 1 && !!state.release, 'the announcement is playing');
+    state.holdSpeechFor = null;
+    await page.locator('.message-row--assistant:has-text("primeira resposta") button[aria-label="Ouvir resposta"]').click({ force: true });
+    await until(page, () => state.speech.length === 2 && state.speech[1].assistantMessageId === 'a1', 'the owner plays another message over it');
+    await page.waitForTimeout(400);
+    state.release();
+    run.token('\n\nPronto.');
+    run.done('Vou conferir.\n\nPronto.');
+    await until(page, () => state.speech.length === 3, 'the answer is spoken once the other audio has ended');
+    equal(state.speech[2].assistantMessageId, 'ann', 'the whole answer is read, the announcement included');
+  });
+
+  // An explicit stop of the announcement keeps the rest silent.
+  await scenario(true, async (page, state) => {
+    await send(page, 'Confira isso');
+    await until(page, () => state.runs.length === 1, 'the request reached the server');
+    const run = state.runs[0];
+    run.token('Vou conferir.');
+    run.tool();
+    state.holdSpeechFor = 'ann';
+    run.announcement('Vou conferir.');
+    await until(page, () => state.speech.length === 1 && !!state.release, 'the announcement is playing');
+    run.token('\n\nPronto.');
+    run.done('Vou conferir.\n\nPronto.');
+    await page.waitForSelector('.message-row--assistant:has-text("Pronto.")');
+    await page.locator('.message-row--assistant:has-text("Pronto.") button[aria-label="Interromper reprodução"]').click({ force: true });
+    state.release();
+    await page.waitForTimeout(400);
+    equal(state.speech.length, 1, 'after an explicit stop nothing more is spoken');
   });
 
   await scenario(false, async (page, state) => {

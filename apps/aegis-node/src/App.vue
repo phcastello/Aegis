@@ -322,24 +322,33 @@ onMounted(() => {
 });
 onUnmounted(() => clearInterval(fedoraUpdateInterval));
 // Android only: tell the status notification which conversation is open and what the server lists as running.
-let answerViewTimer: ReturnType<typeof setInterval> | undefined;
+// Nothing runs on a timer while idle or hidden: it reports on open, on return and when the conversation changes,
+// and polls only while the server lists work.
+let answerViewTimer: ReturnType<typeof setTimeout> | undefined;
 let answerViewSent = '';
+const ANSWER_VIEW_POLL_MS = 5000;
 async function syncAnswerView() {
+  clearTimeout(answerViewTimer);
   const visible = document.visibilityState === 'visible';
   const conversationId = visible ? localStorage.getItem(CURRENT_CONVERSATION_KEY) : null;
-  let active: string[] | null = null;
-  if (visible && Date.now() - answerViewListedAt > 15000) {
-    answerViewListedAt = Date.now();
-    active = await listAnswerWork().then(list => list.map(work => work.id)).catch(() => null);
-  }
+  const active = visible ? await listAnswerWork().then(list => list.map(work => work.id)).catch(() => null) : null;
   const key = conversationId + '|' + (active === null ? '' : active.join(','));
-  if (active === null && key === answerViewSent) return;
-  answerViewSent = key;
-  void invoke('node_answer_view', { conversationId, active }).catch(() => undefined);
+  if (active !== null || key !== answerViewSent) {
+    answerViewSent = key;
+    void invoke('node_answer_view', { conversationId, active }).catch(() => undefined);
+  }
+  if (visible && active?.length) answerViewTimer = setTimeout(() => void syncAnswerView(), ANSWER_VIEW_POLL_MS);
 }
-let answerViewListedAt = 0;
-onMounted(() => { if (props.runtime.platform === 'android') { answerViewTimer = setInterval(() => void syncAnswerView(), 3000); void syncAnswerView(); } });
-onUnmounted(() => clearInterval(answerViewTimer));
+const answerViewEvents = ['visibilitychange', 'aegis-current-conversation', 'aegis-conversation-changed'];
+onMounted(() => {
+  if (props.runtime.platform !== 'android') return;
+  answerViewEvents.forEach(name => (name === 'visibilitychange' ? document : window).addEventListener(name, syncAnswerView));
+  void syncAnswerView();
+});
+onUnmounted(() => {
+  clearTimeout(answerViewTimer);
+  answerViewEvents.forEach(name => (name === 'visibilitychange' ? document : window).removeEventListener(name, syncAnswerView));
+});
 onMounted(() => { window.addEventListener('aegis-navigation-layer', syncNavigation); window.addEventListener('aegis-conversation-changed', nativeConversationChanged); window.addEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.addEventListener('aegis-app-visibility', foreground); window.addEventListener('online', conversationRecovery); void syncConversationChanges(); void subscribeDesktopConversationSync(); void subscribeDesktopVoiceStream(); void subscribeReminderOpen(); void refreshIdentity(); void refreshPendingActions(); void updates.start(); document.addEventListener('visibilitychange', foreground); window.addEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.addEventListener('aegis-back', nativeBack); window.addEventListener('aegis-reminder-open', openReminder); window.addEventListener('aegis-conversation-open', openConversation); });
 onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNavigation); window.removeEventListener('aegis-conversation-changed', nativeConversationChanged); window.removeEventListener('aegis-android-voice-chat-stream', androidVoiceSearchProgress); window.removeEventListener('aegis-app-visibility', foreground); window.removeEventListener('online', conversationRecovery); disposed = true; clearTimeout(changeRetryTimer); stopReminderListener?.(); stopConversationListener?.(); desktopSyncListener?.(); desktopVoiceStreamListener?.(); document.removeEventListener('visibilitychange', foreground); window.removeEventListener('aegis-reminder-actions-changed', refreshPendingActions); window.removeEventListener('aegis-back', nativeBack); window.removeEventListener('aegis-reminder-open', openReminder); window.removeEventListener('aegis-conversation-open', openConversation); if (foregroundTimer !== null) clearTimeout(foregroundTimer); void invoke('node_settings_open', { open: false }).catch(() => undefined); });
 </script>
