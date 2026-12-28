@@ -886,6 +886,26 @@ public sealed class ToolLoopTests
     }
 
     [Fact]
+    public async Task HandsFreeAnnouncementIsNotRepeatedWhenTheModelOpenedItsOwnSpokenTag()
+    {
+        const string intent = "Vou pesquisar.";
+        var call = new ModelToolCall("research", "delegate_web_research",
+            JsonSerializer.SerializeToElement(new { intent, brief = "Pesquise algo." }));
+        // The model opened <fala> and never closed it before calling the tool.
+        var model = new FakeModelClient([Done([call]) with { Content = "<fala>Vou pesquisar", EarlyIntent = intent }]);
+        using var metrics = new AegisMetrics();
+        var loop = new AegisToolLoop(model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, metrics, new WebSearchOptions());
+        var request = new ModelRequest("identity", "Pesquise.");
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), request.Input, Origin: "hands_free", VoiceSegments: true,
+            AcceptVoiceTurn: (_, _) => Task.CompletedTask, AllowResearchDelegation: true) { DirectVoiceReply = true };
+
+        var chunks = new List<ModelStreamChunk>();
+        await foreach (var chunk in loop.StreamAsync(request, context)) chunks.Add(chunk);
+
+        Assert.Single(chunks, c => c.FinalSpeechSegment is not null);
+    }
+
+    [Fact]
     public async Task HandsFreeAnnouncementNeverSpokenWhenTheSpeechWasNotForHer()
     {
         var call = new ModelToolCall("research", "delegate_web_research",

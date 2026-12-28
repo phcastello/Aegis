@@ -9,6 +9,8 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
 {
     private const int MaxTurns = 512;
     private static readonly TimeSpan TextCompletionGrace = TimeSpan.FromSeconds(30);
+    // After a spoken announcement the client plays it before asking for the rest, which can take minutes.
+    private static readonly TimeSpan SpokenAnnouncementGrace = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan TerminalRetention = TimeSpan.FromMinutes(10);
     private readonly object gate = new();
     private readonly Dictionary<Guid, ActiveTurn> turns = [];
@@ -556,7 +558,7 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
     private void CleanupUnsafe()
     {
         var cutoff = DateTimeOffset.UtcNow - TerminalRetention;
-        foreach (var turn in turns.Values.Where(turn => turn.Status == TurnStatus.TextCompleted && turn.SegmentRequests.Count == turn.CompletedSegmentRequests.Count && turn.TextCompletedAt < DateTimeOffset.UtcNow - TextCompletionGrace).ToList())
+        foreach (var turn in turns.Values.Where(turn => turn.Status == TurnStatus.TextCompleted && turn.SegmentRequests.Count == turn.CompletedSegmentRequests.Count && turn.TextCompletedAt < DateTimeOffset.UtcNow - (turn.Announcement is { Spoken: true } ? SpokenAnnouncementGrace : TextCompletionGrace)).ToList())
         {
             CompleteUnsafe(turn);
         }

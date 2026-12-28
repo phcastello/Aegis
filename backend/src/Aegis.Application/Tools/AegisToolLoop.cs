@@ -273,7 +273,7 @@ public sealed class AegisToolLoop(
                     yield return new ModelStreamChunk(null, false, WebResearchSources: sources);
                 // The announcement of a delegation is spoken when its string closes, while the brief is still being written.
                 if (chunk.EarlyIntent is { } rawIntent && segmented && !webSearchRequested && earlyIntent is null &&
-                    finalSegments.Count == 0 && (!direct || spoken.Count == 0) &&
+                    finalSegments.Count == 0 && (!direct || spoken.Count == 0) && reader?.Opened != true &&
                     ResearchIntentReader.TryNormalize(rawIntent, out var announced))
                 {
                     if (!await AcceptAsync())

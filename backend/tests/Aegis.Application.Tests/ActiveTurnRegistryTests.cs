@@ -127,6 +127,30 @@ public sealed class ActiveTurnRegistryTests
     }
 
     [Fact]
+    public void ASpokenAnnouncementKeepsTheTextCompletedTurnPastTheShortGrace()
+    {
+        using var registry = CreateRegistry();
+        var conversationId = Guid.NewGuid();
+        var spoken = registry.Register(Guid.NewGuid(), conversationId);
+        var messageId = Guid.NewGuid();
+        Assert.True(registry.TryTransition(spoken.TurnId, TurnStatus.Created, TurnStatus.GeneratingText));
+        Assert.True(registry.TrySetAnnouncement(spoken.TurnId, messageId, "Vou pesquisar."));
+        Assert.True(registry.TrySetTextCompleted(spoken.TurnId, Guid.NewGuid()));
+        registry.MarkAnnouncementSpoken(conversationId, messageId);
+        spoken.TextCompletedAt = DateTimeOffset.UtcNow.AddSeconds(-60);
+
+        var silent = registry.Register(Guid.NewGuid(), Guid.NewGuid());
+        Assert.True(registry.TryTransition(silent.TurnId, TurnStatus.Created, TurnStatus.GeneratingText));
+        Assert.True(registry.TrySetTextCompleted(silent.TurnId, Guid.NewGuid()));
+        silent.TextCompletedAt = DateTimeOffset.UtcNow.AddSeconds(-60);
+
+        registry.Register(Guid.NewGuid(), Guid.NewGuid()); // registering runs the cleanup
+
+        Assert.Equal(TurnStatus.TextCompleted, spoken.Status);
+        Assert.Equal(TurnStatus.Completed, silent.Status);
+    }
+
+    [Fact]
     public void CompleteWithoutSpeechOnlyAcceptsTextCompletedTurns()
     {
         using var registry = CreateRegistry();
