@@ -679,11 +679,13 @@ try {
       equal(await page.locator('.composer').getByText('Falha de rede na conversa de origem.', { exact: true }).count(), 0, 'failure of the new conversation never contaminates B');
       parallelB.done(); await settled();
       equal((await header().textContent()).trim(), 'Beta', 'background failure does not change navigation');
-      // Lost transport after acceptance preserves the accepted prompt, without retry duplication.
+      // Lost transport after acceptance: the server goes on with the answer, so the prompt stays, nothing is retried and no error shows.
       const lost = await send('Resposta com transporte perdido'); lost.accept(); lost.token('Trecho antes da desconexão. ');
       await page.locator('.messages').getByText('Trecho antes da desconexão.', { exact: true }).waitFor();
       lost.res.destroy();
-      await page.locator('.composer-error').first().waitFor(); await settled();
+      await settled(); await delay(300);
+      equal(await page.locator('.composer-error').count(), 0, 'a connection lost after acceptance shows no error');
+      equal(await page.locator('.messages').getByText('Resposta com transporte perdido', { exact: true }).count(), 1, 'the accepted prompt stays once');
       equal(await composer().inputValue(), '', 'accepted network failure does not restore the prompt for duplicate retry');
       await page.evaluate(() => window.dispatchEvent(new Event('online')));
       const reconnected = await send('Mensagem depois da reconexão'); reconnected.accept(); reconnected.token('Reconectada. '); reconnected.done(); await settled();
