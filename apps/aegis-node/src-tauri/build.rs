@@ -98,6 +98,7 @@ fn main() {
             "node_geofences",
             "node_settings_open",
             "node_hide_keyboard",
+            "node_answer_view",
             "node_open_gmail_thread",
             "node_read_visibility",
             "node_can_announce_reminder",

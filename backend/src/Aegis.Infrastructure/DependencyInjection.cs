@@ -375,6 +375,10 @@ public static class DependencyInjection
         });
         services.AddHostedService<ConversationTitleWorker>();
         // One instance serves the controller and the shutdown hook; each turn opens its own scope.
+        services.AddSingleton<Aegis.Application.Turns.AnswerWorkTracker>();
+        services.AddSingleton<Aegis.Application.Turns.IAnswerWork>(p => p.GetRequiredService<Aegis.Application.Turns.AnswerWorkTracker>());
+        services.AddSingleton<Aegis.Application.Turns.IAnswerWorkSink, Aegis.Infrastructure.Nodes.NodeAnswerWorkSink>();
+        services.AddHostedService<AnswerWorkService>();
         services.AddSingleton<DetachedChatTurns>();
         services.AddSingleton<IDetachedChatTurns>(provider => provider.GetRequiredService<DetachedChatTurns>());
         services.AddHostedService(provider => provider.GetRequiredService<DetachedChatTurns>());

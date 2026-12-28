@@ -178,4 +178,23 @@ public sealed class NodeFcmEncodingTests
         using var json = JsonDocument.Parse(bytes); using var input = JsonDocument.Parse(json.RootElement.GetProperty("message").GetProperty("data").GetProperty("input").GetString()!);
         Assert.Equal(body, input.RootElement.GetProperty("body").GetString()); Assert.Contains("<>& 界", wire);
     }
+
+    [Theory]
+    [InlineData(true, "HIGH")]
+    [InlineData(false, "NORMAL")]
+    public async Task Answer_status_carries_ids_and_phase_only_with_a_short_life_and_priority_only_when_visible(bool visible, string priority)
+    {
+        await using var fixture = new Fixture(); await fixture.Initialize();
+        var signal = new Aegis.Application.Turns.AnswerWorkSignal(Guid.NewGuid(), Guid.NewGuid(), "researching", 3, DateTimeOffset.UtcNow.AddMinutes(11));
+        Assert.Equal("accepted", await fixture.Transport.SendAnswerStatusAsync(fixture.NodeId, signal, visible, default));
+        using var body = JsonDocument.Parse(fixture.Handler.Bodies.Single());
+        var message = body.RootElement.GetProperty("message");
+        var data = message.GetProperty("data");
+        Assert.Equal(new[] { "expiresAt", "commandId", "input", "nodeId", "type", "version" }.Order(), data.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal("answer.status", data.GetProperty("type").GetString());
+        using var input = JsonDocument.Parse(data.GetProperty("input").GetString()!);
+        Assert.Equal(["conversationId", "phase", "seq", "until", "workId"], input.RootElement.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(priority, message.GetProperty("android").GetProperty("priority").GetString());
+        Assert.InRange(int.Parse(message.GetProperty("android").GetProperty("ttl").GetString()!.TrimEnd('s')), 1, 60);
+    }
 }

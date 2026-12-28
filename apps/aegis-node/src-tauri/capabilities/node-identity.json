@@ -36,6 +36,7 @@
     "allow-node-geofences",
     "allow-node-settings-open",
     "allow-node-hide-keyboard",
+    "allow-node-answer-view",
     "allow-node-read-visibility",
     "allow-node-can-announce-reminder",
     "allow-node-reminder-activity",

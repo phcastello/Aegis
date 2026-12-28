@@ -40,7 +40,7 @@ impl CapabilityRegistry {
                         crate::platform::current(),
                         crate::platform::Platform::Android
                     ) {
-                        for name in ["location.current", "geofence.monitor"] {
+                        for name in ["location.current", "geofence.monitor", "answer.status"] {
                             capabilities.push(NodeCapability {
                                 name: name.into(),
                                 version: 1,
@@ -129,7 +129,7 @@ mod tests {
                         capabilities.push(("conversation.sync", 1));
                     }
                     if crate::platform::current() == crate::platform::Platform::Android {
-                        capabilities.extend([("location.current", 1), ("geofence.monitor", 1)]);
+                        capabilities.extend([("location.current", 1), ("geofence.monitor", 1), ("answer.status", 1)]);
                     }
                 }
                 capabilities

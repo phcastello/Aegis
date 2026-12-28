@@ -100,6 +100,13 @@ class MainActivity : TauriActivity() {
     runOnUiThread { settingsBack.isEnabled=enabled }
     return "success"
   }
+  // The WebView says which conversation is open and what the server lists as running; Rust forwards it.
+  fun answerView(payload:String):String {
+    val json=org.json.JSONObject(payload)
+    val active=json.optJSONArray("active")?.let { list -> (0 until list.length()).map { list.getString(it) }.toSet() }
+    NodeAnswerStatus.view(this,if(json.isNull("conversationId")) null else json.optString("conversationId"),active)
+    return "success"
+  }
   fun hideKeyboard(payload:String):String {
     runOnUiThread {
       val view=currentFocus ?: currentWebView
@@ -202,6 +209,7 @@ class MainActivity : TauriActivity() {
     NodeBackgroundWork.actionsChanged=null
     connectivityCallback?.let{try{getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it)}catch(_:Exception){}}
     connectivityCallback=null
+    NodeAnswerStatus.view(this,null,null)
     super.onPause()
   }
 

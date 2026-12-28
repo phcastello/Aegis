@@ -16,7 +16,8 @@ namespace Aegis.Infrastructure.Chat;
 public sealed class DetachedChatTurns(
     IServiceScopeFactory scopes,
     IActiveTurnRegistry turnRegistry,
-    ILogger<DetachedChatTurns> logger) : IDetachedChatTurns, IHostedService
+    ILogger<DetachedChatTurns> logger,
+    IAnswerWork? answerWork = null) : IDetachedChatTurns, IHostedService
 {
     // shortcut: one fixed ceiling for every typed answer, not per model or tool chain; raise it if long research answers hit it.
     public static readonly TimeSpan DefaultMaxDuration = TimeSpan.FromMinutes(10);
@@ -65,6 +66,7 @@ public sealed class DetachedChatTurns(
     private async Task RunAsync(SendMessageRequest request, Running entry)
     {
         CancellationTokenRegistration? link = null;
+        var outcome = AnswerWorkEnd.Done;
         try
         {
             // The scope belongs to this turn alone: the request's scope is disposed when the HTTP response ends.
@@ -76,6 +78,7 @@ public sealed class DetachedChatTurns(
                 {
                     entry.ConversationId = streamEvent.ConversationId ?? Guid.Empty;
                     link ??= LinkExplicitCancellation(entry);
+                    if (entry.ConversationId != Guid.Empty) answerWork?.Begin(entry.TurnId, entry.ConversationId, MaxDuration);
                 }
                 entry.Events.Writer.TryWrite(streamEvent);
             }
@@ -83,10 +86,14 @@ public sealed class DetachedChatTurns(
         catch (OperationCanceledException) when (!shutdown.IsCancellationRequested && DateTimeOffset.UtcNow >= entry.Deadline)
         {
             logger.LogWarning("Chat turn {TurnId} stopped at the duration limit.", entry.TurnId);
+            outcome = AnswerWorkEnd.Failed;
             throw new TimeoutException("A resposta demorou mais do que o limite e foi interrompida.");
         }
+        catch (OperationCanceledException) { outcome = AnswerWorkEnd.Stopped; throw; }
+        catch { outcome = AnswerWorkEnd.Failed; throw; }
         finally
         {
+            answerWork?.End(entry.TurnId, outcome);
             link?.Dispose();
             running.TryRemove(new KeyValuePair<Guid, Running>(entry.TurnId, entry));
             entry.Events.Writer.TryComplete();

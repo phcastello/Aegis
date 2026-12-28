@@ -518,6 +518,24 @@ pub async fn node_hide_keyboard(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Tells the Android status notification which conversation is open and what the server lists as running.
+#[tauri::command]
+pub async fn node_answer_view(
+    app: AppHandle,
+    conversation_id: Option<String>,
+    active: Option<Vec<String>>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let payload = json!({"conversationId": conversation_id, "active": active}).to_string();
+        crate::native_notifications::android_call(&app, "answerView", payload)
+            .await
+            .map_err(|_| "Não foi possível atualizar o aviso de resposta.".to_string())?;
+    }
+    let _ = (&app, conversation_id, active);
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn node_open_gmail_thread(app: AppHandle, thread_id: String) -> bool {

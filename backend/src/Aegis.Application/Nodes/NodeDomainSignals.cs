@@ -15,6 +15,11 @@ public interface INodePushDomainSignals
 {
     Task<string> SendDomainAsync(Guid nodeId, NodeDomainCommand command, CancellationToken ct);
 }
+public interface INodePushAnswerStatus
+{
+    /// <param name="visibleResult">True only when the phone will show something because of this message (Android's high-priority rule).</param>
+    Task<string> SendAnswerStatusAsync(Guid nodeId, Aegis.Application.Turns.AnswerWorkSignal signal, bool visibleResult, CancellationToken ct);
+}
 public sealed class NodeDomainSignals(INodeRegistry nodes, INodeConnections live, INodeLiveDomainSignals socket,
     INodePushDomainSignals push, INodeBackgroundAvailability background, TimeProvider clock) : INodeDomainSignals
 {

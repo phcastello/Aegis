@@ -417,6 +417,7 @@ pub fn run() {
             node_domains::node_geofences,
             node_domains::node_settings_open,
             node_domains::node_hide_keyboard,
+            node_domains::node_answer_view,
             #[cfg(target_os = "android")]
             node_domains::node_open_gmail_thread,
             node_domains::node_read_visibility,

@@ -28,3 +28,8 @@ export function listResearchJobs(conversationId: string, signal?: AbortSignal): 
 export function cancelResearchJob(id: string): Promise<ResearchJob> {
   return requestJson('/api/chat/research-jobs/' + encodeURIComponent(id), { method: 'DELETE' });
 }
+
+/** The server's own list of answers being produced, whoever asked; the phone's status notification reconciles with it. */
+export function listAnswerWork(signal?: AbortSignal): Promise<{ id: string; conversationId: string; phase: string }[]> {
+  return requestJson('/api/chat/answer-work', { cache: 'no-store', signal });
+}

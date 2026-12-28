@@ -28,6 +28,7 @@ public static class NodeApiServices
         services.AddScoped<Aegis.Application.Nodes.INodeBackgroundAvailability>(p => p.GetRequiredService<Aegis.Infrastructure.Nodes.NodePushRegistrations>());
         services.AddScoped<Aegis.Application.Nodes.INodePushNotifications, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
         services.AddScoped<Aegis.Application.Nodes.INodePushDomainSignals, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
+        services.AddScoped<Aegis.Application.Nodes.INodePushAnswerStatus, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
         services.AddScoped<Aegis.Application.Nodes.INodeDomainSignals, Aegis.Application.Nodes.NodeDomainSignals>();
         services.AddScoped<Aegis.Application.Nodes.INodeNotificationDispatcher, Aegis.Application.Nodes.NodeNotificationDispatcher>();
         services.AddHttpClient("node-fcm", c => c.Timeout = TimeSpan.FromSeconds(8));

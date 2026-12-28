@@ -15,7 +15,7 @@ namespace Aegis.Api.Controllers;
 
 [ApiController]
 [Route("api/chat")]
-public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger, IDetachedChatTurns? detachedTurns = null) : ControllerBase
+public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger, IDetachedChatTurns? detachedTurns = null, IAnswerWork? answerWork = null) : ControllerBase
 {
     private const string FriendlyFailureMessage = "Tive um problema para responder agora. Tenta de novo em alguns segundos.";
 
@@ -110,7 +110,7 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             // Typed turns outlive this connection; hands-free turns keep their direct stream.
             var events = request.IsHandsFree || detachedTurns is null
-                ? chatService.StreamMessageAsync(request, cancellationToken)
+                ? chatService.StreamMessageAsync(request, cancellationToken).TrackAnswerWork(answerWork, turnId, TimeSpan.FromMinutes(10), AnswerWorkEnd.Spoken, cancellationToken)
                 : RelayDetachedAsync(detachedTurns, request, cancellationToken);
             await foreach (var streamEvent in events)
             {
@@ -163,6 +163,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             await WriteStreamErrorAsync(FriendlyFailureMessage, "chat_failed", StatusCodes.Status500InternalServerError, cancellationToken);
         }
     }
+
+    /// <summary>The server's own list of answers being produced; a phone reconciles its status notification with it.</summary>
+    [HttpGet("answer-work")]
+    public IActionResult AnswerWork() => Ok((answerWork?.Active() ?? []).Select(w => new { id = w.Id, conversationId = w.ConversationId, phase = w.Phase }));
 
     [HttpDelete("turns/{turnId:guid}")]
     public async Task<ActionResult<CancelTurnResult>> CancelTurn(
