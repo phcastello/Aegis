@@ -48,6 +48,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             return Conflict(new { code = "turn_already_used", error = TurnAlreadyUsedException.TurnAlreadyUsedText });
         }
+        catch (ChatImageTooLargeException exception)
+        {
+            return BadRequest(new { code = ChatUploadLimits.ImageTooLargeCode, error = exception.Message });
+        }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });
@@ -148,6 +152,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             logger.LogWarning(exception, "Chat stream model request failed.");
             await WriteStreamErrorAsync(exception.Message, "model_unavailable", StatusCodes.Status502BadGateway, cancellationToken);
+        }
+        catch (ChatImageTooLargeException exception) when (!Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(exception.Message, ChatUploadLimits.ImageTooLargeCode, StatusCodes.Status400BadRequest, cancellationToken);
         }
         catch (ArgumentException exception) when (request.HasAttachments && !Response.HasStarted)
         {

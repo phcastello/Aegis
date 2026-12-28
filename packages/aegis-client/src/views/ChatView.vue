@@ -22,7 +22,7 @@ import RenameConversationDialog from '../components/RenameConversationDialog.vue
 import { clientEnvironment } from '../services/clientEnvironment';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
 import { draftSaver, loadDraft } from '../services/draftStore';
-import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, pickedFile, releaseAttachment, sentPreviewUrl, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, oversizedImage, pickedFile, releaseAttachment, sentPreviewUrl, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
@@ -843,17 +843,29 @@ function createLocalMessageId(): string {
   return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function stageFiles(owner: ConversationContext, files: DraftAttachment[]): void {
-  if (!files.length) return;
+function stageFiles(owner: ConversationContext, chosen: DraftAttachment[]): void {
+  if (!chosen.length) return;
+  // A picture the model cannot take stays out; the others chosen with it go in.
+  const refused = chosen.map(oversizedImage).filter(Boolean).join(' ');
+  const files = chosen.filter(file => !oversizedImage(file) || (releaseAttachment(file, true), false));
   try {
     checkAttachmentLimits([...owner.files, ...files]);
     owner.files.push(...files);
-    for (const file of files) if (file.kind === 'file') measureImage(file);
-    owner.error = null;
+    for (const file of files) if (file.kind === 'file') measureImage(file, () => refuseOversized(owner, file));
+    owner.error = refused || null;
   } catch (error) {
     files.forEach(file => releaseAttachment(file, true));
     owner.error = error instanceof Error ? error.message : 'Não foi possível anexar os arquivos.';
   }
+}
+
+// A file picked in the page is measured only after it is staged.
+function refuseOversized(owner: ConversationContext, file: DraftAttachment): void {
+  const refused = oversizedImage(file);
+  if (!refused || !owner.files.some(item => item.localId === file.localId)) return;
+  owner.files = owner.files.filter(item => item.localId !== file.localId);
+  releaseAttachment(file, true);
+  owner.error = refused;
 }
 
 function pasteFiles(event: ClipboardEvent): void {

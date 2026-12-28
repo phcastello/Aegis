@@ -104,3 +104,9 @@ Limites:
 ## Testes
 
 Servidor: `AttachImageToolTests` (endereço privado, redirecionamento privado, DNS privado, tamanho, servidor lento, não imagem, SVG, animado, quinta imagem, falha depois da imagem, endereços relativos, instrução no texto alternativo), `AttachmentImagePreviewTests` (tamanho por cabeçalho, orientação, truncado), `ChatAttachmentControllerTests` (prévia 200/404/415, inline só raster, 400 e 409 em texto e em stream, tamanho no envio e na primeira prévia), `ChatMessageEditTests` (edição com imagem e com mensagem falada). App: `chat-images-browser.mjs` (`npm run test:chat-images`) e `chat-edit-browser.mjs`; capturas com `AEGIS_SCREENSHOT_DIR`.
+
+## Limite de tamanho e recusa do modelo
+
+- O modelo recusa imagem com mais de 8000 pixels em um dos lados (documentação de visão da Anthropic). O app não anexa essa imagem: mostra o nome, o tamanho e o limite, e mantém o texto e os outros anexos. O servidor aplica a mesma regra antes de salvar a mensagem (`attachment_image_too_large`).
+- Imagem acima do limite que já está numa conversa fica fora do pedido, com uma nota para o modelo. Assim ela não bloqueia as próximas mensagens, e editar ou reenviar funciona sem ela.
+- Recusa definitiva do provedor aparece com o motivo. "Tenta de novo" fica só para falha temporária. O tipo e o motivo vão para `llm_request_audits`.

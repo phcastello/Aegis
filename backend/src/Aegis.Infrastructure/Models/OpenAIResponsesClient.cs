@@ -25,7 +25,6 @@ public sealed class OpenAIResponsesClient(
     IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
 {
     private const string Provider = "openai";
-    private const string FriendlyFailureMessage = "Tive um problema para responder agora. Tenta de novo em alguns segundos.";
     private const string FinalAnswerPhase = "final_answer";
     private static readonly Regex PythonToolResponse = new(
         @"""name""\s*:\s*""(?:run_python|delegate_python)""", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -842,6 +841,7 @@ public sealed class OpenAIResponsesClient(
         string? responseBody,
         long durationMilliseconds)
     {
+        var failure = ProviderErrors.Describe(httpStatusCode, responseBody, exception);
         var auditData = new LlmRequestAuditData(
             Provider,
             model,
@@ -851,10 +851,10 @@ public sealed class OpenAIResponsesClient(
             httpStatusCode,
             SafeAuditResponse(requestPayloadJson, responseBody),
             IsMemoryAudit(requestPayloadJson) || IsPythonAudit(requestPayloadJson, responseBody)
-                ? "model_request_failed" : exception.Message,
-            exception.GetType().FullName);
+                ? "model_request_failed" : failure.Reason,
+            failure.ErrorType);
 
-        return new LlmRequestException(FriendlyFailureMessage, auditData, exception);
+        return new LlmRequestException(failure.Message, auditData, exception);
     }
 
     private static bool IsMemoryAudit(string payload) =>

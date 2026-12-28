@@ -43,6 +43,8 @@ public sealed partial class ChatAttachmentContent
             return await (await PrepareInlineAsync(messageId, inline, ct, linkAttachments)).WithKeptAsync(db, kept, ct);
         if (inline is { Count: > 0 }) throw new ArgumentException("Envie arquivos carregados ou anexos em linha em uma mensagem.");
         var files = await db.ResolveChatUploadsAsync(messageId, uploadIds, ct);
+        foreach (var file in files.Where(file => AttachmentImagePreview.IsRaster(file.ContentType)))
+            ChatImageTooLargeException.ThrowIfTooLarge(file.FileName, file.Width, file.Height);
         if (linkAttachments is not null) files.AddRange(linkAttachments);
         return await (await FromStoredAsync(db, files, ct)).WithKeptAsync(db, kept, ct);
     }
@@ -62,7 +64,7 @@ public sealed partial class ChatAttachmentContent
                 continue;
             }
             await using var stream = await database.OpenAttachmentContentAsync(file, ct);
-            await AddFileAsync(Files.Count + i, [], file.FileName, stream, file.SizeBytes, null, ct);
+            await AddFileAsync(Files.Count + i, [], file.FileName, stream, file.SizeBytes, null, ct, file.Width, file.Height);
         }
         return this;
     }
@@ -93,6 +95,7 @@ public sealed partial class ChatAttachmentContent
             catch (FormatException) { throw new ArgumentException($"Conteúdo inválido em {name}."); }
             if (data.Length == 0 || data.Length > remaining) throw new ArgumentException("Tamanho inválido para envio em linha.");
             remaining -= data.Length;
+            if (ImageSize.Parse(data) is { } imageSize) ChatImageTooLargeException.ThrowIfTooLarge(name, imageSize.Width, imageSize.Height);
             using var stream = new MemoryStream(data, false);
             var type = await content.AddFileAsync(files.Count, [], name, stream, data.Length, null, ct);
             files.Add(new ChatAttachment(messageId, files.Count, name, type, data));
@@ -118,7 +121,7 @@ public sealed partial class ChatAttachmentContent
                 continue;
             }
             await using var stream = await db.OpenAttachmentContentAsync(file, ct);
-            var type = await content.AddFileAsync(i, [], file.FileName, stream, file.SizeBytes, null, ct);
+            var type = await content.AddFileAsync(i, [], file.FileName, stream, file.SizeBytes, null, ct, file.Width, file.Height);
             if (file.Upload is not null) file.SetContentType(type);
         }
         return content;
@@ -250,7 +253,7 @@ public sealed partial class ChatAttachmentContent
     }
 
     private async Task<string> AddFileAsync(int fileIndex, int[] path, string name, Stream stream, long size,
-        Func<Stream>? reopen, CancellationToken ct)
+        Func<Stream>? reopen, CancellationToken ct, int? width = null, int? height = null)
     {
         ct.ThrowIfCancellationRequested();
         var item = new Item(items.Count + 1, fileIndex, path, name, size);
@@ -267,6 +270,13 @@ public sealed partial class ChatAttachmentContent
         await stream.ReadExactlyAsync(sample, ct);
         var type = Identify(name, sample);
         item.Type = type;
+        // Stored over-limit pictures stay out of the request, so one of them cannot fail every later message.
+        if (item.IsImage && ChatUploadLimits.ExceedsImageSide(width, height))
+        {
+            item.Unavailable = ImageUnavailable;
+            MarkPartial(item, item.Unavailable);
+            return type;
+        }
         if (IsVideoType(type))
         {
             if (path.Length == 0)
@@ -359,6 +369,12 @@ public sealed partial class ChatAttachmentContent
             var bytes = new byte[(int)size];
             await data.ReadExactlyAsync(bytes, ct);
             if (data.ReadByte() != -1) throw new InvalidDataException();
+            if (item.IsImage && ImageSize.Parse(bytes) is { } header && ChatUploadLimits.ExceedsImageSide(header.Width, header.Height))
+            {
+                item.Unavailable = ImageUnavailable;
+                MarkPartial(item, item.Unavailable);
+                return type;
+            }
             remainingMedia -= (int)size;
             var uri = $"data:{type};base64,{Convert.ToBase64String(bytes)}";
             if (item.IsOffice)
@@ -383,6 +399,7 @@ public sealed partial class ChatAttachmentContent
         return type;
     }
 
+    private const string ImageUnavailable = "A imagem existe, mas não pôde ser aberta: passa de 8000 px em um dos lados.";
     private int archiveMediaPreviews;
     private static bool Show(Item item) => item.Path.Length == 0 || item.Id <= 110;
 

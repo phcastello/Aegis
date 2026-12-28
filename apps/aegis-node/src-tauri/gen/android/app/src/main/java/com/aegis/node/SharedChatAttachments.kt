@@ -150,6 +150,7 @@ internal object SharedChatAttachments {
                 val inferred = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                 if (type.startsWith("image/") || (type == "application/octet-stream" && inferred?.startsWith("image/") == true)) {
                     imageThumbnail(context, uri, source)?.let { file.put("previewUrl", it) }
+                    putImageSize(file, source)
                 }
                 files.put(file)
             }
@@ -162,6 +163,7 @@ internal object SharedChatAttachments {
                     .put("contentType", "image/jpeg").put("sizeBytes", source.size)
                 // The thumbnail decodes the cached file, so the uri is never read.
                 imageThumbnail(context, Uri.fromFile(photo), source)?.let { file.put("previewUrl", it) }
+                putImageSize(file, source)
                 files.put(file)
             }
         } catch (failure: Exception) {
@@ -181,6 +183,15 @@ internal object SharedChatAttachments {
         directory.listFiles()?.forEach { if (it.isFile) it.delete() }
         cache = directory
         return directory
+    }
+
+    // The page refuses a picture the model cannot take; an unreadable size is left out and the server decides.
+    private fun putImageSize(file: JSONObject, source: Source) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            source.open().use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) file.put("width", bounds.outWidth).put("height", bounds.outHeight)
+        } catch (_: Exception) {}
     }
 
     private fun imageThumbnail(context: Context, uri: Uri, source: Source): String? {

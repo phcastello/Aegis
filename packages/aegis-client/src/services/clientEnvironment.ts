@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
-export interface SharedAttachment { handle: string; fileName: string; contentType: string; sizeBytes: number; previewUrl?: string }
+export interface SharedAttachment { handle: string; fileName: string; contentType: string; sizeBytes: number; previewUrl?: string; width?: number; height?: number }
 
 export interface ClientEnvironment {
   apiBaseUrl: string;

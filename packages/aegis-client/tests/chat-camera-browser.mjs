@@ -25,6 +25,9 @@ configureClient({ apiBaseUrl: 'http://127.0.0.1', externalLinks: 'browser',
     if (!new URLSearchParams(location.search).has('late')) setTimeout(() => window.dispatchEvent(new Event('aegis-shared-attachments')), 200);
     return Promise.resolve(); },
   takeSharedAttachments: async () => { if (!sessionStorage.getItem('pendingPhoto')) return { files: [] }; sessionStorage.removeItem('pendingPhoto');
+    if (new URLSearchParams(location.search).has('tall')) return { files: [
+      { handle: 'h2', fileName: 'captura.jpg', contentType: 'image/jpeg', sizeBytes: 5000, previewUrl: jpeg(), width: 1080, height: 10837 },
+      { handle: 'h3', fileName: 'curta.jpg', contentType: 'image/jpeg', sizeBytes: 5000, previewUrl: jpeg(), width: 1080, height: 2400 }] };
     return { files: [{ handle: 'h1', fileName: 'foto.jpg', contentType: 'image/jpeg', sizeBytes: 5000, previewUrl: jpeg() }] }; },
   releaseSharedAttachment: async () => {} });
 createApp({ render: () => h(Chat) }).mount('#app');
@@ -76,6 +79,22 @@ try {
     if (!mode) await page.screenshot({ path: join(shots, 'camera-photo-in-composer.png') });
     await page.evaluate(() => sessionStorage.clear());
   }
+  // A picture the model cannot take is refused when attached, from the phone's picker and from the page's own file input.
+  await page.goto(`${origin}/__camera?tall=1`);
+  const box = page.locator('textarea[aria-label="Mensagem"]');
+  await box.fill('meu texto');
+  await page.evaluate(() => { sessionStorage.setItem('pendingPhoto', '1'); window.dispatchEvent(new Event('aegis-shared-attachments')); });
+  await page.getByText('captura.jpg tem 1080 × 10837 pixels. O limite é 8000 em cada lado.').waitFor();
+  assert.equal(await page.locator('.attachment-preview').count(), 1, 'only the picture within the limit stays');
+  assert.equal(await box.inputValue(), 'meu texto', 'the typed text stays');
+  await page.screenshot({ path: join(shots, 'image-too-tall.png') });
+  const png = height => page.evaluate(h => { const c = document.createElement('canvas'); c.width = 4; c.height = h; return c.toDataURL('image/png').split(',')[1]; }, height);
+  const pick = async (name, height) => page.locator('input[aria-label="Selecionar arquivos"]').setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from(await png(height), 'base64') });
+  await pick('no-limite.png', 8000);
+  await page.waitForFunction(() => document.querySelectorAll('.attachment-preview').length === 2);
+  await pick('longa.png', 8001);
+  await page.getByText('longa.png tem 4 × 8001 pixels.').waitFor();
+  assert.equal(await page.locator('.attachment-preview').count(), 2, 'the page refuses 8001 and keeps 8000');
   assert.deepEqual(errors, []);
   console.log('chat-camera-browser: ok');
 } finally { await browser.close(); await vite.close(); }

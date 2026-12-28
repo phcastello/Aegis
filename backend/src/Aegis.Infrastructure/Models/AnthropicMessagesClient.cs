@@ -111,9 +111,10 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception error)
             {
-                throw new LlmRequestException("Tive um problema para responder agora. Tenta de novo em alguns segundos.",
+                var failure = ProviderErrors.Describe(error);
+                throw new LlmRequestException(failure.Message,
                     new LlmRequestAuditData(Provider, model, false, timer.ElapsedMilliseconds, safeRequest, status,
-                        null, "model_request_failed", error.GetType().FullName), error) { PreventFallback = resumed };
+                        null, failure.Reason, failure.ErrorType), error) { PreventFallback = resumed };
             }
             yield return iterator.Current;
         }
@@ -136,7 +137,8 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 status = null;
                 using var httpResponse = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
                 status = (int)httpResponse.StatusCode;
-                httpResponse.EnsureSuccessStatusCode();
+                if (!httpResponse.IsSuccessStatusCode)
+                    throw new ProviderHttpException(status.Value, await httpResponse.Content.ReadAsStringAsync(token));
                 await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
                 JsonElement response;
                 var stopped = false;

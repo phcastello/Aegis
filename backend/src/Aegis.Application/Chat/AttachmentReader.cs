@@ -42,6 +42,8 @@ public sealed partial class ChatAttachmentContent
         var file = await db.GetAttachmentAsync(selected.MessageId, selected.File.Id, ct);
         if (file is null || !IsHistoricalImageType(file.ContentType))
             return new(false, JsonSerializer.Serialize(new { note = "Esta imagem não está mais disponível na conversa." }), "attachment_image_unavailable");
+        if (ChatUploadLimits.ExceedsImageSide(file.Width, file.Height))
+            return new(false, JsonSerializer.Serialize(new { note = $"A imagem existe, mas não pôde ser aberta: passa de {ChatUploadLimits.MaxImageSide} px em um dos lados." }), "attachment_image_unavailable");
         await using var stream = await db.OpenAttachmentContentAsync(file, ct);
         byte[] bytes;
         string contentType = file.ContentType;
