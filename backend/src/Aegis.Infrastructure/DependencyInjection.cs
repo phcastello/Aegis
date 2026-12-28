@@ -374,6 +374,10 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds + 2));
         });
         services.AddHostedService<ConversationTitleWorker>();
+        // One instance serves the controller and the shutdown hook; each turn opens its own scope.
+        services.AddSingleton<DetachedChatTurns>();
+        services.AddSingleton<IDetachedChatTurns>(provider => provider.GetRequiredService<DetachedChatTurns>());
+        services.AddHostedService(provider => provider.GetRequiredService<DetachedChatTurns>());
         services.AddOptions<ReminderOptions>().Configure(o =>
         {
             configuration.GetSection("Reminders").Bind(o);

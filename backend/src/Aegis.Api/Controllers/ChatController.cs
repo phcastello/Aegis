@@ -15,7 +15,7 @@ namespace Aegis.Api.Controllers;
 
 [ApiController]
 [Route("api/chat")]
-public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger) : ControllerBase
+public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger, IDetachedChatTurns? detachedTurns = null) : ControllerBase
 {
     private const string FriendlyFailureMessage = "Tive um problema para responder agora. Tenta de novo em alguns segundos.";
 
@@ -108,7 +108,11 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
 
         try
         {
-            await foreach (var streamEvent in chatService.StreamMessageAsync(request, cancellationToken))
+            // Typed turns outlive this connection; hands-free turns keep their direct stream.
+            var events = request.IsHandsFree || detachedTurns is null
+                ? chatService.StreamMessageAsync(request, cancellationToken)
+                : RelayDetachedAsync(detachedTurns, request, cancellationToken);
+            await foreach (var streamEvent in events)
             {
                 await WriteStreamEventAsync(
                     latencyDetail && streamEvent.Type == "done" ? streamEvent with { Latency = TurnLatencyProfile.Snapshot() } : streamEvent,
@@ -188,7 +192,7 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             return NotFound(new { error = $"Conversation '{conversationId}' was not found." });
         }
 
-        return Ok(conversation);
+        return Ok(detachedTurns is null ? conversation : conversation with { RunningTurnIds = detachedTurns.RunningTurnIds(conversationId) });
     }
 
     [HttpGet("conversations/primary")]
@@ -316,6 +320,8 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         Guid conversationId,
         CancellationToken cancellationToken)
     {
+        // A running answer must not be saved into a conversation that is being deleted.
+        if (detachedTurns is not null) await detachedTurns.CancelConversationAsync(conversationId, cancellationToken);
         var deleted = await chatService.DeleteConversationAsync(conversationId, cancellationToken);
         if (!deleted)
         {
@@ -323,6 +329,20 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         }
 
         return NoContent();
+    }
+
+    private static async IAsyncEnumerable<ChatStreamEvent> RelayDetachedAsync(
+        IDetachedChatTurns detachedTurns,
+        SendMessageRequest request,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var turn = detachedTurns.Start(request);
+        // Leaving this loop (a dropped connection) leaves the turn running on the server.
+        await foreach (var streamEvent in turn.Events.ReadAllAsync(cancellationToken))
+        {
+            yield return streamEvent;
+        }
+        await turn.Completion;
     }
 
     private async Task WriteStreamEventAsync(object streamEvent, CancellationToken cancellationToken)

@@ -305,6 +305,8 @@ public sealed class ChatEditHarness : IAsyncDisposable
         public ModelRequest? Request;
         public List<ModelRequest> Requests { get; } = [];
         public Exception? Failure;
+        /// <summary>When set, the stream pauses after a partial token until this task completes.</summary>
+        public Task? Gate;
 
         public Task<ModelToolResponse> RunAsync(ModelRequest request, ToolExecutionContext context, CancellationToken cancellationToken = default)
         {
@@ -320,6 +322,14 @@ public sealed class ChatEditHarness : IAsyncDisposable
             Request = request;
             Requests.Add(request);
             if (Failure is not null) throw Failure;
+            if (Gate is { } gate)
+            {
+                // A partial answer that waits until the test releases it, or the turn is cancelled.
+                yield return new("Parcial", false);
+                await gate.WaitAsync(cancellationToken);
+                yield return new(null, true, "fake", "fake", ModelPurpose.Chat, AuditData: Audit);
+                yield break;
+            }
             yield return new("Certo.", false);
             yield return new(null, true, "fake", "fake", ModelPurpose.Chat, AuditData: Audit);
         }

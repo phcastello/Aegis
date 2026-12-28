@@ -8,4 +8,5 @@ public sealed record ConversationResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     string? TitleSource,
-    IReadOnlyList<ChatMessageResponse> Messages);
+    IReadOnlyList<ChatMessageResponse> Messages,
+    IReadOnlyList<Guid>? RunningTurnIds = null);
