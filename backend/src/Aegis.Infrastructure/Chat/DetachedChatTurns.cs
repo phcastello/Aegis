@@ -46,7 +46,7 @@ public sealed class DetachedChatTurns(
             throw new TurnAlreadyUsedException();
         }
         entry.Completion = Task.Run(() => RunAsync(request, entry));
-        return new DetachedChatTurn(turnId, entry.Events.Reader, entry.Completion);
+        return new DetachedChatTurn(turnId, entry.Events.Reader, entry.Completion, () => entry.ClientGone = true);
     }
 
     public IReadOnlyList<Guid> RunningTurnIds(Guid conversationId) =>
@@ -55,7 +55,11 @@ public sealed class DetachedChatTurns(
     public async Task CancelConversationAsync(Guid conversationId, CancellationToken cancellationToken)
     {
         var entries = running.Values.Where(entry => entry.ConversationId == conversationId).ToList();
-        foreach (var entry in entries) TryCancel(entry);
+        foreach (var entry in entries)
+        {
+            entry.Deleted = true;
+            TryCancel(entry);
+        }
         await WaitQuietlyAsync(entries.Select(entry => entry.Completion), cancellationToken);
     }
 
@@ -77,7 +81,8 @@ public sealed class DetachedChatTurns(
             // The scope belongs to this turn alone: the request's scope is disposed when the HTTP response ends.
             await using var scope = scopes.CreateAsyncScope();
             var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
-            await foreach (var streamEvent in chat.StreamMessageAsync(request, entry.Cancellation.Token, entry.Bound.Token))
+            await foreach (var streamEvent in chat.StreamMessageAsync(request, entry.Cancellation.Token, entry.Bound.Token,
+                           () => !entry.Deleted && (entry.ClientGone || shutdown.IsCancellationRequested)))
             {
                 if (streamEvent.Type == "conversation")
                 {
@@ -135,6 +140,9 @@ public sealed class DetachedChatTurns(
         public CancellationTokenSource Cancellation { get; } = cancellation;
         public CancellationTokenSource Bound { get; } = bound;
         public Guid ConversationId { get; set; }
+        public volatile bool ClientGone;
+        // The conversation is being deleted: nothing is saved for this turn any more.
+        public volatile bool Deleted;
         public Task Completion { get; set; } = Task.CompletedTask;
         public Channel<ChatStreamEvent> Events { get; } = Channel.CreateUnbounded<ChatStreamEvent>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });

@@ -82,9 +82,11 @@ public sealed class AegisToolLoop(
                 webSearchRequested, webSearchBudget, argumentFailures,
                 context.AllowPythonDelegation, pythonStarted, videoStarted, expired: expired)
                 with { ContinuationProvider = responses.LastOrDefault()?.Provider };
+            round = WithResearchClock(round, context);
             var response = await TurnLatencyProfile.MeasureAsync("model.round",
                 () => modelClient.RespondWithToolsAsync(round, cancellationToken));
             ConsumeWebSearchBudget(response.OutputItems, round.NativeSearchActionBudget, ref webSearchBudget, context.ConversationId);
+            if (response.ResearchStopped) StopResearchNow(context);
             context.FailedFetchUrls.AddRange(PublicPageReadTool.FailedFetchUrls(response.OutputItems));
             responses.Add(response);
             TurnLatencyProfile.Mark("model.round_completed", iteration);
@@ -140,7 +142,7 @@ public sealed class AegisToolLoop(
                 decisionPending = false;
             }
 
-            if (response.ToolCalls.Count == 0 || iteration > DefaultMaxIterations)
+            if ((response.ToolCalls.Count == 0 && !response.ResearchStopped) || iteration > DefaultMaxIterations)
             {
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
@@ -271,6 +273,7 @@ public sealed class AegisToolLoop(
                 webSearchRequested, webSearchBudget, argumentFailures,
                 context.AllowPythonDelegation, pythonStarted, videoStarted, direct, expired)
                 with { ContinuationProvider = responses.LastOrDefault()?.Provider };
+            round = WithResearchClock(round, context);
             await foreach (var chunk in modelClient.RespondWithToolsStreamAsync(round, cancellationToken))
             {
                 if (chunk.IsDone)
@@ -361,6 +364,7 @@ public sealed class AegisToolLoop(
                 }
             }
             ConsumeWebSearchBudget(completed.OutputItems, round.NativeSearchActionBudget, ref webSearchBudget, context.ConversationId);
+            if (completed.ResearchStopped) StopResearchNow(context);
             context.FailedFetchUrls.AddRange(PublicPageReadTool.FailedFetchUrls(completed.OutputItems));
             responses.Add(completed);
             TurnLatencyProfile.Mark("model.round_completed", iteration);
@@ -497,7 +501,7 @@ public sealed class AegisToolLoop(
             inputItems.AddRange(completed.OutputItems);
             auditInputItems.AddRange(completed.OutputItems.Select(RedactPrivateCall));
 
-            if (completed.ToolCalls.Count == 0)
+            if (completed.ToolCalls.Count == 0 && !completed.ResearchStopped)
             {
                 stopwatch.Stop();
                 RecordTurn(context.ConversationId, responses.Count, executions.Count, stopwatch.ElapsedMilliseconds);
@@ -742,6 +746,17 @@ public sealed class AegisToolLoop(
 
         return new ModelToolRequest(request, roundTools, DefaultMaxIterations,
             InputItems: realInput, AuditInputItems: auditInput, NativeSearchActionBudget: nativeBudget);
+    }
+
+    // The research time limit starts with the turn and is checked before each round. A provider client that reads a round
+    // also gets the instant (ModelToolRequest.ResearchStopsAt) and stops that round when it passes: one native round can run every search.
+    private ModelToolRequest WithResearchClock(ModelToolRequest round, ToolExecutionContext context) =>
+        round.NativeSearchActionBudget.HasValue && context.ResearchStopsAt is { } at ? round with { ResearchStopsAt = at } : round;
+
+    // The client cut a round at the limit by its own clock: from here on the limit has passed for the loop too.
+    private void StopResearchNow(ToolExecutionContext context)
+    {
+        if (context.ResearchStopsAt is not { } at || at > clock.GetUtcNow()) context.ResearchStopsAt = clock.GetUtcNow();
     }
 
     // The research time limit: started with the turn, checked before each round. Records that it was reached.

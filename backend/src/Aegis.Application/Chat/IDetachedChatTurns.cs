@@ -20,8 +20,11 @@ public interface IDetachedChatTurns
     Task CancelConversationAsync(Guid conversationId, CancellationToken cancellationToken);
 }
 
-public sealed class DetachedChatTurn(Guid turnId, ChannelReader<ChatStreamEvent> events, Task completion)
+public sealed class DetachedChatTurn(Guid turnId, ChannelReader<ChatStreamEvent> events, Task completion, Action? onLeave = null)
 {
+    /// <summary>The reader went away (a dropped connection): the turn goes on, and a later failure must leave its own sentence.</summary>
+    public void Leave() => onLeave?.Invoke();
+
     public Guid TurnId { get; } = turnId;
 
     /// <summary>Events in order; completes when the turn ends. Read them only while the client waits.</summary>

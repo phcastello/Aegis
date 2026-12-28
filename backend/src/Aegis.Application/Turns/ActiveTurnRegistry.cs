@@ -477,6 +477,8 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
             nativeSpeechRequestId, segmentRequests);
     }
 
+    public bool IsStopping { get { lock (gate) return stopping; } }
+
     public IReadOnlyList<TurnCancellationInfo> BeginShutdownAndCancelAll(string reason)
     {
         lock (gate)

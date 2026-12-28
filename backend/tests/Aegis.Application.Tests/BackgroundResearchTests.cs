@@ -7,6 +7,7 @@ using Aegis.Application.Models;
 using Aegis.Application.Observability;
 using Aegis.Application.Prompts;
 using Aegis.Application.Tools;
+using Aegis.Application.Turns;
 using Aegis.Application.Voice;
 using Aegis.Domain;
 using Aegis.Domain.Entities;
@@ -592,9 +593,16 @@ public sealed class BackgroundResearchTests
 
         // The first round searches natively, so the provider cap is part of the limit.
         Assert.NotNull(model.Rounds[0].NativeSearchActionBudget);
-        var second = model.Rounds[1];
-        Assert.Equal(stopped, second.NativeSearchActionBudget is null);
-        Assert.Equal(stopped, Notes(second).Any(note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal)));
+        Assert.NotNull(model.Rounds[0].ResearchStopsAt);
+        // A deeper research is still inside its 10 minutes: one round. A first voice research passed 2 minutes inside that round.
+        Assert.Equal(stopped ? 2 : 1, model.Rounds.Count);
+        if (stopped)
+        {
+            var second = model.Rounds[1];
+            Assert.Null(second.NativeSearchActionBudget);
+            Assert.Null(second.ResearchStopsAt);
+            Assert.Contains(Notes(second), note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
+        }
         await using var finalScope = services.CreateAsyncScope();
         var snapshot = await finalScope.ServiceProvider.GetRequiredService<ResearchJobStore>().GetAsync(origin.Id, CancellationToken.None);
         Assert.Equal("completed", snapshot!.State);
@@ -604,6 +612,47 @@ public sealed class BackgroundResearchTests
         var receipt = message.MetadataJson is null ? null
             : System.Text.Json.Nodes.JsonNode.Parse(message.MetadataJson)?["toolReceipts"]?[0]?["state"]?.GetValue<string>();
         Assert.Equal(stopped ? "limit" : null, receipt);
+    }
+
+    [Fact]
+    public async Task AQueuedJobOfADeletedConversationIsNotAnnounced()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        await using var services = Services(new LimitModel(clock, TimeSpan.Zero), new ConversationChanges(), clock: clock);
+        Guid live, gone;
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
+            var store = scope.ServiceProvider.GetRequiredService<ResearchJobStore>();
+            var first = new Conversation(Conversation.DefaultTitle);
+            var second = new Conversation(Conversation.DefaultTitle);
+            var firstOrigin = first.AddMessage(ChatRoles.User, "Pesquise.");
+            var secondOrigin = second.AddMessage(ChatRoles.User, "Pesquise também.");
+            db.Conversations.AddRange(first, second);
+            db.ChatMessages.AddRange(firstOrigin, secondOrigin);
+            await db.SaveChangesAsync();
+            store.Stage(firstOrigin, "Brief.", Guid.NewGuid());
+            store.Stage(secondOrigin, "Outro brief.", Guid.NewGuid());
+            await db.SaveChangesAsync();
+            second.Delete(clock.GetUtcNow());
+            await db.SaveChangesAsync();
+            (live, gone) = (first.Id, second.Id);
+        }
+        var signals = new List<AnswerWorkSignal>();
+        var service = new Aegis.Infrastructure.Chat.AnswerWorkService(new AnswerWorkTracker(clock), new RecordingSink(signals),
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        await service.TickAsync(CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        await service.TickAsync(CancellationToken.None);
+
+        Assert.Equal([live], signals.Select(signal => signal.ConversationId).Distinct());
+        Assert.DoesNotContain(signals, signal => signal.ConversationId == gone);
+    }
+
+    private sealed class RecordingSink(List<AnswerWorkSignal> signals) : IAnswerWorkSink
+    {
+        public Task SendAsync(AnswerWorkSignal signal, CancellationToken ct) { signals.Add(signal); return Task.CompletedTask; }
     }
 
     [Theory]
@@ -760,7 +809,8 @@ public sealed class BackgroundResearchTests
         }
     }
 
-    // Spends time inside its first call (like a provider search) and asks for an unknown tool, so a second round follows.
+    // Like the provider: every search runs inside its first round, which has no client tool call. It reads the instant the limit passes
+    // and, when that happens during the round, ends it stopped (finished searches kept) instead of going on.
     private sealed class LimitModel(ManualTimeProvider clock, TimeSpan firstRoundSpent) : IAegisModelClient
     {
         public const string Answer = "Encontrei a fonte A. Não confirmei o item B. Quer uma pesquisa mais aprofundada?";
@@ -773,14 +823,16 @@ public sealed class BackgroundResearchTests
             [EnumeratorCancellation] CancellationToken ct = default)
         {
             Rounds.Add(request);
+            await Task.CompletedTask;
             var audit = new LlmRequestAuditData("fake", "research", true, 1, "{}", 200, null, null, null);
             if (Rounds.Count == 1)
             {
                 clock.Advance(firstRoundSpent);
-                yield return new ModelToolStreamChunk(null, true,
-                    [new ModelToolCall("call_lookup", "fake_lookup", JsonSerializer.SerializeToElement(new { }))], [],
-                    Provider: "fake", Model: "research", AuditData: audit);
-                yield break;
+                if (request.ResearchStopsAt <= clock.GetUtcNow())
+                {
+                    yield return new ModelToolStreamChunk(null, true, [], [], Provider: "fake", Model: "research", AuditData: audit, ResearchStopped: true);
+                    yield break;
+                }
             }
             yield return new ModelToolStreamChunk(Answer, false, [], []);
             yield return new ModelToolStreamChunk(null, true, [], [], Provider: "fake", Model: "research", AuditData: audit);

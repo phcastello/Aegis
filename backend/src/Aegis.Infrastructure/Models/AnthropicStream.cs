@@ -35,6 +35,16 @@ internal sealed class AnthropicStream(ModelToolRequest request)
     internal JsonElement? Completed { get; private set; }
     internal JsonElement? WebObservation { get; private set; }
 
+    // The research limit may cut the response unless the model is writing text or a client tool call (those finish by themselves).
+    internal bool CanCut => kind is not ("text" or "tool_use");
+
+    /// <summary>The message as far as it came: closed blocks only, no unfinished search, ended as a normal turn.</summary>
+    internal JsonElement Interrupted()
+    {
+        var snapshot = message is null ? new JsonObject { ["content"] = new JsonArray() } : JsonNode.Parse(message.ToJsonString())!.AsObject();
+        return Trim(JsonSerializer.SerializeToElement(snapshot));
+    }
+
     internal IEnumerable<ModelToolStreamChunk> Accept(JsonElement evt)
     {
         WebObservation = null;

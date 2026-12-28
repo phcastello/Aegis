@@ -56,6 +56,23 @@ internal static class AnthropicMessage
             ModelPurpose.Chat, calls, items, String(response, "id"), metadataJson, audit);
     }
 
+    /// <summary>A response cut by the research limit: searches and fetches without their result and client tool calls are dropped, so nothing is left waiting for an answer.</summary>
+    internal static JsonElement Trim(JsonElement response)
+    {
+        var blocks = Content(response).EnumerateArray().ToList();
+        var done = blocks.Where(block => String(block, "tool_use_id") is not null).Select(block => String(block, "tool_use_id")!).ToHashSet(StringComparer.Ordinal);
+        var kept = blocks.Where(block => String(block, "type") switch
+        {
+            "server_tool_use" => done.Contains(String(block, "id") ?? ""),
+            "tool_use" => false,
+            _ => true
+        }).ToList();
+        var trimmed = System.Text.Json.Nodes.JsonNode.Parse(response.GetRawText())!.AsObject();
+        trimmed["content"] = JsonSerializer.SerializeToNode(kept);
+        trimmed["stop_reason"] = "end_turn";
+        return JsonSerializer.SerializeToElement(trimmed);
+    }
+
     /// <summary>The safety category and the explanation the API gives for a refusal; both are null when absent.</summary>
     internal static (string? Category, string? Explanation) RefusalDetails(JsonElement response) =>
         response.TryGetProperty("stop_details", out var details) && details.ValueKind == JsonValueKind.Object

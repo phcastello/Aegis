@@ -46,7 +46,8 @@ As fontes acima foram consultadas como documentação oficial; as condições de
 
 ## Limites conhecidos
 
-- A notificação fixa no celular ainda não existe; ela virá depois, usando `runningTurnIds`.
+- A notificação fixa no celular existe (veja `aviso-de-resposta-em-andamento.md`).
+- Resposta digitada que falha no servidor depois de o app sair (erro do provedor ou desligamento do servidor): é salvo o texto já escrito mais uma frase fixa ("Tive um problema e não consegui terminar esta resposta."), uma única mensagem. Se o app ainda está lendo, nada é salvo e só o aviso de erro dele aparece, para a mesma frase não aparecer duas vezes. Parada explícita, edição, turno novo e exclusão da conversa não salvam nada.
 - Fala do anúncio no chat digitado (`ChatView.vue`): depois do anúncio, o resto é falado também quando a reprodução do anúncio falhou ou foi trocada por outro áudio que já terminou. Se o anúncio não foi ouvido inteiro, a resposta toda é lida de novo (repetir é melhor que perder texto). Fica em silêncio só depois de um pare explícito, com a fala automática desligada, com o app escondido ou em outra conversa. Teste: `chat-speech-browser.mjs`.
 - O limite de 20 minutos é fixo para todos os modelos e ferramentas (atalho declarado no código).
 - Não verificado: celular Android real com a página suspensa pelo sistema, e a retomada depois de reinício do servidor com turno em andamento (o turno não sobrevive a reinício do processo; ao encerrar, ele é cancelado e nada é salvo).

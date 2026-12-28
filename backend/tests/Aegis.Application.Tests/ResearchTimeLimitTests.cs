@@ -7,6 +7,7 @@ using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Observability;
 using Aegis.Application.Tools;
+using Aegis.Application.Voice;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -112,6 +113,131 @@ public sealed class ResearchTimeLimitTests
 
         Assert.False(last.DelegateDeeper);
         Assert.Equal("Pedido.", last.DelegatedResearchBrief);
+    }
+
+    // A real research runs every search inside ONE round and has no client tool call: only the provider client can cut it.
+    private static ToolExecutionContext NativeContext(ResearchTimeLimit limit, bool handsFree = false) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), "Pesquise duas coisas.", handsFree ? HandsFreeReply.Origin : null, AllowResearchDelegation: false)
+        {
+            ResearchLimit = limit
+        };
+
+    private static IEnumerable<ModelToolStreamChunk> StoppedRound(ManualTimeProvider clock, TimeSpan spent, string? narration = null)
+    {
+        clock.Advance(spent);
+        if (narration is not null) yield return new ModelToolStreamChunk(narration, false, [], []);
+        yield return Finished(null, []) with { ResearchStopped = true };
+    }
+
+    [Fact]
+    public async Task ANativeRoundCutAtTheLimitRunsOneMoreRoundWithoutResearchAndKeepsTheReceipt()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-27T12:00:00Z"));
+        var model = new ScriptedModel(clock, (round, request) => round == 1
+            ? StoppedRound(clock, TimeSpan.FromMinutes(3), "Vou pesquisar.")
+            : Answer("Achei a fonte A. Não confirmei o B."));
+        var context = NativeContext(new ResearchTimeLimit(TimeSpan.FromMinutes(2), AskDeeper: false));
+
+        var (text, _) = await RunLastChunk(model, clock, context);
+
+        Assert.Equal(2, model.Rounds.Count);
+        Assert.NotNull(model.Rounds[0].NativeSearchActionBudget);
+        Assert.Equal(context.ResearchStopsAt, model.Rounds[0].ResearchStopsAt);
+        Assert.Null(model.Rounds[1].NativeSearchActionBudget);
+        Assert.Null(model.Rounds[1].ResearchStopsAt);
+        Assert.Contains(Notes(model.Rounds[1]), note => note.Contains("ferramentas de pesquisa web foram desligadas", StringComparison.Ordinal));
+        Assert.Contains(context.Receipts, receipt => receipt.State == "limit");
+        Assert.Equal("Vou pesquisar.\n\nAchei a fonte A. Não confirmei o B.", text);
+    }
+
+    [Fact]
+    public async Task ACutNativeRoundWithNoFinishedSearchStillGetsTheAnswerRound()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-27T12:00:00Z"));
+        var model = new ScriptedModel(clock, (round, request) => round == 1
+            ? StoppedRound(clock, TimeSpan.FromMinutes(11))
+            : Answer("Não consegui confirmar nada a tempo."));
+
+        var (text, _) = await RunLastChunk(model, clock, NativeContext(ResearchTimeLimit.For(false, false)));
+
+        Assert.Equal("Não consegui confirmar nada a tempo.", text);
+        Assert.Equal(2, model.Rounds.Count);
+    }
+
+    [Fact]
+    public async Task ARoundThatFinishedItsFinalTextAfterTheLimitIsNotRepeated()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-27T12:00:00Z"));
+        var model = new ScriptedModel(clock, (round, request) =>
+        {
+            clock.Advance(TimeSpan.FromMinutes(3));
+            return Answer("Resposta completa.");
+        });
+
+        var (text, _) = await RunLastChunk(model, clock, NativeContext(new ResearchTimeLimit(TimeSpan.FromMinutes(2), AskDeeper: true)));
+
+        Assert.Equal("Resposta completa.", text);
+        Assert.Single(model.Rounds);
+        Assert.DoesNotContain(Notes(model.Rounds[0]), note => note.Contains("tempo de pesquisa", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ASpokenResearchCutInsideTheNativeRoundOffersTheDeeperOne()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-27T12:00:00Z"));
+        var model = new ScriptedModel(clock, (round, request) => round switch
+        {
+            1 => GateCall(),
+            2 => StoppedRound(clock, TimeSpan.FromMinutes(3)),
+            _ => Answer("Achei a fonte A. Quer uma pesquisa mais aprofundada?")
+        });
+        var context = NativeContext(ResearchTimeLimit.For(handsFree: true, deeper: false), handsFree: true);
+
+        var (text, _) = await RunLastChunk(model, clock, context);
+
+        Assert.Equal(3, model.Rounds.Count);
+        Assert.NotNull(model.Rounds[1].NativeSearchActionBudget);
+        Assert.Null(model.Rounds[2].NativeSearchActionBudget);
+        Assert.Contains(Notes(model.Rounds[2]), note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
+        Assert.Contains(context.Receipts, receipt => receipt.State == "limit");
+        Assert.Contains("aprofundada", text);
+    }
+
+    [Fact]
+    public async Task TheNonStreamedPathAlsoRunsTheRoundWithoutResearchAfterACut()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-27T12:00:00Z"));
+        var rounds = new List<ModelToolRequest>();
+        var model = new ResponseModel(request =>
+        {
+            rounds.Add(request);
+            if (rounds.Count == 1) clock.Advance(TimeSpan.FromMinutes(11));
+            return new ModelToolResponse(rounds.Count == 1 ? "" : "Resposta parcial.", "fake", "fake", ModelPurpose.Chat, [], [], null, null,
+                new LlmRequestAuditData("fake", "fake", true, 1, "{}", 200, null, null, null), ResearchStopped: rounds.Count == 1);
+        });
+        var context = NativeContext(ResearchTimeLimit.For(false, false));
+
+        var response = await Loop(model, clock).RunAsync(new ModelRequest("Instruções.", "Pesquise duas coisas."), context);
+
+        Assert.Equal("Resposta parcial.", response.Content);
+        Assert.Equal(2, rounds.Count);
+        Assert.NotNull(rounds[0].ResearchStopsAt);
+        Assert.Null(rounds[1].NativeSearchActionBudget);
+        Assert.Contains(context.Receipts, receipt => receipt.State == "limit");
+    }
+
+    private static IEnumerable<ModelToolStreamChunk> GateCall()
+    {
+        yield return Finished(null, [new ModelToolCall("call_gate", "request_web_search", Empty())]);
+    }
+
+    private sealed class ResponseModel(Func<ModelToolRequest, ModelToolResponse> respond) : IAegisModelClient
+    {
+        public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(respond(request));
+
+        public IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     private static AegisToolLoop Loop(IAegisModelClient model, ManualTimeProvider clock) =>

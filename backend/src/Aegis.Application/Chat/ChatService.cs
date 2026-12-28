@@ -208,7 +208,8 @@ public sealed class ChatService(
     public async IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
         SendMessageRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken = default,
-        CancellationToken safetyBound = default)
+        CancellationToken safetyBound = default,
+        Func<bool>? noReader = null)
     {
         if (!request.HasMessage)
         {
@@ -439,15 +440,20 @@ public sealed class ChatService(
                 }
                 try
                 {
-                    // At the safety bound nothing written is thrown away: the text stands as an incomplete answer.
+                    // At the safety bound, or after a failure or a shutdown nobody was reading, nothing written is thrown away:
+                    // the text stands with one sentence. A stop, an edit, a newer turn or a deletion cancels the registry's turn and saves nothing.
                     var atBound = safetyBound.IsCancellationRequested && !turn.Cancellation.Token.IsCancellationRequested;
-                    if (atBound && segmentedMessage is null)
+                    var ownerEnded = turn.Cancellation.Token.IsCancellationRequested && !turnRegistry.IsStopping;
+                    var lost = !atBound && !ownerEnded && !request.IsHandsFree && (turnRegistry.IsStopping || noReader?.Invoke() == true);
+                    var closing = atBound || lost;
+                    var ended = atBound ? ResearchTimeLimit.WithSafetyNotice(content.ToString()) : ResearchTimeLimit.WithFailureNotice(content.ToString());
+                    if (closing && segmentedMessage is null)
                     {
-                        var partial = conversation.AddMessage(ChatRoles.Assistant, ResearchTimeLimit.WithSafetyNotice(content.ToString()));
+                        var partial = conversation.AddMessage(ChatRoles.Assistant, ended);
                         dbContext.AddChatMessage(partial);
                     }
-                    else if (atBound) segmentedMessage!.UpdateContent(ResearchTimeLimit.WithSafetyNotice(content.ToString()));
-                    if (segmentedMessage is not null || atBound)
+                    else if (closing) segmentedMessage!.UpdateContent(ended);
+                    if (segmentedMessage is not null || closing)
                     {
                         AttachToolReceipts(userMessage, receipts);
                         await dbContext.SaveChangesAsync(CancellationToken.None);

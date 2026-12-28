@@ -19,6 +19,12 @@ public readonly record struct ResearchTimeLimit(TimeSpan Duration, bool AskDeepe
     public static string WithSafetyNotice(string? written) =>
         string.IsNullOrWhiteSpace(written) ? SafetyBoundNotice : written.TrimEnd() + "\n\n" + SafetyBoundNotice;
 
+    // The one sentence saved when a typed answer fails after the app left or the server stopped.
+    public const string FailureNotice = "Tive um problema e não consegui terminar esta resposta.";
+
+    public static string WithFailureNotice(string? written) =>
+        string.IsNullOrWhiteSpace(written) ? FailureNotice : written.TrimEnd() + "\n\n" + FailureNotice;
+
     public static ResearchTimeLimit For(bool handsFree, bool deeper) =>
         handsFree && !deeper ? new(VoiceFirst, true) : new(Long, false);
 }

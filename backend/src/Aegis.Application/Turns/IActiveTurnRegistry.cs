@@ -30,6 +30,8 @@ public interface IActiveTurnRegistry
     void Fail(Guid turnId);
     void Complete(Guid turnId);
     TurnCancellationInfo CancelAndGetInfo(Guid turnId, string reason, CancellationToken cancellationToken = default);
+    /// <summary>True once the server began to shut down: turns cancelled from then on were not stopped by the owner.</summary>
+    bool IsStopping { get; }
     IReadOnlyList<TurnCancellationInfo> BeginShutdownAndCancelAll(string reason);
     Task<CancelTurnResult> CancelAsync(Guid turnId, string reason, CancellationToken cancellationToken = default);
     Task CancelAllAsync(string reason, CancellationToken cancellationToken = default);

@@ -8,11 +8,13 @@ public interface IChatService
         SendMessageRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <param name="noReader">True when nobody reads the stream any more (the app left, or the server is shutting down); a failure then leaves a saved sentence.</param>
     /// <param name="safetyBound">Cancelled when the answer passes its safety bound; text already written is then saved as incomplete.</param>
     IAsyncEnumerable<ChatStreamEvent> StreamMessageAsync(
         SendMessageRequest request,
         CancellationToken cancellationToken = default,
-        CancellationToken safetyBound = default);
+        CancellationToken safetyBound = default,
+        Func<bool>? noReader = null);
 
     Task<ConversationResponse?> GetConversationAsync(
         Guid conversationId,

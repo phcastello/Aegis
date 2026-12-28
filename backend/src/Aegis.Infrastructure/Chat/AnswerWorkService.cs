@@ -29,7 +29,8 @@ public sealed class AnswerWorkService(AnswerWorkTracker tracker, IAnswerWorkSink
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AegisDbContext>();
-        var jobs = await db.ResearchJobs.AsNoTracking().Where(j => j.State == ResearchJob.Queued || j.State == ResearchJob.Running).ToListAsync(ct);
+        var jobs = await db.ResearchJobs.AsNoTracking().Where(j => (j.State == ResearchJob.Queued || j.State == ResearchJob.Running) &&
+            db.Conversations.Any(c => c.Id == j.ConversationId && c.DeletedAt == null)).ToListAsync(ct);
         var items = jobs.Select(j => new AnswerWorkItem(j.Id, j.ConversationId, AnswerWorkTracker.Researching, j.CreatedAt,
             (j.DeadlineAt ?? j.CreatedAt.AddMinutes(30)) + AnswerWorkTracker.Margin)).ToList();
         await tracker.TickAsync(items, async id =>

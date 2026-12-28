@@ -342,9 +342,18 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
     {
         var turn = detachedTurns.Start(request);
         // Leaving this loop (a dropped connection) leaves the turn running on the server.
-        await foreach (var streamEvent in turn.Events.ReadAllAsync(cancellationToken))
+        var read = false;
+        try
         {
-            yield return streamEvent;
+            await foreach (var streamEvent in turn.Events.ReadAllAsync(cancellationToken))
+            {
+                yield return streamEvent;
+            }
+            read = true;
+        }
+        finally
+        {
+            if (!read) turn.Leave();
         }
         await turn.Completion;
     }

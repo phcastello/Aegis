@@ -27,6 +27,8 @@ public interface IAnswerWork
 public sealed class AnswerWorkTracker(TimeProvider clock) : IAnswerWork
 {
     public const string Thinking = "thinking", Researching = "researching";
+    /// <summary>Any phase that is not a working phase ends the notice (done, spoken, stopped, failed).</summary>
+    public static bool IsEnd(string phase) => phase is not (Thinking or Researching);
     // Quick answers (a few seconds) finish before a status would be read; flashing one is noise.
     public static readonly TimeSpan AnnounceAfter = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan Margin = TimeSpan.FromMinutes(1);

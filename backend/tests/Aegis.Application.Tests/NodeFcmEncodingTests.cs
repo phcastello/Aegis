@@ -197,4 +197,30 @@ public sealed class NodeFcmEncodingTests
         Assert.Equal(priority, message.GetProperty("android").GetProperty("priority").GetString());
         Assert.InRange(int.Parse(message.GetProperty("android").GetProperty("ttl").GetString()!.TrimEnd('s')), 1, 60);
     }
+
+    // An end clears an ongoing notification that can stay for the whole server bound, so it must live that long and not only a minute.
+    [Fact]
+    public async Task An_end_signal_lives_as_long_as_the_notification_it_clears()
+    {
+        await using var fixture = new Fixture(); await fixture.Initialize();
+        var until = DateTimeOffset.UtcNow.AddMinutes(21);
+        var signal = new Aegis.Application.Turns.AnswerWorkSignal(Guid.NewGuid(), Guid.NewGuid(), "spoken", 2, until);
+        Assert.Equal("accepted", await fixture.Transport.SendAnswerStatusAsync(fixture.NodeId, signal, true, default));
+        using var body = JsonDocument.Parse(fixture.Handler.Bodies.Single());
+        var message = body.RootElement.GetProperty("message");
+        Assert.InRange(int.Parse(message.GetProperty("android").GetProperty("ttl").GetString()!.TrimEnd('s')), 20 * 60, 21 * 60 + 5);
+        var expires = DateTimeOffset.Parse(message.GetProperty("data").GetProperty("expiresAt").GetString()!);
+        Assert.InRange((until - expires).TotalSeconds, -1, 1);
+    }
+
+    [Theory]
+    [InlineData("thinking", 1, true)]
+    [InlineData("researching", 2, false)]
+    [InlineData("done", 2, true)]
+    [InlineData("spoken", 2, true)]
+    [InlineData("stopped", 3, true)]
+    [InlineData("failed", 3, true)]
+    public void The_start_and_every_end_of_an_announced_work_go_with_high_priority(string phase, int sequence, bool high) =>
+        Assert.Equal(high, Aegis.Infrastructure.Nodes.NodeAnswerWorkSink.HighPriority(
+            new Aegis.Application.Turns.AnswerWorkSignal(Guid.NewGuid(), Guid.NewGuid(), phase, sequence, DateTimeOffset.UtcNow)));
 }

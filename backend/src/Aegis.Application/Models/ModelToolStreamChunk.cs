@@ -20,7 +20,8 @@ public sealed record ModelToolStreamChunk(
     ToolStatus? ToolStatus = null,
     IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
     ModelRefusal? Refusal = null,
-    string? EarlyIntent = null);
+    string? EarlyIntent = null,
+    bool ResearchStopped = false);
 
 /// <summary>A safety refusal of the provider. <see cref="Reply"/> is what the owner reads and hears in its place.</summary>
 public sealed record ModelRefusal(string? Category, string Reply);

@@ -169,6 +169,113 @@ public sealed class DetachedChatTurnsTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn.Completion);
     }
 
+    private static async Task<List<string>> AssistantAsync(ChatEditHarness h, Guid conversationId) =>
+        (await h.VisibleAsync(conversationId)).Where(m => m.Role == "assistant").Select(m => m.Content).ToList();
+
+    // The relay of the real controller, then the client leaves while the model is still working.
+    private static async Task<(DetachedChatTurns Turns, TaskCompletionSource Gate, Task Request)> StartAndLeaveAsync(ChatEditHarness h, Guid conversationId)
+    {
+        var gate = new TaskCompletionSource();
+        h.Loop.Gate = gate.Task;
+        var turns = CreateTurns(h);
+        var controller = new Aegis.Api.Controllers.ChatController(h.Chat, null!, NullLogger<Aegis.Api.Controllers.ChatController>.Instance, turns)
+        { ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() } };
+        var body = new MemoryStream();
+        controller.Response.Body = body;
+        var client = new CancellationTokenSource();
+        var request = controller.StreamMessage(TypedRequest(conversationId, "NOVA"), client.Token);
+        await WaitUntilAsync(() => body.Length > 0 && turns.RunningTurnIds(conversationId).Count == 1);
+        client.Cancel();
+        await request;
+        await Task.Delay(50);
+        return (turns, gate, request);
+    }
+
+    [Fact]
+    public async Task AProviderFailureAfterTheAppLeftSavesTheTextWrittenAndOneSentence()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var (turns, gate, _) = await StartAndLeaveAsync(h, conversationId);
+
+        gate.SetException(new InvalidOperationException("provider failed"));
+        await WaitUntilAsync(() => turns.RunningTurnIds(conversationId).Count == 0);
+
+        Assert.Equal(["Parcial\n\n" + ResearchTimeLimit.FailureNotice], await AssistantAsync(h, conversationId));
+    }
+
+    [Fact]
+    public async Task AProviderFailureWhileTheAppIsStillReadingSavesNothingSoTheErrorIsShownOnce()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var gate = new TaskCompletionSource();
+        h.Loop.Gate = gate.Task;
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var turns = CreateTurns(h);
+
+        var turn = turns.Start(TypedRequest(conversationId, "NOVA"));
+        await foreach (var streamEvent in turn.Events.ReadAllAsync())
+            if (streamEvent.Type == "token") break;
+        gate.SetException(new InvalidOperationException("provider failed"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => turn.Completion);
+        Assert.Empty(await AssistantAsync(h, conversationId));
+    }
+
+    [Fact]
+    public async Task AShutdownAfterTheAppLeftSavesOneSentenceWhetherTheRegistryOrTheHostStopsFirst()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var (turns, _, _) = await StartAndLeaveAsync(h, conversationId);
+
+        h.Registry.BeginShutdownAndCancelAll("shutdown");
+        await turns.StopAsync(CancellationToken.None);
+        await WaitUntilAsync(() => turns.RunningTurnIds(conversationId).Count == 0);
+
+        Assert.Equal(["Parcial\n\n" + ResearchTimeLimit.FailureNotice], await AssistantAsync(h, conversationId));
+    }
+
+    [Fact]
+    public async Task AHostShutdownThatTheRegistryDoesNotSeeYetAlsoSavesOneSentence()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var (turns, _, _) = await StartAndLeaveAsync(h, conversationId);
+
+        await turns.StopAsync(CancellationToken.None);
+        await WaitUntilAsync(() => turns.RunningTurnIds(conversationId).Count == 0);
+
+        Assert.Equal(["Parcial\n\n" + ResearchTimeLimit.FailureNotice], await AssistantAsync(h, conversationId));
+    }
+
+    [Fact]
+    public async Task AnExplicitStopAfterTheAppLeftSavesNothing()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var (turns, _, _) = await StartAndLeaveAsync(h, conversationId);
+
+        var turnId = turns.RunningTurnIds(conversationId).Single();
+        h.Registry.CancelAndGetInfo(turnId, "user_stop");
+        await WaitUntilAsync(() => turns.RunningTurnIds(conversationId).Count == 0);
+
+        Assert.Empty(await AssistantAsync(h, conversationId));
+    }
+
+    [Fact]
+    public async Task DeletingTheConversationAfterTheAppLeftSavesNothing()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var (conversationId, _) = await h.SeedAsync(("user", "PRIMEIRA"));
+        var (turns, _, _) = await StartAndLeaveAsync(h, conversationId);
+
+        await turns.CancelConversationAsync(conversationId, CancellationToken.None);
+        await WaitUntilAsync(() => turns.RunningTurnIds(conversationId).Count == 0);
+
+        Assert.Empty(await AssistantAsync(h, conversationId));
+    }
+
     // The same proof on PostgreSQL: the answer written after the reader left is in the saved conversation.
     [NodePostgresTests.PostgresFact]
     public Task DroppedConnectionAnswerIsSavedInPostgres() =>

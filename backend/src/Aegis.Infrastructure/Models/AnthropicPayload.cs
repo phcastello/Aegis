@@ -147,6 +147,8 @@ internal static class AnthropicPayload
         }
         FlushTurnContext();
         foreach (var output in request.ToolOutputs ?? []) Result(output.CallId, output.Output);
+        // A round that follows a cut research (or any text-only assistant turn) must end on a user message.
+        if (lastRole == "assistant") Add("user", "Continue.");
 
         var payload = new Dictionary<string, object>
         {
@@ -175,8 +177,12 @@ internal static class AnthropicPayload
 
         var tools = request.Tools.OrderBy(tool => tool.Name, StringComparer.Ordinal)
             .Select(tool => ClientTool(tool, stream)).ToList();
-        if (request.NativeSearchActionBudget is { } remaining &&
-            !request.Tools.Any(tool => tool.Name == HandsFreeDirection.IgnoreToolName))
+        var nativeTools = request.NativeSearchActionBudget.HasValue &&
+            !request.Tools.Any(tool => tool.Name == HandsFreeDirection.IgnoreToolName);
+        // Without the server tools in the request, what they found goes as plain text: the API does not clearly accept their blocks alone.
+        if (!nativeTools)
+            foreach (var (_, blocks) in replay) PlainResearch(blocks);
+        if (nativeTools && request.NativeSearchActionBudget is { } remaining)
         {
             // Direct searches from earlier requests in this turn count toward max_uses.
             // Aegis passes a remaining budget, whereas Claude expects the original ceiling.
@@ -208,6 +214,53 @@ internal static class AnthropicPayload
             }
         }
         return payload;
+    }
+
+    private const int PlainExcerpt = 1500;
+
+    /// <summary>Replaces searches, fetches and their results by one text block with the titles, addresses and excerpts, and drops citations.</summary>
+    internal static void PlainResearch(List<JsonElement> blocks)
+    {
+        if (!blocks.Any(block => AnthropicMessage.String(block, "type") is "server_tool_use" or "web_search_tool_result" or "web_fetch_tool_result")) return;
+        var found = new List<string>();
+        var result = new List<JsonElement>();
+        void Flush()
+        {
+            if (found.Count == 0) return;
+            result.Add(JsonSerializer.SerializeToElement(new { type = "text", text = "Pesquisa já feita (contexto, não repita estas buscas):\n" + string.Join("\n", found) }));
+            found.Clear();
+        }
+        foreach (var block in blocks)
+        {
+            switch (AnthropicMessage.String(block, "type"))
+            {
+                case "server_tool_use":
+                    if (block.TryGetProperty("input", out var input))
+                        found.Add("- Busca: " + (AnthropicMessage.String(input, "query") ?? AnthropicMessage.String(input, "url") ?? ""));
+                    break;
+                case "web_search_tool_result" when block.TryGetProperty("content", out var hits) && hits.ValueKind == JsonValueKind.Array:
+                    foreach (var hit in hits.EnumerateArray())
+                        found.Add($"  {AnthropicMessage.String(hit, "title")} ({AnthropicMessage.String(hit, "url")})");
+                    break;
+                case "web_fetch_tool_result" when block.TryGetProperty("content", out var page) && page.ValueKind == JsonValueKind.Object:
+                    var data = page.TryGetProperty("content", out var doc) && doc.TryGetProperty("source", out var source) ? AnthropicMessage.String(source, "data") : null;
+                    found.Add($"  Página {AnthropicMessage.String(page, "url")}" + (data is null ? "" : ": " + (data.Length > PlainExcerpt ? data[..PlainExcerpt] : data)));
+                    break;
+                case "text":
+                    Flush();
+                    var plain = JsonNode.Parse(block.GetRawText())!.AsObject();
+                    plain.Remove("citations");
+                    result.Add(JsonSerializer.SerializeToElement(plain));
+                    break;
+                default:
+                    Flush();
+                    result.Add(block);
+                    break;
+            }
+        }
+        Flush();
+        blocks.Clear();
+        blocks.AddRange(result);
     }
 
     internal static string Prefix(JsonObject payload) => Prefix(payload["system"], payload["tools"]);

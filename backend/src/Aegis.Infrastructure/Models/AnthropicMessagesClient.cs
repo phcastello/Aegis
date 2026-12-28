@@ -16,8 +16,9 @@ namespace Aegis.Infrastructure.Models;
 
 internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<AnthropicOptions> options,
     AegisMetrics metrics, IWebSearchUsageRecorder? webSearchUsage = null,
-    ILogger<AnthropicMessagesClient>? logger = null) : IAegisModelClient, IModelCacheWarmer
+    ILogger<AnthropicMessagesClient>? logger = null, TimeProvider? clock = null) : IAegisModelClient, IModelCacheWarmer
 {
+    private readonly TimeProvider time = clock ?? TimeProvider.System;
     private const string Provider = AiProviderOptions.Anthropic;
     private const int MaxContinuations = 4;
     // Text keeps the memory extraction's budget; voice waits less, since the owner is listening to silence.
@@ -47,10 +48,20 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
 
     public async Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
     {
-        await foreach (var chunk in SendAsync(request, false, cancellationToken))
-            if (chunk.IsDone)
-                return new ModelToolResponse(chunk.Content!, Provider, chunk.Model!, request.Request.Purpose,
-                    chunk.ToolCalls, chunk.OutputItems, chunk.ResponseId, chunk.MetadataJson, chunk.AuditData!);
+        // With a research limit the response is read as a stream, so it can be stopped while it is being read.
+        var limited = request.ResearchStopsAt.HasValue;
+        var text = new StringBuilder();
+        await foreach (var chunk in SendAsync(request, limited, cancellationToken))
+        {
+            if (!chunk.IsDone)
+            {
+                text.Append(chunk.Content);
+                continue;
+            }
+            return new ModelToolResponse(limited ? Joined(text.ToString(), chunk.Refusal?.Reply)! : chunk.Content!, Provider, chunk.Model!,
+                request.Request.Purpose, chunk.ToolCalls, chunk.OutputItems, chunk.ResponseId, chunk.MetadataJson, chunk.AuditData!,
+                ResearchStopped: chunk.ResearchStopped);
+        }
         throw AnthropicMessage.Invalid();
     }
 
@@ -128,12 +139,22 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 httpResponse.EnsureSuccessStatusCode();
                 await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
                 JsonElement response;
+                var stopped = false;
                 if (stream)
                 {
                     var parser = new AnthropicStream(request);
                     using var reader = new StreamReader(input);
-                    while (await reader.ReadLineAsync(token) is { } line)
+                    while (true)
                     {
+                        var next = reader.ReadLineAsync(token).AsTask();
+                        if (request.ResearchStopsAt is { } limit && parser.CanCut && !await ArrivesBeforeAsync(next, limit, token))
+                        {
+                            // The abandoned read ends with the response; its failure is not news.
+                            _ = next.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            stopped = true;
+                            break;
+                        }
+                        if (await next is not { } line) break;
                         if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
                         using var frame = JsonDocument.Parse(line.AsMemory(5));
                         var chunks = parser.Accept(frame.RootElement);
@@ -142,7 +163,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                         foreach (var chunk in chunks) yield return chunk;
                         if (parser.Completed.HasValue) break;
                     }
-                    response = parser.Completed ?? throw AnthropicMessage.Invalid();
+                    response = stopped ? parser.Interrupted() : parser.Completed ?? throw AnthropicMessage.Invalid();
                 }
                 else
                 {
@@ -154,6 +175,13 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 usage.Add(response, metrics);
                 await collector.ObserveResponseAsync(AnthropicMessage.Project(response));
                 var stop = AnthropicMessage.Required(response, "stop_reason");
+                // A pause after the limit is not continued: what is finished is kept.
+                if (stop == "pause_turn" && request.ResearchStopsAt is { } stopsAt && time.GetUtcNow() >= stopsAt)
+                {
+                    response = AnthropicMessage.Trim(response);
+                    stop = "end_turn";
+                    stopped = true;
+                }
                 if (stop == "pause_turn")
                 {
                     // A failed continuation must not replay searches on another provider.
@@ -186,16 +214,31 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 var audit = new LlmRequestAuditData(Provider, responseModel, true, timer.ElapsedMilliseconds, safeRequest,
                     status, JsonSerializer.Serialize(new { stop_reason = stop, stop_category = refusalCategory, usage = usage.Summary }, WithoutNulls), null, null);
                 var result = AnthropicMessage.Parse(response, audit, metadata, prefix);
+                // An assistant message with no block cannot be replayed.
+                if (stopped && response.GetProperty("content").GetArrayLength() == 0)
+                    result = result with { OutputItems = result.OutputItems.Skip(1).ToList() };
                 // Only owner-facing turns and owner's research get the refusal in words; other background work keeps the partial answer.
                 var refusal = stop == "refusal" && request.Request.AnswerRefusals
                     ? await AnswerRefusalAsync(request, model, response, result.Content, refusalCategory, refusalExplanation, usage, token)
                     : null;
                 yield return new ModelToolStreamChunk(stream ? null : Joined(result.Content, refusal?.Reply), true, result.ToolCalls,
                     result.OutputItems, result.ResponseId, result.Provider, result.Model, result.Purpose, result.MetadataJson, audit,
-                    Refusal: stream ? refusal : null);
+                    Refusal: stream ? refusal : null, ResearchStopped: stopped);
                 yield break;
             }
         }
+    }
+
+    // True when the read finishes before the limit. After the limit it is false at once, also while the provider is silent (a search runs).
+    private async Task<bool> ArrivesBeforeAsync(Task read, DateTimeOffset limit, CancellationToken token)
+    {
+        var left = limit - time.GetUtcNow();
+        if (left <= TimeSpan.Zero) return false;
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var timer = Task.Delay(left, time, wake.Token);
+        var first = await Task.WhenAny(read, timer);
+        wake.Cancel();
+        return first == read;
     }
 
     // One tool-free call. Its request is the original text, the category and the explanation the API gave, and what was already shown.

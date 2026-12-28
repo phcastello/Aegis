@@ -36,5 +36,12 @@ Decisão: enquanto a Aegis prepara uma resposta que demora, o celular mostra um 
 
 ## Limites e não feito
 
-- Limite de pesquisa deixando de oferecer ferramentas de pesquisa ao modelo: pertence a `s16/research`, não foi tocado aqui.
+- Limite de pesquisa: descrito em `docs/v0.9.0/background-research.md` (agora também corta a rodada nativa do provedor).
 - Testado: servidor (origens, curtas sem aviso, fim sempre enviado, push falho, reinício de pesquisa, prazo, payload FCM sem texto), JVM (ordem, prazo, vários, visível, reinício, reconciliação). Não testado em aparelho real nem com FCM real.
+
+## Fim da notificação (prioridade e vida)
+
+- O fim (`done`, `spoken`, `stopped`, `failed`) vive o mesmo tempo que a notificação que ele apaga: até o prazo do servidor mais a margem (FCM e verificação do próprio celular). Antes, vivia 1 minuto e, com o celular parado (Doze), expirava antes de chegar e a notificação ficava até cerca de 21 minutos.
+- O fim de um trabalho que foi anunciado (só esses recebem fim) vai com prioridade alta, para sumir na hora também em celular ocioso.
+- Compromisso: o FCM pode rebaixar mensagens de prioridade alta que não resultam em notificação visível, e o fim só apaga uma. Se houver rebaixamento, o fim volta à prioridade normal e chega na próxima janela do Doze, o que a vida longa já cobre.
+- Reinício do servidor com resposta digitada em andamento: o controle em memória se perde, o celular não recebe o fim e a notificação some pelo próprio prazo ou ao abrir o app.

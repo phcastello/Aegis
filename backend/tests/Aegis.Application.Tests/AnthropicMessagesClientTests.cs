@@ -121,7 +121,8 @@ public sealed class AnthropicMessagesClientTests
             var call = Assert.Single(messages[1].GetProperty("content").EnumerateArray());
             Assert.Equal("gate", call.GetProperty("id").GetString());
             Assert.Equal("gate", messages[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString());
-            return Reply(false, "end_turn", new { type = "text", text = "Resultado" });
+            // A request with a research limit is read as a stream, so the client can stop it.
+            return Reply(body.GetProperty("stream").GetBoolean(), "end_turn", new { type = "text", text = "Resultado" });
         });
         using var metrics = new AegisMetrics();
         using var http = handler.Client();
