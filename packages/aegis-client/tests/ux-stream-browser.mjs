@@ -455,7 +455,7 @@ try {
       streaming.token('Tokens enquanto a rolagem assistiva está pausada.\n\n'); await delay(120);
       ok(Math.abs((await scroll()).top - inputlessReading.top) <= 2, 'scrollbar or assistive upward movement suspends following without wheel events');
       // The text grows in the same instant as the return, before the scroll event.
-      await page.locator('.messages').evaluate(el => { el.scrollTop = el.scrollHeight; el.querySelector('.message-row:last-of-type').style.paddingBottom = '40px'; }); await delay(80);
+      await page.locator('.messages').evaluate(el => { el.scrollTop = el.scrollHeight; el.querySelector('.message-row:last-of-type').style.paddingBottom = '120px'; }); await delay(80);
       streaming.token('Acompanhamento retomado pela rolagem assistiva.\n\n'); await delay(120);
       await page.locator('.messages').getByText('Acompanhamento retomado pela rolagem assistiva.', { exact: true }).waitFor();
       await page.waitForFunction(() => { const el = document.querySelector('.messages'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 4; });

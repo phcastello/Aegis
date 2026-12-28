@@ -577,7 +577,9 @@ function handleMessagesScroll(): void {
   const container = messagesContainer.value;
   if (!container) return;
   const top = container.scrollTop;
-  const nearEnd = container.scrollHeight - top - container.clientHeight <= 48;
+  // The end is the one last painted: text can grow between the reader's scroll and this event.
+  const paintedHeight = measuredScrollOwner === selected.value ? Math.min(container.scrollHeight, lastScrollHeight) : container.scrollHeight;
+  const nearEnd = paintedHeight - top - container.clientHeight <= 48;
   const ownScroll = programmaticScrollTop !== null && Math.abs(top - programmaticScrollTop) <= 1;
   const recentInput = manualScroll && performance.now() <= manualScrollUntil;
   // Scrollbar dragging and assistive navigation can scroll without DOM input
