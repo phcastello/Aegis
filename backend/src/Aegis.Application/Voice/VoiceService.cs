@@ -78,9 +78,11 @@ public sealed class VoiceService(
         }
 
         var turn = turnRegistry.Find(request.TurnId);
+        var playback = turn is null;
         if (turn is null)
         {
-            turn = await RegisterTurnAsync(request.TurnId, message.ConversationId, cancellationToken);
+            // Replaying a saved message must not supersede the answer being written in this conversation.
+            turn = turnRegistry.RegisterPlayback(request.TurnId, message.ConversationId);
             turnRegistry.TryTransition(turn.TurnId, TurnStatus.Created, TurnStatus.GeneratingText);
             if (!turnRegistry.TrySetTextCompleted(turn.TurnId, message.Id))
             {
@@ -90,7 +92,7 @@ public sealed class VoiceService(
 
         if (turn.ConversationId != message.ConversationId ||
             (turn.AssistantMessageId is { } knownMessage && knownMessage != message.Id) ||
-            !turnRegistry.IsCurrent(turn.ConversationId, turn.TurnId))
+            (playback ? !turnRegistry.IsActive(turn.TurnId) : !turnRegistry.IsCurrent(turn.ConversationId, turn.TurnId)))
         {
             throw new InvalidOperationException("The speech request does not belong to the active conversation turn.");
         }
@@ -101,11 +103,16 @@ public sealed class VoiceService(
             throw new InvalidOperationException("The turn is no longer eligible for speech.");
         }
 
+        var spoken = SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message);
+        // A typed answer speaks its announcement as soon as it is written, so the end speaks only what came after it.
+        if (playback) turnRegistry.MarkAnnouncementSpoken(message.ConversationId, message.Id);
+        else if (turnRegistry.SpokenAnnouncementText(turn.TurnId) is { } announced && spoken.StartsWith(announced, StringComparison.Ordinal))
+            spoken = spoken[announced.Length..];
         try
         {
             var upstream = await speechClient.StreamSpeechAsync(
                 new SpeechRequest(turn.TurnId, request.SpeechRequestId, nativeRequestId,
-                    new SpeechTextFilter().Append(SentinelNoticeSpeech.Read(message) ?? SpokenReminderMessage.TextForSpeech(message)),
+                    new SpeechTextFilter().Append(spoken),
                     message.ConversationId),
                 turn.Cancellation.Token);
             if (!turnRegistry.TrySetStreamingAudio(turn.TurnId, request.SpeechRequestId))

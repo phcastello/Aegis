@@ -231,6 +231,16 @@ public sealed class AnthropicPayloadTests
     }
 
     [Fact]
+    public void DelegationToolsAskForEagerInputStreamingSoTheAnnouncementIsNotBuffered()
+    {
+        var body = Payload(new(new ModelRequest("policy", ""),
+            [ResearchDelegation.Definition, ResearchDelegation.PythonDefinition, ResearchDelegation.VideoDefinition]));
+        Assert.All(body.GetProperty("tools").EnumerateArray(), t => Assert.True(t.GetProperty("eager_input_streaming").GetBoolean()));
+        Assert.StartsWith("intent", ResearchDelegation.Definition.ParametersSchema.GetProperty("properties").EnumerateObject().First().Name);
+        Assert.Equal("intent", ResearchDelegation.Definition.ParametersSchema.GetProperty("required")[0].GetString());
+    }
+
+    [Fact]
     public void PendingVoiceDecisionSuppressesWebAndPreservesStrictTerminalSpeech()
     {
         var body = Payload(new(new ModelRequest("policy", ""),

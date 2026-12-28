@@ -9,6 +9,8 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
 {
     private const int MaxTurns = 512;
     private static readonly TimeSpan TextCompletionGrace = TimeSpan.FromSeconds(30);
+    // After a spoken announcement the client plays it before asking for the rest, which can take minutes.
+    private static readonly TimeSpan SpokenAnnouncementGrace = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan TerminalRetention = TimeSpan.FromMinutes(10);
     private readonly object gate = new();
     private readonly Dictionary<Guid, ActiveTurn> turns = [];
@@ -175,6 +177,31 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
         }
     }
 
+    public ActiveTurn RegisterPlayback(Guid turnId, Guid conversationId)
+    {
+        if (turnId == Guid.Empty || conversationId == Guid.Empty)
+        {
+            throw new ArgumentException("Turn and conversation identifiers are required.");
+        }
+
+        lock (gate)
+        {
+            ThrowIfStopping();
+            CleanupUnsafe();
+            if (turns.ContainsKey(turnId) || pendingTurns.ContainsKey(turnId) || voiceGenerations.ContainsKey(turnId))
+            {
+                throw new TurnAlreadyUsedException();
+            }
+
+            // Not made current: the answer in progress keeps running and can still be cancelled by its own turn.
+            var turn = new ActiveTurn(turnId, conversationId);
+            turns.Add(turnId, turn);
+            metrics.TurnsStarted.Add(1);
+            metrics.ActiveTurnStarted();
+            return turn;
+        }
+    }
+
     public ActiveTurn? Find(Guid turnId)
     {
         lock (gate)
@@ -273,6 +300,34 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
             if (turn.TextCompletedAt is not null) turn.TextCompletedAt = DateTimeOffset.UtcNow;
             return true;
         }
+    }
+
+    public bool TrySetAnnouncement(Guid turnId, Guid messageId, string text)
+    {
+        lock (gate)
+        {
+            if (!turns.TryGetValue(turnId, out var turn) || !IsActiveUnsafe(turn) || turn.Status != TurnStatus.GeneratingText ||
+                turn.Announcement is not null || turn.SpeechSegments.Count > 0) return false;
+            turn.Announcement = new SpokenAnnouncement(messageId, text);
+            return true;
+        }
+    }
+
+    // Speech of the saved announcement: the end of the turn then speaks only what came after it.
+    public void MarkAnnouncementSpoken(Guid conversationId, Guid messageId)
+    {
+        lock (gate)
+        {
+            if (currentByConversation.TryGetValue(conversationId, out var id) && turns.TryGetValue(id, out var turn) &&
+                turn.Announcement is { } announcement && announcement.MessageId == messageId)
+                announcement.Spoken = true;
+        }
+    }
+
+    public string? SpokenAnnouncementText(Guid turnId)
+    {
+        lock (gate)
+            return turns.TryGetValue(turnId, out var turn) && turn.Announcement is { Spoken: true } announcement ? announcement.Text : null;
     }
 
     public bool TrySetTextCompleted(Guid turnId, Guid assistantMessageId)
@@ -503,7 +558,7 @@ public sealed class ActiveTurnRegistry : IActiveTurnRegistry, IDisposable
     private void CleanupUnsafe()
     {
         var cutoff = DateTimeOffset.UtcNow - TerminalRetention;
-        foreach (var turn in turns.Values.Where(turn => turn.Status == TurnStatus.TextCompleted && turn.SegmentRequests.Count == turn.CompletedSegmentRequests.Count && turn.TextCompletedAt < DateTimeOffset.UtcNow - TextCompletionGrace).ToList())
+        foreach (var turn in turns.Values.Where(turn => turn.Status == TurnStatus.TextCompleted && turn.SegmentRequests.Count == turn.CompletedSegmentRequests.Count && turn.TextCompletedAt < DateTimeOffset.UtcNow - (turn.Announcement is { Spoken: true } ? SpokenAnnouncementGrace : TextCompletionGrace)).ToList())
         {
             CompleteUnsafe(turn);
         }

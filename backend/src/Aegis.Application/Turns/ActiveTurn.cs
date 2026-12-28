@@ -14,6 +14,7 @@ public sealed class ActiveTurn : IDisposable
         Cancellation = new CancellationTokenSource();
     }
 
+    internal SpokenAnnouncement? Announcement { get; set; }
     internal List<FinalSpeechSegment> SpeechSegments { get; } = [];
     internal Dictionary<Guid, string> SegmentRequests { get; } = [];
     internal HashSet<Guid> CompletedSegmentRequests { get; } = [];
@@ -41,4 +42,10 @@ public sealed record FinalSpeechSegment(Guid Id, int Sequence, Guid AssistantMes
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SpokenContent { get; init; }
+}
+
+/// <summary>Text a typed turn wrote before its first tool: saved at once, and spoken ahead of the rest of the answer.</summary>
+internal sealed record SpokenAnnouncement(Guid MessageId, string Text)
+{
+    public bool Spoken { get; set; }
 }

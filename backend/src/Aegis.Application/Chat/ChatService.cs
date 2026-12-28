@@ -328,6 +328,17 @@ public sealed class ChatService(
             if (chunk.ToolStatus is { } status)
             {
                 yield return ChatStreamEvent.ToolStatus(turn.TurnId, status.Category, status.State, status.Message);
+                // Text written before the first tool is an announcement: saved now so it can be spoken while the tools run.
+                if (request.SpeakAnnouncement && !request.IsHandsFree && segmentedMessage is null && !string.IsNullOrWhiteSpace(content.ToString()))
+                {
+                    var announcement = content.ToString();
+                    segmentedMessage = conversation.AddMessage(ChatRoles.Assistant, announcement);
+                    dbContext.AddChatMessage(segmentedMessage);
+                    await dbContext.SaveChangesAsync(turnToken);
+                    EnsureCurrent(turn);
+                    if (!turnRegistry.TrySetAnnouncement(turn.TurnId, segmentedMessage.Id, announcement)) throw new OperationCanceledException(turnToken);
+                    yield return ChatStreamEvent.Announcement(turn.TurnId, conversation.Id, segmentedMessage.Id, announcement);
+                }
             }
             if (request.IncludeWebResearchSources && chunk.WebResearchSources is { Count: > 0 } sources)
             {
@@ -379,6 +390,7 @@ public sealed class ChatService(
             TurnLatencyProfile.Mark("chat.text_ready", content.Length);
             var finalContent = content.ToString();
             var assistantMessage = segmentedMessage ?? conversation.AddMessage(ChatRoles.Assistant, finalContent);
+            if (segmentedMessage is not null && segmentedMessage.Content != finalContent) segmentedMessage.UpdateContent(finalContent);
             if (!turnRegistry.TrySetTextCompleted(turn.TurnId, assistantMessage.Id))
             {
                 throw new OperationCanceledException(turnToken);

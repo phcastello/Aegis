@@ -122,3 +122,35 @@ Suítes existentes a ampliar: backend `HandsFreeVoiceTests` (wake-only, ignored,
 ## Fronteira de entrega
 
 Uma pequena correção defensiva de STT vazio é possível dentro da nova pausa reversível. Sozinha, ela deixa descobertas as falas alheias, os fragmentos sintetizados pelo STT e as interrupções da geração. A menor entrega completa deve integrar a pausa, o controlador provisório e o backend antes de publicar a correção como resolvida. O trabalho pode ter commits internos por dependência, com testes de contrato antes dos consumidores; ativação para uso real somente depois da composição e dos casos de aceite. Manter a issue #32 aberta até haver evidência dos dois defeitos corrigidos nas plataformas previstas. Melhorias posteriores de VAD, modelos acústicos, cancelamento de eco e detecção de backchannels podem diminuir pausas falsas, mas o requisito inicial é preservar resposta e contexto quando uma pausa falsa ocorrer.
+
+## Reprodução de mensagem salva
+
+Tocar uma mensagem já salva não substitui a resposta em produção. O servidor cria um
+turno próprio de reprodução (`RegisterPlayback`) que não vira o turno atual da conversa,
+então `superseded_by_new_turn` não é aplicado à resposta. Cancelar a reprodução cancela
+só o seu próprio turno, e parar a resposta não deixa a reprodução presa. Uma nova pergunta
+continua substituindo a resposta anterior. Validado por
+`ReplayingSavedMessageKeepsTheAnswerInProgressAndCancelsOnlyItsOwnSpeech`, que falha com
+o comportamento anterior.
+
+## Anúncio falado assim que fica pronto
+
+Fonte: documentação da Anthropic sobre fine-grained tool streaming (`eager_input_streaming: true` por ferramenta,
+sem cabeçalho beta, aceito pelos modelos atuais; o JSON parcial pode chegar inválido ou cortado) e da OpenAI sobre
+`response.function_call_arguments.delta`. Sem o envio antecipado, o provedor guarda os argumentos e o anúncio só sai
+com a chamada inteira (3 a 8 s com briefs de 300 a 600 caracteres, 34 s com um de 1934).
+
+- Mãos livres: as ferramentas de delegação (pesquisa, Python, vídeo) pedem `eager_input_streaming`. `intent` é a primeira
+  propriedade e está em `required`. `ResearchIntentReader` lê os deltas e libera o texto de `intent` uma única vez, só
+  quando a string fecha e é a primeira propriedade (escapes e unicode vêm do leitor JSON; outra ordem, JSON cortado ou
+  inválido não libera nada e a chamada pronta é lida como antes). O loop só fala depois da decisão de direção
+  (`AcceptAsync`), grava e fala uma vez, e não repete quando a chamada termina. Se a chamada pronta for inválida depois
+  do anúncio, o turno fecha com "Não consegui iniciar essa pesquisa agora.". Uma falha ou cancelamento do provedor no
+  meio do stream segue o caminho de erro de sempre.
+- Chat digitado com falar automático: com a opção ligada, o cliente envia `speakAnnouncement`. Ao primeiro status de
+  ferramenta depois de texto, o servidor salva esse texto como a mensagem da resposta e envia o evento `announcement`.
+  O cliente o fala como uma reprodução (como "Ouvir resposta"), e o fim do turno fala só o que veio depois
+  (`ActiveTurn.Announcement`). Se o anúncio não foi falado (app oculto, outra conversa, outro áudio), o fim fala a
+  mensagem inteira, como antes; se outro áudio tocar, nada é falado por cima. Os segmentos de fala do modo mãos livres
+  não foram reaproveitados: o cliente web e as pontes nativas só reproduzem mensagens inteiras, e `TryBeginSpeech`
+  recusa turnos com segmentos; reaproveitá-los exigiria mexer nas pontes Kotlin e Rust.

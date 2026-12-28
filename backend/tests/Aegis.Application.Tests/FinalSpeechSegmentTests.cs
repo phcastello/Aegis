@@ -249,6 +249,26 @@ public sealed class FinalSpeechSegmentTests
     }
 
     [Fact]
+    public async Task ReplayingSavedMessageKeepsTheAnswerInProgressAndCancelsOnlyItsOwnSpeech()
+    {
+        using var fixture = new Fixture();
+        var conversation = new Conversation("Aegis");
+        var saved = conversation.AddMessage("assistant", "Mensagem salva.");
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        var answer = fixture.Registry.Register(Guid.NewGuid(), conversation.Id);
+        var speechRequestId = Guid.NewGuid();
+
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), speechRequestId, saved.Id));
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+
+        await fixture.Voice.CancelSpeechAsync(speechRequestId);
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task ReplyToNoticeRejectsMissingDestinationOrdinaryMessagesAndInvalidConversationsBeforeSending()
     {
         using var fixture = new Fixture();
@@ -597,6 +617,46 @@ public sealed class FinalSpeechSegmentTests
         for (var i = 1; i < ordered.Count; i++) Assert.True(ordered[i - 1].EndMs <= ordered[i].EndMs);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task TypedAnnouncementIsSavedAndSpokenBeforeTheToolsAndTheEndSpeaksOnlyTheRest(bool speakAnnouncement, bool announcementWasSpoken)
+    {
+        using var fixture = new Fixture();
+        var tool = new ProbeTool();
+        var chat = fixture.CreateChat(tool: tool);
+        fixture.Model.TypedAnnouncement = "Vou conferir isso agora.";
+        fixture.Model.ToolCall = new("probe-1", tool.Name, JsonSerializer.SerializeToElement(new { }));
+        var request = new SendMessageRequest { TurnId = Guid.NewGuid(), Content = "Confira.", SpeakAnnouncement = speakAnnouncement };
+        var events = new List<ChatStreamEvent>();
+        await foreach (var item in chat.StreamMessageAsync(request))
+        {
+            events.Add(item);
+            if (item.Type != "announcement") continue;
+            // The announcement is a saved message of its own at this point, while the tool has not answered yet.
+            Assert.Equal(1, fixture.Model.Requests.Count);
+            Assert.Equal("Vou conferir isso agora.", (await fixture.Db.GetChatMessageAsync(item.AssistantMessageId!.Value, CancellationToken.None))!.Content);
+            if (announcementWasSpoken)
+            {
+                await using var playback = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), item.AssistantMessageId!.Value));
+                Assert.Equal("Vou conferir isso agora.", fixture.Speech.Requests[^1].Text.Trim());
+            }
+        }
+
+        Assert.Equal(speakAnnouncement, events.Any(e => e.Type == "announcement"));
+        var done = events.Single(e => e.Type == "done");
+        var saved = (await fixture.Db.GetChatMessageAsync(done.AssistantMessageId!.Value, CancellationToken.None))!;
+        Assert.Equal("Vou conferir isso agora.\n\nResultado final.", saved.Content);
+        if (speakAnnouncement) Assert.Equal(saved.Id, events.Single(e => e.Type == "announcement").AssistantMessageId);
+        Assert.Equal(1, fixture.Db.ChatMessages.Count(m => m.Role == "assistant"));
+
+        await using var end = await fixture.Voice.StartSpeechAsync(new(request.TurnId!.Value, Guid.NewGuid(), saved.Id));
+        var endText = fixture.Speech.Requests[^1].Text;
+        if (announcementWasSpoken) { Assert.Equal("Resultado final.", endText.Trim()); }
+        else Assert.Contains("Vou conferir isso agora.", endText);
+    }
+
     [Fact]
     public async Task ToolNamesStayOutOfTheLatencyReport()
     {
@@ -718,6 +778,7 @@ public sealed class FinalSpeechSegmentTests
         public ModelToolCall? ResearchDelegation { get; set; }
         private static readonly LlmRequestAuditData Audit = new("test", "test", true, 1, "{}", 200, "{}", null, null);
         public ModelToolCall? ToolCall { get; set; }
+        public string? TypedAnnouncement { get; set; }
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         { Requests.Add(request); return Task.FromResult(new ModelToolResponse(Answer, "test", "test", ModelPurpose.Chat, [], ResearchOutputs, null, null, Audit)); }
         public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -725,6 +786,21 @@ public sealed class FinalSpeechSegmentTests
             Requests.Add(request);
             // Stands in for the provider client, which writes this mark when its request starts.
             TurnLatencyProfile.Mark("model.request_start");
+            if (TypedAnnouncement is { } typed)
+            {
+                // Typed answer: some text, then a tool, then the rest.
+                if (Requests.Count == 1)
+                {
+                    yield return new(typed, false, [], []);
+                    yield return new(null, true, [ToolCall!], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                else
+                {
+                    yield return new("Resultado final.", false, [], []);
+                    yield return new(null, true, [], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                yield break;
+            }
             if (ToolCall is { } call && Requests.Count == 1)
             {
                 yield return new(null, true, [call], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);

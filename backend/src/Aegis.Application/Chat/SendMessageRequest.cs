@@ -22,6 +22,8 @@ public sealed class SendMessageRequest
     public bool AllowSilentIgnore { get; init; }
 
     public bool VoiceSegments { get; init; }
+    /// <summary>Typed chat with auto-speak: the text written before the first tool is saved and sent at once so it can be spoken.</summary>
+    public bool SpeakAnnouncement { get; init; }
     public bool IncludeWebResearchSources { get; init; }
 
     public Aegis.Application.Voice.VoicePlaybackInterruption? InterruptedPlayback { get; init; }
