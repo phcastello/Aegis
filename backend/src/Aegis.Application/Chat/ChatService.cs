@@ -247,12 +247,14 @@ public sealed class ChatService(
         var judgeExcluded = defer && direct && memory is not null
             ? await memory.FindContextExcludedAsync(conversation.Messages.Where(m => !pending.Superseded.Contains(m.Id)).Select(m => m.Id).ToArray(), cancellationToken)
             : new HashSet<Guid>();
+        var talk = defer && direct
+            ? VoiceDirectionGate.OngoingTalk(conversation.Messages
+                    .Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id) && !judgeExcluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
+                    .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(), userMessage.CreatedAt)
+            : [];
         var voiceDecision = defer && direct
             ? voiceDirection!.AttendAsync(
-                conversation.Messages
-                    .Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id) && !judgeExcluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
-                    .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id)
-                    .Select(message => (message.Role, message.Content)).ToList(),
+                talk,
                 userContent, turnToken)
             : null;
         var announced = false;
