@@ -31,6 +31,7 @@ const executable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || (() => {
   return join(base, dir, 'chrome-linux64/chrome');
 })();
 const browser = await chromium.launch({ executablePath: executable, headless: true });
+const recording = (kind, done, status = 'running', extra = {}) => ({ status, reason: status === 'stopped' ? 'stopped' : null, send: 'idle', sendable: false, record: { done, total: 30, block: Math.floor(done / 10) + 1, kind: ['calm', 'singing', 'heavy'][Math.floor(done / 10)] }, step: { kind, secondsLeft: 3, distance: 2, attempt: 1, attempts: 10, way: 1, ways: 3, ...extra } });
 const running = (kind, extra = {}) => ({ status: 'running', reason: null, send: 'idle', sendable: false, step: { kind, secondsLeft: 3, distance: 2, attempt: 1, attempts: 2, way: 2, ways: 4, ...extra } });
 
 try {
@@ -59,7 +60,7 @@ try {
         if (args.operation.startsWith('musicTest')) {
           if (args.operation !== 'musicTestState') window.sim.calls.push({ ...args });
           if (args.operation === 'musicTestStart') window.sim.music = { status: 'running', reason: null, send: 'idle', sendable: false, step: { kind: 'preparing', secondsLeft: 0, distance: 0, attempt: 0, attempts: 2, way: 1, ways: 4 } };
-          if (args.operation === 'musicTestStop') window.sim.music = { ...fixture, status: 'stopped', reason: 'stopped', result: { ...fixture.result, status: 'stopped', reason: 'stopped', ways: fixture.result.ways.slice(0, 1) } };
+          if (args.operation === 'musicTestStop' && !window.sim.music.record) window.sim.music = { ...fixture, status: 'stopped', reason: 'stopped', result: { ...fixture.result, status: 'stopped', reason: 'stopped', ways: fixture.result.ways.slice(0, 1) } };
           if (args.operation === 'musicTestSend') window.sim.music = { ...window.sim.music, send: 'sending' };
           return window.sim.music;
         }
@@ -185,6 +186,32 @@ try {
     await toggle.click();
     await page.waitForFunction(count => window.sim.calls.filter(c => c.operation === 'musicTestStop').length > count, stopsMid);
     assert.equal(await page.locator('.music-test').count(), 0);
+
+    // Recording calls with music: nothing starts before he accepts; blocks ask for the music; pause keeps the count and continues.
+    await toggle.click();
+    await page.getByRole('button', { name: 'Gravar chamadas com música', exact: true }).click();
+    await page.getByText('As gravações ficam só no seu servidor', { exact: false }).waitFor();
+    await page.getByText('Você apaga tudo em “Amostras e coleta”', { exact: false }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Começar a gravar' }).count(), 0);
+    assert.ok(!(await operations()).includes('musicTestRecord'));
+    await page.getByRole('button', { name: 'Aceito e quero gravar', exact: true }).click();
+    await sim(recording('preparing', 0));
+    await page.getByRole('button', { name: 'Começar a gravar', exact: true }).click();
+    await page.waitForFunction(() => window.sim.calls.some(c => c.operation === 'musicTestRecord'));
+    await sim(recording('block', 10, 'running', { distance: 2 }));
+    await page.getByText('Troque a música: com cantor', { exact: true }).waitFor({ timeout: 3000 });
+    await page.getByText('10 de 30 chamadas guardadas', { exact: true }).waitFor();
+    await sim(recording('call', 14, 'running', { distance: 3 }));
+    await page.getByText('Agora: diga “Aegis”', { exact: true }).waitFor({ timeout: 3000 });
+    await page.getByText('A 3 metros do celular. Bloco 2 de 3 · chamada 15 de 30', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Pausar', exact: true }).click();
+    await page.waitForFunction(() => window.sim.calls.some(c => c.operation === 'musicTestStop'));
+    await sim(recording('done', 14, 'stopped'));
+    await page.getByText('Pausado. A escuta da Aegis já voltou ao normal.', { exact: true }).waitFor({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Continuar', exact: true }).waitFor();
+    await shot('record-paused');
+    await sim({ status: 'idle', send: 'idle' });
+    await toggle.click();
 
     // Without the microphone permission or the model the test cannot start and says what to do.
     await page.evaluate(() => { window.sim.ready = { ...window.sim.ready, permissionGranted: false }; window.dispatchEvent(new Event('focus')); });

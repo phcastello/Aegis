@@ -67,6 +67,8 @@
   public java.lang.String handsFreeMusicTestStart(java.lang.String);
   public java.lang.String handsFreeMusicTestAnswer(java.lang.String);
   public java.lang.String handsFreeMusicTestStop(java.lang.String);
+  public java.lang.String handsFreeMusicTestRecord(java.lang.String);
+  public java.lang.String handsFreeMusicTestRecordEnd(java.lang.String);
   public java.lang.String handsFreeMusicTestSend(java.lang.String);
 }
 -keep class com.aegis.node.MicroWakeWordNative { *; }

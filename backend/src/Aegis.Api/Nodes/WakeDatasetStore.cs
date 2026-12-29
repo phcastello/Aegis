@@ -12,7 +12,8 @@ namespace Aegis.Api.Nodes;
 public sealed record WakeSample(int SchemaVersion, DateTimeOffset ActivatedAt, Guid GroupId, string Origin,
     string? AppVersion, long? Build, string? ModelVersion, string? ModelSha256,
     double? InstantaneousScore, double? DecisionScore, double? VerifierScore, string Sha256, byte[] Wav,
-    string Disposition = "candidate", string? PostSha256 = null, byte[]? PostWav = null, string? CommandDisposition = null);
+    string Disposition = "candidate", string? PostSha256 = null, byte[]? PostWav = null, string? CommandDisposition = null,
+    int? Block = null, int? Distance = null, string? MusicKind = null, double? Level = null, bool? WithCall = null);
 
 public sealed partial class WakeDatasetStore(IConfiguration configuration)
 {
@@ -26,7 +27,7 @@ public sealed partial class WakeDatasetStore(IConfiguration configuration)
     public async Task SaveAsync(Guid node, Guid eventId, WakeSample sample, CancellationToken ct)
     {
         if (node == Guid.Empty || eventId == Guid.Empty || sample.SchemaVersion != 1 ||
-            sample.GroupId == Guid.Empty || sample.ActivatedAt == default || sample.Origin is not ("wake_word" or "diagnostic") ||
+            sample.GroupId == Guid.Empty || sample.ActivatedAt == default || sample.Origin is not ("wake_word" or "diagnostic" or "music_aec") || !ValidMusicLabels(sample) ||
             sample.AppVersion?.Length > 96 || sample.ModelVersion?.Length > 160 || sample.Build is < 0 ||
             sample.ModelSha256 is { } hash && (hash.Length != 64 || !hash.All(Uri.IsHexDigit)) ||
             !Score(sample.InstantaneousScore) || !Score(sample.DecisionScore) || !Score(sample.VerifierScore) ||
@@ -80,6 +81,12 @@ public sealed partial class WakeDatasetStore(IConfiguration configuration)
     }
 
     private static bool Score(double? value) => value is null or (>= 0 and <= 1);
+
+    /// <summary>Calls recorded with music carry their labels; every other origin carries none.</summary>
+    private static bool ValidMusicLabels(WakeSample s) => s.Origin == "music_aec"
+        ? s.Block is >= 1 and <= 3 && s.Distance is >= 1 and <= 3 && s.MusicKind is "calm" or "singing" or "heavy" &&
+          s.Level is { } level && double.IsFinite(level) && level is >= -120 and <= 0 && s.WithCall is not null
+        : s.Block is null && s.Distance is null && s.MusicKind is null && s.Level is null && s.WithCall is null;
 
     private static bool ValidAudio(byte[]? data, string? hash, int maximum)
     {

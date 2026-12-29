@@ -97,3 +97,14 @@ test('the summary says when the music stopped mid-way or woke her alone, and onl
   const lost = summarize({ ...state.result, ways: [{ ...state.result.ways[0], unavailable: 'silenced' }] })[0].lines[0];
   assert.match(lost, /tomou o microfone/);
 });
+
+test('a recording state carries only counts and the kind of music asked for', async () => {
+  globalThis.window = {};
+  const calls = [];
+  mockIPC((command, args) => { calls.push(args); return { status: 'running', step: { kind: 'block', secondsLeft: 9, distance: 2, attempt: 1, attempts: 10, way: 2, ways: 3 }, record: { done: 10, total: 30, block: 2, kind: 'singing' } }; });
+  const state = await musicTest('musicTestRecord');
+  assert.deepEqual([calls[0].operation, state.mode, state.record.done, state.step.kind], ['musicTestRecord', 'record', 10, 'block']);
+  assert.throws(() => parseMusicTestState({ status: 'running', record: { done: 1, total: 30, block: 1, kind: 'a song title' } }));
+  assert.equal(parseMusicTestState({ status: 'idle' }).mode, 'test');
+  assert.match(reasonText('no_collection'), /Amostras e coleta/);
+});

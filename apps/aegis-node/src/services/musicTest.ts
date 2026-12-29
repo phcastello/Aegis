@@ -4,10 +4,10 @@ import { invoke } from '@tauri-apps/api/core';
 
 /** "Teste com música": numbers only. Audio never crosses this boundary. */
 export type MusicTestAnswer = 'same' | 'little' | 'much';
-export type MusicTestOperation = 'musicTestState' | 'musicTestStart' | 'musicTestStop' | 'musicTestSend' | 'musicTestAnswer';
+export type MusicTestOperation = 'musicTestState' | 'musicTestStart' | 'musicTestStop' | 'musicTestSend' | 'musicTestAnswer' | 'musicTestRecord' | 'musicTestRecordEnd';
 export type MusicTestStatus = 'idle' | 'ready' | 'running' | 'finished' | 'stopped' | 'failed';
 export type MusicTestSend = 'idle' | 'sending' | 'sent' | 'failed';
-export type MusicTestStepKind = 'preparing' | 'opening' | 'settle' | 'music' | 'prompt' | 'call' | 'pause' | 'question' | 'finishing' | 'done';
+export type MusicTestStepKind = 'preparing' | 'opening' | 'settle' | 'music' | 'prompt' | 'call' | 'block' | 'pause' | 'question' | 'finishing' | 'done';
 
 export interface MusicTestStep { kind: MusicTestStepKind; secondsLeft: number; distance: number; attempt: number; attempts: number; way: number; ways: number }
 export interface MusicTestCall { distance: number; attempt: number; rmsDb: number; peakDb: number; detectorPeak: number; verifierScore: number | null; wouldWake: boolean }
@@ -19,11 +19,13 @@ export interface MusicTestWay {
 }
 export interface MusicTestReference { consent: boolean; hits: number; tries: number; rmsDb: number | null }
 export interface MusicTestResult { schemaVersion: 1; status: string; reason: string | null; ways: MusicTestWay[]; reference: MusicTestReference | null; restoreFailed: boolean; restored: Record<string, boolean> | null }
-export interface MusicTestState { status: MusicTestStatus; reason: string | null; step: MusicTestStep | null; send: MusicTestSend; sendable: boolean; result: MusicTestResult | null }
+/** Progress of "Gravar chamadas com música": only counts and the kind of music asked for. */
+export interface MusicRecordProgress { done: number; total: number; block: number; kind: 'calm' | 'singing' | 'heavy' }
+export interface MusicTestState { mode: 'test' | 'record'; record: MusicRecordProgress | null; status: MusicTestStatus; reason: string | null; step: MusicTestStep | null; send: MusicTestSend; sendable: boolean; result: MusicTestResult | null }
 
 const STATUSES: readonly string[] = ['idle', 'ready', 'running', 'finished', 'stopped', 'failed'];
 const SENDS: readonly string[] = ['idle', 'sending', 'sent', 'failed'];
-const STEPS: readonly string[] = ['preparing', 'opening', 'settle', 'music', 'prompt', 'call', 'pause', 'question', 'finishing', 'done'];
+const STEPS: readonly string[] = ['preparing', 'opening', 'settle', 'music', 'prompt', 'call', 'block', 'pause', 'question', 'finishing', 'done'];
 const WAYS: readonly string[] = ['mic', 'voice_recognition', 'communication_aec', 'communication_aec_mode'];
 
 export class MusicTestError extends Error { constructor() { super('invalid_response'); } }
@@ -70,7 +72,11 @@ export function parseMusicTestState(value: unknown): MusicTestState {
   if (!STATUSES.includes(String(row.status))) bad();
   const send = row.send === undefined ? 'idle' : String(row.send);
   if (!SENDS.includes(send)) bad();
+  const rec = row.record === undefined || row.record === null ? null : record(row.record);
+  if (rec && !['calm', 'singing', 'heavy'].includes(String(rec.kind))) bad();
   return {
+    mode: rec ? 'record' : 'test',
+    record: rec ? { done: finite(rec.done), total: finite(rec.total), block: finite(rec.block), kind: rec.kind as MusicRecordProgress['kind'] } : null,
     status: row.status as MusicTestStatus, reason: typeof row.reason === 'string' ? row.reason : null,
     step: row.step === undefined || row.step === null ? null : step(row.step), send: send as MusicTestSend,
     sendable: row.sendable === true, result: row.result === undefined || row.result === null ? null : result(row.result)
@@ -84,6 +90,8 @@ export async function musicTest(operation: MusicTestOperation, answer?: MusicTes
 
 const REASONS: Record<string, string> = {
   no_music: 'Não ouvi música tocando neste celular. Ponha a música para tocar e comece de novo.',
+  no_collection: 'A coleta de amostras está desligada. Ligue em “Amostras e coleta” e comece de novo.',
+  capture_failed: 'O microfone parou de responder. Suas chamadas já gravadas ficaram guardadas; continue quando quiser.',
   no_permission: 'Falta permitir o microfone. Volte às configurações das mãos livres e toque em “Permitir microfone”.',
   microphone_muted: 'O microfone do celular está desligado. Ligue e comece de novo.',
   in_call: 'O celular está em chamada ou em outro uso do áudio. Termine e comece de novo.',
@@ -91,6 +99,8 @@ const REASONS: Record<string, string> = {
   no_model: 'O modelo da palavra “Aegis” não está instalado. Importe o modelo nas configurações das mãos livres.',
   left: 'O teste parou porque você saiu da tela ou a tela apagou. Tudo voltou ao normal.',
   stopped: 'Teste parado. Tudo voltou ao normal.',
+  effect_lost: 'O cancelador de eco do celular parou. Nada foi gravado errado; continue quando quiser.',
+  silenced: 'Outro aplicativo pegou o microfone. Continue quando ele largar.',
   unexpected: 'Algo deu errado no meio do teste. Tudo voltou ao normal; pode tentar de novo.'
 };
 export function reasonText(code: string | null): string { return REASONS[code ?? ''] ?? REASONS.unexpected; }
