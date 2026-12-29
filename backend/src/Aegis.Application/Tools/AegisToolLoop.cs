@@ -29,9 +29,10 @@ public sealed class AegisToolLoop(
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
     // Sent once the research time ends: the model keeps the turn and its findings, without research tools.
     private const string ResearchStoppedNote = "O tempo de pesquisa terminou e as ferramentas de pesquisa web foram desligadas neste turno. " +
-        "Responda com o que já encontrou e confirmou, diga em uma frase o que não conseguiu confirmar e não anuncie novas buscas.";
+        "Responda com o que já encontrou e confirmou, diga em uma frase o que não conseguiu confirmar e não anuncie novas buscas. " +
+        "Escreva depressa e sem rodeios: não revise nem refaça a pesquisa.";
     private const string ResearchStoppedAskNote = ResearchStoppedNote +
-        " Depois dessa frase, pergunte se o usuário quer uma pesquisa mais aprofundada, como última frase.";
+        " Se ficou algo relevante sem confirmar, termine perguntando se o usuário quer uma pesquisa mais aprofundada, como última frase; se não faltou nada, não pergunte.";
     public const string ResearchLimitState = "limit";
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,

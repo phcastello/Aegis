@@ -41,7 +41,16 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         AttachmentVideoTool.Guidance;
 
     private const string VoiceIntroduction =
-        " O pedido veio por voz e a resposta completa será falada. " + HandsFreeReply.DeliveryGuidance;
+        " O pedido veio por voz e a resposta será falada. " + HandsFreeReply.DeliveryGuidance;
+
+    // Marks where the spoken answer ends; what follows is kept for the follow-up, never spoken.
+    internal const string NotesMarker = "[[ANOTACOES]]";
+
+    private const string SpokenBrief =
+        " A resposta falada deve ser curta, como uma pessoa diria em 20 a 30 segundos mesmo que vários assuntos tenham sido pedidos: " +
+        "primeiro o que Pedro mais precisa saber, depois ofereça continuar com o resto. Só alongue se ele pediu detalhes ou a lista completa. " +
+        "Depois da resposta falada, escreva uma linha com " + NotesMarker + " e, abaixo dela, o que encontrou e não coube na fala " +
+        "(fatos, números, fontes), para responder a perguntas seguintes sem nova pesquisa.";
 
     private const string WebVoiceIntroduction =
         " Inclua as citações nativas no texto. Evite listas só de referências e instruções para abrir o aplicativo.";
@@ -51,6 +60,14 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         role = "user",
         content = "[python_tool_brief_redacted]"
     });
+
+    internal static (string Spoken, string? Notes) SplitNotes(string text)
+    {
+        var at = text.IndexOf(NotesMarker, StringComparison.Ordinal);
+        if (at < 0) return (text, null);
+        var notes = text[(at + NotesMarker.Length)..].Trim();
+        return (text[..at].TrimEnd(), notes.Length == 0 ? null : notes);
+    }
 
     public async Task<bool> ProcessNextAsync(CancellationToken stoppingToken)
     {
@@ -90,7 +107,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             if (containsAttachments) instructions += "\n" + ChatAttachmentContent.Guidance +
                 " Ao comparar um anexo com fontes externas, pesquise somente informações públicas e faça a comparação no contexto privado.";
             if (attachments.HasHistoricalImages) instructions += "\n" + ChatAttachmentContent.HistoricalImageGuidance;
-            if (job.IsHandsFree) instructions += VoiceIntroduction + (job.IsPython || job.IsVideo ? "" : WebVoiceIntroduction);
+            if (job.IsHandsFree) instructions += VoiceIntroduction + (job.IsPython || job.IsVideo ? "" : WebVoiceIntroduction + SpokenBrief);
             var developerInput = JsonSerializer.SerializeToElement(new { role = "developer", content = instructions });
             var briefInput = JsonSerializer.SerializeToElement(new { role = "user", content = job.Content });
             var userInput = attachments.Files.Count > 0 ? attachments.UserInput(job.Content) : briefInput;
@@ -128,7 +145,9 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
                 // The stop is persisted on the answer, so the next turn knows this research ended at its limit.
                 var stopped = context.Receipts.Where(receipt => receipt.State == AegisToolLoop.ResearchLimitState).ToList();
                 var metadata = stopped.Count > 0 ? ToolReceipts.Merge(chunk.MetadataJson, stopped) : chunk.MetadataJson;
-                await store.CompleteAsync(job, new ResearchJobResult(content.ToString(), chunk.Model,
+                var (spoken, notes) = SplitNotes(content.ToString());
+                if (notes is not null) metadata = ToolReceipts.MergeNotes(metadata, notes);
+                await store.CompleteAsync(job, new ResearchJobResult(spoken, chunk.Model,
                     metadata, JobAudit(chunk.AuditData)),
                     jobCancellation.Token, artifacts);
                 return true;
