@@ -30,7 +30,7 @@ object NodeUpdateTrace {
  private val opened=java.util.concurrent.atomic.AtomicBoolean()
  private fun prefs(c:Context)=c.applicationContext.getSharedPreferences("aegis-update-v1",Context.MODE_PRIVATE)
  fun read(c:Context):JSONArray=synchronized(lock){json(parse(prefs(c).getString("trace",null)))}
- fun clear(c:Context){synchronized(lock){ids.clear();stage.clear();prefs(c).edit().remove("trace").commit()}}
+ fun clear(c:Context){synchronized(lock){epoch++;ids.clear();stage.clear();prefs(c).edit().remove("trace").commit()}}
  // Written at once: a successful install kills the process.
  fun add(c:Context,event:String,arg:String="",now:Long=System.currentTimeMillis()){
   synchronized(lock){
