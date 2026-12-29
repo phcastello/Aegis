@@ -109,7 +109,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         val runtime=NodeHandsFree.runtime(context)
         val previousSession=boundSession
         boundSession=if(args?.getBoolean("activation")==true)args.getString("sessionId") else runtime.activateFromAssistant() ?: runtime.activeSessionToken()
-        if(args?.getBoolean("activation")==true && boundSession!=runtime.activeSessionToken()){finishQuietly();return}
+        if(args?.getBoolean("activation")==true && boundSession!=runtime.activeSessionToken()){runtime.noteResearchPanel(boundSession,"onshow_token_mismatch");finishQuietly();return}
         if(previousSession!=boundSession){displayedState="";partialRequestId=null;partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE}
         presentation.begin(boundSession)
         updatePlaybackAccessibility(null)
@@ -134,8 +134,9 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         visualizer?.show(this,boundSession)
         val activationToken=boundSession
         if(args?.getBoolean("activation")==true && activationToken!=null) {
+            runtime.noteResearchPanel(activationToken,"onshow");drawPending=activationToken
             visualizer?.observeFirstDraw { drawnAt ->
-                if(visible && current===this && boundSession==activationToken)runtime.noteWakePanelPresented(activationToken,drawnAt)
+                if(visible && current===this && boundSession==activationToken){drawPending=null;runtime.noteResearchPanel(activationToken,"drawn");runtime.noteWakePanelPresented(activationToken,drawnAt)}
             }
         }
         refresh(runtime.presentationStatus())
@@ -278,7 +279,8 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         return Runnable{if(current===this && presentation.isCurrent(snapshot))finishQuietly()}
     }
     internal fun finishQuietly(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;finish()}
-    private fun stopVisuals(){presentation.end();removeOutsideDismissal();updatePlaybackAccessibility(null);main.removeCallbacks(dismissError);HandsFreePanelSignal.detach(this);visualizer?.hide()}
+    private var drawPending:String?=null
+    private fun stopVisuals(){presentation.end();removeOutsideDismissal();updatePlaybackAccessibility(null);main.removeCallbacks(dismissError);HandsFreePanelSignal.detach(this);visualizer?.hide();drawPending?.let{NodeHandsFree.runtime(context).noteResearchPanel(it,"closed_before_draw")};drawPending=null}
     override fun onHide(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;super.onHide()}
     override fun onDestroy(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;super.onDestroy()}
     companion object {@Volatile internal var current:NodeVoiceInteractionSession?=null}
