@@ -123,6 +123,15 @@ No benchmark de 151 casos com texto (`utterance-directedness-terra-bench.json`),
 
 O juiz principal é o modelo de chat (Claude Sonnet 5.5). Medido no modelo real, sozinho, com 24 pedidos cada: o Sonnet levou de 0,49 a 1,74 s (uma amostra em streaming levou 4,19 s) e o Haiku 5.5 levou de 0,37 a 0,82 s. Em uma sessão, o juiz Sonnet passou do limite de 1,5 s em 6 de 15 turnos, mesmo com o segundo pedido idêntico (hedge). Na base de 151 falas rotuladas, o Sonnet acertou 150 (81 de 82 legítimas atendidas e 69 de 69 alheias ignoradas) e o Haiku acertou 145 (80 de 82 e 65 de 69). Por isso o Sonnet continua como juiz. A segunda opinião do Haiku roda em paralelo, só na rota Anthropic, e decide apenas quando o juiz principal não respondeu dentro de 1,5 s. Se a segunda opinião também não tiver veredito nesse prazo, a fala é atendida.
 
+### Primeira fala e conversa em andamento (v0.10.0)
+
+O padrão antigo era atender na dúvida, e pedaços de conversas alheias passavam. Agora há duas orientações:
+
+- **Primeira fala** (sem mensagem nos últimos 5 minutos): exige pedido, pergunta ou alguém puxando conversa com ela. Uma resposta solta, como "sim" ou "tá bom", é captura errada.
+- **Conversa em andamento:** respostas, reações e continuações curtas são atendidas.
+
+Medido com o modelo real (Sonnet 5.6, esforço baixo, falas inventadas, metade cortada no meio). Com 96 falas iguais nas duas versões: antes, 40/40 legítimas e 32/56 alheias descartadas. A bancada nova tem 328 falas: na primeira fala, 87/89 atendidas e 139/145 descartadas; em conversa, 61/61 e 33/33. Oito respostas passaram do limite de 1,5 s, e nesse caso ela atende.
+
 ### Limites
 
 - O texto do juiz foi ajustado enquanto eu olhava este mesmo benchmark. Por isso a pontuação dele é otimista.

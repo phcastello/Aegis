@@ -120,7 +120,7 @@ public sealed class VoiceDirectionSecondOpinionTests
         await Gate(model, second, TimeSpan.FromSeconds(5)).AttendAsync(recent, "agora", CancellationToken.None);
 
         var call = Assert.Single(second.Calls);
-        Assert.Equal(HandsFreeDirection.GateInstructions, call.Instructions);
+        Assert.Equal(HandsFreeDirection.GateInstructions(true), call.Instructions);
         Assert.Equal(VoiceDirectionGate.GateInput(recent, "agora"), call.Input);
     }
 

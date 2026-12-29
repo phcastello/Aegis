@@ -1,5 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
+using Aegis.Domain.Entities;
 using System.Text.Json;
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
@@ -136,13 +137,35 @@ public sealed class VoiceDirectionGateTests
     }
 
     [Fact]
+    public async Task TheFirstWordsAreJudgedMoreStrictlyThanAnAnswerToHer()
+    {
+        var model = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));
+        await Gate(model).AttendAsync([], "Sim.", CancellationToken.None);
+        await Gate(model).AttendAsync([("assistant", "Quer que eu marque?")], "Sim.", CancellationToken.None);
+        Assert.Contains("PRIMEIRA fala", model.Requests[0].Request.Instructions);
+        Assert.DoesNotContain("PRIMEIRA fala", model.Requests[1].Request.Instructions);
+        Assert.Contains("conversa em andamento com ela, mostrada", model.Requests[1].Request.Instructions);
+    }
+
+    [Fact]
+    public void AnOldConversationIsNotAnOngoingTalk()
+    {
+        var conversation = new Conversation(Conversation.DefaultTitle);
+        var message = conversation.AddMessage("assistant", "Quer que eu marque?");
+        var last = message.UpdatedAt > message.CreatedAt ? message.UpdatedAt : message.CreatedAt;
+        Assert.Single(VoiceDirectionGate.OngoingTalk([message], last + TimeSpan.FromMinutes(4)));
+        Assert.Empty(VoiceDirectionGate.OngoingTalk([message], last + TimeSpan.FromMinutes(6)));
+        Assert.Empty(VoiceDirectionGate.OngoingTalk([], last));
+    }
+
+    [Fact]
     public async Task TheRequestHasNoToolsAndTheGateInstructions()
     {
         var model = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));
         await Gate(model).AttendAsync([("user", "antes")], "agora", CancellationToken.None);
         var request = Assert.Single(model.Requests);
         Assert.Empty(request.Tools);
-        Assert.Equal(HandsFreeDirection.GateInstructions, request.Request.Instructions);
+        Assert.Equal(HandsFreeDirection.GateInstructions(true), request.Request.Instructions);
         Assert.Equal(VoiceDirectionGate.GateInput([("user", "antes")], "agora"), request.Request.Input);
     }
 
@@ -150,10 +173,9 @@ public sealed class VoiceDirectionGateTests
     [InlineData("Mãe, você viu minhas chaves?")]
     [InlineData("Oi, mãe")]
     [InlineData("Obrigado a todos os passageiros da companhia")]
-    public void EveryForeignAddresseeExampleIsInTheGateInstructions(string example)
+    public void EveryForeignAddresseeExampleIsInTheMainGuidance(string example)
     {
         Assert.Contains(example, HandsFreeDirection.Guidance);
-        Assert.Contains(example, HandsFreeDirection.GateInstructions);
     }
 
     private static VoiceDirectionGate Gate(IAegisModelClient model, TimeSpan? timeLimit = null, TimeSpan? hedgeAfter = null) =>
