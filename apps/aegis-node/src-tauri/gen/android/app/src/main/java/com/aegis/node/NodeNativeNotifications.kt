@@ -140,7 +140,7 @@ object NodeNativeNotifications {
               .setContentTitle(title).setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body))
               .setContentIntent(click).setAutoCancel(true).setOnlyAlertOnce(true)
             if (conversation != null) builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            if(reminder!=null) NodeReminderActions.addButtons(context,builder,reminder)
+            if(reminder!=null) NodeReminderActions.addButtons(context,builder,reminder,title,body)
             builder.build()
           }
           try {
