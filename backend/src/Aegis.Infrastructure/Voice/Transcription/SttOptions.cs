@@ -16,7 +16,7 @@ public sealed class SttOptions : ITranscriptionSettings
     public string Language { get; set; } = "por";
     public int TimeoutSeconds { get; set; } = 30;
     public int MaxAudioBytes { get; set; } = 20 * 1024 * 1024;
-    public int MaxRecordingSeconds { get; set; } = 90;
+    public int MaxRecordingSeconds { get; set; } = 125;
     public int MaxKeyterms { get; set; } = 80;
     public string Keyterms { get; set; } = "Aegis;oito;às oito;Qdrant;TTS;STT;GPU;CPU";
 }

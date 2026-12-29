@@ -46,6 +46,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     private val main=Handler(Looper.getMainLooper())
     private var label:TextView?=null
     private var partial:TextView?=null
+    private var notice:TextView?=null
     private var card:View?=null
     private var visualizer:HandsFreePanelView?=null
     private var visible=false
@@ -89,6 +90,10 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
             visibility=View.GONE;setPadding(0,dp(8),0,0)
             accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_NONE
         }.also{panel.addView(it,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT))}
+        notice=TextView(context).apply{
+            textSize=12f;setTextColor(0xff8c97ad.toInt());gravity=Gravity.CENTER;visibility=View.GONE;setPadding(0,dp(4),0,0)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.also{panel.addView(it,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT))}
         root.addView(panel,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.WRAP_CONTENT,Gravity.BOTTOM))
         ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
             val safe=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -105,7 +110,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         val previousSession=boundSession
         boundSession=if(args?.getBoolean("activation")==true)args.getString("sessionId") else runtime.activateFromAssistant() ?: runtime.activeSessionToken()
         if(args?.getBoolean("activation")==true && boundSession!=runtime.activeSessionToken()){finishQuietly();return}
-        if(previousSession!=boundSession){displayedState="";partialRequestId=null;partial?.text="";partial?.visibility=View.GONE}
+        if(previousSession!=boundSession){displayedState="";partialRequestId=null;partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE}
         presentation.begin(boundSession)
         updatePlaybackAccessibility(null)
         current=this
@@ -206,7 +211,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     internal fun refresh(state:String) {
         if(!presentation.refresh(state))return
         presentation.outputHeld = NodeHandsFree.runtime(context).outputHeld()
-        if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
+        if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
         displayedState=state
         updateErrorLabel();visualizer?.state(presentation.state)
         val token = boundSession
@@ -235,6 +240,11 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         label?.visibility=if(text!=null)View.VISIBLE else View.GONE
     }
 
+    /** A discreet line under the transcript (the last seconds of a long speech). It goes away with the state. */
+    internal fun showNotice(token:String,text:String) {
+        if(boundSession!=token || !visible)return
+        notice?.text=text;notice?.visibility=View.VISIBLE
+    }
     internal fun showPartial(token:String,requestId:String,text:String) {
         if(boundSession!=token || !visible || displayedState !in setOf("capturing","continuation"))return
         if(partialRequestId==null)partialRequestId=requestId
@@ -256,7 +266,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     internal fun finishIfSession(token:String,immediate:Boolean=false,failed:Boolean=false,why:String?=null) {
         if(boundSession!=token)return
         if(presentation.delayClose(immediate,failed,why)){
-            partial?.text="";partial?.visibility=View.GONE;HandsFreePanelSignal.reset(this)
+            partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE;HandsFreePanelSignal.reset(this)
             updatePlaybackAccessibility(null)
             updateErrorLabel();visualizer?.state(presentation.state)
             updateScreenPolicy()

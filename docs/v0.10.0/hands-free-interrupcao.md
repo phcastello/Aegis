@@ -7,8 +7,13 @@ falso em `NodeHandsFreePauseDecisionTest`.
 
 ## Limites da pausa
 
-- Enquanto a voz dele está sendo capturada, ela fica quieta, até o limite atual
-  de 20 s de captura. Ela nunca fala por cima dele.
+- Enquanto a voz dele está sendo capturada, ela fica quieta, até o limite da captura:
+  20 s, ou até 2 minutos quando a checagem de fala longa (perto de 15 s) diz que a fala é para ela; se não for
+  para ela, a captura é descartada na hora. A captura sobre a voz dela (e a feita enquanto ela pensa) segue o mesmo
+  limite, julgando o áudio até ali com uma transcrição à parte. Ver [fala longa](../v0.8.0/hands-free.md).
+- Se ele fala de novo enquanto ela ainda pensa, as duas partes viram uma só mensagem (o texto da primeira vai junto, o
+  servidor cancela a primeira resposta). Uma primeira parte longa ainda em transcrição espera até um terço da sua
+  duração a mais antes de desistir de juntar.
 - O relógio de decisão começa quando ele para de falar: no máximo 4 s para
   transcrever e classificar. Depois disso a resposta continua.
 - Se não houve fala (ruído), a resposta continua 2 s depois do último som de voz.

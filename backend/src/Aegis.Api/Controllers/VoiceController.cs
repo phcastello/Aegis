@@ -58,6 +58,27 @@ public sealed class VoiceController(
         }
     }
 
+    /// <summary>Silent check of long speech: was this said to her? Only a verdict goes back; the text is not kept or logged.</summary>
+    [HttpPost("direction")]
+    [Authorize(Policy = "NodeManagement")]
+    [EnableRateLimiting("node-voice-activation")]
+    [RequestSizeLimit(40_000)]
+    public async Task<ActionResult<VoiceDirectionVerdict>> CheckDirection(
+        VoiceDirectionCheckRequest request, [FromServices] VoiceDirectionCheck check, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.ConversationId == Guid.Empty || string.IsNullOrWhiteSpace(request.Text)) return BadRequest(new { error = "text is required" });
+        try
+        {
+            var outcome = await check.JudgeAsync(request.ConversationId, request.Text, ct);
+            return Ok(new VoiceDirectionVerdict(outcome switch
+            {
+                VoiceDirectionOutcome.Directed => "directed", VoiceDirectionOutcome.NotDirected => "not_directed", _ => "unavailable"
+            }));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Ok(new VoiceDirectionVerdict("unavailable")); }
+    }
+
     /// <summary>The phone or a computer tells the conversation that a spoken answer was never heard past this position.</summary>
     [HttpPost("unheard")]
     [Authorize(Policy = "NodeManagement")]
@@ -251,3 +272,7 @@ public sealed class VoiceController(
 }
 
 public sealed record UnheardPlaybackRequest(Guid ConversationId, VoicePlaybackInterruption Playback);
+
+public sealed record VoiceDirectionCheckRequest(Guid? ConversationId, string? Text);
+
+public sealed record VoiceDirectionVerdict(string Verdict);

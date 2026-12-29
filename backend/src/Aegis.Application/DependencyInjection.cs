@@ -78,6 +78,7 @@ public static class DependencyInjection
         services.AddSingleton<IActiveTurnRegistry, ActiveTurnRegistry>();
         services.AddSingleton<VoiceInterruptionReceipts>();
         services.AddScoped<VoiceInterruptionDecisionService>();
+        services.AddScoped<VoiceDirectionCheck>();
         services.AddScoped<IConversationTitleService, ConversationTitleService>();
         services.AddScoped<IMessageFeedbackService, MessageFeedbackService>();
         services.AddScoped<CalendarToolContextService>();

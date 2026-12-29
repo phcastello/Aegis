@@ -289,6 +289,112 @@ public sealed class RealtimeTranscriptionTests
         Assert.Single(seen.ToArray().Where(commit => commit));
     }
 
+    // Long speech: a provider that answers each commit in order with the next text of the script.
+    private static Func<WebSocket, Task> Scripted(List<bool> commits, params string[] texts) => async socket => {
+        var next = 0;
+        while (true)
+        {
+            var message = await Read(socket);
+            if (!message.GetProperty("commit").GetBoolean()) continue;
+            commits.Add(true);
+            await Send(socket, new { message_type = "committed_transcript", text = texts[next++] });
+        }
+    };
+
+    [Fact]
+    public async Task CheckpointsLetACommandPastTwentyThreeSecondsAndTheTextsAreJoinedInOrder()
+    {
+        var commits = new List<bool>();
+        await using var fixture = await Host(Scripted(commits, "primeira parte", "segunda parte", "terceira parte"));
+        using var client = await fixture.Connect();
+        Assert.True((await Read(client)).GetProperty("longSpeech").GetBoolean());
+        for (var i = 0; i < 6; i++) await Audio(client, 64000);
+        await Send(client, new { type = "checkpoint" });
+        var first = await Read(client);
+        Assert.Equal("checkpoint", first.GetProperty("type").GetString());
+        Assert.Equal("primeira parte", first.GetProperty("text").GetString());
+        // 12 s + 28 s + 28 s is far past the 23 s of one plain command, and still one turn.
+        for (var i = 0; i < 14; i++) await Audio(client, 64000);
+        await Send(client, new { type = "checkpoint" });
+        Assert.Equal("primeira parte segunda parte", (await Read(client)).GetProperty("text").GetString());
+        for (var i = 0; i < 14; i++) await Audio(client, 64000);
+        await Commit(client);
+        var final = await Read(client);
+        Assert.Equal("final", final.GetProperty("type").GetString());
+        Assert.Equal("primeira parte segunda parte terceira parte", final.GetProperty("text").GetString());
+        Assert.Equal(3, commits.Count);
+    }
+
+    [Fact]
+    public async Task TheFinalCommitBeforeTheCheckpointAnswerStillWaitsForBothAnswersInOrder()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await Host(async socket => {
+            await Read(socket); await Read(socket); // audio, checkpoint commit: no answer yet
+            await Read(socket); await Read(socket); // audio, final commit
+            gate.SetResult();
+            await Send(socket, new { message_type = "committed_transcript", text = "começo" });
+            await Send(socket, new { message_type = "committed_transcript", text = "fim" });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000); await Send(client, new { type = "checkpoint" });
+        await Audio(client, 64000); await Commit(client);
+        await gate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("checkpoint", (await Read(client)).GetProperty("type").GetString());
+        var final = await Read(client);
+        Assert.Equal("final", final.GetProperty("type").GetString());
+        Assert.Equal("começo fim", final.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task ALastSegmentTooShortForTheProviderEndsWithTheCheckpointText()
+    {
+        var commits = new List<bool>();
+        await using var fixture = await Host(Scripted(commits, "só isto"));
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000); await Send(client, new { type = "checkpoint" }); await Read(client);
+        await Audio(client, 1000); await Commit(client);
+        var final = await Read(client);
+        Assert.Equal("só isto", final.GetProperty("text").GetString());
+        Assert.Single(commits);
+    }
+
+    [Fact]
+    public async Task ACheckpointWithTooLittleAudioIsAnsweredLocallyAndCheckSessionsRefuseIt()
+    {
+        var commits = new List<bool>();
+        await using var fixture = await Host(Scripted(commits, "x"));
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 1000); await Send(client, new { type = "checkpoint" });
+        var skipped = await Read(client);
+        Assert.True(skipped.GetProperty("skipped").GetBoolean());
+        Assert.Equal("", skipped.GetProperty("text").GetString());
+        Assert.Empty(commits);
+        using var check = await fixture.Connect(check: true); await Read(check);
+        await Send(check, new { type = "checkpoint" });
+        Assert.Equal("invalid_commit", (await Read(check)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task APlainCommandKeepsItsTwentyThreeSecondsAndALongSessionHasItsOwnCeiling()
+    {
+        await using var fixture = await Host(Scripted([], "a", "b", "c", "d", "e", "f", "g"));
+        using var plain = await fixture.Connect(); await Read(plain);
+        for (var i = 0; i < 12; i++) await Audio(plain, 64000);
+        Assert.Equal("audio_limit_exceeded", (await Read(plain)).GetProperty("code").GetString());
+        using var long_ = await fixture.Connect(); await Read(long_);
+        for (var segment = 0; segment < 4; segment++)
+        {
+            for (var i = 0; i < (segment == 0 ? 10 : 15); i++) await Audio(long_, 64000);
+            await Send(long_, new { type = "checkpoint" });
+            Assert.Equal("checkpoint", (await Read(long_)).GetProperty("type").GetString());
+        }
+        // 110 s are in; 16 s more pass the 125 s of one turn.
+        for (var i = 0; i < 8; i++) await Audio(long_, 64000);
+        Assert.Equal("audio_limit_exceeded", (await Read(long_)).GetProperty("code").GetString());
+    }
+
     [Fact]
     public async Task ProviderThrottlingIsMappedToItsOwnSanitizedCode()
     {

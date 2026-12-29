@@ -232,7 +232,9 @@ internal class HandsFreeBargeInCapture internal constructor(
     /** When set, a voice-like sound does not pause her until a real word is heard; null keeps the old immediate pause. */
     private val wordCheck: HandsFreeWordCheck? = null,
     /** Per interruption, no text: the reason she stopped, ms from his first sound to the stop, ms of audio kept from before the check that decided. */
-    private val onStop: (String, Long, Long) -> Unit = { _, _, _ -> }
+    private val onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+    /** Long speech: judges the audio so far near 15 s. Null keeps the 20 s limit. */
+    private val longHost: HandsFreeLongSpeechHost? = null
 ):AutoCloseable {
     constructor(
         audio:AudioRecord,
@@ -254,7 +256,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         outputHeld: () -> Boolean = { false },
         speechVeto: () -> Boolean = { false },
         wordCheck: HandsFreeWordCheck? = null,
-        onStop: (String, Long, Long) -> Unit = { _, _, _ -> }
+        onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+        longHost: HandsFreeLongSpeechHost? = null
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -275,7 +278,7 @@ internal class HandsFreeBargeInCapture internal constructor(
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
         onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit,
-        wordCheck = wordCheck, onStop = onStop)
+        wordCheck = wordCheck, onStop = onStop, longHost = longHost)
 
     constructor(
         audio:AudioRecord,
@@ -291,7 +294,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         turnMarkLimit: Int = 36,
         speechVeto: () -> Boolean = { false },
         wordCheck: HandsFreeWordCheck? = null,
-        onStop: (String, Long, Long) -> Unit = { _, _, _ -> }
+        onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+        longHost: HandsFreeLongSpeechHost? = null
     ):this(AndroidInput(audio,inputUsable,{audio.release()},onMediaFilterClosed),
         {_,_,_->HandsFreeBargeInEvidence.INDEPENDENT},{null},{0},{},
         stillCurrent,onSpeech,{
@@ -302,7 +306,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 override fun close()=native.close()
             }
         },onProbeResult=onProbeResult,onAvailabilityChanged=onAvailabilityChanged,voicePathReady={true},onCommandFrame=onCommandFrame,
-        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit,wordCheck=wordCheck,onStop=onStop)
+        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit,wordCheck=wordCheck,onStop=onStop,longHost=longHost)
     private val lifecycle=AtomicInteger(0) // new, started, closing, released
     private val stopping=AtomicBoolean(false)
     private val accepted=AtomicBoolean(false)
@@ -418,6 +422,7 @@ internal class HandsFreeBargeInCapture internal constructor(
         var onset:HandsFreeBargeInOnset?=null
         var command:ShortArray?=null
         var state:HandsFreeCommandCapture?=null
+        var longSpeech:HandsFreeLongSpeech?=null;var longNotice=false
         var candidate:BargeInCommand?=null
         var trace:HandsFreeTurnLatency?=null
         var lastHead:Long?=null
@@ -659,6 +664,12 @@ internal class HandsFreeBargeInCapture internal constructor(
                             initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor,relativeFloor=0.06)
                         state=created
+                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({_->
+                            // A snapshot of what was said so far is judged apart from this thread, which keeps listening.
+                            val wav=handsFreeWav(created.pcm,created.length)
+                            Thread({try{longSpeech?.verdict(host.judge(wav))}finally{wav.fill(0)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                            true
+                        },plainCommits=false)};longNotice=false
                         trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         created.lastActiveEndSample?.let{lastActiveAt=now-(created.length-it)*1000L/16000}
                         voiceRun.reset();mechanical.reset();recoveredSamples=0;unjudged=false
@@ -731,12 +742,19 @@ internal class HandsFreeBargeInCapture internal constructor(
                         if(!accept(step.reason.ifEmpty{"word"},checkPeak,now))break
                     } else continue
                 }
-                if(ended || now-checkNotNull(decisionAt)>=20000L) {
+                longSpeech?.let{ls->
+                    val step=ls.step(capture.length,capture.quietSamples,true)
+                    capture.extendLimit(ls.limit)
+                    if(step==HandsFreeLongSpeech.Step.DISCARD){outcome=HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND;break}
+                    if(step==HandsFreeLongSpeech.Step.END)ended=true
+                    if(!longNotice && ls.warning(capture.length)){longNotice=true;try{longHost?.warn()}catch(_:Exception){}}
+                }
+                if(ended || now-checkNotNull(decisionAt)>=capture.limit/16L) {
                     if(capture.hasUsefulAudio) {
                         val timing=checkNotNull(trace)
                         lastActiveAt?.let{timing.markAt("last_vad_active_frame_estimated",it)}
                         timing.markAt("endpoint_completed",now);timing.mark("wav_prepare_started")
-                        val wav=handsFreeWav(checkNotNull(command),capture.transcriptionLength);timing.mark("wav_ready")
+                        val wav=handsFreeWav(capture.pcm,capture.transcriptionLength);timing.mark("wav_ready")
                         candidate=BargeInCommand(wav,timing)
                     } else {
                         outcome = HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND
@@ -762,7 +780,7 @@ internal class HandsFreeBargeInCapture internal constructor(
             if (!accepted.get()) ambiguousDetection?.let { (floorRms, peakRms) ->
                 reportDetection("ambiguous", floorRms, peakRms)
             }
-            onset?.clear();frame.fill(0);command?.fill(0)
+            onset?.clear();frame.fill(0);command?.fill(0);state?.pcm?.fill(0)
             releaseInput()
             synchronized(deliveryLock) {
                 if (!releaseSucceeded.get()) outcome = HandsFreeBargeInCaptureOutcome.RECORDER_RELEASE_FAILED

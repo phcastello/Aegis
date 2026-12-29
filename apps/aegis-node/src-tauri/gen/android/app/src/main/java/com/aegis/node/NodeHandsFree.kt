@@ -976,6 +976,10 @@ internal class HandsFreeRuntime(private val context:Context) {
     /** A voice-like sound only lowers her and opens a transcription; a real word pauses her (docs/v0.10.0/hands-free-palavras.md). */
     // One memory for the whole controller: a pause rebuilds the check, not what it learned about the network.
     private val wordUnavailableUntil=java.util.concurrent.atomic.AtomicLong(0)
+    private fun longSpeechHostFor(owner:NodeHandsFreeBackend,session:String)=object:HandsFreeLongSpeechHost {
+        override fun judge(wav:ByteArray)=owner.judgeDirection(wav)
+        override fun warn(){main.post{NodeVoiceInteractionSession.current?.showNotice(session,HandsFreeLongSpeech.WARNING)}}
+    }
     private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,spokenNow:(()->String)?)=HandsFreeRealtimeWordCheck(
         clock={SystemClock.elapsedRealtime()},
         open={onText->owner.openWordSource(onText)},
@@ -1134,7 +1138,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
                         speechVeto=::vibrationSuppressed,
                         wordCheck=wordCheckFor(owner,sink,null),
-                        onStop=::recordBargeInStop,
+                        onStop=::recordBargeInStop,longHost=longSpeechHostFor(owner,session),
                         onSpeech={
                             val eligible=synchronized(lock) {
                                 val activation=continuityActivation
@@ -1302,7 +1306,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
             wordCheck = wordCheckFor(owner,sink){ owner.spokenNear(playedFrames() ?: 0L) },
-            onStop = ::recordBargeInStop,
+            onStop = ::recordBargeInStop, longHost = longSpeechHostFor(owner,session),
             outputHeld = { volumeHeld },
             speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->
@@ -1824,6 +1828,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         recordingGroupId=recordingGroup
         var commandStarted=0L;var captured=false
         var realtime:HandsFreeRealtimeTranscription?=null
+        var longSpeech:HandsFreeLongSpeech?=null;var longNotice=false
         var capturedSuccessfully=false
         var trace:HandsFreeTurnLatency?=null
         var classifier:NativeHandsFreeSpeechClassifier?=null
@@ -1951,14 +1956,28 @@ internal class HandsFreeRuntime(private val context:Context) {
                         cueCompletion=null
                         trace?.markAt("activation_cue_observed_completed",readReturnedAtMs)
                     }
-                    val ended=commandState.append(buffer,count,
+                    val endedByLength=commandState.append(buffer,count,
                         activationCueCompleted=cueReady,readReturnedAtMs=readReturnedAtMs)
+                    // Near 15 s the text so far is judged in silence; the capture and the recording go on meanwhile.
+                    val longStep=longSpeech?.step(commandState.length,commandState.quietSamples,realtime?.supportsLongSpeech()==true)
+                    longSpeech?.let{commandState.extendLimit(it.limit)}
+                    val ended=endedByLength || longStep==HandsFreeLongSpeech.Step.END
                     val accepted=commandState.length-before
                     // Persistence sees the identical bounded PCM even when VAD rejects it.
                     collection.appendPost(captureEvent,buffer,0,accepted)
                     val margin=minOf(accepted,contextMarginRemaining)
                     collection.appendContext(captureEvent,buffer,0,margin);contextMarginRemaining-=margin
                     realtime?.append(buffer,accepted)
+                    if(longStep==HandsFreeLongSpeech.Step.DISCARD) {
+                        // Not for her (a TV, a call): nothing is sent, answered or kept.
+                        collection.finishCapture(captureEvent)
+                        metrics.add("commands_not_for_her");captureExit="not_for_her"
+                        return ByteArray(0)
+                    }
+                    if(!longNotice && longSpeech?.warning(commandState.length)==true) {
+                        longNotice=true
+                        sessionId?.let{token->main.post{NodeVoiceInteractionSession.current?.showNotice(token,HandsFreeLongSpeech.WARNING)}}
+                    }
                     val last=commandState.lastActiveEndSample
                     if(last!=null && last!=lastVadSample) {
                         lastVadSample=last
@@ -1975,7 +1994,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         activeTrace.endpointElapsed{SystemClock.elapsedRealtime()}
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
-                        val wav=handsFreeWav(command,commandState.transcriptionLength,commandState.transcriptionStart)
+                        val wav=handsFreeWav(commandState.pcm,commandState.transcriptionLength,commandState.transcriptionStart)
                         capturedSpeechFloor=commandState.sustainedSpeechFloor ?: capturedSpeechFloor
                         activeTrace.mark("wav_ready");capturedTurnLatency=activeTrace;capturedSuccessfully=true
                         return wav
@@ -2341,13 +2360,16 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}
                         // Trim room speech around the command before batch STT.
                         // Realtime STT cannot retract transmitted PCM.
-                        realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace){partial->
+                        longSpeech=null;longNotice=false
+                        realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
+                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                        },onPartial={partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                 main.post{if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                     NodeVoiceInteractionSession.current?.showPartial(session,activeTrace.turnId,partial)}
-                        }.also{transcriptionStatus="requested";it.append(command,length)}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
+                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({judge->it.checkpoint(judge)})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
                     }
                 }
             }
@@ -2364,7 +2386,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     val awaitCommand = clip.disposition == "activated" && capturedSuccessfully && !sessionCancelled
                     if (awaitCommand) heldDatasetCommand = clip.epoch to clip.id
                     else if (clip.disposition == "activated") clip.commandDisposition =
-                        if (sessionCancelled) "cancelled" else if (captureExit == "no_speech") "no_speech" else "unknown"
+                        if (sessionCancelled) "cancelled" else if (captureExit == "no_speech") "no_speech" else if (captureExit == "not_for_her") "ignored" else "unknown"
                     dataset.persist(clip, hold = awaitCommand)
                 }
             }
@@ -2374,7 +2396,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             }
             if(!capturedSuccessfully && captureExit != "research_ready"){
                 realtime?.close();backend?.abortCapture()
-                synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout")"empty" else "failed",endReason?:captureExit)}
+                synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout" || captureExit=="not_for_her")"empty" else "failed",endReason?:captureExit)}
             }
             wakePrefix?.close();wakePrefix=null;wakeElection?.close();wakeElection=null
             verificationExecutor?.shutdownNow()

@@ -208,4 +208,47 @@ class NodeHandsFreeRealtimeTest {
             assertNull(url.queryParameter("mode"));assertNull(url.queryParameter("partials"));attempt.close()
         }
     }
+
+    private fun readyLong(id:String,long:Boolean)=JSONObject().put("type","ready").put("transcriptionRequestId",id).put("minAudioMilliseconds",0).apply{if(long)put("longSpeech",true)}.toString()
+    private fun checkpointFrame(id:String,n:Int,text:String)=JSONObject().put("type","checkpoint").put("transcriptionRequestId",id).put("commit",n).put("text",text).toString()
+
+    @Test fun longSpeechCheckpointsCarryTheTextOnlyForTheCheckAndTheCommandStillEndsWithOneFinal() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val commands=CopyOnWriteArrayList<String>();val texts=CopyOnWriteArrayList<String>()
+            val got=CountDownLatch(1);var asked=0
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){ws.send(readyLong(id,true))}
+                override fun onMessage(ws:WebSocket,text:String){
+                    commands.add(text)
+                    if(text.contains("checkpoint"))ws.send(checkpointFrame(id,++asked,"primeira parte")) else ws.send(final(id))
+                }
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onCheckpoint={texts.add(it);got.countDown()})
+            val start=System.nanoTime();while(!attempt.supportsLongSpeech()&&System.nanoTime()-start<5_000_000_000L)Thread.sleep(5)
+            assertTrue(attempt.supportsLongSpeech())
+            repeat(3){attempt.append(ShortArray(8000),8000)}
+            assertTrue(attempt.checkpoint(true));assertTrue(got.await(5,TimeUnit.SECONDS))
+            // A plain commit is answered too, but nobody judges it.
+            assertTrue(attempt.checkpoint(false));Thread.sleep(100)
+            attempt.append(ShortArray(8000),8000);attempt.commit()
+            assertEquals("não, 27, às 13h40, Ana",attempt.awaitFinal())
+            assertEquals(listOf("primeira parte"),texts.toList())
+            assertEquals(listOf("{\"type\":\"checkpoint\"}","{\"type\":\"checkpoint\"}","{\"type\":\"commit\"}"),commands.toList())
+            assertFalse(attempt.checkpoint(true));attempt.close()
+        }
+    }
+
+    @Test fun anOldServerNeverSaysLongSpeechSoNoCheckpointIsSent() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val commands=CopyOnWriteArrayList<String>()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){ws.send(readyLong(id,false))}
+                override fun onMessage(ws:WebSocket,text:String){commands.add(text)}
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id)
+            val start=System.nanoTime();while(!attempt.ready()&&System.nanoTime()-start<5_000_000_000L)Thread.sleep(5)
+            assertTrue(attempt.ready());assertFalse(attempt.supportsLongSpeech());assertFalse(attempt.checkpoint(true))
+            assertTrue(commands.isEmpty());attempt.close()
+        }
+    }
 }
