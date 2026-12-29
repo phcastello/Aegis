@@ -119,4 +119,36 @@ class NodeHandsFreeLongSpeechTest {
         assertEquals(HandsFreeLongSpeech.ABSOLUTE_SAMPLES,longer.pcm.size)
         assertEquals(44+HandsFreeLongSpeech.ABSOLUTE_SAMPLES*2,handsFreeWav(longer.pcm,longer.length).size)
     }
+
+    @Test fun aCheckThatFoundNoWordsEndsTheCaptureWhereItIs() {
+        val f=Fixture()
+        f.speakTo(16.0);f.speech.verdict(Verdict.NO_WORDS)
+        assertEquals(Step.END,f.speech.step(f.position+3200,0,true))
+    }
+
+    @Test fun noNewWordForFourSecondsBeforeTheCheckEndsItEvenWhenTheCheckSaysForHer() {
+        val f=Fixture()
+        f.speech.heard("não",16000)
+        f.speakTo(16.0)
+        f.speech.verdict(Verdict.FOR_HER,f.position)
+        assertEquals(Step.END,f.speech.step(f.position+3200,0,true))
+        assertFalse(f.speech.forHer)
+    }
+
+    @Test fun wordsStillArrivingLetTheCheckExtendAsBefore() {
+        val f=Fixture()
+        f.speech.heard("quero saber",16000)
+        f.speakTo(15.0);f.speech.heard("quero saber mais sobre o assunto de hoje",s(14.5))
+        f.speakTo(16.0)
+        f.speech.verdict(Verdict.FOR_HER,f.position)
+        assertEquals(Step.GO_ON,f.speakTo(30.0))
+        assertEquals(HandsFreeLongSpeech.ABSOLUTE_SAMPLES,f.speech.limit)
+    }
+
+    @Test fun aNotForHerVerdictStillDiscardsWhenNoWordsCameAfterTheFirstOnes() {
+        val f=Fixture()
+        f.speech.heard("oi",16000);f.speakTo(16.0)
+        f.speech.verdict(Verdict.NOT_FOR_HER,f.position)
+        assertEquals(Step.DISCARD,f.speech.step(f.position+3200,0,true))
+    }
 }

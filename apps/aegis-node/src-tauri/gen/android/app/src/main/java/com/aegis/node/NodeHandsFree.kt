@@ -957,7 +957,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         context.assets.open(HandsFreeDoubleTalkDetector.ASSET).use { HandsFreeDoubleTalkDetector.Model.load(it) }
     }
 
-    private class ResponseBargeIn(val voiceSessionId:String,val researchJobId:String?,val sustainedSpeechFloor:Double?) {
+    private class ResponseBargeIn(val voiceSessionId:String,val researchJobId:String?,val sustainedSpeechFloor:Double?,val protectedFrames:Long=0) {
         val echo = HandsFreeBargeInEcho()
         var model: HandsFreeDoubleTalkDetector.Model? = null
         @Volatile var native: HandsFreeConversationAudio? = null
@@ -1209,7 +1209,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 if(!ownsTurn(generation,session,owner))throw CancellationException()
                 val pending=response.provisional
                 // A word being checked may still become the interruption: keep the listener eligible meanwhile.
-                checking=pending==null && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
+                checking=pending==null && response.protectedFrames==0L && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
                 if(pending==null && !checking)response.processing=false
                 startup=response.processingStartup
                 pending
@@ -1294,7 +1294,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             audio, processor, playedFrames,
             turnMarkLimit = metrics.turnMarkLimit,
             mediaVolume = ::outputVolume,
-            sustainedSpeechFloor = response.sustainedSpeechFloor,
+            sustainedSpeechFloor = response.sustainedSpeechFloor, protectedFrames = response.protectedFrames,
             inputUsable = ::nativeUsable,
             // A paused response owns the native recorder/AEC until it resolves.
             // A false candidate can rearm the same routing lease.
@@ -1449,7 +1449,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val prepared = interrupted?.preparedInterruption
                 val response = if (batteryMode==null && !diagnostic) ResponseBargeIn(
                     research?.voiceSessionId ?: prepared?.context?.voiceSessionId ?: session,research?.jobId,
-                    if(research==null)capturedSpeechFloor else null) else null
+                    if(research==null)capturedSpeechFloor else null,
+                    // Her own return (a research result): the first 3 s she is heard cannot be interrupted, see HandsFreeBargeInCapture.
+                    if(research==null)0L else HANDSFREE_OWN_RETURN_PROTECTED_FRAMES) else null
                 var turnOutcome="failed"
                 var answerHeard=false
                 // Where the volume hold gave up; told to the server once the turn has settled, so the answer is stored.
@@ -2298,9 +2300,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                         HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                         if(!continuation)collection.appendPost(captureEvent,command,0,length)
                         speechClassifier.reset()
-                        val speechFloor = if (continuation || assistantActivation) null else ring.sustainedSpeechFloor(length)
-                        commandCapture=HandsFreeCommandCapture(command,length,speechClassifier,waitForActivationCue=!continuation,
-                            sustainedSpeechFloor=speechFloor)
+                        commandCapture=handsFreeCommandCapture(command,length,speechClassifier,ring,
+                            if(continuation)capturedSpeechFloor else null,waitForActivationCue=!continuation)
+                        val speechFloor=commandCapture?.sustainedSpeechFloor
                         commandCapture?.lastActiveEndSample?.let{last->
                             lastVadSample=last;lastVadFrameAtMs=readReturnedAtMs-(length-last)*1000L/16000
                         }
@@ -2363,8 +2365,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                         // Realtime STT cannot retract transmitted PCM.
                         longSpeech=null;longNotice=false
                         realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
-                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId),commandCapture?.length ?: 0)},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
                         },onPartial={partial->
+                            longSpeech?.heard(partial,commandCapture?.length ?: 0)
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)

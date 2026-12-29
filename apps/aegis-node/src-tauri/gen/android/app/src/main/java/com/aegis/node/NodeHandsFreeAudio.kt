@@ -199,6 +199,13 @@ internal class HandsFreeVad(
     }
 }
 
+/** The one way a command capture is started, for the first call, a reply and an assistant activation. The noise floor
+ * comes from the audio before the speech (the reply itself never sets it); a reply too close to the start of its
+ * listening to have enough of it keeps the floor measured before the first request. */
+internal fun handsFreeCommandCapture(command:ShortArray,length:Int,classifier:HandsFreeSpeechClassifier,ring:HandsFreeRing,
+    retainedFloor:Double?,waitForActivationCue:Boolean)=HandsFreeCommandCapture(command,length,classifier,
+    waitForActivationCue=waitForActivationCue,sustainedSpeechFloor=ring.sustainedSpeechFloor(length) ?: retainedFloor)
+
 /** Same activation initialization used by the controller and regression tests. */
 internal class HandsFreeCommandCapture(
     private var command:ShortArray,

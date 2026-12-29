@@ -156,3 +156,20 @@ Ela para por palavra ou por voz contínua dele (cerca de 0,6 a 0,8 s), o que ele
 comando, e o fim da fala depois da parada usa uma pausa normal dele. Detalhes e limites em
 [hands-free-palavras.md](hands-free-palavras.md). Medido no aparelho: duas causas de fala perdida (fim da fala não
 reconhecido e checagens de eco seguidas deixando-a surda); a medição depois desta mudança ainda falta.
+
+## Volta dela sozinha: 3 s protegidos (Android)
+
+Quando ela volta a falar sozinha (resultado de uma pesquisa feita em segundo plano), os primeiros 3 s de fala que
+realmente tocam não podem ser interrompidos: voz nesses 3 s não pausa nem para a resposta, e não é guardada,
+transcrita nem enviada. Os 3 s contam pelos quadros que o aparelho de fato tocou (não pelo relógio), então a espera
+da primeira fala não gasta a proteção. Depois deles a interrupção normal funciona, contando só a voz daquele momento
+em diante; o nível do ambiente continua sendo calibrado durante a proteção.
+- Uma escuta indecisa de antes da fala (por exemplo, ele conversando com outra pessoa enquanto a pesquisa roda) não a
+  segura mais; um pedido dele já ACEITO continua valendo, como hoje.
+- O botão de parar na tela e os controles da tela de bloqueio sempre funcionam. A regra do volume zerado (o volume
+  silencioso segura a voz dela, e ele pode falar por cima) e uma ligação em andamento continuam valendo sobre isso.
+- Respostas comuns, logo depois de ele perguntar algo, mantêm a interrupção de sempre desde o início. Só a volta da
+  pesquisa usa o caminho de fala independente; lembretes falados não passam por esse caminho no Android hoje.
+- Windows e Fedora (Rust): não mudam; seguem com a regra que já tinham. A proteção de 3 s e a regra da janela de resposta existem só no Android.
+- Não verificado em aparelho: nenhuma das duas mudanças (janela de resposta e proteção de 3 s) foi ouvida num telefone.
+

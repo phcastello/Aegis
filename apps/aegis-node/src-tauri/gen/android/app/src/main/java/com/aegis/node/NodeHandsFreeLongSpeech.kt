@@ -18,7 +18,7 @@ internal class HandsFreeLongSpeech(
     /** Plain commits keep every provider segment short on a long speech; a capture without a live stream has none. */
     private val plainCommits: Boolean = true
 ) {
-    enum class Verdict { FOR_HER, NOT_FOR_HER, UNKNOWN }
+    enum class Verdict { FOR_HER, NOT_FOR_HER, UNKNOWN, NO_WORDS }
     enum class Step { GO_ON, END, DISCARD }
 
     private var asks = 0
@@ -51,15 +51,33 @@ internal class HandsFreeLongSpeech(
         return if (length >= limit) Step.END else Step.GO_ON
     }
 
-    /** The verdict of the next check, in the order asked. A late one after the decision changes nothing. */
-    @Synchronized fun verdict(value: Verdict) {
+    private var words = 0
+    private var wordsAt = -1
+
+    /** The text so far changed (a live partial) at [length] samples: remembers when it last gained a word. */
+    @Synchronized fun heard(text: String, length: Int) {
+        val count = text.split(' ').count { it.isNotBlank() }
+        if (count > words) wordsAt = length
+        words = count
+    }
+
+    /**
+     * The verdict of the next check, in the order asked. A late one after the decision changes nothing.
+     * A check that found no words, or (when partials were followed) no new word for [STALL_SAMPLES] before [length],
+     * means noise holds the capture, not speech: it ends where it is and what was said is sent.
+     */
+    @Synchronized fun verdict(value: Verdict, length: Int = 0) {
         answers++
         if (discarded || forHer) return
+        if (value == Verdict.NO_WORDS || value != Verdict.NOT_FOR_HER && wordsAt >= 0 && length - wordsAt >= STALL_SAMPLES) {
+            limit = 0; return
+        }
         when (value) {
             Verdict.FOR_HER -> { forHer = true; limit = ABSOLUTE_SAMPLES }
             Verdict.NOT_FOR_HER -> discarded = true
             // The second "no verdict" ends the command where it is, as today.
             Verdict.UNKNOWN -> if (answers >= 2) limit = 0
+            Verdict.NO_WORDS -> Unit
         }
     }
 
@@ -77,6 +95,7 @@ internal class HandsFreeLongSpeech(
         const val DIP_SAMPLES = 3200
         const val FORCE_AFTER_SAMPLES = 32000
         const val MAX_PLAIN = 3
+        const val STALL_SAMPLES = 64000
         const val WARNING = "Está acabando o tempo desta fala"
 
         fun verdictOf(name: String): Verdict = when (name) {

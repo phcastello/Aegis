@@ -397,4 +397,38 @@ class NodeHandsFreeAudioTest {
         assertEquals(10,data.getInt(40))
         for(i in samples.indices)assertEquals(samples[i],data.getShort(44+i*2))
     }
+
+    private fun steady(amplitude:Int)=ShortArray(320){if(it%2==0)amplitude.toShort() else (-amplitude).toShort()}
+    private val voicedByLevel=HandsFreeSpeechClassifier{frame->frame.any{abs(it.toInt())>=100}}
+
+    /** A short loud reply, then room noise the detector takes for speech. Returns the frames fed until the capture ended (or 150). */
+    private fun framesUntilEnd(history:Int,retained:Double?,withFloor:Boolean=true):Pair<Int,Double?> {
+        val ring=HandsFreeRing()
+        repeat(history){val f=steady(300);ring.append(f,f.size)}
+        val reply=steady(2000)
+        repeat(6){ring.append(reply,reply.size)}
+        val command=ShortArray(320000);val start=6*320
+        ring.copyRangeTo(command,ring.size-start,start)
+        val capture=if(withFloor)handsFreeCommandCapture(command,start,voicedByLevel,ring,retained,waitForActivationCue=false)
+            else HandsFreeCommandCapture(command,start,voicedByLevel)
+        val noise=steady(300)
+        for(frames in 1..150)if(capture.append(noise,noise.size))return frames to capture.sustainedSpeechFloor
+        return 150 to capture.sustainedSpeechFloor
+    }
+
+    @Test fun steadyNoiseTheDetectorTakesForSpeechEndsAShortReplyAbout800msAfterItWhenTheFloorIsMeasuredBeforeIt() {
+        val (frames,floor)=framesUntilEnd(history=80,retained=null)
+        assertNotNull(floor)
+        assertTrue("ended after $frames frames",frames in 38..44)
+        // Without the floor (what a reply used to get) the noise holds the capture until the cap.
+        assertEquals(150,framesUntilEnd(history=80,retained=null,withFloor=false).first)
+    }
+
+    @Test fun aReplyAndTheFirstCallMeasureTheSameFloorFromTheSameAudioAndAReplyTooCloseToItsStartKeepsTheOneBefore() {
+        assertEquals(framesUntilEnd(80,null),framesUntilEnd(80,123.0))
+        val (frames,floor)=framesUntilEnd(history=4,retained=420.0)
+        assertEquals(420.0,floor)
+        assertTrue(frames in 38..44)
+        assertNull(framesUntilEnd(history=4,retained=null).second)
+    }
 }

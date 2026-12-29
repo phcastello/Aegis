@@ -264,7 +264,7 @@ class NodeHandsFreeBackend internal constructor(
   }
   /** Silent check of a long speech (text so far or the batch text of its audio): was it said to her? Never keeps or logs the text. */
   internal fun judgeDirection(text: String, conversationId: String? = null): HandsFreeLongSpeech.Verdict {
-    if (text.isBlank()) return HandsFreeLongSpeech.Verdict.UNKNOWN
+    if (text.isBlank()) return HandsFreeLongSpeech.Verdict.NO_WORDS
     if (scope == null) scope = readSession() ?: return HandsFreeLongSpeech.Verdict.UNKNOWN
     val body = JSONObject().put("conversationId", pinnedConversationId ?: conversationId ?: JSONObject.NULL).put("text", text).toString().toByteArray(Charsets.UTF_8)
     return try {

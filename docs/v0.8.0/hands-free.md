@@ -123,7 +123,16 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
 - Sem a transmissão (ruído de fundo constante no despertar, ou transmissão que cai antes da primeira checagem), o
   pedido termina no limite de 20 s e o resto vai como outra mensagem. Se o servidor de produção fixar
   `AEGIS_STT_MAX_RECORDING_SECONDS` abaixo de 125, áudio mais longo é recusado: conferir antes de publicar.
-- Windows e Fedora (Rust) continuam com 20 s: o ganho não compensa mexer ali agora.
+- Janela de resposta ("quer uma pesquisa mais aprofundada?" e a resposta dele): usa o mesmo caminho e a mesma regra de
+  fim de fala do primeiro chamado (`handsFreeCommandCapture`), com o piso de ruído medido no áudio de antes da fala
+  (a resposta nunca define o próprio piso). Se a resposta vem tão logo que não há áudio suficiente antes dela, vale o
+  piso medido antes do primeiro pedido. Antes, a resposta ficava sem piso e um ruído que o detector toma por fala
+  mantinha a captura aberta; um "não" curto era julgado como "para ela" e o limite crescia de 20 s para 2 minutos.
+  A ativação pelo assistente também mede o piso agora.
+- A checagem dos 15 s só estende o limite quando há fala de verdade: se ela não encontra palavras, ou se nenhuma palavra
+  nova apareceu nos 4 s anteriores (ruído segurando a captura), o pedido termina ali e o texto dito é enviado.
+  Não usa serviço novo: é o texto que a checagem já devolve e o texto parcial da transmissão.
+- Windows e Fedora (Rust) continuam com 20 s e sem essas duas regras: o ganho não compensa mexer ali agora.
 
 O TTS existente chega como PCM s16le mono a 24 kHz e é entregue incrementalmente
 ao AudioTrack, com backpressure, buffer limitado e recomposição de amostras entre
