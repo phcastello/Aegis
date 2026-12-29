@@ -159,6 +159,23 @@ public sealed class VoiceDirectionGateTests
     }
 
     [Fact]
+    public async Task ALongSpeechAlreadyAcceptedJudgesOnlyWhatCameAfterWithItAsContextAndIgnoresOnlyWhenClear()
+    {
+        var model = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));
+        await Gate(model).AttendAsync([("user", "antes")], "e então ela disse que", "quero marcar o dentista", CancellationToken.None);
+        var request = Assert.Single(model.Requests);
+        Assert.Equal(HandsFreeDirection.GateInstructions(true, continuing: true), request.Request.Instructions);
+        Assert.Contains("Na dúvida, ATENDER", request.Request.Instructions);
+        Assert.Contains("Já aceito como dito a ela, no começo desta mesma fala: quero marcar o dentista", request.Request.Input);
+        Assert.EndsWith("Fala atual (só o que veio depois): e então ela disse que", request.Request.Input);
+        // Without the accepted part nothing changes: the same instructions and input as before.
+        var plain = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));
+        await Gate(plain).AttendAsync([("user", "antes")], "agora", CancellationToken.None);
+        Assert.DoesNotContain("já foi aceito", plain.Requests[0].Request.Instructions);
+        Assert.DoesNotContain("Já aceito", plain.Requests[0].Request.Input);
+    }
+
+    [Fact]
     public async Task TheRequestHasNoToolsAndTheGateInstructions()
     {
         var model = new FakeModel((_, _) => Task.FromResult(Response("ATENDER")));

@@ -18,9 +18,9 @@ public sealed class VoiceDirectionCheck(IVoiceDirectionGate gate, IAegisDbContex
     public const int MaximumTextCharacters = 16000;
 
     /// <summary>Never throws except for cancellation: no conversation, no text or a broken judge is "unavailable" or a first-words judgement.</summary>
-    public async Task<VoiceDirectionOutcome> JudgeAsync(Guid? conversationId, string text, CancellationToken cancellationToken)
+    public async Task<VoiceDirectionOutcome> JudgeAsync(Guid? conversationId, string text, CancellationToken cancellationToken, string? before = null)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > MaximumTextCharacters) return VoiceDirectionOutcome.Unavailable;
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaximumTextCharacters || before?.Length > MaximumTextCharacters) return VoiceDirectionOutcome.Unavailable;
         var messages = conversationId is { } id ? (await db.GetConversationWithMessagesAsync(id, cancellationToken))?.Messages.ToList() ?? [] : [];
         var excluded = memory is null || messages.Count == 0
             ? new HashSet<Guid>()
@@ -28,6 +28,6 @@ public sealed class VoiceDirectionCheck(IVoiceDirectionGate gate, IAegisDbContex
         var talk = VoiceDirectionGate.OngoingTalk(messages
             .Where(message => !excluded.Contains(message.Id) && (message.Role == ChatRoles.User || message.Role == ChatRoles.Assistant))
             .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(), (clock ?? TimeProvider.System).GetUtcNow());
-        return await gate.AttendAsync(talk, text.Trim(), cancellationToken);
+        return await gate.AttendAsync(talk, text.Trim(), before?.Trim() ?? "", cancellationToken);
     }
 }

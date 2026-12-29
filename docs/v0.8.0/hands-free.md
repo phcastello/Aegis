@@ -133,12 +133,28 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
   ruído que o detector toma por fala mantinha a captura aberta; um "não" curto era julgado como "para ela" e o limite
   crescia de 20 s para 2 minutos. A ativação pelo assistente também mede o piso agora.
 - Rede de segurança da fala longa (pedido normal, resposta, ativação e falas por cima da voz dela, pelo mesmo código):
-  cada checagem devolve o texto dito até ali (o servidor não manda texto parcial, de propósito). Se a checagem não
-  encontra palavras, ou se o texto dela não tem nenhuma palavra a mais que o da checagem anterior, o pedido termina ali
-  e o texto dito é enviado. Um "não" curto com ruído termina cerca de 35 s depois do começo, na segunda checagem.
-  Não usa serviço novo: o servidor já aceita até 6 pontos de corte (`MaximumCheckpoints`). Limite: a contagem é de
-  palavras do texto devolvido; ruído que o reconhecimento transcreve como palavras novas pode estender até 2 minutos.
-- Windows e Fedora (Rust) continuam com 20 s e sem essas duas regras: o ganho não compensa mexer ali agora.
+  - Duas olhadas antes da primeira checagem, perto de 5 s e de 10 s, só contam palavras (sem juiz, sem texto guardado).
+    Se na segunda não surgiu palavra nova desde a primeira, ou se não houve palavra em nenhuma das duas, o pedido termina
+    ali e o que foi dito é enviado: um "não" curto com ruído parado ou variável termina em cerca de 10 s, não em 35 s.
+    Fala longa de verdade traz palavras novas a cada olhada e segue até 2 minutos.
+  - A contagem não fecha parte nenhuma do áudio. O servidor responde `{"type":"look"}` com o número de palavras já ouvidas
+    (partes fechadas mais a que ainda está sendo falada); o texto parcial do provedor continua sem ser enviado, guardado
+    ou registrado (ver `docs/v0.10.0/hands-free-palavras.md`). O servidor anuncia `looks` no `ready`. Falando por cima
+    da voz dela não há transmissão: cada olhada transcreve só o pedaço novo do áudio (5 s), nunca o áudio todo de novo.
+  - Da primeira checagem positiva em diante, só o que foi dito DEPOIS do último texto aceito como dele é julgado, com o
+    texto aceito como contexto (`before` em `POST /api/voice/direction`; o servidor responde `context: true`). Se esse
+    trecho claramente não é para ela (TV, conversa ao redor), o pedido termina e só o texto aceito antes é enviado: o
+    trecho posterior não é enviado, guardado nem registrado, nem no texto nem no áudio de reserva. O juiz recebe a ordem
+    de ignorar só com indício claro, e uma história ou citação dele mesmo conta como dele. Juiz sem resposta, ou servidor
+    antigo (sem `context`): não corta, segue como antes. Sem palavra nova depois do texto aceito, termina e envia tudo.
+  - Servidor antigo (sem `looks`): sem olhadas, primeira checagem aos 15 s e demais regras como antes. App antigo com
+    servidor novo: nada muda, nunca pede olhada nem manda `before`.
+  - Por que contar em vez de fechar mais um ponto de corte: cada checkpoint fecha uma parte no provedor e o servidor aceita
+    no máximo 6 (`MaximumCheckpoints`). Duas olhadas por corte tirariam 2 dos 6 e a fala longa pararia perto de 95 s, e
+    um corte fora de um intervalo entre palavras pode partir uma palavra. A contagem a partir do parcial não fecha parte
+    nenhuma (nenhuma palavra partida, os 6 cortes intactos) e basta um número. Limite: o parcial do provedor pode inventar
+    palavras para ruído (por isso ruído que vira palavra nova a cada olhada ainda cai na checagem de 15 s e nas seguintes).
+- Windows e Fedora (Rust) continuam com 20 s e sem essas regras (olhadas, texto aceito e corte): não foram alterados.
 
 O TTS existente chega como PCM s16le mono a 24 kHz e é entregue incrementalmente
 ao AudioTrack, com backpressure, buffer limitado e recomposição de amostras entre

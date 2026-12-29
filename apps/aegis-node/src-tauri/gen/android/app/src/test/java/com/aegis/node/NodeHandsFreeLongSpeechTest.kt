@@ -65,7 +65,8 @@ class NodeHandsFreeLongSpeechTest {
         f.speakTo(16.0);f.speech.verdict(Verdict.FOR_HER,1)
         f.speakTo(36.5)
         assertEquals(2,f.asks.size)
-        f.speech.verdict(Verdict.FOR_HER,1)
+        // The words are those said after the accepted ones: none.
+        f.speech.verdict(Verdict.FOR_HER,0)
         assertEquals(Step.END,f.speech.step(f.position+3200,0,true))
         assertTrue(f.position<s(40.0))
     }
@@ -151,7 +152,7 @@ class NodeHandsFreeLongSpeechTest {
     @Test fun anEndedCaptureNeverAsksAgainEvenIfAnotherCheckWasDue() {
         val f=Fixture()
         f.speakTo(16.0);f.speech.verdict(Verdict.FOR_HER,2)
-        f.speakTo(35.0,endAtLimit=false);f.speech.verdict(Verdict.FOR_HER,2)
+        f.speakTo(35.0,endAtLimit=false);f.speech.verdict(Verdict.FOR_HER,0)
         val asked=f.asks.size
         assertEquals(Step.END,f.speech.step(s(60.0),4800,true))
         assertEquals(asked,f.asks.size)
