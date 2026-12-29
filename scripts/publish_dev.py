@@ -274,6 +274,8 @@ REVIEWED_ENV_UPDATES = {
     "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": ("low", "high"),
     # Turns on the reworked memory once. An explicit "false" on the server is kept.
     "AEGIS_MEMORY_CLAIMS_ENABLED": (None, "true"),
+    # A hands-free command may now last 2 minutes; the old value would refuse it when realtime transcription is down.
+    "AEGIS_STT_MAX_RECORDING_SECONDS": ("90", "125"),
 }
 
 
