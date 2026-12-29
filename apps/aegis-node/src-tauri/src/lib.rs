@@ -182,6 +182,7 @@ async fn check_android_update() -> Result<Option<updates::AndroidUpdate>, String
 async fn install_android_update(
     app: tauri::AppHandle,
     version: String,
+    route: Option<String>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -190,16 +191,19 @@ async fn install_android_update(
             .await?
             .filter(|u| u.version == version)
             .ok_or("update_asset_mismatch")?;
+        // "installer" is the old route (ACTION_VIEW); anything else is the session route.
+        let mut payload = serde_json::to_value(update).map_err(|_| "update_installer_failed")?;
+        payload["route"] = if route.as_deref() == Some("installer") { "installer" } else { "session" }.into();
         let result: Result<serde_json::Value, _> = app
             .state::<native_notifications::AndroidBridge>()
             .0
-            .run_mobile_plugin_async("installUpdate", update)
+            .run_mobile_plugin_async("installUpdate", payload)
             .await;
         return result.map_err(|_| "update_installer_failed".into());
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, version);
+        let _ = (app, version, route);
         Err("AtualizaÃƒÆ’Ã‚Â§ÃƒÆ’Ã‚Â£o Android disponÃƒÆ’Ã‚Â­vel somente no celular.".into())
     }
 }

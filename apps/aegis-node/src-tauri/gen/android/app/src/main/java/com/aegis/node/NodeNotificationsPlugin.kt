@@ -122,7 +122,7 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  }
  @Command fun installUpdate(invoke:Invoke) {
   val args=org.json.JSONObject(invoke.getArgs().toString())
-  NodeUpdates.background {try{invoke.resolve(JSObject(NodeUpdates.install(activity,args.getString("version"),args.getString("url"),args.getLong("versionCode"),args.getString("sha256")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")} }
+  NodeUpdates.background {try{invoke.resolve(JSObject(NodeUpdates.install(activity,args.getString("version"),args.getString("url"),args.getLong("versionCode"),args.getString("sha256"),args.optString("route","session")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")} }
  }
  @Command fun updateControl(invoke:Invoke) {
   try{invoke.resolve(JSObject(NodeUpdateInstall.control(activity,org.json.JSONObject(invoke.getArgs().toString()).getString("action")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")}

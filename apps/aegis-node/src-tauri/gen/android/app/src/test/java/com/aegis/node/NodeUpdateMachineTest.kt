@@ -63,7 +63,7 @@ class NodeUpdateMachineTest {
   val s=m.result(committed(),-1,2_000)
   assertEquals(s,NodeUpdateState.parse(s.json().toString()))
   assertEquals(NodeUpdateState(),NodeUpdateState.parse("not json"))
-  assertEquals(setOf("status","code","android","target","startedAt","committedAt","pendingAt","confirmedAt","endedAt"),s.json().keys().asSequence().toSet())
+  assertEquals(setOf("status","code","android","target","startedAt","committedAt","pendingAt","confirmedAt","endedAt","route","failures"),s.json().keys().asSequence().toSet())
  }
 
  @Test fun `services stop once and come back once as they were`() {
@@ -82,5 +82,37 @@ class NodeUpdateMachineTest {
   var s=m.result(m.result(committed(),-1,2_000),3,3_000)
   if(!s.active)services.restore()
   assertEquals(listOf("stop","start h=false r=true"),log)
+ }
+ @Test fun `two failed session attempts for the same version are counted, a new version starts again`() {
+  var s=m.result(committed(),6,2_000)
+  assertEquals(1,s.failures)
+  s=m.begin(s,7,3_000)!!;assertEquals(1,s.failures)
+  s=m.tick(m.committed(s,3_000),3_000+90_000);assertEquals("no_answer",s.phase);assertEquals(2,s.failures)
+  // A late answer from the silent attempt is not a third failure.
+  assertEquals(2,m.result(s,6,500_000).failures)
+  assertEquals(0,m.begin(s,8,600_000)!!.failures)
+ }
+ @Test fun `the old route hands off, comes back to the old version as a failure and counts no session failure`() {
+  val handed=m.handedOff(committed(),3_000)
+  assertEquals("handed_off",handed.phase);assertEquals("installer",handed.route);assertFalse(handed.active)
+  val back=m.returned(handed,6,4_000)
+  assertEquals("failed",back.phase);assertEquals("update_installer_returned",back.code);assertEquals(0,back.failures)
+  assertEquals("success",m.returned(handed,7,4_000).phase)
+  assertEquals("success",m.restarted(handed,7,4_000).phase)
+  assertEquals("failed",m.failed(handed,"update_installer_failed",4_000).phase)
+  assertEquals(back,m.returned(back,6,5_000))
+  assertNotNull(m.begin(handed,7,5_000))
+ }
+ @Test fun `the services return once after refusal cancel failure silence and the old route coming back`() {
+  val ends=listOf<(NodeUpdateState)->NodeUpdateState>(
+   {m.result(m.result(it,-1,2_000),3,3_000)},{m.result(it,6,2_000)},{m.tick(it,1_000+90_000)},{m.returned(m.handedOff(it,2_000),6,3_000)})
+  for(end in ends) {
+   var saved:String?=null;var starts=0
+   val services=NodeUpdateServices({NodeUpdateSnapshot(true,false,true,true)},{saved},{saved=it},{},{starts++;assertTrue(it.monitoring&&it.handsFree&&it.retry)})
+   services.quiesce()
+   assertFalse(end(committed()).active)
+   services.restore();services.restore()
+   assertEquals(1,starts)
+  }
  }
 }

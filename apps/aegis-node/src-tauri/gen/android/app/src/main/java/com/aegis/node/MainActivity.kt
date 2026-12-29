@@ -208,6 +208,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     readResumed=true;NodeSpokenReminder.appResumed=true
+    NodeUpdates.background{try{NodeUpdateInstall.onResume(this)}catch(_:Exception){}}
     NodeConversationChanges.listener=conversationChanged
     voiceSearchGeneration++
     NodeConversationChanges.voiceSearchListener=voiceSearchProgress

@@ -5,10 +5,10 @@ import { validateWindowsUpdate, type DistributionDetails } from './updateMetadat
 import type { RuntimeInfo } from './runtime.js';
 import type { UpdatePhase } from './updateDiagnostics.js';
 
-type InstallResult = { status: 'permission_required' | 'installer_opened' | 'restarting' } | { status: 'failed'; phase: UpdatePhase; code: string };
+type InstallResult = { status: 'permission_required' | 'installer_opened' | 'restarting'; route?: 'session' | 'installer' } | { status: 'failed'; phase: UpdatePhase; code: string };
 /** What Android last said about the running update; only Android installs report it. */
-export type InstallStatus = { status: 'idle' | 'downloading' | 'verifying' | 'installing' | 'waiting_user' | 'success' | 'failed' | 'cancelled' | 'no_answer'; code: string; startedAt: number; committedAt: number; pendingAt: number; confirmedAt: number; endedAt: number };
-type UpdateDetails = Pick<DistributionDetails, 'version'> & Partial<Omit<DistributionDetails, 'version'>>;
+export type InstallStatus = { status: 'idle' | 'downloading' | 'verifying' | 'installing' | 'waiting_user' | 'success' | 'failed' | 'cancelled' | 'no_answer' | 'handed_off'; code: string; android?: number; target?: number; route?: 'session' | 'installer'; failures?: number; startedAt: number; committedAt: number; pendingAt: number; confirmedAt: number; endedAt: number };
+type UpdateDetails = Pick<DistributionDetails, 'version'> & Partial<Omit<DistributionDetails, 'version'>> & { url?: string };
 type DesktopUpdateKind = 'installer' | 'rpm';
 
 export interface AvailableUpdate extends UpdateDetails {
@@ -17,7 +17,7 @@ export interface AvailableUpdate extends UpdateDetails {
   dispose?(): Promise<void>;
   status?(): Promise<InstallStatus>;
   restart?(): Promise<void>;
-  install(onProgress: (received: number, total?: number) => void): Promise<void | InstallResult>;
+  install(onProgress: (received: number, total?: number) => void, route?: 'session' | 'installer'): Promise<void | InstallResult>;
 }
 
 function desktopUpdate(details: UpdateDetails, resource: Resource, kind: DesktopUpdateKind): AvailableUpdate {
@@ -47,6 +47,9 @@ function desktopUpdate(details: UpdateDetails, resource: Resource, kind: Desktop
   };
 }
 
+/** The last attempt, readable even when no update is available. */
+export const androidInstallStatus = () => invoke<InstallStatus>('android_update_control', { action: 'status' });
+
 export async function checkUpdate(runtime: RuntimeInfo): Promise<AvailableUpdate | null> {
   const platform = runtime.platform;
   if (platform === 'windows') {
@@ -68,7 +71,7 @@ export async function checkUpdate(runtime: RuntimeInfo): Promise<AvailableUpdate
     return { ...update, distributionKind: update.kind, kind: 'apk',
       status: () => invoke<InstallStatus>('android_update_control', { action: 'status' }),
       restart: async () => { await invoke('android_update_control', { action: 'restart' }); },
-      install: () => invoke<InstallResult>('install_android_update', {version:update.version}) };
+      install: (_progress, route) => invoke<InstallResult>('install_android_update', { version: update.version, route }) };
   }
   if (platform === 'linux') {
     const result = await invoke<(Pick<DistributionDetails, 'version' | 'sourceCommit' | 'publishedAt'> & { updateRid: number }) | null>('check_linux_update');

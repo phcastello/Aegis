@@ -362,3 +362,34 @@ test('a second tap while the installer is open starts nothing', async () => {
   assert.equal(installs, 1);
   updates.dismiss();
 });
+
+test('after a failed or silent session the old installer route is offered, first after two failures, with the browser link', async () => {
+  for (const [status, code, state] of [['failed', 'update_android_2', 'error'], ['no_answer', 'update_no_answer', 'stalled']]) {
+    const routes = [];
+    const base = apkUpdate([attempt('waiting_user'), { ...attempt(status, code), failures: 2, target: 9 }]);
+    const updates = useUpdates(async () => ({ ...base, versionCode: 9, url: 'https://example.test/a.apk', async install(_p, route) { routes.push(route); return { status: 'installer_opened', route }; } }), 5);
+    await updates.start(true); await updates.install();
+    assert.equal(updates.installerOffered.value, false);
+    await waitFor(() => updates.state.value === state);
+    assert.equal(updates.installerOffered.value, true); assert.equal(updates.installerFirst.value, true);
+    assert.equal(updates.browserUrl.value, 'https://example.test/a.apk');
+    await updates.install('installer'); assert.deepEqual(routes, ['session', 'installer']); assert.equal(updates.state.value, 'opened');
+    updates.dismiss();
+  }
+  const once = useUpdates(async () => ({ ...apkUpdate([attempt('failed', 'update_android_2')]), versionCode: 9 }), 5);
+  await once.start(true); await once.install(); await waitFor(() => once.state.value === 'error');
+  assert.equal(once.installerOffered.value, true); assert.equal(once.installerFirst.value, false);
+  const bad = useUpdates(async () => ({ ...apkUpdate([attempt('failed', 'update_download_failed')]), async install() { return { status: 'failed', phase: 'download', code: 'update_download_failed' }; } }), 5);
+  await bad.start(true); await bad.install();
+  assert.equal(bad.installerOffered.value, false); assert.equal(bad.browserUrl.value, null);
+});
+
+test('the last attempt is read even when no update is available', async () => {
+  const last = { ...attempt('failed', 'update_android_6'), route: 'installer', android: 6 };
+  const updates = useUpdates(async () => null, 5, async () => last);
+  await updates.start(true);
+  assert.equal(updates.update.value, null); assert.deepEqual(updates.lastAttempt.value, last);
+  const failing = useUpdates(async () => { throw new Error('update_timeout'); }, 5, async () => last);
+  await failing.start(true);
+  assert.equal(failing.lastAttempt.value.code, 'update_android_6');
+});

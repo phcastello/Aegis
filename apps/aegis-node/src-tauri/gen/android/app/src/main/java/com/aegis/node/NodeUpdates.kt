@@ -33,13 +33,14 @@ object NodeUpdates {
    if(target!=null&&(installed>=target || System.currentTimeMillis()-file.lastModified()>TimeUnit.DAYS.toMillis(7))) file.delete()
   }
  }
- fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String):JSONObject {
+ fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String,route:String="session"):JSONObject {
   var phase="verification"
   var began=false
   try {
   requireUpdate(NodeUpdateContract.supportedVersion(version),"update_version_mismatch")
   requireUpdate(url=="https://github.com/phcastello/Aegis/releases/download/node-v$version/Aegis-Android-arm64.apk","update_package_mismatch")
   requireUpdate(Regex("[0-9a-f]{64}").matches(sha256),"update_archive_invalid")
+  requireUpdate(route=="session"||route=="installer","update_installer_failed")
   cleanup(activity)
   val current=activity.packageManager.getPackageInfo(activity.packageName,flags())
   requireUpdate(versionCode in 1..2100000000L&&versionCode>code(current),"update_version_mismatch")
@@ -68,8 +69,14 @@ object NodeUpdates {
    return JSONObject().put("status","permission_required").put("message","Permita que a Aegis abra o instalador e toque em Atualizar novamente.")
   }
   phase="installer_launch"
-  NodeUpdateInstall.commit(activity,target)
-  return JSONObject().put("status","installer_opened")
+  // The session route first; when it cannot even be created or committed, or the person asked for it, the old route.
+  var used=route
+  if(route=="session") try{NodeUpdateInstall.commit(activity,target)}catch(_:Exception){used="installer"}
+  if(used=="installer") {
+   val intent=NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException()
+   handoff(activity,intent)
+  }
+  return JSONObject().put("status","installer_opened").put("route",used)
   }catch(failure:Exception) {
    val code=if(failure is Rejected)failure.safeCode else when(phase){
     "download"->"update_download_failed";"verification"->"update_archive_invalid"

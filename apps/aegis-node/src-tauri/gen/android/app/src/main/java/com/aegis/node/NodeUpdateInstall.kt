@@ -34,7 +34,7 @@ object NodeUpdateInstall {
   return NodeUpdateServices(
    read={
     val hf=app.getSharedPreferences("aegis-hands-free-v1",Context.MODE_PRIVATE)
-    NodeUpdateSnapshot(hf.getBoolean("enabled",false),hf.getBoolean("diagnostic",false),NodeNativeNotifications.prefs(app).getBoolean("actionsRetryScheduled",false))
+    NodeUpdateSnapshot(hf.getBoolean("enabled",false),hf.getBoolean("diagnostic",false),NodeNativeNotifications.prefs(app).getBoolean("actionsRetryScheduled",false),NodeMonitoringService.running)
    },
    load={prefs(app).getString("snapshot",null)},
    store={check(prefs(app).edit().apply{if(it==null)remove("snapshot") else putString("snapshot",it)}.commit())},
@@ -47,6 +47,11 @@ object NodeUpdateInstall {
    start={
     if(it.handsFree)NodeHandsFree.runtime(app).configure(true,it.diagnostic)
     if(it.retry)NodeBackgroundWork.enqueue(app)
+    // Started again explicitly, and only when it was running and its sessions are still open.
+    if(it.monitoring&&NodeMonitoringSessions.hasActive(app))runCatching{
+     val i=Intent(app,NodeMonitoringService::class.java).putExtra("owner",NodeMonitoringSessions.serviceOwner())
+     if(Build.VERSION.SDK_INT>=26)app.startForegroundService(i) else app.startService(i)
+    }
     NodeBackgroundWork.scheduleRenewal(app)
    })
  }
@@ -130,10 +135,41 @@ object NodeUpdateInstall {
  }
 
  fun control(activity:Activity,action:String):JSONObject = when(action) {
-  "status"->synchronized(lock){save(activity,NodeUpdateMachine.tick(load(activity),System.currentTimeMillis())).json()}
+  "status"->synchronized(lock){
+   val before=load(activity)
+   val after=save(activity,NodeUpdateMachine.tick(before,System.currentTimeMillis()))
+   // Silence ends the wait: the services come back now, not only at the next start.
+   if(after.phase=="no_answer"&&before.phase!="no_answer")services(activity).restore()
+   after.json()
+  }
   "restart"->restart(activity)
   else->throw IllegalArgumentException()
  }
+ /** Prepares the old route: ends our sessions, stops the services and marks the hand-off. Null when no attempt is running. */
+ fun openInstaller(c:Context,file:File):Intent? {
+  val app=c.applicationContext
+  synchronized(lock) {
+   val installer=app.packageManager.packageInstaller
+   installer.mySessions.forEach{runCatching{installer.abandonSession(it.sessionId)}}
+   unregister(app)
+   if(!load(app).active)return null
+   services(app).quiesce()
+   update(app){NodeUpdateMachine.handedOff(it,System.currentTimeMillis())}
+  }
+  val uri=androidx.core.content.FileProvider.getUriForFile(app,"${app.packageName}.updates",file)
+  return Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+   .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+ }
+ /** Back in front: still the old version after the hand-off means nothing was installed, so the services return. */
+ fun onResume(c:Context) {
+  val app=c.applicationContext
+  synchronized(lock) {
+   if(load(app).phase!="handed_off")return
+   save(app,NodeUpdateMachine.returned(load(app),installedCode(app),System.currentTimeMillis()))
+   services(app).restore()
+  }
+ }
+
  /** Ends our session and the process, then opens the app again; the new process restores the services. */
  private fun restart(activity:Activity):JSONObject {
   synchronized(lock) {
