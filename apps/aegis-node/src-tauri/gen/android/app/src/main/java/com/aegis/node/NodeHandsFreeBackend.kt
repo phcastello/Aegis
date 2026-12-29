@@ -454,7 +454,7 @@ class NodeHandsFreeBackend internal constructor(
   internal fun classifyInterruption(wav: ByteArray, predecessor: () -> VoiceInterruptionContext?): VoiceInterruptionDecision {
     validateWav(wav)
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
-    val transcript = stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12))
+    val transcript = HandsFreeRepeatedPiece.drop(stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12)))
     if (transcript.isBlank()) return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     val context = predecessor() ?: return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     requireUuid(context.voiceSessionId)

@@ -208,3 +208,24 @@ coordenador, usando o teste `MeasureLiveProviderFromWavWhenConfigured`.
 Métricas (regra 11): `word_check_<motivo>` e o evento `word_check` com motivo, ms até o primeiro texto não
 vazio e ms até a decisão. Motivos: word, no_word, echo, acknowledgement, transcription_unavailable,
 spaced_out. O texto é julgado e descartado: nunca guardado nem logado.
+
+## Voz contínua, áudio guardado e fim da fala (Android)
+
+- Palavra continua sendo a prova rápida. Voz contínua também é prova: som independente da voz dela, com cara de fala
+  (classificador, eco, ruído mecânico) por cerca de 600 ms e denso (mais da metade dos quadros), para ela mesmo sem
+  palavra (motivo `sustained_voice`). Latido (0,4 s), vento, vibração e "aham" sozinho continuam ignorados. Se a
+  fala inteira não tem palavras, ela retoma de onde parou, como antes.
+- Nada se perde: do primeiro som parecido com voz até a decisão, o áudio fica guardado (limite de 10 s) durante a
+  checagem, o fechamento, o espaçamento e a pausa, e o comando começa na primeira palavra dele. Um som que acabou
+  durante o espaçamento é julgado uma vez, ao terminar, com os últimos 7 s. Pergunta que acabou antes de ela parar
+  vira o comando sem repetir.
+- Espaçamento: tentativa julgada como eco, ou não independente da voz dela (ela assentando o cancelador), não soma
+  tempo surdo.
+- Fim da fala depois da parada: o piso de ruído aprendido enquanto ela falava (cancelador mudo) pode ficar muito
+  abaixo da sala; agora um quadro só conta como fala se também chega a 6% do pico recente de voz, e uma pausa normal
+  dele fecha o comando (o corte de 20 s deixa de ser o único fim).
+- Repetição: se a fala tem uma primeira parte incompleta seguida da repetição completa, só a completa fica; frases
+  idênticas ou palavras repetidas dentro de uma frase não são tocadas.
+- Métrica por interrupção, sem texto: evento `barge_in_stop` com motivo, ms do primeiro som até a parada e ms de
+  áudio recuperado (`recoveredMs`). O fim do comando já é medido pelo registro de latência do turno.
+- Rust (Windows/Fedora): não portado nesta etapa; a lógica é a de `desktop_word_gate.rs` e fica para depois.

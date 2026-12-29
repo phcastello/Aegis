@@ -144,3 +144,10 @@ o contrato do servidor está em `hands-free-palavras.md`.
   Nenhum texto.
 - Cada checagem abre uma conexão nova; o tempo real até a palavra (conexão
   incluída) ainda não foi medido com o provedor.
+
+## Interrupção sem repetir (Android)
+
+Ela para por palavra ou por voz contínua dele (cerca de 0,6 a 0,8 s), o que ele disse desde o primeiro som fica no
+comando, e o fim da fala depois da parada usa uma pausa normal dele. Detalhes e limites em
+[hands-free-palavras.md](hands-free-palavras.md). Medido no aparelho: duas causas de fala perdida (fim da fala não
+reconhecido e checagens de eco seguidas deixando-a surda); a medição depois desta mudança ainda falta.
