@@ -977,6 +977,13 @@ internal class HandsFreeRuntime(private val context:Context) {
         },
         unavailableUntil=wordUnavailableUntil)
 
+    /** One per interruption, no text: why she stopped, ms from his first sound to the stop, and whether audio from before the deciding check was recovered. */
+    private fun recordBargeInStop(reason:String,firstSoundToStopMs:Long,recoveredMs:Long) {
+        metrics.add("barge_in_stop_"+reason)
+        metrics.event("barge_in_stop",JSONObject().put("reason",reason).put("firstSoundToStopMs",firstSoundToStopMs)
+            .put("recoveredMs",recoveredMs).put("recovered",recoveredMs>0))
+    }
+
     private fun resolveVoiceInterruption(
         response: ResponseBargeIn, generation: Int, session: String, owner: NodeHandsFreeBackend,
         sink: HandsFreePcmSink, listener: HandsFreeBargeInCapture,
@@ -1117,6 +1124,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
                         speechVeto=::vibrationSuppressed,
                         wordCheck=wordCheckFor(owner,sink,null),
+                        onStop=::recordBargeInStop,
                         onSpeech={
                             val eligible=synchronized(lock) {
                                 val activation=continuityActivation
@@ -1284,6 +1292,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
             wordCheck = wordCheckFor(owner,sink){ owner.spokenNear(playedFrames() ?: 0L) },
+            onStop = ::recordBargeInStop,
             outputHeld = { volumeHeld },
             speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->

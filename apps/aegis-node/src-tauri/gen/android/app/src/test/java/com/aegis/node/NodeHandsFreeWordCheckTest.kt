@@ -29,7 +29,7 @@ class NodeHandsFreeWordCheckTest {
         }, { spoken }, { ducks.add(it) }, { r, f, d -> records.add(Triple(r, f, d)) })
         val prefix = ShortArray(1920)
         val frame = ShortArray(320)
-        fun begin(independent: Boolean = true) = check.begin(prefix, independent)
+        fun begin(independent: Boolean = true) = check.begin(prefix, independent, false)
         fun at(ms: Long) { now = ms }
         /** Answer of the next commit. */
         fun replies(vararg texts: String) { sources.last().reply = { n -> texts.getOrElse(n - 1) { "" } } }
@@ -281,13 +281,13 @@ class NodeHandsFreeWordCheckTest {
             override fun ready() = false
             override fun close() = Unit
         } }, { "" }, {}, { _, _, _ -> }, unavailableUntil = shared)
-        val first = make(); first.begin(ShortArray(320), true); now = 1_100; assertEquals(NONE, first.poll().action)
+        val first = make(); first.begin(ShortArray(320), true, false); now = 1_100; assertEquals(NONE, first.poll().action)
         now = 1_200; assertEquals(PAUSE, first.poll().action)
         now = 1_300
-        assertEquals(HandsFreeCheckStart.PAUSE, make().begin(ShortArray(320), true))
+        assertEquals(HandsFreeCheckStart.PAUSE, make().begin(ShortArray(320), true, false))
         // Late is not broken: words are checked again soon, not a minute later.
         now = 6_300
-        assertEquals(HandsFreeCheckStart.CHECKING, make().begin(ShortArray(320), true))
+        assertEquals(HandsFreeCheckStart.CHECKING, make().begin(ShortArray(320), true, false))
     }
 
     @Test fun spacingCountsFromTheEndOfHisSoundNotTheEndOfTheWait() {

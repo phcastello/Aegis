@@ -117,8 +117,15 @@ internal class HandsFreeVad(
     private val silenceSamples:Int=12800,
     private val maxSamples:Int=320000,
     private val noSpeechSamples:Int=NO_SPEECH_SAMPLES,
-    private val sustainedSpeechFloor: Double? = null
+    private val sustainedSpeechFloor: Double? = null,
+    /**
+     * After an interruption the learned noise floor may be far below the room (it was learned while the canceller
+     * muted the microphone), so room noise the classifier likes would keep the command open until the cap. A frame
+     * must also reach this share of the recent voice peak to count as speech. 0 keeps the plain rule.
+     */
+    private val relativeFloor: Double = 0.0
 ) {
+    private var peak=0.0
     private val frame=ShortArray(FRAME_SAMPLES)
     private var pending=0
     private var voicedRun=0
@@ -148,7 +155,8 @@ internal class HandsFreeVad(
             val rms=sqrt(maxOf(0.0,square/FRAME_SAMPLES-mean*mean))
             if(rms>=8.0)signalSamples+=FRAME_SAMPLES
             val classified=classifier.isSpeech(frame)
-            val active=classified && rms>=maxOf(sustainedSpeechFloor ?: 8.0,noise*1.4)
+            peak=if(classified && rms>peak)rms else peak*.995
+            val active=classified && rms>=maxOf(sustainedSpeechFloor ?: 8.0,noise*1.4,peak*relativeFloor)
             if(active) {
                 voicedRun+=FRAME_SAMPLES
                 // An isolated loud syllable from the room cannot restart the hangover.
@@ -197,10 +205,11 @@ internal class HandsFreeCommandCapture(
     private val initialSpeechConfirmed: Boolean = false,
     initialNoiseRms: Double = 8.0,
     private val waitForActivationCue: Boolean = false,
-    val sustainedSpeechFloor: Double? = null
+    val sustainedSpeechFloor: Double? = null,
+    relativeFloor: Double = 0.0
 ) {
     private val vad=HandsFreeVad(classifier,maxSamples=320000,noSpeechSamples=initialPostCount+HandsFreeVad.NO_SPEECH_SAMPLES,
-        sustainedSpeechFloor = sustainedSpeechFloor)
+        sustainedSpeechFloor = sustainedSpeechFloor, relativeFloor = relativeFloor)
     private var afterActivation=0
     private var postCueSample:Int?=null
     private var postCueTimeMs=0L

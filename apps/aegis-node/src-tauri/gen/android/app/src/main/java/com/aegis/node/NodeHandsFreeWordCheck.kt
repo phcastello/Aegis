@@ -9,7 +9,11 @@ internal enum class HandsFreeCheckStart { CHECKING, PAUSE, IGNORE }
 /** What the capture asks while a sound that looks like a voice is checked for a real word. */
 internal interface HandsFreeWordCheck {
     /** CHECKING: keep talking and keep capturing. PAUSE: old behaviour. IGNORE: keep listening, change nothing. */
-    fun begin(prefix: ShortArray, independent: Boolean): HandsFreeCheckStart
+    fun begin(prefix: ShortArray, independent: Boolean, final: Boolean): HandsFreeCheckStart
+    /** True while the last noise still spaces the next check out. */
+    fun spaced(): Boolean
+    /** Sustained voice of his: PAUSE unless the words heard so far say echo or an acknowledgement. */
+    fun sustained(): HandsFreeWordGate.Step
     /** One frame of the sound with the echo canceller's verdict for it. */
     fun feed(frame: ShortArray, independent: Boolean)
     /** PAUSE (a word came), CLOSE (the check ended without one) or NONE. Never blocks. */
@@ -57,9 +61,19 @@ internal class HandsFreeRealtimeWordCheck(
     private val joined = StringBuilder()
     private var pieces = 0
 
-    override fun begin(prefix: ShortArray, independent: Boolean): HandsFreeCheckStart {
+    override fun spaced() = gate.spacedOut(clock())
+
+    override fun sustained(): HandsFreeWordGate.Step {
+        if (source == null) return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+        // Words heard so far that are her own or an "aham" outweigh the sound: it may be her voice leaking.
+        if (joined.isNotEmpty() && HandsFreeInterruptionWords.classify(joined.toString(), spoken(), independentFrames * 2 > frames) != HandsFreeHeard.WORD)
+            return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+        return finish(gate.sustained())
+    }
+
+    override fun begin(prefix: ShortArray, independent: Boolean, final: Boolean): HandsFreeCheckStart {
         val now = clock()
-        val step = gate.onSound(now, playing = true, transcriptionAvailable = now >= unavailableUntil.get())
+        val step = gate.onSound(now, playing = true, transcriptionAvailable = now >= unavailableUntil.get(), final = final)
         if (step.action == HandsFreeWordGate.Action.NONE) { record("spaced_out", -1, -1); return HandsFreeCheckStart.IGNORE }
         if (step.action == HandsFreeWordGate.Action.PAUSE) { record(step.reason, -1, 0); return HandsFreeCheckStart.PAUSE }
         soundAt = now; firstTextAt = -1; ignoredReason = ""; soundEndedAt = -1; frames = 1; independentFrames = if (independent) 1 else 0
@@ -99,10 +113,10 @@ internal class HandsFreeRealtimeWordCheck(
             // A commit before the session is ready would fail it; the ready bound above ends the wait.
             if (tail) { if (live.ready()) { tail = false; sendCommit(live, now, pad = true) }; return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE) }
             // The spacing counts from the end of his sound, not from the end of the wait.
-            return finish(gate.end(soundEndedAt))
+            return finish(gate.end(soundEndedAt, countsForSpacing()))
         }
         if (!waiting && live.ready()) commitIfDue(live, now)
-        return gate.tick(now).let { if (it.action == HandsFreeWordGate.Action.NONE) it else finish(it) }
+        return gate.tick(now, countsForSpacing()).let { if (it.action == HandsFreeWordGate.Action.NONE) it else finish(it) }
     }
 
     override fun soundEnded() {
@@ -125,6 +139,8 @@ internal class HandsFreeRealtimeWordCheck(
         live.commit()
         commits++; commitAt = now; committedSamples = sentSamples; soundAtCommit = soundSamples
     }
+
+    private fun countsForSpacing() = ignoredReason != "echo" && independentFrames * 2 > frames
 
     private fun unavailable(forMs: Long = UNAVAILABLE_MS) = finish(gate.fallback().also { unavailableUntil.set(clock() + forMs) })
 
@@ -149,7 +165,7 @@ internal class HandsFreeRealtimeWordCheck(
         val reason = if (step.action == HandsFreeWordGate.Action.CLOSE && ignoredReason.isNotEmpty()) ignoredReason else step.reason
         record(reason, if (firstTextAt < 0) -1 else firstTextAt - soundAt, now - soundAt)
         close()
-        return step
+        return step.copy(reason = reason)
     }
 
     private fun fail(now: Long): HandsFreeCheckStart {

@@ -15,9 +15,10 @@ internal class HandsFreeWordGate {
     private var noiseAttempts = 0
 
     /** A sound the detector takes for voice. Nothing happens unless she is talking. */
-    fun onSound(now: Long, playing: Boolean, transcriptionAvailable: Boolean): Step {
+    fun onSound(now: Long, playing: Boolean, transcriptionAvailable: Boolean, final: Boolean = false): Step {
         if (!playing || checkingSince != null) return Step(Action.NONE)
-        if (now < quietUntil) return Step(Action.NONE, "spaced_out")
+        // A sound that is over and was never heard (kept through the spacing) is judged once, whatever the spacing says.
+        if (now < quietUntil && !final) return Step(Action.NONE, "spaced_out")
         // Without the check transcription the old behaviour is the only way he can still interrupt her.
         if (!transcriptionAvailable) return Step(Action.PAUSE, "transcription_unavailable")
         checkingSince = now
@@ -33,9 +34,19 @@ internal class HandsFreeWordGate {
     }
 
     /** Ends a check that heard no word within [NO_WORD_MS] and spaces the next one out. */
-    fun tick(now: Long): Step {
+    fun tick(now: Long, counts: Boolean = true): Step {
         val since = checkingSince ?: return Step(Action.NONE)
-        return if (now - since < NO_WORD_MS) Step(Action.NONE) else end(now)
+        return if (now - since < NO_WORD_MS) Step(Action.NONE) else end(now, counts)
+    }
+
+    fun spacedOut(now: Long) = now < quietUntil
+
+    /** Sustained voice that the canceller says is his is proof as good as a word: pause even though no word came. */
+    fun sustained(): Step {
+        if (checkingSince == null) return Step(Action.NONE)
+        checkingSince = null
+        noiseAttempts = 0
+        return Step(Action.PAUSE, "sustained_voice")
     }
 
     /** The transcription broke mid-check: he must still be able to interrupt, so pause as before. */
@@ -45,10 +56,14 @@ internal class HandsFreeWordGate {
         return Step(Action.PAUSE, "transcription_unavailable")
     }
 
-    /** Ends the check without a word (time ran out or his sound ended). */
-    fun end(now: Long): Step {
+    /**
+     * Ends the check without a word (time ran out or his sound ended). A sound judged as her own echo, or not
+     * independent of her voice, ends the check but adds no spacing: her voice settling must not make her deaf to him.
+     */
+    fun end(now: Long, counts: Boolean = true): Step {
         if (checkingSince == null) return Step(Action.NONE)
         checkingSince = null
+        if (!counts) return Step(Action.CLOSE, "no_word")
         noiseAttempts++
         // shortcut: fixed doubling gap, no jitter; upgrade if a real dog barking still opens too many sessions.
         quietUntil = now + minOf(MAX_SPACING_MS, BASE_SPACING_MS shl minOf(noiseAttempts - 1, 4))
