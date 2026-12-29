@@ -19,6 +19,12 @@ internal class HandsFreePresentationPolicy {
     @Synchronized fun screenOff(){if(token!=null)screenSuppressed=true}
 }
 
+/** Panel for a spoken background result: shown like after a call, waking the screen only when it is off. */
+internal object ResearchPanelDecision {
+    data class Result(val show:Boolean,val wakeScreen:Boolean)
+    fun decide(cancelled:Boolean,interactive:Boolean)=Result(!cancelled,!cancelled && !interactive)
+}
+
 /** One bounded temporary display value, with no history or command semantics. */
 internal class HandsFreePartialDisplayLimiter(private val clock:()->Long={System.nanoTime()/1_000_000}) {
     private var lastAt:Long?=null

@@ -157,3 +157,7 @@ fabricante, o plano seguinte é manter a saída de mídia dela tocando silêncio
 - Uma tentativa de envio que falhar nas três vezes se perde (fica só a métrica `unheard_record_failed`).
 - O aviso do telefone não tem região "ao vivo" para o TalkBack (o do computador tem, `aria-live="polite"`).
 - Windows e Fedora: veja o documento do computador.
+
+## Resultado de pesquisa falado em segundo plano
+
+Quando a pesquisa termina e ela fala sozinha, sem chamada, o painel de voz aparece como depois da chamada: no instante em que o primeiro som vai sair (depois do aviso de volume zero, que continua com a notificação própria) e fica até o fim da janela curta de escuta. Com a tela apagada ela acende uma vez; com a tela ligada, bloqueada ou em outro app, o painel só aparece, sem acender nada. Se a sessão foi cancelada antes de falar, nada aparece. Os controles e a privacidade na tela bloqueada são os mesmos da chamada.
