@@ -17,12 +17,32 @@ internal class HandsFreePresentationPolicy {
         return Decision(wake,!screenSuppressed)
     }
     @Synchronized fun screenOff(){if(token!=null)screenSuppressed=true}
+    @Synchronized fun turnedOff(session:String)=token==session && screenSuppressed
 }
 
 /** Panel for a spoken background result: shown like after a call, waking the screen only when it is off. */
 internal object ResearchPanelDecision {
     data class Result(val show:Boolean,val wakeScreen:Boolean)
     fun decide(cancelled:Boolean,interactive:Boolean)=Result(!cancelled,!cancelled && !interactive)
+}
+
+/** Mitigation: the platform may lose a panel request without telling us, so an undrawn panel is asked for again. */
+internal class ResearchPanelRequests {
+    private var token:String?=null
+    private var requests=0
+    private var drawn=false
+    @Synchronized fun begin(session:String) {
+        if(token!=session){token=session;requests=0;drawn=false}
+        requests++
+    }
+    @Synchronized fun isCurrent(session:String?)=session!=null && token==session
+    @Synchronized fun drawn(session:String){if(token==session)drawn=true}
+    /** The number of the request to make now, or null to stop. A panel drawn once was seen: closing it is his choice. */
+    @Synchronized fun next(session:String,cancelled:Boolean,speaking:Boolean,screenTurnedOff:Boolean):Int? {
+        if(token!=session || drawn || cancelled || !speaking || screenTurnedOff || requests>=MAX_REQUESTS)return null
+        return ++requests
+    }
+    companion object {const val MAX_REQUESTS=3;const val CHECK_MS=700L}
 }
 
 /** One bounded temporary display value, with no history or command semantics. */

@@ -206,10 +206,13 @@ class NodeVoiceInteractionService:VoiceInteractionService() {
     internal fun acceptedHandsFreeActivation(token:String){if(ready)presentation.accepted(token)}
     internal fun presentationDecision(token:String,wakeScreen:Boolean):HandsFreePresentationPolicy.Decision =
         if(ready)presentation.begin(token,wakeScreen) else HandsFreePresentationPolicy.Decision(false,false)
-    internal fun showHandsFreeSession(token:String,wakeScreen:Boolean=false){if(ready){
+    internal fun screenTurnedOff(token:String)=presentation.turnedOff(token)
+    internal fun showHandsFreeSession(token:String,wakeScreen:Boolean=false):Boolean {
+        if(!ready)return false
         presentation.accepted(token)
         showSession(Bundle().apply{putBoolean("activation",true);putString("sessionId",token);putBoolean("wakeScreen",wakeScreen)},0)
-    }}
+        return true
+    }
     override fun onLaunchVoiceAssistFromKeyguard(){if(ready)showSession(Bundle(),0)}
     override fun onShutdown(){if(lifecycle.onShutdown())tearDown();super.onShutdown()}
     override fun onDestroy(){if(lifecycle.onDestroy())tearDown();super.onDestroy()}
