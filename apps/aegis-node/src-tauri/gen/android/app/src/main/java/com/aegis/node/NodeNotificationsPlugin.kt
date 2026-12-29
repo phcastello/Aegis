@@ -124,6 +124,9 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
   val args=org.json.JSONObject(invoke.getArgs().toString())
   NodeUpdates.background {try{invoke.resolve(JSObject(NodeUpdates.install(activity,args.getString("version"),args.getString("url"),args.getLong("versionCode"),args.getString("sha256")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")} }
  }
+ @Command fun updateControl(invoke:Invoke) {
+  try{invoke.resolve(JSObject(NodeUpdateInstall.control(activity,org.json.JSONObject(invoke.getArgs().toString()).getString("action")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")}
+ }
  @Command fun playNativeSpeech(invoke:Invoke) {
   val args=org.json.JSONObject(invoke.getArgs().toString())
   val turn=args.getString("turnId");val message=args.getString("assistantMessageId");val speech=args.getString("speechRequestId")

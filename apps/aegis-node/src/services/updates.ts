@@ -6,6 +6,8 @@ import type { RuntimeInfo } from './runtime.js';
 import type { UpdatePhase } from './updateDiagnostics.js';
 
 type InstallResult = { status: 'permission_required' | 'installer_opened' | 'restarting' } | { status: 'failed'; phase: UpdatePhase; code: string };
+/** What Android last said about the running update; only Android installs report it. */
+export type InstallStatus = { status: 'idle' | 'downloading' | 'verifying' | 'installing' | 'waiting_user' | 'success' | 'failed' | 'cancelled' | 'no_answer'; code: string; startedAt: number; committedAt: number; pendingAt: number; confirmedAt: number; endedAt: number };
 type UpdateDetails = Pick<DistributionDetails, 'version'> & Partial<Omit<DistributionDetails, 'version'>>;
 type DesktopUpdateKind = 'installer' | 'rpm';
 
@@ -13,6 +15,8 @@ export interface AvailableUpdate extends UpdateDetails {
   kind: DesktopUpdateKind | 'apk';
   prepare?(onProgress: (received: number, total?: number) => void): Promise<void>;
   dispose?(): Promise<void>;
+  status?(): Promise<InstallStatus>;
+  restart?(): Promise<void>;
   install(onProgress: (received: number, total?: number) => void): Promise<void | InstallResult>;
 }
 
@@ -61,7 +65,10 @@ export async function checkUpdate(runtime: RuntimeInfo): Promise<AvailableUpdate
   if (platform === 'android') {
     const update = await invoke<Omit<DistributionDetails, 'distributionKind'> & { url: string; kind: 'normal' | 'rollback' } | null>('check_android_update');
     if (!update) return null;
-    return { ...update, distributionKind: update.kind, kind: 'apk', install: () => invoke<InstallResult>('install_android_update', {version:update.version}) };
+    return { ...update, distributionKind: update.kind, kind: 'apk',
+      status: () => invoke<InstallStatus>('android_update_control', { action: 'status' }),
+      restart: async () => { await invoke('android_update_control', { action: 'restart' }); },
+      install: () => invoke<InstallResult>('install_android_update', {version:update.version}) };
   }
   if (platform === 'linux') {
     const result = await invoke<(Pick<DistributionDetails, 'version' | 'sourceCommit' | 'publishedAt'> & { updateRid: number }) | null>('check_linux_update');

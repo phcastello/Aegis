@@ -320,3 +320,45 @@ test('Fedora checks on launch, downloads on demand and installs verified bytes o
     'install_linux_update', 'install_linux_update', 'install_linux_update',
   ]);
 });
+
+const apkUpdate = (answers, calls = { restart: 0 }) => ({ version: '0.10.0-unstable.44', kind: 'apk',
+  async install() { return { status: 'installer_opened' }; },
+  async status() { return answers.length > 1 ? answers.shift() : answers[0]; },
+  async restart() { calls.restart++; } });
+const attempt = (status, code = '') => ({ status, code, startedAt: 1, committedAt: 2, pendingAt: 0, confirmedAt: 0, endedAt: 0 });
+const waitFor = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 5)); };
+
+test('the page follows what Android says and shows plain words for each failure', async () => {
+  for (const [status, code, state, text] of [
+    ['cancelled', 'update_install_cancelled', 'error', /cancelada/],
+    ['failed', 'update_android_6', 'error', /espaço/],
+    ['failed', 'update_android_2', 'error', /bloqueou/],
+    ['no_answer', 'update_no_answer', 'stalled', /Feche a Aegis/],
+  ]) {
+    const calls = { restart: 0 };
+    const updates = useUpdates(async () => apkUpdate([attempt('waiting_user'), attempt(status, code)], calls), 5);
+    await updates.start(true); await updates.install();
+    assert.equal(updates.state.value, 'opened');
+    await waitFor(() => updates.state.value !== 'opened');
+    assert.equal(updates.state.value, state); assert.match(updates.error.value, text); assert.equal(updates.diagnostic.value.code, code);
+    if (state === 'stalled') { await updates.restartApp(); assert.equal(calls.restart, 1); }
+  }
+});
+
+test('the page says what is happening while Android works and keeps the last attempt', async () => {
+  const updates = useUpdates(async () => apkUpdate([attempt('waiting_user'), attempt('installing')]), 5);
+  await updates.start(true); await updates.install();
+  await waitFor(() => updates.step.value === 'installing');
+  assert.equal(updates.step.value, 'installing'); assert.equal(updates.state.value, 'opened');
+  assert.equal(updates.lastAttempt.value.status, 'installing');
+  updates.dismiss();
+});
+
+test('a second tap while the installer is open starts nothing', async () => {
+  let installs = 0;
+  const updates = useUpdates(async () => ({ ...apkUpdate([attempt('waiting_user')]), async install() { installs++; await new Promise((r) => setTimeout(r, 20)); return { status: 'installer_opened' }; } }), 5);
+  await updates.start(true);
+  await Promise.all([updates.install(), updates.install()]);
+  assert.equal(installs, 1);
+  updates.dismiss();
+});

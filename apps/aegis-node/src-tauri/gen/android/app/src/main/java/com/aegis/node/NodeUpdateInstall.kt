@@ -1,0 +1,162 @@
+package com.aegis.node
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.work.WorkManager
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Installs the verified APK through a PackageInstaller session (the supported route), keeps the
+ * state of the attempt for the page and the diagnostics, and gives the process back its services.
+ */
+object NodeUpdateInstall {
+ private val lock=Any()
+ private var started=false
+ @Volatile private var callback:PackageInstaller.SessionCallback?=null
+ private fun prefs(c:Context)=c.applicationContext.getSharedPreferences("aegis-update-v1",Context.MODE_PRIVATE)
+ private fun load(c:Context)=NodeUpdateState.parse(prefs(c).getString("state",null))
+ private fun save(c:Context,s:NodeUpdateState):NodeUpdateState {
+  check(prefs(c).edit().putString("state",s.json().toString()).commit())
+  if(!s.active)unregister(c)
+  return s
+ }
+ private fun update(c:Context,f:(NodeUpdateState)->NodeUpdateState)=synchronized(lock){save(c,f(load(c)))}
+ private fun services(c:Context):NodeUpdateServices {
+  val app=c.applicationContext
+  return NodeUpdateServices(
+   read={
+    val hf=app.getSharedPreferences("aegis-hands-free-v1",Context.MODE_PRIVATE)
+    NodeUpdateSnapshot(hf.getBoolean("enabled",false),hf.getBoolean("diagnostic",false),NodeNativeNotifications.prefs(app).getBoolean("actionsRetryScheduled",false))
+   },
+   load={prefs(app).getString("snapshot",null)},
+   store={check(prefs(app).edit().apply{if(it==null)remove("snapshot") else putString("snapshot",it)}.commit())},
+   stop={
+    if(it.handsFree)NodeHandsFree.runtime(app).configure(false,false)
+    val work=WorkManager.getInstance(app)
+    work.cancelUniqueWork("aegis-native-sync");work.cancelUniqueWork("aegis-native-renewal")
+    app.stopService(Intent(app,NodeMonitoringService::class.java));app.stopService(Intent(app,NodeSpokenReminderService::class.java))
+   },
+   start={
+    if(it.handsFree)NodeHandsFree.runtime(app).configure(true,it.diagnostic)
+    if(it.retry)NodeBackgroundWork.enqueue(app)
+    NodeBackgroundWork.scheduleRenewal(app)
+   })
+ }
+ private fun installedCode(c:Context):Long {
+  val info=c.packageManager.getPackageInfo(c.packageName,0)
+  return if(Build.VERSION.SDK_INT>=28)info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+ }
+ /** False when another attempt is running. */
+ fun begin(c:Context,target:Long):Boolean=synchronized(lock){
+  val next=NodeUpdateMachine.begin(load(c),target,System.currentTimeMillis())?:return false
+  save(c,next);true
+ }
+ fun phase(c:Context,phase:String){update(c){NodeUpdateMachine.phase(it,phase)}}
+ /** Failure before Android answered: the services come back as they were. */
+ fun fail(c:Context,code:String){synchronized(lock){update(c){NodeUpdateMachine.failed(it,code,System.currentTimeMillis())};services(c).restore()}}
+ fun release(c:Context){synchronized(lock){update(c){NodeUpdateMachine.released(it)};services(c).restore()}}
+
+ fun commit(c:Context,file:File) {
+  val app=c.applicationContext
+  val installer=app.packageManager.packageInstaller
+  synchronized(lock) {
+   installer.mySessions.forEach{runCatching{installer.abandonSession(it.sessionId)}}
+   val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+   params.setAppPackageName(app.packageName)
+   params.setSize(file.length())
+   // Android 12+ may skip the question when this app installed itself; otherwise the question still comes.
+   if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+   val id=installer.createSession(params)
+   try {
+    check(prefs(app).edit().putInt("session",id).commit())
+    installer.openSession(id).use{session->
+     file.inputStream().use{input->session.openWrite("aegis-update.apk",0,file.length()).use{out->input.copyTo(out);session.fsync(out)}}
+     register(app,installer,id)
+     // With a question the services stop when it opens (onStatus); without one this is the last moment.
+     if(Build.VERSION.SDK_INT>=31&&app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName==app.packageName)services(app).quiesce()
+     update(app){NodeUpdateMachine.committed(it,System.currentTimeMillis())}
+     val flags=PendingIntent.FLAG_UPDATE_CURRENT or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
+     session.commit(PendingIntent.getBroadcast(app,id,Intent(app,NodeUpdateStatusReceiver::class.java),flags).intentSender)
+    }
+   }catch(failure:Exception){runCatching{installer.abandonSession(id)};throw failure}
+  }
+ }
+ private fun register(app:Context,installer:PackageInstaller,id:Int) {
+  unregister(app)
+  val cb=object:PackageInstaller.SessionCallback() {
+   override fun onCreated(sessionId:Int){}
+   override fun onBadgingChanged(sessionId:Int){}
+   override fun onFinished(sessionId:Int,success:Boolean){}
+   // Work after the question was answered; before it, the machine ignores these.
+   override fun onActiveChanged(sessionId:Int,active:Boolean){if(sessionId==id&&active)update(app){NodeUpdateMachine.confirmed(it,System.currentTimeMillis())}}
+   override fun onProgressChanged(sessionId:Int,progress:Float){if(sessionId==id&&progress>0f)update(app){NodeUpdateMachine.confirmed(it,System.currentTimeMillis())}}
+  }
+  callback=cb
+  installer.registerSessionCallback(cb,Handler(Looper.getMainLooper()))
+ }
+ private fun unregister(c:Context){callback?.let{runCatching{c.applicationContext.packageManager.packageInstaller.unregisterSessionCallback(it)}};callback=null}
+
+ fun onStatus(c:Context,intent:Intent) {
+  val app=c.applicationContext
+  synchronized(lock) {
+   if(intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1)!=prefs(app).getInt("session",-2))return
+   val status=intent.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE)
+   save(app,NodeUpdateMachine.result(load(app),status,System.currentTimeMillis()))
+   if(status==PackageInstaller.STATUS_PENDING_USER_ACTION) {
+    services(app).quiesce()
+    try {
+     @Suppress("DEPRECATION") val question=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(Intent.EXTRA_INTENT,Intent::class.java) else intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+     app.startActivity(question!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }catch(_:Exception){fail(app,"update_installer_failed")}
+   }else if(status!=PackageInstaller.STATUS_SUCCESS)services(app).restore()
+  }
+ }
+
+ /** Once per process: settle an attempt left by a dead process, then return the services. */
+ fun onStart(c:Context) {
+  val app=c.applicationContext
+  synchronized(lock) {
+   if(!started){started=true;update(app){NodeUpdateMachine.restarted(it,installedCode(app),System.currentTimeMillis())}}
+   if(!load(app).active)services(app).restore()
+  }
+ }
+
+ fun control(activity:Activity,action:String):JSONObject = when(action) {
+  "status"->synchronized(lock){save(activity,NodeUpdateMachine.tick(load(activity),System.currentTimeMillis())).json()}
+  "restart"->restart(activity)
+  else->throw IllegalArgumentException()
+ }
+ /** Ends our session and the process, then opens the app again; the new process restores the services. */
+ private fun restart(activity:Activity):JSONObject {
+  synchronized(lock) {
+   val installer=activity.packageManager.packageInstaller
+   installer.mySessions.forEach{runCatching{installer.abandonSession(it.sessionId)}}
+   val s=load(activity)
+   if(s.active||s.phase=="no_answer")save(activity,s.copy(phase="cancelled",code="update_install_cancelled",endedAt=System.currentTimeMillis()))
+  }
+  activity.startActivity(activity.packageManager.getLaunchIntentForPackage(activity.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+  Handler(Looper.getMainLooper()).postDelayed({android.os.Process.killProcess(android.os.Process.myPid())},500)
+  return JSONObject().put("status","restarting")
+ }
+}
+
+class NodeUpdateStatusReceiver:BroadcastReceiver() {
+ override fun onReceive(context:Context,intent:Intent){NodeUpdateInstall.onStatus(context,intent)}
+}
+
+/** First start of the new version: the services come back, once. */
+class NodeUpdateReplacedReceiver:BroadcastReceiver() {
+ override fun onReceive(context:Context,intent:Intent) {
+  if(intent.action!=Intent.ACTION_MY_PACKAGE_REPLACED)return
+  val pending=goAsync()
+  NodeUpdates.background{try{NodeUpdateInstall.onStart(context)}catch(_:Exception){}finally{pending.finish()}}
+ }
+}

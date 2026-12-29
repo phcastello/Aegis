@@ -204,6 +204,33 @@ async fn install_android_update(
     }
 }
 
+/// Reads the state of the running update ("status") or closes and reopens the app ("restart").
+#[cfg(feature = "native-runtime")]
+#[tauri::command]
+async fn android_update_control(
+    app: tauri::AppHandle,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(), "status" | "restart") {
+        return Err("update_installer_failed".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let result: Result<serde_json::Value, _> = app
+            .state::<native_notifications::AndroidBridge>()
+            .0
+            .run_mobile_plugin_async("updateControl", serde_json::json!({ "action": action }))
+            .await;
+        return result.map_err(|_| "update_installer_failed".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("update_installer_failed".into())
+    }
+}
+
 #[cfg(feature = "native-runtime")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -437,7 +464,8 @@ pub fn run() {
             node_domains::node_pick_media,
             node_domains::node_take_photo,
             node_domains::node_shared_attachment,
-            install_android_update
+            install_android_update,
+            android_update_control
         ])
         .build(context)
         .expect("error while building Aegis");

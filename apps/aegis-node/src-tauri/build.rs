@@ -115,6 +115,7 @@ fn main() {
             "node_take_photo",
             "node_shared_attachment",
             "install_android_update",
+            "android_update_control",
         ]),
     ))
     .expect("failed to build Tauri application manifest");

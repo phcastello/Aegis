@@ -76,6 +76,28 @@ do plugin Tauri com a chave existente e verifica o SHA-256 dos mesmos bytes ante
 de liberá-los para instalação. Nenhum caminho apaga dados, identidade,
 NodeId, pareamento, cofre ou preferências.
 
+#### Instalação no Android (a partir da `0.10.0-unstable.44`)
+
+O APK verificado entra numa sessão do `PackageInstaller` (a rota oficial), com
+resposta por receptor interno. Se o Android pedir confirmação, o app abre a
+janela dele; no Android 12+ pede-se instalação sem pergunta, que só vale quando
+o próprio app foi o instalador. Antes de a pergunta abrir (ou do commit, no caso
+sem pergunta) o app para o hands-free, o serviço de monitoramento, a fala de
+lembretes e os workers; se a atualização for recusada, cancelada ou falhar, tudo
+volta como estava. Na primeira partida da versão nova (`MY_PACKAGE_REPLACED`) ou
+de qualquer processo novo, o que foi parado volta uma única vez. A página mostra
+baixando, conferindo, esperando confirmação e instalando; sem resposta do Android
+em 90 s após a confirmação (180 s se a confirmação nunca vier) ela oferece
+"Fechar e tentar de novo". Horários e resultado da última tentativa (sem dados
+pessoais) aparecem na área de atualizações. A `0.10.0-unstable.43` atualiza para
+esta pela rota antiga; o ganho começa na atualização seguinte.
+
+Causa do travamento (hipótese, sem aparelho para provar): o instalador por
+`ACTION_VIEW` deixava o app com serviços de microfone e localização ativos
+durante a troca, e o Android segura a instalação enquanto o processo antigo não
+sai. Segunda hipótese: verificação do Play Protect em APK desconhecido na
+primeira vez, respondida do cache na segunda.
+
 ### Fedora x86_64
 
 O Fedora recebe as mesmas prévias completas e versões estáveis de Windows e

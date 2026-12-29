@@ -178,6 +178,7 @@ class MainActivity : TauriActivity() {
     NodeNativeNotifications.initialize(this)
     onBackPressedDispatcher.addCallback(this,settingsBack)
     NodeUpdates.cleanup(this)
+    NodeUpdates.background{try{NodeUpdateInstall.onStart(this)}catch(_:Exception){}}
     CameraCapture.sweepOncePerProcess(CameraCapture.directory(cacheDir))
     receiveShare(intent)
     openReminder(intent)

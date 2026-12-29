@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Explicit assistant permission and visible microphone foreground service. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -79,6 +80,13 @@
         <receiver android:name=".NodeGeofenceRestoreReceiver" android:exported="false">
           <intent-filter>
             <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+          </intent-filter>
+        </receiver>
+        <!-- PackageInstaller answers here; MY_PACKAGE_REPLACED brings the services back after an update. -->
+        <receiver android:name=".NodeUpdateStatusReceiver" android:exported="false" />
+        <receiver android:name=".NodeUpdateReplacedReceiver" android:exported="false">
+          <intent-filter>
             <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
           </intent-filter>
         </receiver>
