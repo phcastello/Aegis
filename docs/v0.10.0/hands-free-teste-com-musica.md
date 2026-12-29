@@ -30,3 +30,14 @@ Em cada uma: nível do microfone com a música sozinha (4 s), depois duas chamad
 - O estado do tocador é amostrado a cada segundo durante a maneira; música que para no meio (`changes.playerStopped`) aparece no resumo.
 - O estado final (`finished`, `stopped`, `failed`) só é publicado depois da conferência de restauração, para a tela já ver `restored` e o aviso de atenção.
 - Limite conhecido: só a primeira detecção da janela é verificada (a produção continua depois de uma rejeição); o teste Android de ponta a ponta só foi exercido em unidade, sem aparelho.
+
+## Gravar chamadas com música
+
+Segunda modalidade da mesma tela, para treinar o detector com a voz como ela chega depois do cancelador de eco do fabricante (a maneira `communication_aec_mode`, a única usada aqui).
+
+- **Antes de começar** a tela diz o que fica gravado (só uns segundos de cada chamada, com o que sobra da música), onde fica (só no servidor do proprietário) e que se apaga em "Amostras e coleta". Só começa depois de "Aceito e quero gravar". A coleta de "Amostras e coleta" precisa estar ligada; senão a gravação para com o motivo `no_collection` e nada é gravado.
+- **30 chamadas em 3 blocos de 10** (música calma, com cantor, pesada ou eletrônica), cerca de 5 minutos. No começo de cada bloco há 12 s para trocar a música; cada chamada mostra a distância (1, 2 ou 3 m, em rodízio) e "Agora: diga Aegis". Há ainda 3 s só de música por bloco, como exemplo negativo (`withCall=false`).
+- **Pausar** guarda a contagem (preferências privadas do aparelho) e **Continuar** retoma de onde parou, mesmo depois de fechar o aplicativo; **Encerrar** esquece a contagem. A escuta normal é pausada durante a gravação e sempre volta, como no teste. Nenhuma mudança de volume.
+- **Cada gravação** é PCM 16 kHz mono de 2,2 s (a janela em torno do trecho mais forte da chamada), no formato das amostras atuais e pelo mesmo caminho: fila privada, envio pelo trabalhador existente (tentativa de novo só com conexão), sem duplicar (o identificador do clipe é determinístico por sessão e posição) e apagada pela exclusão existente. Rótulos nos metadados: `origin` = `music_aec`, `block`, `distance`, `musicKind` (`calm`, `singing`, `heavy`), `level` (dB RMS da chamada inteira) e `withCall`. Nada diz qual música tocava.
+- **Servidor:** `WakeSample` aceita `music_aec` e os cinco rótulos opcionais (validados: bloco 1 a 3, distância 1 a 3, tipo da lista, nível finito); outras origens não podem trazê-los. Sem mudança de esquema do banco: os rótulos ficam no JSON da amostra.
+- **Não verificado:** o aparelho de verdade (só testes de unidade, de página e do servidor) e a compilação do lado Rust (`musicTestRecord` e `musicTestRecordEnd` em `hands_free.rs`), que este ambiente não compila.

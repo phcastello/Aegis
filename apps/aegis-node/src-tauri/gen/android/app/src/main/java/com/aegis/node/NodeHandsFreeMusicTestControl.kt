@@ -39,8 +39,16 @@ internal object NodeHandsFreeMusicTest {
         return HandsFreeMusicScorer(detector, checker) { verifier?.close(); MicroWakeWordNative.destroy(handle); pack.close() }
     }
 
-    @Synchronized fun start(activity: Activity): String {
+    @Synchronized fun record(activity: Activity): String {
         if (run?.thread?.isAlive == true) return state()
+        return NodeMusicRecord.start(activity) ?: state()
+    }
+
+    @Synchronized fun recordEnd(context: Context): String { stop(); NodeMusicRecord.end(context); return state() }
+
+    @Synchronized fun start(activity: Activity): String {
+        if (run?.thread?.isAlive == true || NodeMusicRecord.alive()) return state()
+        NodeMusicRecord.forget()
         sendStatus = "idle"; sendBody = null
         val device = JSONObject().put("sdk", Build.VERSION.SDK_INT).put("model", Build.MODEL.take(40))
         val engine = HandsFreeMusicTest(AndroidMusicTestHost(activity.applicationContext, activity), { scorer(activity.applicationContext) }, device = device)
@@ -59,11 +67,14 @@ internal object NodeHandsFreeMusicTest {
     fun stop(why: String = "stopped", wait: Boolean = true): String {
         val current = run
         current?.engine?.cancel(why)
+        NodeMusicRecord.cancel(why)
         if (wait && current != null && current.thread !== Thread.currentThread()) current.thread.join(4000)
+        if (wait) NodeMusicRecord.join()
         return state()
     }
 
     fun state(): String {
+        NodeMusicRecord.state()?.let { return it }
         val current = run ?: return JSONObject().put("status", "idle").put("send", sendStatus).toString()
         val out = current.engine.progress().put("send", sendStatus)
         if (current.engine.status in setOf("finished", "stopped", "failed")) {

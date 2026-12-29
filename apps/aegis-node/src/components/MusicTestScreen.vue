@@ -13,6 +13,22 @@ const working = ref(false);
 let timer: ReturnType<typeof setInterval> | undefined;
 let alive = true;
 
+const mode = ref<'test' | 'record'>('test');
+const accepted = ref(false);
+const recordMode = computed(() => mode.value === 'record' || state.value?.mode === 'record');
+const record = computed(() => state.value?.record ?? null);
+const KIND_TEXT = { calm: 'calma, sem cantor', singing: 'com cantor', heavy: 'pesada ou eletrônica' } as const;
+const recordText = computed(() => {
+  const current = step.value;
+  const meters = `${current?.distance ?? 1} ${current?.distance === 1 ? 'metro' : 'metros'}`;
+  const where = record.value ? `Bloco ${record.value.block} de 3 · chamada ${Math.min(record.value.done + 1, record.value.total)} de ${record.value.total}` : '';
+  switch (current?.kind) {
+    case 'block': return { big: `Troque a música: ${KIND_TEXT[record.value?.kind ?? 'calm']}`, small: `Deixe tocando no volume que você gosta. Comece a ${meters} do celular. ${where}` };
+    case 'prompt': return { big: `Fique a ${meters} do celular`, small: `Já vem a chamada. ${where}` };
+    case 'call': return { big: 'Agora: diga “Aegis”', small: `A ${meters} do celular. ${where}` };
+    default: return { big: 'Fique em silêncio', small: 'Só a música, por alguns segundos.' };
+  }
+});
 const running = computed(() => state.value?.status === 'running');
 const ended = computed(() => ['finished', 'stopped', 'failed'].includes(state.value?.status ?? ''));
 const step = computed(() => state.value?.step ?? null);
@@ -41,6 +57,9 @@ async function call(operation: MusicTestOperation, answer?: MusicTestAnswer): Pr
   try { const next = await musicTest(operation, answer); if (alive) { state.value = next; failed.value = false; } }
   catch { if (alive) failed.value = true; }
 }
+async function startRecord() { if (working.value || blocker.value) return; working.value = true; await call('musicTestRecord'); working.value = false; }
+const endRecording = () => call('musicTestRecordEnd');
+function openRecord(): void { mode.value = 'record'; accepted.value = false; }
 async function start(): Promise<void> {
   if (working.value || blocker.value) return;
   working.value = true;
@@ -53,7 +72,7 @@ const send = () => call('musicTestSend');
 function leaveWhenHidden(): void { if (document.visibilityState !== 'visible' && running.value) void stop(); }
 
 onMounted(() => {
-  void call('musicTestState');
+  void call('musicTestState').then(() => { if (state.value?.mode === 'record') { mode.value = 'record'; accepted.value = true; } });
   timer = setInterval(() => { if (running.value || state.value?.send === 'sending') void call('musicTestState'); }, 500);
   document.addEventListener('visibilitychange', leaveWhenHidden);
 });
@@ -70,7 +89,43 @@ onBeforeUnmount(() => {
   <section class="music-test" aria-labelledby="music-test-title">
     <h4 id="music-test-title" class="music-test-title">Teste com música</h4>
 
-    <template v-if="!running && !ended">
+    <template v-if="recordMode">
+      <template v-if="running">
+        <p class="music-test-progress">{{ record ? `${record.done} de ${record.total} chamadas guardadas` : '' }}</p>
+        <div class="music-test-stage" role="status" aria-live="polite">
+          <p class="music-test-big-text" :class="{ 'music-test-now': step?.kind === 'call' }">{{ recordText.big }}</p>
+          <p class="music-test-small-text">{{ recordText.small }}</p>
+          <p v-if="(step?.secondsLeft ?? 0) > 0" class="music-test-count" aria-hidden="true">{{ step?.secondsLeft }}</p>
+        </div>
+        <div class="music-test-actions">
+          <button type="button" class="music-test-big music-test-stop" @click="stop">Pausar</button>
+          <button type="button" class="music-test-big" @click="endRecording">Encerrar</button>
+        </div>
+      </template>
+      <template v-else-if="!accepted">
+        <p class="music-test-note">Vou gravar só alguns segundos de cada uma de 30 chamadas suas, “Aegis”, com a música tocando. Fica o que sobra da música no microfone depois do cancelador de eco. Não anoto qual música é.</p>
+        <p class="music-test-note">As gravações ficam só no seu servidor, para treinar o reconhecimento. Você apaga tudo em “Amostras e coleta”. Leva uns 5 minutos, em 3 blocos de 10 chamadas, e você pode pausar e continuar depois.</p>
+        <div class="music-test-actions">
+          <button type="button" class="music-test-big music-test-go" @click="accepted = true">Aceito e quero gravar</button>
+          <button type="button" class="music-test-big" @click="mode = 'test'">Voltar</button>
+        </div>
+      </template>
+      <template v-else>
+        <p v-if="state?.mode === 'record' && state.status === 'finished'" class="music-test-note" role="status">Terminei as 30 chamadas. A escuta da Aegis já voltou ao normal; as gravações sobem sozinhas quando houver conexão.</p>
+        <p v-else-if="state?.mode === 'record' && state.status !== 'idle'" class="music-test-warn" role="alert">{{ state.reason === 'stopped' ? 'Pausado. A escuta da Aegis já voltou ao normal.' : reasonText(state.reason) }}</p>
+        <p v-else class="music-test-note">Ponha a música para tocar, deixe o celular onde você o deixa e deixe a tela ligada.</p>
+        <p v-if="record && state?.status !== 'finished'" class="music-test-note">{{ record.done }} de {{ record.total }} chamadas guardadas.</p>
+        <p v-if="blocker" class="music-test-warn" role="alert">{{ blocker }}</p>
+        <p v-if="failed" class="music-test-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
+        <div class="music-test-actions">
+          <button type="button" class="music-test-big music-test-go" :disabled="working || Boolean(blocker)" @click="startRecord">{{ record && record.done > 0 && state?.status !== 'finished' ? 'Continuar' : 'Começar a gravar' }}</button>
+          <button v-if="record && record.done > 0 && state?.status !== 'finished'" type="button" class="music-test-big" @click="endRecording">Encerrar</button>
+          <button type="button" class="music-test-big" @click="emit('close')">Fechar</button>
+        </div>
+      </template>
+    </template>
+
+    <template v-else-if="!running && !ended">
       <ol class="music-test-steps">
         <li>Ponha a música para tocar no seu aplicativo, no volume que você gosta.</li>
         <li>Deixe o celular onde você o deixa.</li>
@@ -81,6 +136,7 @@ onBeforeUnmount(() => {
       <p v-if="failed" class="music-test-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
       <div class="music-test-actions">
         <button type="button" class="music-test-big music-test-go" :disabled="working || Boolean(blocker)" @click="start">Começar o teste</button>
+        <button type="button" class="music-test-big" :disabled="Boolean(blocker)" @click="openRecord">Gravar chamadas com música</button>
         <button type="button" class="music-test-big" @click="emit('close')">Voltar</button>
       </div>
     </template>
@@ -119,6 +175,7 @@ onBeforeUnmount(() => {
       <div class="music-test-actions">
         <button v-if="state?.sendable" type="button" class="music-test-big music-test-go" :disabled="state.send === 'sending' || state.send === 'sent'" @click="send">{{ state.send === 'sending' ? 'Enviando…' : 'Enviar resultado' }}</button>
         <button type="button" class="music-test-big" :disabled="working || Boolean(blocker)" @click="start">Fazer de novo</button>
+        <button type="button" class="music-test-big" :disabled="Boolean(blocker)" @click="openRecord">Gravar chamadas com música</button>
         <button type="button" class="music-test-big" @click="emit('close')">Fechar</button>
       </div>
     </template>

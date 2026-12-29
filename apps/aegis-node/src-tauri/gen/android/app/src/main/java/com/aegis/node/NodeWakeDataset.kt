@@ -263,7 +263,7 @@ internal class WakeDatasetClip(val epoch: String, val decision: Long, private va
     fun payload(): JSONObject {
         val result = JSONObject().put("schemaVersion", 1).put("disposition", disposition).put("commandDisposition", commandDisposition)
         for (key in listOf("activatedAt", "groupId", "origin", "appVersion", "build", "modelVersion", "modelSha256",
-            "instantaneousScore", "decisionScore", "verifierScore"))
+            "instantaneousScore", "decisionScore", "verifierScore", "block", "distance", "musicKind", "level", "withCall"))
             if (!metadata.isNull(key)) result.put(key, metadata.get(key))
         fun audio(name: String, digest: String, pcm: ShortArray, samples: Int) {
             val wav = handsFreeWav(pcm, samples)

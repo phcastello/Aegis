@@ -36,6 +36,20 @@ public sealed class WakeDatasetTests : IDisposable
     }
 
     [Fact]
+    public async Task CallsRecordedWithMusicAreKeptWithTheirLabelsAndNothingElseIsAcceptedWithThem()
+    {
+        var store = Store();
+        var music = Sample() with { Origin = "music_aec", Block = 2, Distance = 3, MusicKind = "singing", Level = -38.5, WithCall = true };
+        await store.SaveAsync(node, id, music, default);
+        Assert.Single((await store.ReviewAsync(null, null, 0, default)).Samples, row => row.Origin == "music_aec");
+
+        foreach (var wrong in new[] {
+            music with { Block = 4 }, music with { Distance = 0 }, music with { MusicKind = "song-title" },
+            music with { Level = double.NaN }, music with { WithCall = null }, Sample() with { Block = 1 } })
+            await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
+    }
+
+    [Fact]
     public async Task NodesInOneElectionKeepIndependentAudioAndLabelsUnderTheSameGroup()
     {
         var otherNode = Guid.NewGuid();

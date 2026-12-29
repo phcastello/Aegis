@@ -28,6 +28,8 @@ fn music_test_control(operation: &str, answer: Option<&str>) -> Result<Option<(&
         "musicTestState" => ("handsFreeMusicTestState", json!({})),
         "musicTestStart" => ("handsFreeMusicTestStart", json!({})),
         "musicTestStop" => ("handsFreeMusicTestStop", json!({})),
+        "musicTestRecord" => ("handsFreeMusicTestRecord", json!({})),
+        "musicTestRecordEnd" => ("handsFreeMusicTestRecordEnd", json!({})),
         "musicTestSend" => ("handsFreeMusicTestSend", json!({})),
         "musicTestAnswer" => {
             let answer = answer.ok_or_else(|| HandsFreeError::new("invalid_request"))?;
@@ -211,7 +213,7 @@ pub async fn node_hands_free(
     #[cfg(not(any(windows, target_os = "linux")))]
     {
     let (method, payload) = match operation.as_str() {
-        "musicTestState" | "musicTestStart" | "musicTestAnswer" | "musicTestStop" | "musicTestSend" => {
+        "musicTestState" | "musicTestStart" | "musicTestAnswer" | "musicTestStop" | "musicTestSend" | "musicTestRecord" | "musicTestRecordEnd" => {
             music_test_control(operation.as_str(), music_answer.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
         }
         "state" => ("handsFreeState", json!({})),
@@ -360,7 +362,8 @@ mod music_test_tests {
     #[test]
     fn only_the_five_closed_operations_reach_the_native_music_test() {
         for (operation, method) in [("musicTestState", "handsFreeMusicTestState"), ("musicTestStart", "handsFreeMusicTestStart"),
-            ("musicTestStop", "handsFreeMusicTestStop"), ("musicTestSend", "handsFreeMusicTestSend")] {
+            ("musicTestStop", "handsFreeMusicTestStop"), ("musicTestSend", "handsFreeMusicTestSend"),
+            ("musicTestRecord", "handsFreeMusicTestRecord"), ("musicTestRecordEnd", "handsFreeMusicTestRecordEnd")] {
             assert_eq!(music_test_control(operation, None).unwrap(), Some((method, json!({}))));
         }
         assert_eq!(music_test_control("musicTestAnswer", Some("much")).unwrap(), Some(("handsFreeMusicTestAnswer", json!({"answer":"much"}))));
