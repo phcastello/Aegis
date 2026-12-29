@@ -17,10 +17,10 @@ public sealed class ResearchTimeLimitTests
 {
 
     [Theory]
-    [InlineData(true, false, 40, true)]
+    [InlineData(true, false, 20, true)]
     [InlineData(true, true, 600, false)]
     [InlineData(false, false, 600, false)]
-    public void VoiceResearchIs40SecondsAndAsksDeeperOnlyTheFirstTime(bool handsFree, bool deeper, int seconds, bool ask)
+    public void VoiceResearchIs20SecondsAndAsksDeeperOnlyTheFirstTime(bool handsFree, bool deeper, int seconds, bool ask)
     {
         var limit = ResearchTimeLimit.For(handsFree, deeper);
         Assert.Equal(TimeSpan.FromSeconds(seconds), limit.Duration);
