@@ -66,6 +66,8 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
                 input.Add(JsonSerializer.SerializeToElement(new { role, content = message.Content }));
                 if (ToolReceipts.Describe(message.MetadataJson) is { } receipt)
                     input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = receipt }));
+                if (ToolReceipts.DescribeNotes(message.MetadataJson) is { } notes)
+                    input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = notes }));
             }
         }
 

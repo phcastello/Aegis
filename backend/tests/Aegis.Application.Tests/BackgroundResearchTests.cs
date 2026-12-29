@@ -601,7 +601,7 @@ public sealed class BackgroundResearchTests
             var second = model.Rounds[1];
             Assert.Null(second.NativeSearchActionBudget);
             Assert.Null(second.ResearchStopsAt);
-            Assert.Contains(Notes(second), note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
+            Assert.Contains(Notes(second), note => note.Contains("termine perguntando se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
         }
         await using var finalScope = services.CreateAsyncScope();
         var snapshot = await finalScope.ServiceProvider.GetRequiredService<ResearchJobStore>().GetAsync(origin.Id, CancellationToken.None);

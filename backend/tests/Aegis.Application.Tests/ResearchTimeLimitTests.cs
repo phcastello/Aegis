@@ -17,14 +17,25 @@ public sealed class ResearchTimeLimitTests
 {
 
     [Theory]
-    [InlineData(true, false, 2, true)]
-    [InlineData(true, true, 10, false)]
-    [InlineData(false, false, 10, false)]
-    public void VoiceResearchIsTwoMinutesAndAsksDeeperOnlyTheFirstTime(bool handsFree, bool deeper, int minutes, bool ask)
+    [InlineData(true, false, 40, true)]
+    [InlineData(true, true, 600, false)]
+    [InlineData(false, false, 600, false)]
+    public void VoiceResearchIs40SecondsAndAsksDeeperOnlyTheFirstTime(bool handsFree, bool deeper, int seconds, bool ask)
     {
         var limit = ResearchTimeLimit.For(handsFree, deeper);
-        Assert.Equal(TimeSpan.FromMinutes(minutes), limit.Duration);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), limit.Duration);
         Assert.Equal(ask, limit.AskDeeper);
+    }
+
+    [Fact]
+    public void FindingsThatDidNotFitTheSpokenAnswerStayForTheFollowUp()
+    {
+        var (spoken, notes) = Aegis.Infrastructure.Chat.ResearchWorker.SplitNotes("Resumo curto.\n[[ANOTACOES]]\nOutros: A, B.");
+        Assert.Equal("Resumo curto.", spoken);
+        var metadata = ToolReceipts.MergeNotes(null, notes!);
+        Assert.Contains("Outros: A, B.", ToolReceipts.DescribeNotes(metadata));
+        Assert.Equal(("Só isso.", (string?)null), Aegis.Infrastructure.Chat.ResearchWorker.SplitNotes("Só isso."));
+        Assert.Null(ToolReceipts.DescribeNotes(null));
     }
 
     [Fact]
@@ -51,7 +62,7 @@ public sealed class ResearchTimeLimitTests
         Assert.Empty(ToolNames(stopped).Where(name => name is "request_web_search" or "delegate_web_research" or "read_public_page"));
         Assert.Contains("fake_lookup", ToolNames(stopped));
         Assert.Null(stopped.NativeSearchActionBudget);
-        Assert.Contains(Notes(stopped), note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
+        Assert.Contains(Notes(stopped), note => note.Contains("termine perguntando se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -198,7 +209,7 @@ public sealed class ResearchTimeLimitTests
         Assert.Equal(3, model.Rounds.Count);
         Assert.NotNull(model.Rounds[1].NativeSearchActionBudget);
         Assert.Null(model.Rounds[2].NativeSearchActionBudget);
-        Assert.Contains(Notes(model.Rounds[2]), note => note.Contains("pergunte se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
+        Assert.Contains(Notes(model.Rounds[2]), note => note.Contains("termine perguntando se o usuário quer uma pesquisa mais aprofundada", StringComparison.Ordinal));
         Assert.Contains(context.Receipts, receipt => receipt.State == "limit");
         Assert.Contains("aprofundada", text);
     }
