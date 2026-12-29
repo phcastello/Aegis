@@ -72,28 +72,38 @@ object NodeUpdateInstall {
  fun commit(c:Context,file:File) {
   val app=c.applicationContext
   val installer=app.packageManager.packageInstaller
-  synchronized(lock) {
-   installer.mySessions.forEach{runCatching{installer.abandonSession(it.sessionId)}}
-   val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-   params.setAppPackageName(app.packageName)
-   params.setSize(file.length())
-   // Android 12+ may skip the question when this app installed itself; otherwise the question still comes.
-   if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-   val id=installer.createSession(params)
-   try {
-    check(prefs(app).edit().putInt("session",id).commit())
-    installer.openSession(id).use{session->
-     file.inputStream().use{input->session.openWrite("aegis-update.apk",0,file.length()).use{out->input.copyTo(out);session.fsync(out)}}
+  // The copy runs outside the lock: the page polls the state from the main thread meanwhile.
+  installer.mySessions.forEach{runCatching{installer.abandonSession(it.sessionId)}}
+  val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+  params.setAppPackageName(app.packageName)
+  params.setSize(file.length())
+  // Android 12+ may skip the question when it allows a self-update; otherwise the question still comes.
+  if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+  val id=installer.createSession(params)
+  try {
+   check(prefs(app).edit().putInt("session",id).commit())
+   installer.openSession(id).use{session->
+    file.inputStream().use{input->session.openWrite("aegis-update.apk",0,file.length()).use{out->input.copyTo(out);session.fsync(out)}}
+    synchronized(lock) {
      register(app,installer,id)
-     // With a question the services stop when it opens (onStatus); without one this is the last moment.
-     if(Build.VERSION.SDK_INT>=31&&app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName==app.packageName)services(app).quiesce()
+     // Android may replace the app with no question, so the services always stop before the commit.
+     services(app).quiesce()
      update(app){NodeUpdateMachine.committed(it,System.currentTimeMillis())}
      val flags=PendingIntent.FLAG_UPDATE_CURRENT or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
      session.commit(PendingIntent.getBroadcast(app,id,Intent(app,NodeUpdateStatusReceiver::class.java),flags).intentSender)
+     armDeadline(app,NodeUpdateMachine.SILENCE_MILLIS)
     }
-   }catch(failure:Exception){runCatching{installer.abandonSession(id)};throw failure}
-  }
+   }
+  }catch(failure:Exception){runCatching{installer.abandonSession(id)};throw failure}
  }
+ /** Settles a silent or abandoned attempt without the page: the state ends and the services come back. */
+ private fun settle(app:Context)=synchronized(lock){
+  val after=save(app,NodeUpdateMachine.tick(load(app),System.currentTimeMillis()))
+  // handed_off keeps them stopped until the app is back (onResume); success is the end of this process.
+  if(!after.active&&after.phase!="handed_off"&&after.phase!="success")services(app).restore()
+  after
+ }
+ private fun armDeadline(app:Context,millis:Long){Handler(Looper.getMainLooper()).postDelayed({NodeUpdates.background{runCatching{settle(app)}}},millis+1_000)}
  private fun register(app:Context,installer:PackageInstaller,id:Int) {
   unregister(app)
   val cb=object:PackageInstaller.SessionCallback() {
@@ -101,11 +111,14 @@ object NodeUpdateInstall {
    override fun onBadgingChanged(sessionId:Int){}
    override fun onFinished(sessionId:Int,success:Boolean){}
    // Work after the question was answered; before it, the machine ignores these.
-   override fun onActiveChanged(sessionId:Int,active:Boolean){if(sessionId==id&&active)update(app){NodeUpdateMachine.confirmed(it,System.currentTimeMillis())}}
-   override fun onProgressChanged(sessionId:Int,progress:Float){if(sessionId==id&&progress>0f)update(app){NodeUpdateMachine.confirmed(it,System.currentTimeMillis())}}
+   override fun onActiveChanged(sessionId:Int,active:Boolean){if(sessionId==id&&active)confirm(app)}
+   override fun onProgressChanged(sessionId:Int,progress:Float){if(sessionId==id&&progress>0f)confirm(app)}
   }
   callback=cb
   installer.registerSessionCallback(cb,Handler(Looper.getMainLooper()))
+ }
+ private fun confirm(app:Context)=synchronized(lock){
+  if(update(app){NodeUpdateMachine.confirmed(it,System.currentTimeMillis())}.phase=="installing"){services(app).quiesce();armDeadline(app,NodeUpdateMachine.SILENCE_MILLIS)}
  }
  private fun unregister(c:Context){callback?.let{runCatching{c.applicationContext.packageManager.packageInstaller.unregisterSessionCallback(it)}};callback=null}
 
@@ -117,6 +130,7 @@ object NodeUpdateInstall {
    save(app,NodeUpdateMachine.result(load(app),status,System.currentTimeMillis()))
    if(status==PackageInstaller.STATUS_PENDING_USER_ACTION) {
     services(app).quiesce()
+    armDeadline(app,NodeUpdateMachine.CONFIRM_MILLIS)
     try {
      @Suppress("DEPRECATION") val question=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(Intent.EXTRA_INTENT,Intent::class.java) else intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
      app.startActivity(question!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -136,11 +150,8 @@ object NodeUpdateInstall {
 
  fun control(activity:Activity,action:String):JSONObject = when(action) {
   "status"->synchronized(lock){
-   val before=load(activity)
-   val after=save(activity,NodeUpdateMachine.tick(before,System.currentTimeMillis()))
-   // Silence ends the wait: the services come back now, not only at the next start.
-   if(after.phase=="no_answer"&&before.phase!="no_answer")services(activity).restore()
-   after.json()
+   // Whenever the attempt is not running, the services come back (restore does nothing twice).
+   settle(activity).json()
   }
   "restart"->restart(activity)
   else->throw IllegalArgumentException()

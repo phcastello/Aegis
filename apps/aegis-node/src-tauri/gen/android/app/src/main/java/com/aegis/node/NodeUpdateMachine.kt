@@ -35,7 +35,8 @@ object NodeUpdateMachine {
  fun committed(s:NodeUpdateState,now:Long)=if(s.active)s.copy(phase="installing",committedAt=now) else s
  /** Raw PackageInstaller status: -1 pending user action, 0 success, 3 aborted, anything else a failure. */
  fun result(s:NodeUpdateState,status:Int,now:Long):NodeUpdateState {
-  if(status==-1)return if(s.active)s.copy(phase="waiting_user",pendingAt=now,confirmedAt=0,android=status) else s
+  // A late question after the silence limit still opens: the attempt is alive again.
+  if(status==-1)return if(s.active)s.copy(phase="waiting_user",pendingAt=now,confirmedAt=0,android=status) else if(s.phase=="no_answer")s.copy(phase="waiting_user",code="",pendingAt=now,confirmedAt=0,endedAt=0,android=status,failures=maxOf(0,s.failures-1)) else s
   if(!s.active&&s.phase!="no_answer")return s
   return when(status) {
    0->s.copy(phase="success",code="",android=0,endedAt=now)
@@ -44,7 +45,11 @@ object NodeUpdateMachine {
   }
  }
  /** Android started working after the person confirmed. */
- fun confirmed(s:NodeUpdateState,now:Long)=if(s.phase=="waiting_user")s.copy(phase="installing",confirmedAt=now) else s
+ fun confirmed(s:NodeUpdateState,now:Long)=when(s.phase) {
+  "waiting_user"->s.copy(phase="installing",confirmedAt=now)
+  "no_answer"->s.copy(phase="installing",code="",confirmedAt=now,endedAt=0,failures=maxOf(0,s.failures-1)) // Android did answer, only late
+  else->s
+ }
  fun failed(s:NodeUpdateState,code:String,now:Long)=if(s.active||s.phase=="handed_off")s.copy(phase="failed",code=code,endedAt=now) else s
  fun released(s:NodeUpdateState)=if(s.active)s.copy(phase="idle") else s
  fun tick(s:NodeUpdateState,now:Long):NodeUpdateState {
@@ -82,12 +87,13 @@ class NodeUpdateServices(
   store(JSONObject().put("h",now.handsFree).put("d",now.diagnostic).put("r",now.retry).put("m",now.monitoring).toString())
   stop(now)
  }
- /** Clears the record before starting, so two callers never start the services twice. */
+ /** Synchronized, so two callers never start the services twice; the record is cleared after the start. */
  @Synchronized fun restore():Boolean {
   val raw=load()?:return false
-  store(null)
   val j=JSONObject(raw)
+  // The record goes only after the start worked, so a failure leaves it for the next try.
   start(NodeUpdateSnapshot(j.getBoolean("h"),j.getBoolean("d"),j.getBoolean("r"),j.optBoolean("m")))
+  store(null)
   return true
  }
 }

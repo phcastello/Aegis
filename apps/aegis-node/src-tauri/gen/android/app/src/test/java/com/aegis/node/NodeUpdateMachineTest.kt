@@ -66,6 +66,22 @@ class NodeUpdateMachineTest {
   assertEquals(setOf("status","code","android","target","startedAt","committedAt","pendingAt","confirmedAt","endedAt","route","failures"),s.json().keys().asSequence().toSet())
  }
 
+ @Test fun `a late answer after the silence revives the attempt and takes back the failure`() {
+  val silent=m.tick(committed(),91_000);assertEquals(1,silent.failures)
+  val late=m.result(silent,-1,95_000)
+  assertEquals("waiting_user",late.phase);assertEquals("",late.code);assertEquals(0,late.failures);assertEquals(0L,late.endedAt)
+  val working=m.confirmed(silent,96_000)
+  assertEquals("installing",working.phase);assertEquals(0,working.failures)
+  assertEquals("failed",m.result(m.tick(m.result(committed(),-1,2_000),2_000+NodeUpdateMachine.CONFIRM_MILLIS),6,300_000).phase)
+ }
+ @Test fun `a failing start keeps the record for the next try`() {
+  var saved:String?=null;var fail=true
+  val services=NodeUpdateServices({NodeUpdateSnapshot(true,false,false)},{saved},{saved=it},{},{if(fail)throw IllegalStateException()})
+  services.quiesce()
+  assertThrows(IllegalStateException::class.java){services.restore()}
+  assertNotNull(saved)
+  fail=false;assertTrue(services.restore());assertNull(saved)
+ }
  @Test fun `services stop once and come back once as they were`() {
   var saved:String?=null;val log=ArrayList<String>()
   val services=NodeUpdateServices({NodeUpdateSnapshot(true,true,false)},{saved},{saved=it},{log+="stop h=${it.handsFree}"},{log+="start h=${it.handsFree} d=${it.diagnostic} r=${it.retry}"})

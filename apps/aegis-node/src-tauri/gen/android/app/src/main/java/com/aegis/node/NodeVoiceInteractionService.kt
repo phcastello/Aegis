@@ -153,6 +153,8 @@ class NodeVoiceInteractionService:VoiceInteractionService() {
 
     override fun onReady() {
         super.onReady()
+        // A process recreated only for the assistant must also give the services back after an update.
+        NodeUpdates.background { try { NodeUpdateInstall.onStart(this) } catch (_: Exception) {} }
         if (!NodeHandsFree.selected(this)) return
         val cycle = lifecycle.onReady() ?: return
         current = this

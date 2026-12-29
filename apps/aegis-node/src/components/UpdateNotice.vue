@@ -19,7 +19,7 @@ defineProps<{ updates: ReturnType<typeof useUpdates>; workActive?: boolean }>();
       <span v-else-if="updates.state.value === 'installing'">{{ updates.update.value?.kind === 'apk' ? updates.step.value === 'verifying' ? 'Conferindo o arquivo…' : updates.step.value === 'downloading' ? 'Baixando…' : 'Preparando instalador…' : 'Baixando atualização…' }} {{ updates.progress.value !== null ? `${updates.progress.value}%` : '' }}</span>
       <span v-else-if="updates.state.value === 'ready'">Download concluído. Instale quando terminar seu trabalho. A Aegis será reiniciada.</span>
       <span v-else-if="updates.state.value === 'permissionRequired'">Autorize a instalação pela Aegis nas configurações do Android e toque em Continuar instalação.</span>
-      <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'installing'">Instalando a atualização. O Android pode levar alguns instantes.</span>
+      <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'installing'">Instalando a atualização. O Android pode levar alguns instantes e o app pode fechar sozinho. Abra de novo depois.</span>
       <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'handed_off'">O instalador do Android foi aberto. Toque em instalar lá.</span>
       <span v-else-if="updates.state.value === 'opened'">Esperando sua confirmação na janela do Android.</span>
       <span v-else-if="updates.state.value === 'stalled'">{{ updates.error.value }}</span>
