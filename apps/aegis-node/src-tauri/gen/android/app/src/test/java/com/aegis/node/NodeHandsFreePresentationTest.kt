@@ -38,4 +38,17 @@ class NodeHandsFreePresentationTest {
         limiter.clear()
         assertEquals("new session",limiter.offer("new session"))
     }
+
+    @Test fun spokenResearchShowsPanelAndWakesOnlyAnOffScreen() {
+        assertEquals(ResearchPanelDecision.Result(true,true),ResearchPanelDecision.decide(cancelled=false,interactive=false))
+        // Locked with the screen on, panel closed, or another app in use: shown, no wake.
+        assertEquals(ResearchPanelDecision.Result(true,false),ResearchPanelDecision.decide(cancelled=false,interactive=true))
+        assertEquals(ResearchPanelDecision.Result(false,false),ResearchPanelDecision.decide(cancelled=true,interactive=false))
+    }
+    @Test fun researchPanelWakesTheScreenOncePerSpokenAnswer() {
+        val policy=HandsFreePresentationPolicy()
+        policy.accepted("research")
+        assertTrue(policy.begin("research",true).wakeScreen)
+        assertFalse(policy.begin("research",true).wakeScreen)
+    }
 }

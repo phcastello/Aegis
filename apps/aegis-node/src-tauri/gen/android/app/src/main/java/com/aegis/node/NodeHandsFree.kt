@@ -854,6 +854,16 @@ internal class HandsFreeRuntime(private val context:Context) {
             }
         }
     }
+    /** A researched answer has no wake word: show the same panel as after a call, once sound is about to start. */
+    private fun presentResearchSpeech(generation:Int,token:String) {
+        synchronized(lock) {
+            if(!ownsSession(generation,token)) return
+            snapshotActivationScreen()
+            if(!ResearchPanelDecision.decide(sessionCancelled,screenInteractive).show) return
+            service?.acceptedHandsFreeActivation(token)
+            showSession()
+        }
+    }
     private fun snapshotActivationScreen() {
         screenInteractive=context.getSystemService(PowerManager::class.java).isInteractive
         screenLocked=context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -1548,7 +1558,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong(),
                         onPlaybackStage = { trace?.mark(it) },
                         // The first sound is checked synchronously so a silent device never starts.
-                        beforeFirstSound = { volumeHold.sample(firstSound = true); main.post(volumePoll) }
+                        beforeFirstSound = { volumeHold.sample(firstSound = true); main.post(volumePoll); if (research != null) presentResearchSpeech(generation, session) }
                     )
                     val startProcessing: () -> Unit = {
                         if (response != null) startProcessingCapture(response,generation,session,active,sink)
