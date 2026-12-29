@@ -687,12 +687,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                             initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor,relativeFloor=0.06)
                         state=created
-                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({
-                            // A snapshot of what was said so far is judged apart from this thread, which keeps listening.
-                            val wav=handsFreeWav(created.pcm,created.length)
-                            Thread({try{longSpeech?.verdict(host.judge(wav))}finally{wav.fill(0)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
-                            true
-                        })};longNotice=false
+                        longSpeech=longHost?.let{host->HandsFreeLongSpeech.overPieces(host,{from->handsFreeWav(created.pcm,created.length-from,from)})};longNotice=false
                         trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         created.lastActiveEndSample?.let{lastActiveAt=now-(created.length-it)*1000L/16000}
                         voiceRun.reset();mechanical.reset();recoveredSamples=0;unjudged=false
@@ -777,7 +772,8 @@ internal class HandsFreeBargeInCapture internal constructor(
                         val timing=checkNotNull(trace)
                         lastActiveAt?.let{timing.markAt("last_vad_active_frame_estimated",it)}
                         timing.markAt("endpoint_completed",now);timing.mark("wav_prepare_started")
-                        val wav=handsFreeWav(capture.pcm,capture.transcriptionLength);timing.mark("wav_ready")
+                        // Later speech that was not for her is neither transcribed nor sent.
+                        val wav=handsFreeWav(capture.pcm,minOf(capture.transcriptionLength,longSpeech?.cutAt?:Int.MAX_VALUE));timing.mark("wav_ready")
                         candidate=BargeInCommand(wav,timing)
                     } else {
                         outcome = HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND

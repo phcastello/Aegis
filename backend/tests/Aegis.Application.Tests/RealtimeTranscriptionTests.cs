@@ -361,6 +361,121 @@ public sealed class RealtimeTranscriptionTests
     }
 
     [Fact]
+    public async Task ALookCountsTheWordsHeardSoFarCommittedOrNotWithoutCommittingOrForwardingAnyText()
+    {
+        var firstPartial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPartial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var providerMessages = new List<bool>();
+        await using var fixture = await Host(async socket => {
+            providerMessages.Add((await Read(socket)).GetProperty("commit").GetBoolean());
+            await Send(socket, new { message_type = "partial_transcript", text = "um dois três" });
+            firstPartial.SetResult();
+            // The checkpoint's commit is the only one: the looks never reach the provider.
+            providerMessages.Add((await Read(socket)).GetProperty("commit").GetBoolean());
+            await Send(socket, new { message_type = "committed_transcript", text = "Um, dois, três, quatro." });
+            await Send(socket, new { message_type = "partial_transcript", text = "cinco seis" });
+            secondPartial.SetResult();
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect();
+        var ready = await Read(client);
+        Assert.True(ready.GetProperty("looks").GetBoolean());
+        await Audio(client, 64000); await firstPartial.Task.WaitAsync(TimeSpan.FromSeconds(5)); await Task.Delay(300);
+        await Send(client, new { type = "look" });
+        var first = await Read(client);
+        Assert.Equal("look", first.GetProperty("type").GetString()); Assert.Equal(3, first.GetProperty("words").GetInt32());
+        Assert.Equal(1, first.GetProperty("look").GetInt32());
+        Assert.False(first.TryGetProperty("text", out _));
+        await Send(client, new { type = "checkpoint" });
+        Assert.Equal("checkpoint", (await Read(client)).GetProperty("type").GetString());
+        await secondPartial.Task.WaitAsync(TimeSpan.FromSeconds(5)); await Task.Delay(300);
+        await Send(client, new { type = "look" });
+        var second = await Read(client);
+        // Four committed words and two still being spoken.
+        Assert.Equal(6, second.GetProperty("words").GetInt32());
+        Assert.False(second.TryGetProperty("text", out _));
+        Assert.Equal([false, true], providerMessages);
+    }
+
+    [Fact]
+    public async Task ALookSaysUnknownUntilThePartialArrivesAndAgainWhenPartialsStop()
+    {
+        var steps = System.Threading.Channels.Channel.CreateUnbounded<object>();
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await foreach (var message in steps.Reader.ReadAllAsync()) await Send(socket, message);
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000);
+        async Task<int?> Look()
+        {
+            await Send(client, new { type = "look" });
+            var words = (await Read(client)).GetProperty("words");
+            return words.ValueKind == JsonValueKind.Null ? null : words.GetInt32();
+        }
+        Assert.Null(await Look());
+        await steps.Writer.WriteAsync(new { message_type = "partial_transcript", text = "um dois três" }); await Task.Delay(300);
+        Assert.Equal(3, await Look());
+        // Nothing came since: the old count proves nothing.
+        Assert.Null(await Look());
+        // The same text again is fresh data: no new word.
+        await steps.Writer.WriteAsync(new { message_type = "partial_transcript", text = "um dois três" }); await Task.Delay(300);
+        Assert.Equal(3, await Look());
+        steps.Writer.Complete();
+    }
+
+    [Fact]
+    public async Task ACommitAfterThePreviousLookCountsAsData()
+    {
+        var commit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await commit.Task; await Send(socket, new { message_type = "committed_transcript", text = "Um, dois." });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000);
+        await Send(client, new { type = "look" });
+        Assert.Equal(JsonValueKind.Null, (await Read(client)).GetProperty("words").ValueKind);
+        commit.SetResult(); await Task.Delay(300);
+        await Send(client, new { type = "look" });
+        Assert.Equal(2, (await Read(client)).GetProperty("words").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnOldPartialIsNotProofThatHeStoppedSpeaking()
+    {
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await Send(socket, new { message_type = "partial_transcript", text = "um dois três" });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000); await Task.Delay(3400);
+        await Send(client, new { type = "look" });
+        Assert.Equal(JsonValueKind.Null, (await Read(client)).GetProperty("words").ValueKind);
+    }
+
+    [Fact]
+    public async Task LooksAreRefusedInACheckSessionAndLimited()
+    {
+        await using var fixture = await Host(async socket => { var close = new byte[128]; await socket.ReceiveAsync(close, default); });
+        using var check = await fixture.Connect(check: true);
+        Assert.False((await Read(check)).TryGetProperty("looks", out var checkLooks) && checkLooks.GetBoolean());
+        await Send(check, new { type = "look" });
+        Assert.Equal("invalid_commit", (await Read(check)).GetProperty("code").GetString());
+        using var client = await fixture.Connect(); await Read(client);
+        for (var i = 1; i <= ElevenLabsRealtimeTranscription.MaximumLooks; i++)
+        {
+            await Send(client, new { type = "look" });
+            Assert.Equal(i, (await Read(client)).GetProperty("look").GetInt32());
+        }
+        await Send(client, new { type = "look" });
+        Assert.Equal("look_limit", (await Read(client)).GetProperty("code").GetString());
+    }
+
+    [Fact]
     public async Task ACheckpointWithTooLittleAudioIsAnsweredLocallyAndCheckSessionsRefuseIt()
     {
         var commits = new List<bool>();

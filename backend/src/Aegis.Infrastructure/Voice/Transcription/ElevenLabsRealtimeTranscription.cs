@@ -49,7 +49,11 @@ public sealed class ElevenLabsRealtimeTranscription(
     // Long speech: the client commits a segment (checkpoint) every ~30 s at most; each segment and the whole turn have their own limit.
     public const int MaximumLongSegmentBytes = 36 * 16000 * 2;
     public const int MaximumLongAudioBytes = 125 * 16000 * 2;
+    // Measured: partials come about every second, with 2.1 s at most between two.
+    private const int RecentPartialMs = 3000;
     public const int MaximumCheckpoints = 6;
+    // Early looks (about 5 s and 10 s) only count words; a client that does not see "looks" in ready never sends one.
+    public const int MaximumLooks = 4;
     public static readonly TimeSpan LongTurnLimit = TimeSpan.FromSeconds(135);
     public const int MaximumFrameBytes = 64000;
     public const int MaximumTextCharacters = 16000;
@@ -104,7 +108,7 @@ public sealed class ElevenLabsRealtimeTranscription(
             }
             // longSpeech: this server accepts checkpoints and up to two minutes; a client that does not see it stops at 20 s.
             await SendJson(client, new { type = "ready", transcriptionRequestId = requestId,
-                model = Model, minAudioMilliseconds = 0, longSpeech = !check }, session.Token);
+                model = Model, minAudioMilliseconds = 0, longSpeech = !check, looks = !check }, session.Token);
             var committed = 0;
             long audioBytes = 0;
             var hasSignal = false;
@@ -114,6 +118,12 @@ public sealed class ElevenLabsRealtimeTranscription(
             var awaiting = false;
             long lastCommitBytes = 0;
             var checkpoints = 0;
+            var looks = 0;
+            // Words of the committed segments and of the one being spoken, only as numbers: partial text is never forwarded or kept.
+            var committedWords = 0;
+            var partialWords = 0;
+            // When the provider last sent a partial or a commit after the previous look (0: never); without a recent one a count proves nothing.
+            var heardAt = 0L;
             var awaitingCheckpoint = false;
             var finalSent = false;
             var text = new StringBuilder();
@@ -167,11 +177,12 @@ public sealed class ElevenLabsRealtimeTranscription(
                     }
                     using var message = JsonDocument.Parse(payload);
                     if (!message.RootElement.TryGetProperty("type", out var type) ||
-                        type.GetString() is not ("commit" or "checkpoint") || message.RootElement.EnumerateObject().Count() != 1 ||
-                        (check && type.GetString() == "checkpoint"))
+                        type.GetString() is not ("commit" or "checkpoint" or "look") || message.RootElement.EnumerateObject().Count() != 1 ||
+                        (check && type.GetString() is "checkpoint" or "look"))
                         throw new RealtimeTranscriptionException("invalid_commit");
                     if (check) { await CheckCommit(); continue; }
                     if (type.GetString() == "checkpoint") { await Checkpoint(); continue; }
+                    if (type.GetString() == "look") { await Look(); continue; }
                     if (audioBytes < MinimumAudioBytes) throw new RealtimeTranscriptionException("audio_too_short");
                     await authorizeFinal(session.Token);
                     await commitGate.WaitAsync(session.Token);
@@ -224,6 +235,21 @@ public sealed class ElevenLabsRealtimeTranscription(
                 }
                 finally { commitGate.Release(); }
             }
+            // Answers with how many words were heard so far, committed or not; null when the provider said nothing recent since the previous look.
+            // It commits nothing, so no word is split.
+            async Task Look()
+            {
+                await authorizeFinal(session.Token);
+                await commitGate.WaitAsync(session.Token);
+                try
+                {
+                    if (looks >= MaximumLooks) throw new RealtimeTranscriptionException("look_limit");
+                    looks++;
+                    await SendJson(client, new { type = "look", transcriptionRequestId = requestId, look = looks,
+                        words = Environment.TickCount64 - Interlocked.Exchange(ref heardAt, 0) > RecentPartialMs ? (int?)null : Volatile.Read(ref committedWords) + Volatile.Read(ref partialWords) }, session.Token);
+                }
+                finally { commitGate.Release(); }
+            }
             async Task CheckCommit()
             {
                 await authorizeFinal(session.Token);
@@ -254,8 +280,16 @@ public sealed class ElevenLabsRealtimeTranscription(
                     using var message = await ReceiveJson(upstream, 65536, session.Token);
                     var root = message.RootElement;
                     var type = Type(root);
-                    // Partial text is a guess that is never forwarded, stored, logged or used.
-                    if (type == "partial_transcript") continue;
+                    // Partial text is a guess that is never forwarded, stored, logged or used; only how many words it has, for a look.
+                    if (type == "partial_transcript")
+                    {
+                        if (!check && root.TryGetProperty("text", out var partial) && partial.ValueKind == JsonValueKind.String)
+                        {
+                            Volatile.Write(ref partialWords, WordCount(partial.GetString()!));
+                            Volatile.Write(ref heardAt, Environment.TickCount64);
+                        }
+                        continue;
+                    }
                     // The provider emits a second representation of each segment when timestamps
                     // are enabled. Never append both, and never deduplicate by text ("não, não").
                     if (type == "committed_transcript_with_timestamps") continue;
@@ -279,12 +313,15 @@ public sealed class ElevenLabsRealtimeTranscription(
                         finally { commitGate.Release(); }
                         continue;
                     }
+                    Volatile.Write(ref partialWords, 0);
                     if (segment.Length > 0)
                     {
                         if (text.Length > 0) text.Append(' ');
                         text.Append(segment);
+                        Volatile.Write(ref committedWords, committedWords + WordCount(segment));
                         if (text.Length > MaximumTextCharacters || ++segments > 32) throw new RealtimeTranscriptionException("transcript_limit_exceeded");
                     }
+                    Volatile.Write(ref heardAt, Environment.TickCount64);
                     await commitGate.WaitAsync(session.Token);
                     try
                     {
@@ -314,6 +351,7 @@ public sealed class ElevenLabsRealtimeTranscription(
         "session_time_limit_exceeded" => "provider_session_time_limit",
         _ => "provider_transcription_failed"
     };
+    private static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
     private static string Language(string language) => language.Trim().ToLowerInvariant() switch { "por" or "pt-br" => "pt", _ => language.Trim() };
     private static bool ManualCommit(JsonElement config) =>
         config.TryGetProperty("commit_strategy", out var strategy) ? strategy.GetString() == "manual" :

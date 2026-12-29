@@ -62,7 +62,7 @@ public sealed class VoiceController(
     [HttpPost("direction")]
     [Authorize(Policy = "NodeManagement")]
     [EnableRateLimiting("node-voice-activation")]
-    [RequestSizeLimit(40_000)]
+    [RequestSizeLimit(80_000)]
     public async Task<ActionResult<VoiceDirectionVerdict>> CheckDirection(
         VoiceDirectionCheckRequest request, [FromServices] VoiceDirectionCheck check, CancellationToken ct)
     {
@@ -70,11 +70,11 @@ public sealed class VoiceController(
         if (request.ConversationId == Guid.Empty || string.IsNullOrWhiteSpace(request.Text)) return BadRequest(new { error = "text is required" });
         try
         {
-            var outcome = await check.JudgeAsync(request.ConversationId, request.Text, ct);
+            var outcome = await check.JudgeAsync(request.ConversationId, request.Text, ct, request.Before);
             return Ok(new VoiceDirectionVerdict(outcome switch
             {
                 VoiceDirectionOutcome.Directed => "directed", VoiceDirectionOutcome.NotDirected => "not_directed", _ => "unavailable"
-            }));
+            }, Context: true));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Ok(new VoiceDirectionVerdict("unavailable")); }
     }
@@ -273,6 +273,7 @@ public sealed class VoiceController(
 
 public sealed record UnheardPlaybackRequest(Guid ConversationId, VoicePlaybackInterruption Playback);
 
-public sealed record VoiceDirectionCheckRequest(Guid? ConversationId, string? Text);
+public sealed record VoiceDirectionCheckRequest(Guid? ConversationId, string? Text, string? Before = null);
 
-public sealed record VoiceDirectionVerdict(string Verdict);
+/// <summary>Context says this server read the accepted text (Before); an older one answers without it and judged the later part alone.</summary>
+public sealed record VoiceDirectionVerdict(string Verdict, bool Context = false);

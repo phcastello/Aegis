@@ -200,6 +200,36 @@ class NodeHandsFreeActivationCollectionTest {
             assertEquals("storage_failure",store.state().getString("status"));assertEquals(1,store.state().getLong("skippedEvents"));assertEquals("occupied",invalid.readText())
         }finally{parent.deleteRecursively()}
     }
+    @Test fun audioAfterTheCutIsRemovedWhenTheCaptureClosesEvenIfTheQueueWasFull() {
+        for(full in listOf(false,true)) {
+            val(store,dir)=store()
+            try {
+                val id=store.begin(JSONObject(),ShortArray(0))!!;store.awaitIdle()
+                val executor=store.javaClass.getDeclaredField("executor").also{it.isAccessible=true}.get(store) as java.util.concurrent.ThreadPoolExecutor
+                val release=java.util.concurrent.CountDownLatch(1);executor.execute{release.await()}
+                try {repeat(if(full)300 else 5){store.appendPost(id,shortArrayOf(it.toShort()))};store.finishCapture(id,3)}finally{release.countDown()}
+                store.finish(id,"completed",null)
+                val zip=archive(store);val audio=JSONObject(zip.getValue("manifest.jsonl").decodeToString().trim()).getJSONObject("postActivation")
+                val pcm=ByteBuffer.wrap(zip.getValue(audio.getString("path"))).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(3,audio.getInt("samples"));assertEquals(6,pcm.getInt(40));assertEquals(50,pcm.capacity());assertEquals(2,pcm.getShort(48).toInt())
+            }finally{dir.deleteRecursively()}
+        }
+    }
+    @Test fun aSnapshotTakenBeforeTheCaptureClosesDoesNotLoseTheCut() {
+        val(store,dir)=store()
+        try {
+            val id=store.begin(JSONObject(),ShortArray(0))!!;store.awaitIdle()
+            val executor=store.javaClass.getDeclaredField("executor").also{it.isAccessible=true}.get(store) as java.util.concurrent.ThreadPoolExecutor
+            val release=java.util.concurrent.CountDownLatch(1);executor.execute{release.await()}
+            val export=Thread{archive(store)}
+            try {
+                export.start();while(executor.queue.isEmpty())Thread.sleep(2)
+                store.appendPost(id,shortArrayOf(1,2,3,4,5));store.finishCapture(id,3)
+            }finally{release.countDown()}
+            export.join(5000);store.finish(id,"completed",null)
+            assertEquals(3,JSONObject(archive(store).getValue("manifest.jsonl").decodeToString().trim()).getJSONObject("postActivation").getInt("samples"))
+        }finally{dir.deleteRecursively()}
+    }
     @Test fun finishCaptureDoesNotRetainLaterProcessingOrTtsPcm() {
         val(store,dir)=store()
         try {

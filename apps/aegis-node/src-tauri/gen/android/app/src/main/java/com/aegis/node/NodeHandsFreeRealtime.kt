@@ -34,7 +34,9 @@ internal class HandsFreeRealtimeTranscription(
     /** Word-check session (mode=check): literal text, several commits; every answer goes here and the caller never keeps it. */
     private val onAnswer: ((String) -> Unit)? = null,
     /** Long speech: the text so far of a checkpoint that asked for the direction check. The caller judges it and never keeps it. */
-    private val onCheckpoint: ((String) -> Unit)? = null
+    private val onCheckpoint: ((String) -> Unit)? = null,
+    /** Early look: how many words came since the previous look, null when the server heard nothing new from the provider. Only a count, never text. */
+    private val onLook: ((Int?) -> Unit)? = null
 ) : HandsFreeWordSource {
     private val checkMode = onAnswer != null
     private var commitsSent = 0
@@ -47,6 +49,11 @@ internal class HandsFreeRealtimeTranscription(
     private var committed = false
     private var ready = false
     private var longSpeech = false
+    private var looks = false
+    private var looksSent = 0
+    private var looksAnswered = 0
+    private var lookedWords = 0
+    private var keptText: String? = null
     private val checkpointJudges = ArrayDeque<Boolean>()
     private var totalBytes = 0L
     private var finalText: String? = null
@@ -71,6 +78,8 @@ internal class HandsFreeRealtimeTranscription(
                     checkIdentity(); checkActive(); require(text.length <= 65536)
                     val event = JSONObject(text)
                     require(event.optString("transcriptionRequestId") == requestId)
+                    // Called after the lock is released: the capture thread holds the long speech while it asks for a look (which takes this lock).
+                    var looked = false; var lookFresh: Int? = null
                     synchronized(lock) {
                         if (closed || failed || finalText != null) return
                         when (event.getString("type")) {
@@ -78,6 +87,8 @@ internal class HandsFreeRealtimeTranscription(
                                 check(!ready); ready = true
                                 // An older server never says it: the capture then stays at 20 s.
                                 longSpeech = !checkMode && event.optBoolean("longSpeech", false)
+                                // Only a server that says it counts words is asked to; an older one is never sent a message it would close on.
+                                looks = longSpeech && event.optBoolean("looks", false)
                                 trace?.mark("stt_realtime_ready")
                                 while (pending.isNotEmpty()) {
                                     val bytes = pending.removeFirst(); pendingBytes -= bytes.size
@@ -95,6 +106,14 @@ internal class HandsFreeRealtimeTranscription(
                                 val judge = checkpointJudges.removeFirst()
                                 if (judge) try { onCheckpoint?.invoke(if (event.optBoolean("skipped", false)) "" else event.getString("text")) } catch (_: Exception) { /* The check cannot fail STT. */ }
                             }
+                            "look" -> {
+                                check(!checkMode && ready && looksAnswered < looksSent)
+                                looksAnswered++; looked = true
+                                if (!event.isNull("words")) {
+                                    val total = event.getInt("words")
+                                    lookFresh = (total - lookedWords).coerceAtLeast(0); lookedWords = total
+                                }
+                            }
                             "final" -> {
                                 check(!checkMode && committed && finalText == null)
                                 finalText = event.getString("text")
@@ -106,6 +125,7 @@ internal class HandsFreeRealtimeTranscription(
                             else -> error("invalid_stt_event")
                         }
                     }
+                    if (looked) try { onLook?.invoke(lookFresh) } catch (_: Exception) { /* The look cannot fail STT. */ }
                 } catch (error: Exception) { fail(sttFailureCause(error, "protocol_error")) }
             }
             override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) { fail("socket_failure") }
@@ -164,6 +184,17 @@ internal class HandsFreeRealtimeTranscription(
 
     /** True when the server accepted the session and takes checkpoints: only then may a command go past 20 s. */
     fun supportsLongSpeech(): Boolean = synchronized(lock) { ready && longSpeech && !failed && !closed && !committed }
+    /** Asks how many words were heard so far, without committing anything. False when the server does not count them. */
+    fun look(): Boolean = synchronized(lock) {
+        if (!(ready && looks && !failed && !closed && !committed)) return@synchronized false
+        try {
+            checkIdentity()
+            check(checkNotNull(socket).send("{\"type\":\"look\"}"))
+            looksSent++; true
+        } catch (error: Exception) { failLocked(sttFailureCause(error, "commit_failed")); false }
+    }
+    /** The capture ended where later speech was not for her: only this accepted text is the result, whatever the server finishes with. */
+    fun keepOnly(text: String) = synchronized(lock) { keptText = text }
     /** Commits what was said so far and keeps listening. judge=true asks the server for the text so far (answered to onCheckpoint). */
     fun checkpoint(judge: Boolean): Boolean = synchronized(lock) {
         if (!(ready && longSpeech && !failed && !closed && !committed)) return@synchronized false
@@ -179,6 +210,7 @@ internal class HandsFreeRealtimeTranscription(
     override fun ready(): Boolean = synchronized(lock) { ready }
     fun finalText(): String? = synchronized(lock) { if (failed || closed) null else finalText }
     fun awaitFinal(): String? {
+        synchronized(lock) { keptText }?.let { return it }
         if (!completed.await(finalTimeoutMilliseconds, TimeUnit.MILLISECONDS)) fail("final_timeout")
         checkIdentity()
         return synchronized(lock) { if (!committed || failed || closed) null else finalText }

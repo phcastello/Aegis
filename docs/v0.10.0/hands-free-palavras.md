@@ -10,6 +10,9 @@ A decisão de quando pausar e a regra do que é palavra ficam no cliente.
 Medido com o provedor real (`artifacts/stt-probe`, 6 frases e 72 ruídos): nenhum parcial chega nos
 primeiros 2 s de áudio, e os que chegam para vento e vibração são palavras inventadas. Um commit explícito
 devolve o texto em 0,17 a 0,19 s. Por isso o servidor **não encaminha nem usa** `partial_transcript`.
+Única exceção, só no Android e só na fala longa: o servidor guarda o **número** de palavras do último parcial e o
+devolve quando o app pede uma olhada (`{"type":"look"}`, perto de 5 s e de 10 s). O texto do parcial nunca sai do
+servidor, nem é guardado ou registrado, e a olhada não fecha parte nenhuma no provedor.
 
 ## Contrato nativo
 

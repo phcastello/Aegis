@@ -15,11 +15,30 @@ public sealed class VoiceDirectionCheckTests
     {
         public List<(string Role, string Content)>? Recent;
         public string? Utterance;
+        public string? Before;
+        public Task<VoiceDirectionOutcome> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, string before, CancellationToken cancellationToken)
+        {
+            Before = before;
+            return AttendAsync(recent, utterance, cancellationToken);
+        }
         public Task<VoiceDirectionOutcome> AttendAsync(IReadOnlyList<(string Role, string Content)> recent, string utterance, CancellationToken cancellationToken)
         {
             Recent = recent.ToList(); Utterance = utterance;
             return Task.FromResult(outcome);
         }
+    }
+
+    [Fact]
+    public async Task TheAcceptedStartOfALongSpeechReachesTheJudgeAndAPlainCheckSendsNone()
+    {
+        var (db, id, now) = await Talk(2);
+        var gate = new Gate(VoiceDirectionOutcome.NotDirected);
+        var check = new VoiceDirectionCheck(gate, db, new Clock(now));
+        Assert.Equal(VoiceDirectionOutcome.NotDirected, await check.JudgeAsync(id, " e então ela respondeu ", default, " quero saber o prazo "));
+        Assert.Equal("e então ela respondeu", gate.Utterance); Assert.Equal("quero saber o prazo", gate.Before);
+        await check.JudgeAsync(id, "outra fala", default);
+        Assert.Equal("", gate.Before);
+        Assert.Equal(VoiceDirectionOutcome.Unavailable, await check.JudgeAsync(id, "x", default, new string('a', VoiceDirectionCheck.MaximumTextCharacters + 1)));
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider { public override DateTimeOffset GetUtcNow() => now; }

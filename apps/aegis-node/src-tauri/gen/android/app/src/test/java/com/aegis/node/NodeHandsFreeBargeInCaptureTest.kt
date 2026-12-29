@@ -63,15 +63,45 @@ class NodeHandsFreeBargeInCaptureTest {
         onAvailabilityChanged: () -> Unit = {}, voicePathReady: () -> Boolean = { false },
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {}, beforePlayback:Boolean=false,
         sustainedSpeechFloor:Double?=null, outputHeld:()->Boolean={false}, speechVeto:()->Boolean={false},
-        wordCheck:HandsFreeWordCheck?=null) =
+        wordCheck:HandsFreeWordCheck?=null, longHost:HandsFreeLongSpeechHost?=null) =
         HandsFreeBargeInCapture(input,inspect,head,volume,resetEvidence,current,speech,{classifier},{input.clock.get()},
             result,onAvailabilityChanged,voicePathReady,onCaptureSummary=onCaptureSummary,beforePlayback=beforePlayback,
-            sustainedSpeechFloor=sustainedSpeechFloor,outputHeld=outputHeld,speechVeto=speechVeto,wordCheck=wordCheck)
+            sustainedSpeechFloor=sustainedSpeechFloor,outputHeld=outputHeld,speechVeto=speechVeto,wordCheck=wordCheck,longHost=longHost)
     private fun pcm(wav:ByteArray):ShortArray {
         val b=ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);b.position(44)
         return ShortArray((wav.size-44)/2){b.short}
     }
     private fun await(latch:CountDownLatch){assertTrue(latch.await(2,TimeUnit.SECONDS))}
+
+    @Test(timeout=20000) fun otherPeoplesTalkAfterHisAcceptedPartNeverReachesTheCommandAudio() {
+        // A quiet second, he speaks for 18 s, then other people do. Each is told apart by the level of the invented signal.
+        val input=Input(flatten(List(50){frame(20)}+List(900){frame(2200)}+List(1700){frame(1500)}),AtomicLong())
+        val answers=AtomicInteger()
+        input.takeSample={index,sample->
+            // The clock is the sample count: give each answer (two looks, two checks) the time it has on the phone.
+            val due=when(index){7*16000->1;12*16000->2;19*16000->3;41*16000->4;else->0}
+            if(due>0){while(answers.get()<due)Thread.sleep(2);Thread.sleep(100)}
+            sample
+        }
+        val spoken=CountDownLatch(1)
+        val capture=capture(input,beforePlayback=true,speech={spoken.countDown();true},longHost=object:HandsFreeLongSpeechHost {
+            override fun transcribe(wav:ByteArray):String {
+                val his=pcm(wav).count{abs(it.toInt())==2200};val total=(wav.size-44)/2
+                if(total<240000&&answers.get()<2)answers.incrementAndGet()
+                return if(his>total/2)"quero saber o tempo" else "ela falou que chega amanhã"
+            }
+            override fun judge(tail:String,before:String)=HandsFreeLongSpeech.Check(
+                if(before.isEmpty())HandsFreeLongSpeech.Verdict.FOR_HER else HandsFreeLongSpeech.Verdict.NOT_FOR_HER,
+                HandsFreeLongSpeech.wordsOf(tail),before.isNotEmpty()).also{answers.incrementAndGet()}
+            override fun warn(){}
+        })
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(spoken)
+            val samples=pcm(checkNotNull(capture.awaitCommand()).wav)
+            assertEquals(0,samples.count{abs(it.toInt())==1500})
+            assertTrue("${samples.size}",samples.size in 15*16000..18*16000)
+        } finally {capture.close()}
+    }
 
     @Test(timeout=5000) fun classroomInterruptionEndsWithTheCloserSpeakerDespiteOngoingRoomSpeech() {
         val room=frame(500)

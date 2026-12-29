@@ -1004,7 +1004,8 @@ internal class HandsFreeRuntime(private val context:Context) {
     // One memory for the whole controller: a pause rebuilds the check, not what it learned about the network.
     private val wordUnavailableUntil=java.util.concurrent.atomic.AtomicLong(0)
     private fun longSpeechHostFor(owner:NodeHandsFreeBackend,session:String)=object:HandsFreeLongSpeechHost {
-        override fun judge(wav:ByteArray)=owner.judgeDirection(wav,conversationId)
+        override fun transcribe(wav:ByteArray)=owner.transcribePiece(wav)
+        override fun judge(tail:String,before:String)=owner.judgeDirection(tail,conversationId,before)
         override fun warn(){main.post{NodeVoiceInteractionSession.current?.showNotice(session,HandsFreeLongSpeech.WARNING)}}
     }
     private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,spokenNow:(()->String)?)=HandsFreeRealtimeWordCheck(
@@ -2014,7 +2015,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         lastVadFrameAtMs=readReturnedAtMs-(commandState.length-last)*1000L/16000
                     }
                     if(ended) {
-                        collection.finishCapture(captureEvent)
+                        collection.finishCapture(captureEvent,longSpeech?.cutAt)
                         val endpointAt=HandsFreeTurnLatency.now()
                         metrics.add("commandCaptureMs",now-commandStarted)
                         if(!commandState.hasUsefulAudio){captureExit="no_speech";metrics.add("commands_no_speech");return ByteArray(0)}
@@ -2022,9 +2023,11 @@ internal class HandsFreeRuntime(private val context:Context) {
                         lastVadFrameAtMs?.let{activeTrace.markAt("last_vad_active_frame_estimated",it)}
                         activeTrace.markAt("endpoint_completed",endpointAt)
                         activeTrace.endpointElapsed{SystemClock.elapsedRealtime()}
+                        // What came after his accepted speech was not for her: neither the streamed text nor the audio carries it.
+                        val wavLength=handsFreeKeepAccepted(commandState,longSpeech,realtime)
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
-                        val wav=handsFreeWav(commandState.pcm,commandState.transcriptionLength,commandState.transcriptionStart)
+                        val wav=handsFreeWav(commandState.pcm,wavLength,commandState.transcriptionStart)
                         capturedSpeechFloor=commandState.sustainedSpeechFloor ?: capturedSpeechFloor
                         activeTrace.mark("wav_ready");capturedTurnLatency=activeTrace;capturedSuccessfully=true
                         return wav
@@ -2392,14 +2395,14 @@ internal class HandsFreeRuntime(private val context:Context) {
                         // Realtime STT cannot retract transmitted PCM.
                         longSpeech=null;longNotice=false
                         realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
-                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
-                        },onPartial={partial->
+                            Thread({longSpeech?.judged(text){tail,before->activeBackend.judgeDirection(tail,conversationId,before)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                        },onLook={fresh->longSpeech?.words(fresh)},onPartial={partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                 main.post{if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                     NodeVoiceInteractionSession.current?.showPartial(session,activeTrace.turnId,partial)}
-                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({it.checkpoint(true)})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
+                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({_->it.checkpoint(true)},{_->it.look()})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
                     }
                 }
             }
