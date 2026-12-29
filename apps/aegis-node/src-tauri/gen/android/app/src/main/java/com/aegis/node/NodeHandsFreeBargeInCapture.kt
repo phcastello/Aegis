@@ -194,6 +194,10 @@ internal data class HandsFreeBargeInCaptureSummary(
 /** 3 s of playback at 24 kHz: how long her own return (a research result) cannot be interrupted. */
 internal const val HANDSFREE_OWN_RETURN_PROTECTED_FRAMES=72000L
 
+/** Her own return (a research result) has no microphone open while its audio is prepared: no undecided capture can hold it back.
+ * Only the on-screen stop and, once she plays, the protected seconds and then the normal interruption apply. */
+internal fun opensProcessingCapture(researchJobId:String?)=researchJobId==null
+
 /** One microphone, owned only for the current response and its accepted new utterance.
  * close() requests stop without joining; awaitClosed() proves stop/release completed.
  */
@@ -632,7 +636,8 @@ internal class HandsFreeBargeInCapture internal constructor(
                     // While a sound is checked for a word, the frame (now echo-cleaned) goes on to the command audio.
                     if(!checking&&!kept) {
                     // Her first seconds of audible speech on her own are not interruptible: nothing heard in them is counted or kept.
-                    if(protectedFrames>0 && !held && (try{playedFrames()}catch(_:Exception){null} ?: 0L)<protectedFrames) {
+                    // No play head (no device) means nothing to protect: voice then counts, so she can always be interrupted.
+                    if(protectedFrames>0 && !held && (try{playedFrames()}catch(_:Exception){null}?.let{it<protectedFrames}==true)) {
                         if(!shielded){shielded=true;onset.reset();clearAmbiguousRun()}
                         // The room level still calibrates, so voice after the 3 s is judged against the room and not against itself.
                         levels.observe(HandsFreeBargeInLevelGate.rms(frame),vad.isSpeech(frame))
@@ -682,12 +687,12 @@ internal class HandsFreeBargeInCapture internal constructor(
                             initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor,relativeFloor=0.06)
                         state=created
-                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({_->
+                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({
                             // A snapshot of what was said so far is judged apart from this thread, which keeps listening.
                             val wav=handsFreeWav(created.pcm,created.length)
                             Thread({try{longSpeech?.verdict(host.judge(wav))}finally{wav.fill(0)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
                             true
-                        },plainCommits=false)};longNotice=false
+                        })};longNotice=false
                         trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         created.lastActiveEndSample?.let{lastActiveAt=now-(created.length-it)*1000L/16000}
                         voiceRun.reset();mechanical.reset();recoveredSamples=0;unjudged=false

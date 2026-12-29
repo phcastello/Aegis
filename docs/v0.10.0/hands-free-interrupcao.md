@@ -164,12 +164,16 @@ realmente tocam não podem ser interrompidos: voz nesses 3 s não pausa nem para
 transcrita nem enviada. Os 3 s contam pelos quadros que o aparelho de fato tocou (não pelo relógio), então a espera
 da primeira fala não gasta a proteção. Depois deles a interrupção normal funciona, contando só a voz daquele momento
 em diante; o nível do ambiente continua sendo calibrado durante a proteção.
-- Uma escuta indecisa de antes da fala (por exemplo, ele conversando com outra pessoa enquanto a pesquisa roda) não a
-  segura mais; um pedido dele já ACEITO continua valendo, como hoje.
+- Enquanto o áudio do resultado da pesquisa é preparado, o microfone de escuta não é aberto (só a volta da pesquisa;
+  respostas comuns mantêm a escuta durante a preparação). Assim, ele conversando com outra pessoa antes, durante ou
+  depois da preparação não segura a fala: nenhuma captura indecisa existe para segurá-la, e ela começa a tocar de
+  imediato. A escuta só volta com a fala já tocando, com os 3 s protegidos. Enquanto a pesquisa é preparada só o
+  botão de parar na tela interrompe. Se o aparelho deixar de informar a posição de reprodução, a proteção não vale
+  (voz conta) e ela segue interrompível.
 - O botão de parar na tela e os controles da tela de bloqueio sempre funcionam. A regra do volume zerado (o volume
   silencioso segura a voz dela, e ele pode falar por cima) e uma ligação em andamento continuam valendo sobre isso.
 - Respostas comuns, logo depois de ele perguntar algo, mantêm a interrupção de sempre desde o início. Só a volta da
   pesquisa usa o caminho de fala independente; lembretes falados não passam por esse caminho no Android hoje.
 - Windows e Fedora (Rust): não mudam; seguem com a regra que já tinham. A proteção de 3 s e a regra da janela de resposta existem só no Android.
-- Não verificado em aparelho: nenhuma das duas mudanças (janela de resposta e proteção de 3 s) foi ouvida num telefone.
+- Não verificado em aparelho: nenhuma destas mudanças (janela de resposta, rede de segurança da fala longa e proteção de 3 s) foi ouvida num telefone, e a sequência completa da volta da pesquisa só tem teste do que cada peça decide, não do aplicativo inteiro.
 

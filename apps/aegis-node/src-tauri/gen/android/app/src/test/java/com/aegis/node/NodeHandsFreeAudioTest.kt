@@ -402,9 +402,9 @@ class NodeHandsFreeAudioTest {
     private val voicedByLevel=HandsFreeSpeechClassifier{frame->frame.any{abs(it.toInt())>=100}}
 
     /** A short loud reply, then room noise the detector takes for speech. Returns the frames fed until the capture ended (or 150). */
-    private fun framesUntilEnd(history:Int,retained:Double?,withFloor:Boolean=true):Pair<Int,Double?> {
+    private fun framesUntilEnd(history:Int,retained:Double?,withFloor:Boolean=true,room:Int=300):Pair<Int,Double?> {
         val ring=HandsFreeRing()
-        repeat(history){val f=steady(300);ring.append(f,f.size)}
+        repeat(history){val f=steady(room);ring.append(f,f.size)}
         val reply=steady(2000)
         repeat(6){ring.append(reply,reply.size)}
         val command=ShortArray(320000);val start=6*320
@@ -430,5 +430,20 @@ class NodeHandsFreeAudioTest {
         assertEquals(420.0,floor)
         assertTrue(frames in 38..44)
         assertNull(framesUntilEnd(history=4,retained=null).second)
+    }
+
+    @Test fun aReplyAfterAQuietRoomWasMeasuredIgnoresTheHighFloorRetainedFromTheFirstCall() {
+        // 80 frames of a quiet room (below 120): measured, no floor. The retained 600 must not be used, as for a first call.
+        val ring=HandsFreeRing();repeat(80){val f=steady(60);ring.append(f,f.size)}
+        repeat(6){val f=steady(2000);ring.append(f,f.size)}
+        assertTrue(ring.hasFloorAudio(6*320));assertNull(ring.sustainedSpeechFloor(6*320))
+        val (framesReply,floorReply)=framesUntilEnd(history=80,retained=600.0,room=60)
+        assertNull(floorReply)
+        assertEquals(framesUntilEnd(history=80,retained=null,room=60),framesUntilEnd(history=80,retained=600.0,room=60))
+        // Too little audio to measure at all: only then the floor of the first request stands in.
+        val short=HandsFreeRing();repeat(4){val f=steady(60);short.append(f,f.size)}
+        assertFalse(short.hasFloorAudio(0))
+        assertEquals(600.0,framesUntilEnd(history=4,retained=600.0,room=60).second)
+        assertTrue(framesReply>0)
     }
 }

@@ -805,4 +805,10 @@ class NodeHandsFreeBargeInCaptureTest {
         val (at,_,_)=talkingAllAlong(0)
         assertTrue("accepted at $at",at<48000)
     }
+
+    @Test fun herOwnReturnOpensNoMicrophoneWhileItsAudioIsPreparedAndAnAnswerToHimStillDoes() {
+        // A research result is spoken at once: nobody talking before or during the preparation can hold it, there is nothing to hold it.
+        assertFalse(opensProcessingCapture("research-job"))
+        assertTrue(opensProcessingCapture(null))
+    }
 }

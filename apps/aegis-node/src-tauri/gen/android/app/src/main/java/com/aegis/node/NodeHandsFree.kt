@@ -1209,7 +1209,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 if(!ownsTurn(generation,session,owner))throw CancellationException()
                 val pending=response.provisional
                 // A word being checked may still become the interruption: keep the listener eligible meanwhile.
-                checking=pending==null && response.protectedFrames==0L && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
+                checking=pending==null && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
                 if(pending==null && !checking)response.processing=false
                 startup=response.processingStartup
                 pending
@@ -1577,7 +1577,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         beforeFirstSound = { volumeHold.sample(firstSound = true); main.post(volumePoll); if (research != null) presentResearchSpeech(generation, session) }
                     )
                     val startProcessing: () -> Unit = {
-                        if (response != null) startProcessingCapture(response,generation,session,active,sink)
+                        if (response != null && opensProcessingCapture(research?.jobId)) startProcessingCapture(response,generation,session,active,sink)
                     }
                     val turn = if (research != null) {
                         response?.destination = research.conversationId
@@ -2365,15 +2365,14 @@ internal class HandsFreeRuntime(private val context:Context) {
                         // Realtime STT cannot retract transmitted PCM.
                         longSpeech=null;longNotice=false
                         realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
-                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId),commandCapture?.length ?: 0)},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
                         },onPartial={partial->
-                            longSpeech?.heard(partial,commandCapture?.length ?: 0)
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                 main.post{if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                     NodeVoiceInteractionSession.current?.showPartial(session,activeTrace.turnId,partial)}
-                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({judge->it.checkpoint(judge)})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
+                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({it.checkpoint(true)})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
                     }
                 }
             }

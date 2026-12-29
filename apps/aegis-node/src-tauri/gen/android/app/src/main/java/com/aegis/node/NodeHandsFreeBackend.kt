@@ -263,19 +263,20 @@ class NodeHandsFreeBackend internal constructor(
     return HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, trace = trace, checkActive = {if(cancelled.get())throw CancellationException()}, onPartial = onPartial, onCheckpoint = onCheckpoint).also { realtime = it }
   }
   /** Silent check of a long speech (text so far or the batch text of its audio): was it said to her? Never keeps or logs the text. */
-  internal fun judgeDirection(text: String, conversationId: String? = null): HandsFreeLongSpeech.Verdict {
-    if (text.isBlank()) return HandsFreeLongSpeech.Verdict.NO_WORDS
-    if (scope == null) scope = readSession() ?: return HandsFreeLongSpeech.Verdict.UNKNOWN
+  internal fun judgeDirection(text: String, conversationId: String? = null): HandsFreeLongSpeech.Check {
+    val words = HandsFreeLongSpeech.wordsOf(text)
+    if (words == 0) return HandsFreeLongSpeech.Check(HandsFreeLongSpeech.Verdict.NO_WORDS, 0)
+    if (scope == null) scope = readSession() ?: return HandsFreeLongSpeech.Check(HandsFreeLongSpeech.Verdict.UNKNOWN, words)
     val body = JSONObject().put("conversationId", pinnedConversationId ?: conversationId ?: JSONObject.NULL).put("text", text).toString().toByteArray(Charsets.UTF_8)
     return try {
       val response = request("/api/voice/direction", body, "application/json", 4096, 8)
-      try { HandsFreeLongSpeech.verdictOf(JSONObject(String(response, Charsets.UTF_8)).getString("verdict")) } finally { response.fill(0) }
-    } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN } finally { body.fill(0) }
+      try { HandsFreeLongSpeech.Check(HandsFreeLongSpeech.verdictOf(JSONObject(String(response, Charsets.UTF_8)).getString("verdict")), words) } finally { response.fill(0) }
+    } catch (_: Exception) { HandsFreeLongSpeech.Check(HandsFreeLongSpeech.Verdict.UNKNOWN, words) } finally { body.fill(0) }
   }
   /** The same check for a capture without a stream (speech over her voice): its audio so far is transcribed once, apart from the turn's own trace. */
-  internal fun judgeDirection(wav: ByteArray, conversationId: String? = null): HandsFreeLongSpeech.Verdict = try {
+  internal fun judgeDirection(wav: ByteArray, conversationId: String? = null): HandsFreeLongSpeech.Check = try {
     judgeDirection(transcribeBatch(wav, 20, traced = false), conversationId)
-  } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN }
+  } catch (_: Exception) { HandsFreeLongSpeech.Check(HandsFreeLongSpeech.Verdict.UNKNOWN, 0) }
 
   /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
   internal fun spokenNear(playedFrames: Long): String {

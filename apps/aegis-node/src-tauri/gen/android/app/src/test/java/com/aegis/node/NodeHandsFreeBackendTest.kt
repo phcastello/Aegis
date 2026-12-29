@@ -70,6 +70,19 @@ class NodeHandsFreeBackendTest {
     }
   }
 
+  @Test fun blankTextIsTheNoWordsVerdictWithoutAskingTheServerAndTextCarriesItsWordCount() {
+    var asked = 0
+    Fixture(transcript="x",respond={request,normal->
+      if(request.path!="/api/voice/direction")normal
+      else { asked++; Reply.json(JSONObject().put("verdict","directed")) }
+    }).use { fixture ->
+      val blank = fixture.backend().judgeDirection(" \n ",conversation)
+      assertEquals(HandsFreeLongSpeech.Verdict.NO_WORDS,blank.verdict);assertEquals(0,blank.words);assertEquals(0,asked)
+      val said = fixture.backend().judgeDirection("quero saber mais",conversation)
+      assertEquals(HandsFreeLongSpeech.Verdict.FOR_HER,said.verdict);assertEquals(3,said.words);assertEquals(1,asked)
+    }
+  }
+
   @Test fun provisionalBackgroundAndEmptySpeechNeverCreateAnotherChat() {
     val previous = HandsFreeGenerationInterruption(UUID.randomUUID().toString(),"Consulta anterior")
     val context = VoiceInterruptionContext(session,conversation,previous,null,null)

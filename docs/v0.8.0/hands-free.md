@@ -107,13 +107,15 @@ Um pedido não é mais cortado aos 20 s. Perto de 15 s, num pequeno intervalo en
 dito até ali é julgado em silêncio pelo mesmo juiz do pedido normal ("foi dito para ela?"): primeiras palavras
 ou conversa em andamento (mesma regra de 5 minutos e mesmo filtro de mensagens esquecidas do chat). A gravação
 e a escuta não param durante a checagem, e o texto dela nunca é guardado nem registrado.
-- Para ela: a captura segue até o limite absoluto de 2 minutos, terminando na pausa normal dele. Nos últimos
+- Para ela: o limite cresce mais um intervalo de checagem (20 s) e, num novo pequeno intervalo entre palavras, o texto
+  até ali é julgado de novo, no máximo 6 checagens e até o limite absoluto de 2 minutos; a captura termina na pausa
+  normal dele. Fala longa de verdade, com palavras novas a cada checagem, segue inteira até 2 minutos. Nos últimos
   15 s o painel mostra a linha discreta "Está acabando o tempo desta fala"; no limite o pedido é enviado, nunca jogado fora.
 - Não é para ela (TV, ligação): a captura fecha e é descartada na hora, sem mensagem, resposta ou registro (a coleta opcional de clipes, se ligada, segue como antes).
 - Sem veredito (juiz fora do ar, rede lenta ou ainda sem texto): segue até 30 s e pergunta mais uma vez; sem
   veredito de novo, o pedido termina ali como hoje.
 - Transmissão: o servidor aceita `{"type":"checkpoint"}` na sessão do pedido (as partes são fechadas em um corte
-  curto, no máximo a cada 30 s, e os textos são juntados na ordem) e anuncia `longSpeech` no `ready`;
+  curto, a cada checagem, 20 s depois da anterior, e os textos são juntados na ordem) e anuncia `longSpeech` no `ready`;
   `POST /api/voice/direction` devolve só o veredito. Cliente antigo continua igual; cliente novo com servidor
   antigo (sem `longSpeech`) para aos 20 s. A transcrição sem tempo real aceita até
   `AEGIS_STT_MAX_RECORDING_SECONDS` (125 s no código; o Compose e o `.env.example` ainda trazem 90, então uma instalação nova precisa pôr 125). Não repetimos uma sobreposição de palavras no corte: ele é feito
@@ -125,13 +127,17 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
   `AEGIS_STT_MAX_RECORDING_SECONDS` abaixo de 125, áudio mais longo é recusado: conferir antes de publicar.
 - Janela de resposta ("quer uma pesquisa mais aprofundada?" e a resposta dele): usa o mesmo caminho e a mesma regra de
   fim de fala do primeiro chamado (`handsFreeCommandCapture`), com o piso de ruído medido no áudio de antes da fala
-  (a resposta nunca define o próprio piso). Se a resposta vem tão logo que não há áudio suficiente antes dela, vale o
-  piso medido antes do primeiro pedido. Antes, a resposta ficava sem piso e um ruído que o detector toma por fala
-  mantinha a captura aberta; um "não" curto era julgado como "para ela" e o limite crescia de 20 s para 2 minutos.
-  A ativação pelo assistente também mede o piso agora.
-- A checagem dos 15 s só estende o limite quando há fala de verdade: se ela não encontra palavras, ou se nenhuma palavra
-  nova apareceu nos 4 s anteriores (ruído segurando a captura), o pedido termina ali e o texto dito é enviado.
-  Não usa serviço novo: é o texto que a checagem já devolve e o texto parcial da transmissão.
+  (a resposta nunca define o próprio piso). O piso do primeiro pedido só vale quando não há áudio suficiente antes da
+  resposta para medir (resposta muito logo no começo da escuta); se mediu e achou um ambiente quieto ou variável, a
+  resposta fica sem piso, como o primeiro chamado, e não herda o piso antigo. Antes, a resposta ficava sem piso e um
+  ruído que o detector toma por fala mantinha a captura aberta; um "não" curto era julgado como "para ela" e o limite
+  crescia de 20 s para 2 minutos. A ativação pelo assistente também mede o piso agora.
+- Rede de segurança da fala longa (pedido normal, resposta, ativação e falas por cima da voz dela, pelo mesmo código):
+  cada checagem devolve o texto dito até ali (o servidor não manda texto parcial, de propósito). Se a checagem não
+  encontra palavras, ou se o texto dela não tem nenhuma palavra a mais que o da checagem anterior, o pedido termina ali
+  e o texto dito é enviado. Um "não" curto com ruído termina cerca de 35 s depois do começo, na segunda checagem.
+  Não usa serviço novo: o servidor já aceita até 6 pontos de corte (`MaximumCheckpoints`). Limite: a contagem é de
+  palavras do texto devolvido; ruído que o reconhecimento transcreve como palavras novas pode estender até 2 minutos.
 - Windows e Fedora (Rust) continuam com 20 s e sem essas duas regras: o ganho não compensa mexer ali agora.
 
 O TTS existente chega como PCM s16le mono a 24 kHz e é entregue incrementalmente
