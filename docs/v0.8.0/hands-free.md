@@ -116,7 +116,7 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
   curto, no máximo a cada 30 s, e os textos são juntados na ordem) e anuncia `longSpeech` no `ready`;
   `POST /api/voice/direction` devolve só o veredito. Cliente antigo continua igual; cliente novo com servidor
   antigo (sem `longSpeech`) para aos 20 s. A transcrição sem tempo real aceita até
-  `AEGIS_STT_MAX_RECORDING_SECONDS` (125 s por padrão). Não repetimos uma sobreposição de palavras no corte: ele é feito
+  `AEGIS_STT_MAX_RECORDING_SECONDS` (125 s no código; o Compose e o `.env.example` ainda trazem 90, então uma instalação nova precisa pôr 125). Não repetimos uma sobreposição de palavras no corte: ele é feito
   num pequeno intervalo de energia, ou no máximo 2 s depois do ponto previsto.
 - A checagem usa a conversa em andamento do despertar (regra de 5 minutos), não só a do turno. Falando por cima
   da voz dela, a espera pela captura e a transcrição final crescem com o tamanho do áudio (até 2 minutos).
