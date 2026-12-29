@@ -46,3 +46,11 @@ test('services are stopped once before the install and restored by the new proce
   assert.match(kotlin('MainActivity'), /NodeUpdateInstall\.onStart/);
   assert.match(kotlin('NodeUpdateInstall'), /class NodeUpdateReplacedReceiver/);
 });
+
+test('no two components of the manifest share a class: Android would route both to the first one', () => {
+  const names = [...manifest.matchAll(/<(?:activity|service|receiver|provider)\b[^>]*?android:name="([^"]+)"/g)].map(match => match[1]);
+  assert.ok(names.length > 10);
+  assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
+  // The camera writes through this authority; the updates keep the plain FileProvider.
+  assert.match(manifest, /android:name="\.NodePhotoFileProvider"\s+android:authorities="\$\{applicationId\}\.fileprovider"/);
+});
