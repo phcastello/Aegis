@@ -46,6 +46,11 @@ public sealed class ElevenLabsRealtimeTranscription(
     public const string Model = "scribe_v2_realtime";
     public const int MinimumAudioBytes = 2;
     public const int MaximumAudioBytes = 23 * 16000 * 2;
+    // Long speech: the client commits a segment (checkpoint) every ~30 s at most; each segment and the whole turn have their own limit.
+    public const int MaximumLongSegmentBytes = 36 * 16000 * 2;
+    public const int MaximumLongAudioBytes = 125 * 16000 * 2;
+    public const int MaximumCheckpoints = 6;
+    public static readonly TimeSpan LongTurnLimit = TimeSpan.FromSeconds(135);
     public const int MaximumFrameBytes = 64000;
     public const int MaximumTextCharacters = 16000;
     // The provider closes the session with commit_throttled below 0.3 s of new audio since the last commit.
@@ -73,7 +78,6 @@ public sealed class ElevenLabsRealtimeTranscription(
         Func<CancellationToken, Task> authorizeFinal, CancellationToken cancellationToken, bool check = false)
     {
         using var wholeTurn = new CancellationTokenSource(check ? CheckTurnLimit : TimeSpan.FromSeconds(40));
-        var maximumAudio = check ? MaximumCheckAudioBytes : MaximumAudioBytes;
         using var commitDeadline = new CancellationTokenSource();
         using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, wholeTurn.Token, commitDeadline.Token);
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
@@ -98,8 +102,9 @@ public sealed class ElevenLabsRealtimeTranscription(
                     !config.TryGetProperty("model_id", out var model) || model.GetString() != Model)
                     throw new RealtimeTranscriptionException("provider_configuration_mismatch");
             }
+            // longSpeech: this server accepts checkpoints and up to two minutes; a client that does not see it stops at 20 s.
             await SendJson(client, new { type = "ready", transcriptionRequestId = requestId,
-                model = Model, minAudioMilliseconds = 0 }, session.Token);
+                model = Model, minAudioMilliseconds = 0, longSpeech = !check }, session.Token);
             var committed = 0;
             long audioBytes = 0;
             var hasSignal = false;
@@ -108,6 +113,11 @@ public sealed class ElevenLabsRealtimeTranscription(
             var answers = 0;
             var awaiting = false;
             long lastCommitBytes = 0;
+            var checkpoints = 0;
+            var awaitingCheckpoint = false;
+            var finalSent = false;
+            var text = new StringBuilder();
+            var segments = 0;
             using var commitGate = new SemaphoreSlim(1);
             var input = SendInput();
             var output = ReceiveOutput();
@@ -146,7 +156,9 @@ public sealed class ElevenLabsRealtimeTranscription(
                     {
                         if (payload.Length == 0 || payload.Length % 2 != 0) throw new RealtimeTranscriptionException("invalid_audio");
                         audioBytes += payload.Length;
-                        if (audioBytes > maximumAudio) throw new RealtimeTranscriptionException("audio_limit_exceeded");
+                        if (check ? audioBytes > MaximumCheckAudioBytes
+                            : audioBytes > MaximumLongAudioBytes || audioBytes - lastCommitBytes > (checkpoints > 0 ? MaximumLongSegmentBytes : MaximumAudioBytes))
+                            throw new RealtimeTranscriptionException("audio_limit_exceeded");
                         // Only exact digital silence is unambiguously empty.
                         // A quiet/nonzero sample or noise is not classified here.
                         if (!hasSignal) hasSignal = payload.AsSpan().IndexOfAnyExcept((byte)0) >= 0;
@@ -154,10 +166,12 @@ public sealed class ElevenLabsRealtimeTranscription(
                         continue;
                     }
                     using var message = JsonDocument.Parse(payload);
-                    if (!message.RootElement.TryGetProperty("type", out var type) || type.GetString() != "commit" ||
-                        message.RootElement.EnumerateObject().Count() != 1)
+                    if (!message.RootElement.TryGetProperty("type", out var type) ||
+                        type.GetString() is not ("commit" or "checkpoint") || message.RootElement.EnumerateObject().Count() != 1 ||
+                        (check && type.GetString() == "checkpoint"))
                         throw new RealtimeTranscriptionException("invalid_commit");
                     if (check) { await CheckCommit(); continue; }
+                    if (type.GetString() == "checkpoint") { await Checkpoint(); continue; }
                     if (audioBytes < MinimumAudioBytes) throw new RealtimeTranscriptionException("audio_too_short");
                     await authorizeFinal(session.Token);
                     await commitGate.WaitAsync(session.Token);
@@ -172,12 +186,43 @@ public sealed class ElevenLabsRealtimeTranscription(
                             confirmedSilence.TrySetResult(("", 0));
                             continue;
                         }
+                        // The last segment too short for the provider: the checkpoints already hold the text.
+                        if (checkpoints > 0 && lastCommitBytes > 0 && audioBytes - lastCommitBytes < MinimumCheckCommitBytes)
+                        {
+                            Volatile.Write(ref committed, 1);
+                            if (!awaitingCheckpoint) confirmedSilence.TrySetResult((text.ToString(), segments));
+                            commitDeadline.CancelAfter(TimeSpan.FromSeconds(10));
+                            continue;
+                        }
                         await SendAudio(upstream, [], true, session.Token);
+                        finalSent = true;
                         Volatile.Write(ref committed, 1);
                         commitDeadline.CancelAfter(TimeSpan.FromSeconds(10));
                     }
                     finally { commitGate.Release(); }
                 }
+            }
+            // Commits what was said so far, keeps listening, and answers with the text so far for the direction check.
+            async Task Checkpoint()
+            {
+                await authorizeFinal(session.Token);
+                await commitGate.WaitAsync(session.Token);
+                try
+                {
+                    if (awaitingCheckpoint || checkpoints >= MaximumCheckpoints) throw new RealtimeTranscriptionException(awaitingCheckpoint ? "commit_overlap" : "commit_limit");
+                    checkpoints++;
+                    wholeTurn.CancelAfter(LongTurnLimit);
+                    // Too little new audio would close the provider session; zero PCM never needs a commit.
+                    if (audioBytes - lastCommitBytes < MinimumCheckCommitBytes || !hasSignal)
+                    {
+                        await SendJson(client, new { type = "checkpoint", transcriptionRequestId = requestId, commit = checkpoints, text = text.ToString(), skipped = true }, session.Token);
+                        return;
+                    }
+                    lastCommitBytes = audioBytes;
+                    awaitingCheckpoint = true;
+                    await SendAudio(upstream, [], true, session.Token);
+                }
+                finally { commitGate.Release(); }
             }
             async Task CheckCommit()
             {
@@ -204,8 +249,6 @@ public sealed class ElevenLabsRealtimeTranscription(
             }
             async Task<(string Text, int Count)> ReceiveOutput()
             {
-                var text = new StringBuilder();
-                var count = 0;
                 while (true)
                 {
                     using var message = await ReceiveJson(upstream, 65536, session.Token);
@@ -240,13 +283,21 @@ public sealed class ElevenLabsRealtimeTranscription(
                     {
                         if (text.Length > 0) text.Append(' ');
                         text.Append(segment);
-                        if (text.Length > MaximumTextCharacters || ++count > 32) throw new RealtimeTranscriptionException("transcript_limit_exceeded");
+                        if (text.Length > MaximumTextCharacters || ++segments > 32) throw new RealtimeTranscriptionException("transcript_limit_exceeded");
                     }
                     await commitGate.WaitAsync(session.Token);
                     try
                     {
+                        // The answer to a checkpoint comes before the final one, in order: it never ends the turn.
+                        if (awaitingCheckpoint)
+                        {
+                            awaitingCheckpoint = false;
+                            await SendJson(client, new { type = "checkpoint", transcriptionRequestId = requestId, commit = checkpoints, text = text.ToString() }, session.Token);
+                            if (Volatile.Read(ref committed) != 0 && !finalSent) return (text.ToString(), segments);
+                            continue;
+                        }
                         if (Volatile.Read(ref committed) != 0)
-                            return hasSignal ? (text.ToString(), count) : ("", 0);
+                            return hasSignal ? (text.ToString(), segments) : ("", 0);
                     }
                     finally { commitGate.Release(); }
                 }

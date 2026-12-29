@@ -32,7 +32,9 @@ internal class HandsFreeRealtimeTranscription(
     private val checkActive: () -> Unit = {},
     private val onPartial: (String) -> Unit = {},
     /** Word-check session (mode=check): literal text, several commits; every answer goes here and the caller never keeps it. */
-    private val onAnswer: ((String) -> Unit)? = null
+    private val onAnswer: ((String) -> Unit)? = null,
+    /** Long speech: the text so far of a checkpoint that asked for the direction check. The caller judges it and never keeps it. */
+    private val onCheckpoint: ((String) -> Unit)? = null
 ) : HandsFreeWordSource {
     private val checkMode = onAnswer != null
     private var commitsSent = 0
@@ -44,6 +46,8 @@ internal class HandsFreeRealtimeTranscription(
     private var closed = false
     private var committed = false
     private var ready = false
+    private var longSpeech = false
+    private val checkpointJudges = ArrayDeque<Boolean>()
     private var totalBytes = 0L
     private var finalText: String? = null
     private var failCause: String? = null
@@ -72,6 +76,8 @@ internal class HandsFreeRealtimeTranscription(
                         when (event.getString("type")) {
                             "ready" -> {
                                 check(!ready); ready = true
+                                // An older server never says it: the capture then stays at 20 s.
+                                longSpeech = !checkMode && event.optBoolean("longSpeech", false)
                                 trace?.mark("stt_realtime_ready")
                                 while (pending.isNotEmpty()) {
                                     val bytes = pending.removeFirst(); pendingBytes -= bytes.size
@@ -83,6 +89,11 @@ internal class HandsFreeRealtimeTranscription(
                             "text" -> {
                                 check(checkMode && ready && event.getInt("commit") == ++answered && answered <= commitsSent)
                                 try { onAnswer?.invoke(event.getString("text")) } catch (_: Exception) { /* The check cannot fail STT. */ }
+                            }
+                            "checkpoint" -> {
+                                check(!checkMode && ready && checkpointJudges.isNotEmpty())
+                                val judge = checkpointJudges.removeFirst()
+                                if (judge) try { onCheckpoint?.invoke(if (event.optBoolean("skipped", false)) "" else event.getString("text")) } catch (_: Exception) { /* The check cannot fail STT. */ }
                             }
                             "final" -> {
                                 check(!checkMode && committed && finalText == null)
@@ -111,7 +122,7 @@ internal class HandsFreeRealtimeTranscription(
             try {
                 checkActive(); check(checkMode || !committed)
                 // Transport ceiling (the server's own 8 s for a check); controller applies its 20s post-activation bound.
-                require(totalBytes + count * 2 <= if (checkMode) 256000 else 720000)
+                require(totalBytes + count * 2 <= if (checkMode) 256000 else MAX_COMMAND_BYTES)
                 val bytes = ByteArray(count * 2)
                 for (i in 0 until count) { bytes[i * 2] = samples[i].toByte(); bytes[i * 2 + 1] = (samples[i].toInt() shr 8).toByte() }
                 totalBytes += bytes.size
@@ -151,6 +162,18 @@ internal class HandsFreeRealtimeTranscription(
         } catch (error: Exception) { failLocked(sttFailureCause(error, "commit_failed")) }
     }
 
+    /** True when the server accepted the session and takes checkpoints: only then may a command go past 20 s. */
+    fun supportsLongSpeech(): Boolean = synchronized(lock) { ready && longSpeech && !failed && !closed && !committed }
+    /** Commits what was said so far and keeps listening. judge=true asks the server for the text so far (answered to onCheckpoint). */
+    fun checkpoint(judge: Boolean): Boolean = synchronized(lock) {
+        if (!(ready && longSpeech && !failed && !closed && !committed)) return@synchronized false
+        try {
+            checkIdentity()
+            check(checkNotNull(socket).send("{\"type\":\"checkpoint\"}"))
+            checkpointJudges.addLast(judge); true
+        } catch (error: Exception) { failLocked(sttFailureCause(error, "commit_failed")); false }
+    }
+
     /** null authorizes one batch attempt using the already captured WAV, never a second chat. */
     override fun failed(): Boolean = synchronized(lock) { failed }
     override fun ready(): Boolean = synchronized(lock) { ready }
@@ -178,6 +201,9 @@ internal class HandsFreeRealtimeTranscription(
         completed.countDown()
     }
 }
+
+/** A transport ceiling for one command: two minutes plus a little; the controller applies the real limit. */
+private const val MAX_COMMAND_BYTES = 4_000_000
 
 /** Identity loss and cancellation are not protocol faults; anything else keeps the call site's token. */
 internal fun sttFailureCause(error: Throwable, fallback: String): String = when (error) {

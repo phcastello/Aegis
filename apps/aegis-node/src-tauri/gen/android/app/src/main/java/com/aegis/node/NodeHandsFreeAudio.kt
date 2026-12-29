@@ -115,7 +115,7 @@ internal fun interface HandsFreeSpeechClassifier { fun isSpeech(frame:ShortArray
 internal class HandsFreeVad(
     private val classifier:HandsFreeSpeechClassifier,
     private val silenceSamples:Int=12800,
-    private val maxSamples:Int=320000,
+    var maxSamples:Int=320000,
     private val noSpeechSamples:Int=NO_SPEECH_SAMPLES,
     private val sustainedSpeechFloor: Double? = null,
     /**
@@ -132,6 +132,8 @@ internal class HandsFreeVad(
     private var quiet=0
     private var noise=8.0
     var total=0;private set
+    /** Samples since the last active frame: a short run of it is a dip between words. */
+    val quietSamples:Int get()=quiet
     var hasSpeech=false;private set
     val hasVoiceStart:Boolean get()=hasSpeech
     var confirmedStartSample:Int?=null;private set
@@ -199,7 +201,7 @@ internal class HandsFreeVad(
 
 /** Same activation initialization used by the controller and regression tests. */
 internal class HandsFreeCommandCapture(
-    private val command:ShortArray,
+    private var command:ShortArray,
     initialPostCount:Int,
     classifier:HandsFreeSpeechClassifier,
     private val initialSpeechConfirmed: Boolean = false,
@@ -211,6 +213,16 @@ internal class HandsFreeCommandCapture(
     private val vad=HandsFreeVad(classifier,maxSamples=320000,noSpeechSamples=initialPostCount+HandsFreeVad.NO_SPEECH_SAMPLES,
         sustainedSpeechFloor = sustainedSpeechFloor, relativeFloor = relativeFloor)
     private var afterActivation=0
+    /** Where the command ends by length. 20 s until a long speech check allows more (see HandsFreeLongSpeech). */
+    var limit=320000;private set
+    /** The command PCM; it changes only when the limit grows. */
+    val pcm:ShortArray get()=command
+    val quietSamples:Int get()=vad.quietSamples
+    fun extendLimit(samples:Int) {
+        if(samples<=limit)return
+        if(samples>command.size){val old=command;command=old.copyOf(samples);old.fill(0)}
+        limit=samples;vad.maxSamples=samples
+    }
     private var postCueSample:Int?=null
     private var postCueTimeMs=0L
     private var postCueSpeech=false
@@ -239,7 +251,7 @@ internal class HandsFreeCommandCapture(
         samples.copyInto(command,length,0,accepted);length+=accepted;afterActivation+=accepted
         val previousConfirmedEnd=vad.latestConfirmedSpeechEndSample
         val endpoint=vad.process(samples,accepted)
-        if(length==command.size || afterActivation>=320000)return true
+        if(length==command.size || afterActivation>=limit)return true
         if(waitForActivationCue) {
             val readySample=postCueSample
             if(readySample==null) {
@@ -321,7 +333,7 @@ internal object HandsFreeCueSignal {
 }
 
 internal fun handsFreeWav(samples:ShortArray,count:Int,start:Int=0):ByteArray {
-    require(start in 0..samples.size && count in 0..minOf(samples.size-start,360000))
+    require(start in 0..samples.size && count in 0..minOf(samples.size-start,HandsFreeLongSpeech.ABSOLUTE_SAMPLES))
     val buffer=ByteBuffer.allocate(44+count*2).order(ByteOrder.LITTLE_ENDIAN)
     buffer.put("RIFF".toByteArray());buffer.putInt(36+count*2);buffer.put("WAVEfmt ".toByteArray())
     buffer.putInt(16);buffer.putShort(1);buffer.putShort(1);buffer.putInt(16000);buffer.putInt(32000);buffer.putShort(2);buffer.putShort(16)

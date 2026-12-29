@@ -7,6 +7,8 @@ internal interface PauseCapture {
     /** Clock time of the last frame with his voice, or null before any. */
     fun lastVoiceAt(): Long?
     fun take(): BargeInCommand?
+    /** How long a capture may run before it is given up; a long speech lasts longer than the plain limit. */
+    fun guardMs(): Long = HandsFreePauseDecision.CAPTURE_GUARD_MS
     /** Stops the microphone and reports whether it was really released. */
     fun release(): Boolean
 }
@@ -57,7 +59,7 @@ internal class HandsFreePauseDecision(
             val now = clock()
             // Voice from before the pause (the word check) must not make the first pass look like noise.
             if (now - maxOf(capture.lastVoiceAt() ?: start, start) >= NOISE_MS) { noise = true; break }
-            if (now - start >= CAPTURE_GUARD_MS) break
+            if (now - start >= capture.guardMs()) break
             sleep(POLL_MS)
         }
         val command = if (noise) null else capture.take()
@@ -72,7 +74,7 @@ internal class HandsFreePauseDecision(
             if (!pending.isDone) {
                 resumeNow("decide_timeout", rearm = false)
                 val resumed = canResume
-                while (!pending.isDone && clock() - stopped < LATE_WAIT_MS) {
+                while (!pending.isDone && clock() - stopped < LATE_WAIT_MS + audioMs(command)) {
                     if (!host.owns()) return
                     sleep(POLL_MS)
                 }
@@ -85,6 +87,9 @@ internal class HandsFreePauseDecision(
             if (!replaced) command.wav.fill(0)
         }
     }
+
+    /** STT and the wait for the original grow with the audio, so the late wait does too. */
+    private fun audioMs(command: BargeInCommand) = (command.wav.size - 44).coerceAtLeast(0) / 32L
 
     private fun resumeNow(reason: String, rearm: Boolean = true) {
         settled = true

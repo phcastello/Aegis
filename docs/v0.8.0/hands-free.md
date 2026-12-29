@@ -101,6 +101,30 @@ Uma invocação verdadeira já contém fala e pode precisar do STT para ser dist
 de um pedido. Endpoint: 800 ms sem fala, timeout de 3 s sem início após ativação,
 limite de 20 s após ativação mais pre-roll. Ver [evidência e limites](preview-corrections-vad.md).
 
+### Fala longa (Android)
+
+Um pedido não é mais cortado aos 20 s. Perto de 15 s, num pequeno intervalo entre palavras, o texto
+dito até ali é julgado em silêncio pelo mesmo juiz do pedido normal ("foi dito para ela?"): primeiras palavras
+ou conversa em andamento (mesma regra de 5 minutos e mesmo filtro de mensagens esquecidas do chat). A gravação
+e a escuta não param durante a checagem, e o texto dela nunca é guardado nem registrado.
+- Para ela: a captura segue até o limite absoluto de 2 minutos, terminando na pausa normal dele. Nos últimos
+  15 s o painel mostra a linha discreta "Está acabando o tempo desta fala"; no limite o pedido é enviado, nunca jogado fora.
+- Não é para ela (TV, ligação): a captura fecha e é descartada na hora, sem mensagem, resposta ou registro (a coleta opcional de clipes, se ligada, segue como antes).
+- Sem veredito (juiz fora do ar, rede lenta ou ainda sem texto): segue até 30 s e pergunta mais uma vez; sem
+  veredito de novo, o pedido termina ali como hoje.
+- Transmissão: o servidor aceita `{"type":"checkpoint"}` na sessão do pedido (as partes são fechadas em um corte
+  curto, no máximo a cada 30 s, e os textos são juntados na ordem) e anuncia `longSpeech` no `ready`;
+  `POST /api/voice/direction` devolve só o veredito. Cliente antigo continua igual; cliente novo com servidor
+  antigo (sem `longSpeech`) para aos 20 s. A transcrição sem tempo real aceita até
+  `AEGIS_STT_MAX_RECORDING_SECONDS` (125 s por padrão). Não repetimos uma sobreposição de palavras no corte: ele é feito
+  num pequeno intervalo de energia, ou no máximo 2 s depois do ponto previsto.
+- A checagem usa a conversa em andamento do despertar (regra de 5 minutos), não só a do turno. Falando por cima
+  da voz dela, a espera pela captura e a transcrição final crescem com o tamanho do áudio (até 2 minutos).
+- Sem a transmissão (ruído de fundo constante no despertar, ou transmissão que cai antes da primeira checagem), o
+  pedido termina no limite de 20 s e o resto vai como outra mensagem. Se o servidor de produção fixar
+  `AEGIS_STT_MAX_RECORDING_SECONDS` abaixo de 125, áudio mais longo é recusado: conferir antes de publicar.
+- Windows e Fedora (Rust) continuam com 20 s: o ganho não compensa mexer ali agora.
+
 O TTS existente chega como PCM s16le mono a 24 kHz e é entregue incrementalmente
 ao AudioTrack, com backpressure, buffer limitado e recomposição de amostras entre
 chunks ímpares. O download não acumula a resposta inteira. EOF HTTP não conclui o

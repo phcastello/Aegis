@@ -83,7 +83,9 @@ class NodeHandsFreeBackend internal constructor(
   internal fun playbackInterruption(playedFrames: Long) = playbackProgress.at(playedFrames)
   /** Present only after the prior command was actually transcribed. */
   internal fun generationInterruption()=generationSnapshot
-  internal fun awaitOriginalTranscription(): Boolean = originalTranscription.await(12, TimeUnit.SECONDS)
+  // A long first speech may still be in a batch transcription: wait a third of its length more, so a second speech still joins it.
+  @Volatile private var originalWaitSeconds = 12L
+  internal fun awaitOriginalTranscription(): Boolean = originalTranscription.await(originalWaitSeconds, TimeUnit.SECONDS)
   internal fun processingInProgress()=executing.get() && !cancelled.get()
 
   private fun conversationChanged(id: String) {
@@ -253,13 +255,28 @@ class NodeHandsFreeBackend internal constructor(
     try { return action() } finally { onStage(stage, (System.nanoTime() - start) / 1_000_000L) }
   }
 
-  internal fun beginCapture(trace: HandsFreeTurnLatency, onPartial: (String) -> Unit = {}): HandsFreeRealtimeTranscription {
+  internal fun beginCapture(trace: HandsFreeTurnLatency, onPartial: (String) -> Unit = {}, onCheckpoint: ((String) -> Unit)? = null): HandsFreeRealtimeTranscription {
     check(!executing.get())
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
     checkCurrent()
     realtime?.close()
-    return HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, trace = trace, checkActive = {if(cancelled.get())throw CancellationException()}, onPartial = onPartial).also { realtime = it }
+    return HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, trace = trace, checkActive = {if(cancelled.get())throw CancellationException()}, onPartial = onPartial, onCheckpoint = onCheckpoint).also { realtime = it }
   }
+  /** Silent check of a long speech (text so far or the batch text of its audio): was it said to her? Never keeps or logs the text. */
+  internal fun judgeDirection(text: String, conversationId: String? = null): HandsFreeLongSpeech.Verdict {
+    if (text.isBlank()) return HandsFreeLongSpeech.Verdict.UNKNOWN
+    if (scope == null) scope = readSession() ?: return HandsFreeLongSpeech.Verdict.UNKNOWN
+    val body = JSONObject().put("conversationId", pinnedConversationId ?: conversationId ?: JSONObject.NULL).put("text", text).toString().toByteArray(Charsets.UTF_8)
+    return try {
+      val response = request("/api/voice/direction", body, "application/json", 4096, 8)
+      try { HandsFreeLongSpeech.verdictOf(JSONObject(String(response, Charsets.UTF_8)).getString("verdict")) } finally { response.fill(0) }
+    } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN } finally { body.fill(0) }
+  }
+  /** The same check for a capture without a stream (speech over her voice): its audio so far is transcribed once, apart from the turn's own trace. */
+  internal fun judgeDirection(wav: ByteArray, conversationId: String? = null): HandsFreeLongSpeech.Verdict = try {
+    judgeDirection(transcribeBatch(wav, 20, traced = false), conversationId)
+  } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN }
+
   /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
   internal fun spokenNear(playedFrames: Long): String {
     val at = playbackProgress.at(playedFrames)?.sequence
@@ -295,6 +312,7 @@ class NodeHandsFreeBackend internal constructor(
     playbackProgress.reset();segmentTexts.clear()
     generationSnapshot=null
     originalTranscription=java.util.concurrent.CountDownLatch(1)
+    originalWaitSeconds = 12L + (wav.size - 44) / 32000L / 3
     latencyTrace=trace
     activePcm = pcm
     val conversationReportLock = Any()
@@ -454,7 +472,7 @@ class NodeHandsFreeBackend internal constructor(
   internal fun classifyInterruption(wav: ByteArray, predecessor: () -> VoiceInterruptionContext?): VoiceInterruptionDecision {
     validateWav(wav)
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
-    val transcript = HandsFreeRepeatedPiece.drop(stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12)))
+    val transcript = HandsFreeRepeatedPiece.drop(stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12 + ((wav.size - 44) / 32000 / 3).coerceAtLeast(0))))
     if (transcript.isBlank()) return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     val context = predecessor() ?: return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     requireUuid(context.voiceSessionId)
@@ -477,8 +495,8 @@ class NodeHandsFreeBackend internal constructor(
     } finally { body.fill(0) }
   }
 
-  private fun transcribeBatch(wav:ByteArray, timeoutSeconds: Int = 90):String {
-    val trace=latencyTrace
+  private fun transcribeBatch(wav:ByteArray, timeoutSeconds: Int = 90, traced: Boolean = true):String {
+    val trace=if(traced)latencyTrace else null
     val transcriptionId = UUID.randomUUID().toString()
     trace?.transcription(transcriptionId);trace?.mark("stt_multipart_started")
     val boundary = "aegis-${UUID.randomUUID()}"
@@ -488,16 +506,17 @@ class NodeHandsFreeBackend internal constructor(
     val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
     val multipart = ByteArray(prefix.size + wav.size + suffix.size)
     prefix.copyInto(multipart); wav.copyInto(multipart, prefix.size); suffix.copyInto(multipart, prefix.size + wav.size)
-    try { return timed("stt") {
+    fun send():String {
       trace?.mark("stt_request_started")
       val response=request("/api/voice/transcriptions",multipart,"multipart/form-data; boundary=$boundary",65536,timeoutSeconds,
         onHeaders={trace?.sttProvider(it.header("X-Aegis-Stt-Route"))})
       try {
         val result=JSONObject(String(response,Charsets.UTF_8))
         require(result.getString("transcriptionRequestId")==transcriptionId)
-        trace?.mark("stt_response_received");result.getString("text").trim()
+        trace?.mark("stt_response_received");return result.getString("text").trim()
       }finally{response.fill(0)}
-    } }finally{multipart.fill(0)}
+    }
+    try { return if(traced) timed("stt"){send()} else send() }finally{multipart.fill(0)}
   }
 
   private class SegmentDownload(val event:JSONObject) : AutoCloseable {
@@ -928,7 +947,7 @@ class NodeHandsFreeBackend internal constructor(
       .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
 
     private fun validateWav(wav: ByteArray) {
-      require(wav.size in 46..(44 + 16000 * 2 * 90) && (wav.size - 44) % 2 == 0)
+      require(wav.size in 46..(44 + 16000 * 2 * 125) && (wav.size - 44) % 2 == 0)
       fun ascii(offset: Int, value: String) = value.indices.all { wav[offset + it] == value[it].code.toByte() }
       val header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
       require(ascii(0, "RIFF") && ascii(8, "WAVEfmt ") && ascii(36, "data") &&
