@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object CameraCapture {
     sealed interface Outcome {
         object Cancelled : Outcome
-        object Unreadable : Outcome
+        // A confirmed photo that could not be used; the code names the step (no personal data).
+        class Failed(val code: String) : Outcome
         class Photo(val file: File) : Outcome
     }
 
@@ -27,20 +28,28 @@ internal object CameraCapture {
         return file
     }
 
-    // Returns the pending file once and clears the marker.
+    // Returns the pending file once and clears the marker. The file may not exist (the camera wrote nothing).
     fun claim(dir: File): File? {
         val marker = File(dir, MARKER)
         if (!marker.isFile) return null
         val name = marker.readText().trim()
         marker.delete()
-        return File(dir, name).takeIf { name.matches(NAME) && it.isFile }
+        return File(dir, name).takeIf { name.matches(NAME) }
     }
 
-    // A cancelled capture leaves nothing behind and shows no error; a saved but empty file is unreadable.
-    fun finish(dir: File, saved: Boolean, maxBytes: Long): Outcome {
-        val file = claim(dir) ?: return Outcome.Cancelled
-        if (!saved) { file.delete(); return Outcome.Cancelled }
-        if (file.length() == 0L || file.length() > maxBytes) { file.delete(); return Outcome.Unreadable }
+    // The written file decides, not the result code: some cameras answer RESULT_CANCELED after saving.
+    // An absent or empty file is a cancel unless the user confirmed (resultOk); then the step that failed is reported.
+    // M marker missing, A file absent, V file empty, R unreadable, T too large.
+    fun finish(dir: File, resultOk: Boolean, maxBytes: Long, fromResult: (File) -> Unit = {}): Outcome {
+        val file = claim(dir) ?: return if (resultOk) Outcome.Failed("M") else Outcome.Cancelled
+        val existed = file.exists()
+        if (file.length() == 0L) runCatching { fromResult(file) }
+        if (file.length() == 0L) {
+            file.delete()
+            return if (!resultOk) Outcome.Cancelled else Outcome.Failed(if (existed) "V" else "A")
+        }
+        if (!file.canRead()) { file.delete(); return Outcome.Failed("R") }
+        if (file.length() > maxBytes) { file.delete(); return Outcome.Failed("T") }
         return Outcome.Photo(file)
     }
 

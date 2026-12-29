@@ -75,9 +75,11 @@ Mudança: a câmera usa o mesmo caminho nativo de "Fotos".
 - O arquivo pendente é lembrado por um marcador em `cacheDir/camera-capture/pending.txt`, que sobrevive à recriação.
 - O plugin nativo é um singleton do processo e guarda a primeira atividade, que pode já estar destruída. Por isso `takePhoto` abre a câmera pela atividade viva (`PluginManager.activity`), como o comando "Fotos" faz. Um teste confere isso no código.
 - Segundo toque com a câmera aberta não abre outra câmera (`photoOpen` em `MainActivity`).
-- O app não declara `CAMERA` (a permissão é removida do manifesto): com `ACTION_IMAGE_CAPTURE`, declarar sem conceder dá erro de segurança. Foto salva mas vazia mostra "Não foi possível ler a foto".
+- O app não declara `CAMERA` (a permissão é removida do manifesto): com `ACTION_IMAGE_CAPTURE`, declarar sem conceder dá erro de segurança. Foto salva mas vazia mostra "Não foi possível anexar a foto".
 - A foto entra por `SharedChatAttachments.acceptPhoto` e sai em `take()` igual a "Fotos": miniatura, máximo de 20 anexos e 512 MiB, orientação pelo `ImageDecoder`.
-- Captura cancelada ou vazia: apaga o arquivo e não mostra erro. Foto grande demais ou ilegível: "Não foi possível ler a foto. Tente tirar outra."
+- O arquivo escrito decide, não o código de resultado: arquivo legível e não vazio é a foto, também com `RESULT_CANCELED` (visto em câmeras de fabricantes; hipótese para o Samsung, não provada). Sem arquivo ou vazio e sem confirmação é cancelamento, sem aviso. Se a câmera devolveu um uri nos dados, ele preenche o arquivo vazio (miniatura devolvida não é usada: seria uma foto degradada).
+- Se ele confirmou (`RESULT_OK`) e a foto não pôde ser anexada, a mensagem traz um código do passo: M marcador ausente, A arquivo ausente, V vazio, R ilegível, T grande demais, L falha ao ler a foto, X erro inesperado. O código vai só na mensagem; não há linha em "Diagnóstico".
+- A chamada `takePhoto` termina quando a câmera volta (como "Fotos"); a página então pede os arquivos. O evento e o marcador continuam valendo se o processo ou a página forem recriados, e a página também pede ao voltar a ficar visível.
 - Soltar o anexo apaga o arquivo. Restos de processo anterior são apagados uma vez por processo, menos o pendente.
 - Rascunho e outros anexos não são tocados.
 

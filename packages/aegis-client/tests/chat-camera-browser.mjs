@@ -22,8 +22,12 @@ import '${file('packages/aegis-client/src/styles.css')}';
 const jpeg = () => { const c = document.createElement('canvas'); c.width = 96; c.height = 128; const x = c.getContext('2d'); x.fillStyle = '#3a7bd5'; x.fillRect(0, 0, 96, 128); x.fillStyle = '#f2c14e'; x.fillRect(20, 30, 56, 60); return c.toDataURL('image/jpeg'); };
 configureClient({ apiBaseUrl: 'http://127.0.0.1', externalLinks: 'browser',
   takePhoto: () => { window.__camera = (window.__camera ?? 0) + 1; sessionStorage.setItem('pendingPhoto', '1');
-    if (!new URLSearchParams(location.search).has('late')) setTimeout(() => window.dispatchEvent(new Event('aegis-shared-attachments')), 200);
-    return Promise.resolve(); },
+    const q = new URLSearchParams(location.search);
+    // late: the page reloads before the camera returns. lost: the event never arrives, only the promise ends. hidden: neither; only becoming visible asks.
+    if (!q.has('late') && !q.has('lost') && !q.has('hidden')) setTimeout(() => window.dispatchEvent(new Event('aegis-shared-attachments')), 200);
+    if (q.has('late')) return new Promise(() => {});
+    if (q.has('hidden')) { setTimeout(() => document.dispatchEvent(new Event('visibilitychange')), 200); return new Promise(() => {}); }
+    return q.has('lost') ? new Promise(done => setTimeout(done, 200)) : Promise.resolve(); },
   takeSharedAttachments: async () => { if (!sessionStorage.getItem('pendingPhoto')) return { files: [] }; sessionStorage.removeItem('pendingPhoto');
     if (new URLSearchParams(location.search).has('tall')) return { files: [
       { handle: 'h2', fileName: 'captura.jpg', contentType: 'image/jpeg', sizeBytes: 5000, previewUrl: jpeg(), width: 1080, height: 10837 },
@@ -54,31 +58,43 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { localStorage.setItem('aegis.voice.autoSpeak', 'false'); });
-  await page.route('**/api/**', route => {
+  let primaryDelay = 0;
+  await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.pathname === '/api/health') return json({ status: 'ok' });
     if (url.pathname === '/api/chat/conversations') return json({ items: [], hasMore: false });
-    if (url.pathname === '/api/chat/conversations/primary') return json({ conversationId: 'c1' });
+    if (url.pathname === '/api/chat/conversations/primary') { await new Promise(done => setTimeout(done, primaryDelay)); return json({ conversationId: 'c1' }); }
     if (url.pathname === '/api/chat/conversations/c1') return json({ id: 'c1', title: 'Teste', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', titleSource: null, messages: [] });
     if (url.pathname === '/api/chat/proactive-activity') return json([]);
     return route.fulfill({ status: 204 });
   });
-  for (const mode of ['', '?late=1']) {
+  for (const mode of ['', '?late=1', '?lost=1', '?hidden=1']) {
     await page.goto(`${origin}/__camera${mode}`);
     await page.waitForSelector('textarea[aria-label="Mensagem"]', { timeout: 15000 });
     await page.fill('textarea[aria-label="Mensagem"]', 'olha isto');
     await page.click('.attachment-button');
     await page.click('.attachment-menu [role="menuitem"]:has-text("Câmera")');
     assert.equal(await page.evaluate(() => window.__camera), 1, 'the camera button calls the native camera');
-    if (mode) { await page.reload(); await page.waitForSelector('textarea[aria-label="Mensagem"]', { timeout: 15000 }); }
+    if (mode === '?late=1') { await page.reload(); await page.waitForSelector('textarea[aria-label="Mensagem"]', { timeout: 15000 }); }
     await page.waitForSelector('.attachment-preview-image', { timeout: 5000 });
     assert.equal(await page.locator('.attachment-preview').count(), 1, 'one photo is attached');
     assert.equal(await page.locator('.attachment-preview-image').evaluate(img => img.complete && img.naturalWidth > 0), true, 'the thumbnail is drawn');
-    if (!mode) assert.equal(await page.inputValue('textarea[aria-label="Mensagem"]'), 'olha isto', 'the typed draft stays');
+    if (mode !== '?late=1') assert.equal(await page.inputValue('textarea[aria-label="Mensagem"]'), 'olha isto', 'the typed draft stays');
     if (!mode) await page.screenshot({ path: join(shots, 'camera-photo-in-composer.png') });
     await page.evaluate(() => sessionStorage.clear());
   }
+  // The primary conversation is resolved after the photo arrived: the photo ends up in the conversation on screen.
+  primaryDelay = 1500;
+  await page.goto(`${origin}/__camera`);
+  await page.waitForSelector('textarea[aria-label="Mensagem"]', { timeout: 15000 });
+  await page.click('.attachment-button');
+  await page.click('.attachment-menu [role="menuitem"]:has-text("Câmera")');
+  await page.waitForSelector('.attachment-preview-image', { timeout: 8000 });
+  await page.waitForTimeout(2500);
+  assert.equal(await page.locator('.attachment-preview').count(), 1, 'the photo stays after the primary conversation opens');
+  primaryDelay = 0;
+  await page.evaluate(() => sessionStorage.clear());
   // A picture the model cannot take is refused when attached, from the phone's picker and from the page's own file input.
   await page.goto(`${origin}/__camera?tall=1`);
   const box = page.locator('textarea[aria-label="Mensagem"]');

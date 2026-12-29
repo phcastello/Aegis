@@ -235,7 +235,7 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
    }
    invoke.resolve(JSObject())
  }
- // Native camera: the photo is delivered to the shared-file intake when the camera returns (MainActivity).
+ // Native camera: the call is resolved when the camera returns (MainActivity); the photo joins the shared-file intake.
  // The plugin is a process-wide singleton: its constructor activity may be destroyed, so launch from the live one.
  @Command fun takePhoto(invoke:Invoke) {
    val context=activity.applicationContext
@@ -245,8 +245,8 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
      if(live.photoOpen){invoke.resolve(JSObject());return}
      val uri=androidx.core.content.FileProvider.getUriForFile(live,"${live.packageName}.fileprovider",CameraCapture.begin(dir))
      live.photoOpen=true
-     try{live.takePhotoLauncher.launch(uri)}catch(e:Exception){live.photoOpen=false;throw e}
-     invoke.resolve(JSObject())
+     MainActivity.photoInvoke=invoke
+     try{live.takePhotoLauncher.launch(uri)}catch(e:Exception){live.photoOpen=false;MainActivity.photoInvoke=null;throw e}
    }catch(_:Exception){CameraCapture.claim(dir)?.delete();invoke.reject("Não foi possível abrir a câmera.")}
  }
  @Command fun takeSharedAttachments(invoke:Invoke) {

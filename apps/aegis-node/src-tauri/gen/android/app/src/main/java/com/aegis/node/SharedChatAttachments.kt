@@ -45,7 +45,7 @@ internal object SharedChatAttachments {
     private const val MAX_CHUNK = 4 * 1024 * 1024
     private const val THUMBNAIL_EDGE = 256
     private const val TOO_LARGE = "O arquivo excede 512 MiB."
-    private const val PHOTO_UNREADABLE = "Não foi possível ler a foto. Tente tirar outra."
+    private const val PHOTO_UNREADABLE = "Não foi possível anexar a foto. Tente tirar outra."
     private val sources = ConcurrentHashMap<String, Source>()
     private class Transfer {
         private var call: Call? = null
@@ -170,6 +170,7 @@ internal object SharedChatAttachments {
             added.forEach { sources.remove(it)?.close() }
             photos.forEach { it.delete() }
             return result.put("files", JSONArray()).put("error", if (failure.message == TOO_LARGE) TOO_LARGE
+                else if (photos.isNotEmpty()) "$PHOTO_UNREADABLE (código L)"
                 else "Não foi possível ler o arquivo. Compartilhe novamente ou use o botão de anexo.")
         }
         return result
@@ -339,7 +340,7 @@ internal object SharedChatAttachments {
         pendingPhotos = pendingPhotos + photo
     }
 
-    @Synchronized fun rejectPhoto() { pendingError = PHOTO_UNREADABLE }
+    @Synchronized fun rejectPhoto(code: String) { pendingError = "$PHOTO_UNREADABLE (código $code)" }
 
     fun begin(requestId: String) { check(requests.putIfAbsent(requestId, Transfer()) == null) }
     fun cancel(requestId: String) { requests[requestId]?.cancel() }

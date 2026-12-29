@@ -2,7 +2,11 @@ package com.aegis.node
 
 import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -12,7 +16,11 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -24,14 +32,29 @@ class MainActivity : TauriActivity() {
   // result is delivered to this same callback. The file is found through CameraCapture's marker.
   // True while the camera is open: a second tap must not open a second camera over the first.
   @Volatile var photoOpen=false
-  val takePhotoLauncher = activityResultRegistry.register("aegis-take-photo", ActivityResultContracts.TakePicture()) { saved ->
+  // The pending takePhoto call, resolved when the camera returns. Static: the activity may be recreated meanwhile.
+  companion object { @Volatile var photoInvoke:Invoke?=null }
+  // The result code is not trusted (see CameraCapture.finish); a content uri returned in the data fills an empty file.
+  private object PhotoContract : ActivityResultContract<Uri, ActivityResult>() {
+    override fun createIntent(context: Context, input: Uri): Intent = ActivityResultContracts.TakePicture().createIntent(context, input)
+    override fun parseResult(resultCode: Int, intent: Intent?) = ActivityResult(resultCode, intent)
+  }
+  val takePhotoLauncher = activityResultRegistry.register("aegis-take-photo", PhotoContract) { result ->
     photoOpen=false
-    when (val outcome = CameraCapture.finish(CameraCapture.directory(cacheDir), saved, SharedChatAttachments.MAX_BYTES)) {
+    var outcome:CameraCapture.Outcome=CameraCapture.Outcome.Failed("X")
+    try{
+      outcome=CameraCapture.finish(CameraCapture.directory(cacheDir), result.resultCode==Activity.RESULT_OK, SharedChatAttachments.MAX_BYTES){target->
+        result.data?.data?.let{returned->contentResolver.openInputStream(returned)?.use{input->target.outputStream().use{input.copyTo(it)}}}
+      }
+    }catch(_:Exception){}
+    when (outcome) {
       is CameraCapture.Outcome.Photo -> SharedChatAttachments.acceptPhoto(outcome.file)
-      CameraCapture.Outcome.Unreadable -> SharedChatAttachments.rejectPhoto()
-      CameraCapture.Outcome.Cancelled -> return@register
+      is CameraCapture.Outcome.Failed -> SharedChatAttachments.rejectPhoto(outcome.code)
+      CameraCapture.Outcome.Cancelled -> {}
     }
-    currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
+    // The page awaits this promise, as it does for the gallery, and then takes the files itself.
+    photoInvoke?.resolve(JSObject()); photoInvoke=null
+    if (outcome !== CameraCapture.Outcome.Cancelled) currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
   }
   // A cleared WebView input focus does not mean the Activity is in background.
   // Query the current Activity/window state through the existing closed JNI bridge.

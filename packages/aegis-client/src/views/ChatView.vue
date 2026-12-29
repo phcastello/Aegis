@@ -894,10 +894,11 @@ async function receiveSharedFiles(): Promise<void> {
   try {
     while (shareRequested && !disposed) {
       shareRequested = false;
-      const owner = selected.value;
       try {
         const result = await take();
         if (!result) return;
+        // Chosen after the wait: the conversation may have been replaced while the files were read.
+        const owner = selected.value;
         if (disposed) { result.files.forEach(file => releaseAttachment(sharedAttachmentFile(file))); return; }
         const attachments: DraftAttachment[] = result.files.map(sharedAttachmentFile);
         const sharedText: string[] = [];
@@ -919,7 +920,7 @@ async function receiveSharedFiles(): Promise<void> {
           resizeComposer();
           window.dispatchEvent(new Event('aegis-show-shared-draft'));
         }
-      } catch { if (!disposed) owner.error = 'Não foi possível ler o compartilhamento. Tente compartilhar novamente.'; }
+      } catch { if (!disposed) selected.value.error = 'Não foi possível ler o compartilhamento. Tente compartilhar novamente.'; }
     }
   } finally { receivingShare = false; }
 }
@@ -933,12 +934,20 @@ async function pickGalleryMedia(): Promise<void> {
   void receiveSharedFiles();
 }
 
-// The camera answers later through the shared-file event, also after the page is reloaded.
+// The camera call ends when the camera returns, like the gallery's: the page then takes the photo itself.
+// If the event or the promise is lost (page paused or reloaded), becoming visible or loading asks again.
+let cameraOpened = false;
 async function takeNativePhoto(): Promise<void> {
   const owner = selected.value;
   const take = clientEnvironment().takePhoto;
   if (!take) return;
-  try { await take(); } catch { owner.error = 'Não foi possível abrir a câmera.'; }
+  cameraOpened = true;
+  try { await take(); } catch { cameraOpened = false; owner.error = 'Não foi possível abrir a câmera.'; return; }
+  cameraOpened = false;
+  void receiveSharedFiles();
+}
+function receiveAfterCamera(): void {
+  if (cameraOpened && document.visibilityState === 'visible') { cameraOpened = false; void receiveSharedFiles(); }
 }
 
 function createLocalUserMessage(content: string, files: DraftAttachment[], conversation: string | null): LocalChatMessage {
@@ -2595,6 +2604,7 @@ onMounted(() => {
 
   void loadConversationHistory(true);
   window.addEventListener('aegis-shared-attachments', receiveSharedFiles);
+  document.addEventListener('visibilitychange', receiveAfterCamera);
   void restoreConversation().finally(() => {
     receiveSharedFiles();
     void pollSpokenReminder();
@@ -2612,6 +2622,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', spokenReminderBlur);
   stopSpokenReminder();
   window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);
+  document.removeEventListener('visibilitychange', receiveAfterCamera);
   document.removeEventListener('visibilitychange', flushPresentationOnHidden);
   document.removeEventListener('visibilitychange', drafts.flush); window.removeEventListener('pagehide', drafts.flush); drafts.flush();
   for (const p of textPresentations.values()) clearTimeout(p.timer);
