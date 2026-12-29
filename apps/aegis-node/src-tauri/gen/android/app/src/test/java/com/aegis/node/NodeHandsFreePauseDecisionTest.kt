@@ -18,7 +18,8 @@ class NodeHandsFreePauseDecisionTest {
         var endedAt = Long.MAX_VALUE
         var classifyThrows = false
         val calls = mutableListOf<String>()
-        val wav = ByteArray(8) { 1 }
+        var wav = ByteArray(8) { 1 }
+        var guardMs = HandsFreePauseDecision.CAPTURE_GUARD_MS
         private val future = CompletableFuture<VoiceInterruptionDecision?>()
         var sink: HandsFreePcmSink? = null
 
@@ -31,7 +32,9 @@ class NodeHandsFreePauseDecisionTest {
         private val capture = object : PauseCapture {
             override fun isComplete() = now >= completeAt
             override fun lastVoiceAt() = if (voiceUntil > 0) minOf(now, voiceUntil) else null
-            override fun take() = if (hasClip) BargeInCommand(wav, HandsFreeTurnLatency(clock = { 0L })) else null
+            override fun guardMs() = guardMs
+            // A capture still running has nothing to hand over.
+            override fun take() = if (hasClip && now >= completeAt) BargeInCommand(wav, HandsFreeTurnLatency(clock = { 0L })) else null
             override fun release(): Boolean { calls.add("release@$now"); return true }
         }
 
@@ -104,6 +107,32 @@ class NodeHandsFreePauseDecisionTest {
         val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; answerAt = 1_500; answerFails = true }
         rig.run()
         assertEquals(1_500L, rig.at("resume:decision_error"))
+    }
+
+    @Test fun aLongSpeechForHerIsDeliveredWhole() {
+        val rig = Rig().apply { voiceUntil = 45_000; completeAt = 45_500; guardMs = 122_000; answerAt = 46_000; answer = replace }
+        rig.run()
+        assertEquals(46_000L, rig.at("replace"))
+        assertNull(rig.at("resume:utterance_empty"))
+    }
+
+    @Test fun aSpeechAtTheTwoMinuteLimitIsDeliveredNotDropped() {
+        val rig = Rig().apply { voiceUntil = 120_000; completeAt = 120_000; guardMs = 122_000; answerAt = 121_000; answer = replace }
+        rig.run()
+        assertNull(rig.at("resume:utterance_empty"))
+        assertNotNull(rig.at("replace"))
+    }
+
+    @Test fun aLongCommandKeepsItsLateAnswerLongerThanAShortOne() {
+        val rig = Rig().apply { voiceUntil = 500; completeAt = 1_000; answerAt = 50_000; answer = stop; wav = ByteArray(44 + 32_000 * 90) }
+        rig.run()
+        assertEquals(50_000L, rig.at("stop:late_stop_requested"))
+    }
+
+    @Test fun aPlainCaptureWithoutAVerdictStillGivesUpAtTheOldGuard() {
+        val rig = Rig().apply { voiceUntil = 100_000; completeAt = Long.MAX_VALUE }
+        rig.run()
+        assertEquals(22_000L, rig.at("resume:utterance_empty"))
     }
 
     @Test fun emptyCaptureResumesAtOnce() {

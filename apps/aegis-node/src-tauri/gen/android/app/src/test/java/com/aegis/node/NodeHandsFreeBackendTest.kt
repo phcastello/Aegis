@@ -59,6 +59,17 @@ class NodeHandsFreeBackendTest {
   private fun segmentPcmReply()=Reply(bytes=byteArrayOf(1,2,3,4),headers=mapOf(
     "X-Aegis-Audio-Format" to "pcm_s16le","X-Aegis-Sample-Rate" to "24000","X-Aegis-Channels" to "1"))
 
+  @Test fun theLongSpeechCheckUsesTheConversationOfTheWakeBeforeAnyTurnPinsIt() {
+    var sent: Any? = "none"
+    Fixture(transcript="x",respond={request,normal->
+      if(request.path!="/api/voice/direction")normal
+      else { sent=JSONObject(request.text()).opt("conversationId"); Reply.json(JSONObject().put("verdict","for_her")) }
+    }).use { fixture ->
+      fixture.backend().judgeDirection("um texto qualquer",conversation)
+      assertEquals(conversation,sent)
+    }
+  }
+
   @Test fun provisionalBackgroundAndEmptySpeechNeverCreateAnotherChat() {
     val previous = HandsFreeGenerationInterruption(UUID.randomUUID().toString(),"Consulta anterior")
     val context = VoiceInterruptionContext(session,conversation,previous,null,null)

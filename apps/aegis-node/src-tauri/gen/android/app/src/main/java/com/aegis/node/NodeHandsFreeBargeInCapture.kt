@@ -367,11 +367,14 @@ internal class HandsFreeBargeInCapture internal constructor(
         while(checkRunning && System.nanoTime()<until) try{Thread.sleep(20)}catch(_:InterruptedException){Thread.currentThread().interrupt();return}
     }
 
+    /** The capture's own limit plus a margin; 120 s for a speech that is for her. */
+    val commandWaitMs:Long get()=if(longHost!=null)HandsFreeLongSpeech.ABSOLUTE_SAMPLES/16+2000L else COMMAND_WAIT_MS
+
     fun awaitCommand():BargeInCommand? {
         // Root calls only after its approved interruption. A decision callback can
         // still be returning while cancellation has already unblocked the old job.
         if(decisionAt==null && !accepted.get()){close();return null}
-        val remaining=(decisionAt?.let{COMMAND_WAIT_MS-(clock()-it).coerceAtLeast(0)}?:COMMAND_WAIT_MS).coerceIn(0,COMMAND_WAIT_MS)
+        val remaining=(decisionAt?.let{commandWaitMs-(clock()-it).coerceAtLeast(0)}?:commandWaitMs).coerceIn(0,commandWaitMs)
         val done=try{completed.await(remaining,TimeUnit.MILLISECONDS)}
             catch(_:InterruptedException){Thread.currentThread().interrupt();false}
         if(!done){discardResult();close();return null}

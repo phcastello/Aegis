@@ -26,6 +26,15 @@ class NodeHandsFreeLongSpeechTest {
         }
     }
 
+    @Test fun theSecondCheckWaitsWhileTheFirstOneIsStillUnanswered() {
+        val f=Fixture()
+        f.speakTo(27.0,endAtLimit=false)
+        assertEquals(listOf(true),f.asks)
+        f.speech.verdict(Verdict.UNKNOWN)
+        f.speakTo(29.0,endAtLimit=false)
+        assertEquals(listOf(true,true),f.asks)
+    }
+
     @Test fun fortyFiveSecondsForHerIsOneCommandWithoutACutAtTwentySeconds() {
         val f=Fixture()
         assertEquals(Step.GO_ON,f.speakTo(16.0))

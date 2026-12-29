@@ -263,17 +263,18 @@ class NodeHandsFreeBackend internal constructor(
     return HandsFreeRealtimeTranscription(transport, checkNotNull(scope), { checkCurrent() }, trace = trace, checkActive = {if(cancelled.get())throw CancellationException()}, onPartial = onPartial, onCheckpoint = onCheckpoint).also { realtime = it }
   }
   /** Silent check of a long speech (text so far or the batch text of its audio): was it said to her? Never keeps or logs the text. */
-  internal fun judgeDirection(text: String): HandsFreeLongSpeech.Verdict {
+  internal fun judgeDirection(text: String, conversationId: String? = null): HandsFreeLongSpeech.Verdict {
     if (text.isBlank()) return HandsFreeLongSpeech.Verdict.UNKNOWN
-    val body = JSONObject().put("conversationId", pinnedConversationId ?: JSONObject.NULL).put("text", text).toString().toByteArray(Charsets.UTF_8)
+    if (scope == null) scope = readSession() ?: return HandsFreeLongSpeech.Verdict.UNKNOWN
+    val body = JSONObject().put("conversationId", pinnedConversationId ?: conversationId ?: JSONObject.NULL).put("text", text).toString().toByteArray(Charsets.UTF_8)
     return try {
       val response = request("/api/voice/direction", body, "application/json", 4096, 8)
       try { HandsFreeLongSpeech.verdictOf(JSONObject(String(response, Charsets.UTF_8)).getString("verdict")) } finally { response.fill(0) }
     } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN } finally { body.fill(0) }
   }
   /** The same check for a capture without a stream (speech over her voice): its audio so far is transcribed once, apart from the turn's own trace. */
-  internal fun judgeDirection(wav: ByteArray): HandsFreeLongSpeech.Verdict = try {
-    judgeDirection(transcribeBatch(wav, 20, traced = false))
+  internal fun judgeDirection(wav: ByteArray, conversationId: String? = null): HandsFreeLongSpeech.Verdict = try {
+    judgeDirection(transcribeBatch(wav, 20, traced = false), conversationId)
   } catch (_: Exception) { HandsFreeLongSpeech.Verdict.UNKNOWN }
 
   /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
@@ -471,7 +472,7 @@ class NodeHandsFreeBackend internal constructor(
   internal fun classifyInterruption(wav: ByteArray, predecessor: () -> VoiceInterruptionContext?): VoiceInterruptionDecision {
     validateWav(wav)
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
-    val transcript = HandsFreeRepeatedPiece.drop(stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12)))
+    val transcript = HandsFreeRepeatedPiece.drop(stripWakeWord(transcribeBatch(wav, timeoutSeconds = 12 + ((wav.size - 44) / 32000 / 3).coerceAtLeast(0))))
     if (transcript.isBlank()) return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     val context = predecessor() ?: return VoiceInterruptionDecision(VoiceInterruptionDisposition.RESUME)
     requireUuid(context.voiceSessionId)

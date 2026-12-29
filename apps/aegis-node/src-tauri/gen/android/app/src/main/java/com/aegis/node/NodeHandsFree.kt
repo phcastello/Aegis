@@ -977,7 +977,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     // One memory for the whole controller: a pause rebuilds the check, not what it learned about the network.
     private val wordUnavailableUntil=java.util.concurrent.atomic.AtomicLong(0)
     private fun longSpeechHostFor(owner:NodeHandsFreeBackend,session:String)=object:HandsFreeLongSpeechHost {
-        override fun judge(wav:ByteArray)=owner.judgeDirection(wav)
+        override fun judge(wav:ByteArray)=owner.judgeDirection(wav,conversationId)
         override fun warn(){main.post{NodeVoiceInteractionSession.current?.showNotice(session,HandsFreeLongSpeech.WARNING)}}
     }
     private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,spokenNow:(()->String)?)=HandsFreeRealtimeWordCheck(
@@ -1023,6 +1023,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 override fun isComplete() = listener.isComplete()
                 override fun lastVoiceAt() = listener.lastActiveAt
                 override fun take() = listener.awaitCommand()
+                override fun guardMs() = listener.commandWaitMs
                 override fun release(): Boolean {
                     listener.close()
                     val released = listener.awaitClosed(1500)
@@ -2362,7 +2363,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         // Realtime STT cannot retract transmitted PCM.
                         longSpeech=null;longNotice=false
                         realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
-                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                            Thread({longSpeech?.verdict(activeBackend.judgeDirection(text,conversationId))},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
                         },onPartial={partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
@@ -2406,7 +2407,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             mediaFilter?.close()
             try{audio.stop()}catch(_:Exception){};audio.release()
             classifier?.close()
-            buffer.fill(0);command.fill(0);ring.clear()
+            buffer.fill(0);command.fill(0);commandCapture?.pcm?.fill(0);ring.clear()
             if(recordingGroupId==recordingGroup)recordingGroupId=null
             if(batteryStudy && verificationExecutor!=null) {
                 // Future.cancel does not prove that the native callback/finally ended.

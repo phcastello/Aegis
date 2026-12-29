@@ -37,7 +37,7 @@ internal class HandsFreeLongSpeech(
             val at = when {
                 forHer -> if (plainCommits && plain < MAX_PLAIN) lastCommit + SEGMENT_SAMPLES else null
                 asks == 0 -> CHECK_AT
-                asks == 1 -> SECOND_CHECK_AT
+                asks == 1 -> if (answers >= 1) SECOND_CHECK_AT else null // one pending check at a time
                 else -> null
             }
             // The cut goes at a short dip between words; without one, a little after the time.
