@@ -54,7 +54,7 @@ internal class HandsFreeVoiceRun {
  */
 internal object HandsFreeRepeatedPiece {
     private val SENTENCE_END = Regex("""(?<=[.!?…])\s+""")
-    private val LETTERS = Regex("""\p{L}+""")
+    private val LETTERS = Regex("""[\p{L}\p{N}]+""")
     private val MARKS = Regex("""\p{Mn}+""")
 
     fun drop(text: String): String {

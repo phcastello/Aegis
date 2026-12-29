@@ -65,6 +65,8 @@ internal class HandsFreeRealtimeWordCheck(
 
     override fun sustained(): HandsFreeWordGate.Step {
         if (source == null) return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
+        // Her own voice leaking or a word of hers needs the first answer to be told apart: wait for it, at most SUSTAINED_WAIT_MS.
+        if (answers.get() == 0 && clock() - soundAt < SUSTAINED_WAIT_MS) return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
         // Words heard so far that are her own or an "aham" outweigh the sound: it may be her voice leaking.
         if (joined.isNotEmpty() && HandsFreeInterruptionWords.classify(joined.toString(), spoken(), independentFrames * 2 > frames) != HandsFreeHeard.WORD)
             return HandsFreeWordGate.Step(HandsFreeWordGate.Action.NONE)
@@ -181,6 +183,7 @@ internal class HandsFreeRealtimeWordCheck(
         const val SLOW_MS = 5_000L
         /** The server must accept the session this fast, or the old immediate pause takes over. */
         const val READY_MS = 1_200L
+        const val SUSTAINED_WAIT_MS = 900L
         /** A commit gets this long for its answer (measured 0.17 to 0.19 s), else the old pause takes over. */
         const val ANSWER_MS = 1_200L
         /** Milliseconds of his sound (pre-roll excluded) at which a commit is sent while no word was found. */

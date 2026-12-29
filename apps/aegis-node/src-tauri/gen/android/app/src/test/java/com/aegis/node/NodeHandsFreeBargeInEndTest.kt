@@ -65,6 +65,8 @@ class NodeHandsFreeBargeInEndTest {
         } }, { "o tempo hoje vai ficar bom" }, {}, { _, _, _ -> })
         check.begin(ShortArray(1920), true, false)
         repeat(35) { now += 20; check.feed(ShortArray(320), true) }
+        assertEquals(HandsFreeWordGate.Action.NONE, check.sustained().action)
+        repeat(15) { now += 20; check.feed(ShortArray(320), true) }
         val step = check.sustained()
         assertEquals(HandsFreeWordGate.Action.PAUSE, step.action)
         assertEquals("sustained_voice", step.reason)
@@ -83,6 +85,7 @@ class NodeHandsFreeBargeInEndTest {
         assertEquals("Que horas a loja abriria?", HandsFreeRepeatedPiece.drop("Abriria. Que horas a loja abriria?"))
         assertEquals("Não, não, não.", HandsFreeRepeatedPiece.drop("Não, não, não."))
         assertEquals("Sim. Sim.", HandsFreeRepeatedPiece.drop("Sim. Sim."))
+        assertEquals("Liga a luz 1. Liga a luz 2 agora.", HandsFreeRepeatedPiece.drop("Liga a luz 1. Liga a luz 2 agora."))
         assertEquals("Qual é a hora? Que dia é hoje?", HandsFreeRepeatedPiece.drop("Qual é a hora? Que dia é hoje?"))
     }
 }

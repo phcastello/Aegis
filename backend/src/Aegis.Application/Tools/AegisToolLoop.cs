@@ -32,7 +32,7 @@ public sealed class AegisToolLoop(
         "Responda com o que já encontrou e confirmou, diga em uma frase o que não conseguiu confirmar e não anuncie novas buscas. " +
         "Escreva depressa e sem rodeios: não revise nem refaça a pesquisa.";
     private const string ResearchStoppedAskNote = ResearchStoppedNote +
-        " Se ficou algo relevante sem confirmar, termine perguntando se o usuário quer uma pesquisa mais aprofundada, como última frase; se não faltou nada, não pergunte.";
+        " Se ficou algo relevante sem confirmar, termine perguntando se o usuário quer uma pesquisa mais aprofundada, como última frase da resposta falada, antes de [[ANOTACOES]]; se não faltou nada, não pergunte.";
     public const string ResearchLimitState = "limit";
     private const string WebSearchGateName = "request_web_search";
     private static readonly ModelToolDefinition WebSearchGate = new(WebSearchGateName,

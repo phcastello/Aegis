@@ -213,7 +213,7 @@ spaced_out. O texto é julgado e descartado: nunca guardado nem logado.
 
 - Palavra continua sendo a prova rápida. Voz contínua também é prova: som independente da voz dela, com cara de fala
   (classificador, eco, ruído mecânico) por cerca de 600 ms e denso (mais da metade dos quadros), para ela mesmo sem
-  palavra (motivo `sustained_voice`). Latido (0,4 s), vento, vibração e "aham" sozinho continuam ignorados. Se a
+  palavra (motivo `sustained_voice`), mas só depois da primeira resposta da transcrição ou de 900 ms, para a regra de eco e de "aham" agir antes. Quem decide é sempre uma checagem aberta (também com o áudio guardado). Latido (0,4 s) e "aham" sozinho ficam ignorados. Vento contínuo que o classificador chame de voz por mais de 600 ms pode parar a fala: isso não foi medido com gravações reais (a libfvad não roda nos testes da JVM); medir no aparelho antes de afirmar o contrário. Se a
   fala inteira não tem palavras, ela retoma de onde parou, como antes.
 - Nada se perde: do primeiro som parecido com voz até a decisão, o áudio fica guardado (limite de 10 s) durante a
   checagem, o fechamento, o espaçamento e a pausa, e o comando começa na primeira palavra dele. Um som que acabou

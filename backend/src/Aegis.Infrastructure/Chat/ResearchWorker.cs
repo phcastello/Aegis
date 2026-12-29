@@ -50,7 +50,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         " A resposta falada deve ser curta, como uma pessoa diria em 20 a 30 segundos mesmo que vários assuntos tenham sido pedidos: " +
         "primeiro o que Pedro mais precisa saber, depois ofereça continuar com o resto. Só alongue se ele pediu detalhes ou a lista completa. " +
         "Depois da resposta falada, escreva uma linha com " + NotesMarker + " e, abaixo dela, o que encontrou e não coube na fala " +
-        "(fatos, números, fontes), para responder a perguntas seguintes sem nova pesquisa.";
+        "(fatos, números, fontes) em até 150 palavras, para responder a perguntas seguintes sem nova pesquisa.";
 
     private const string WebVoiceIntroduction =
         " Inclua as citações nativas no texto. Evite listas só de referências e instruções para abrir o aplicativo.";

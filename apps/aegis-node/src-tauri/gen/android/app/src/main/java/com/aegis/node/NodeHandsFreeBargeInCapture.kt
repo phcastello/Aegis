@@ -516,7 +516,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 return when(start) {
                     HandsFreeCheckStart.CHECKING -> {
                         checking=true;checkRunning=true;kept=false;unjudged=false;settling=false;checkPeak=peak
-                        if(final){settling=true;check.soundEnded()}
+                        if(final){settling=true;onset.reset();check.soundEnded()}
                         1
                     }
                     HandsFreeCheckStart.PAUSE -> if(accept("transcription_unavailable",peak,at))2 else 3
@@ -696,17 +696,14 @@ internal class HandsFreeBargeInCapture internal constructor(
                 if(kept) {
                     // No check is open: the audio keeps being kept, bounded, and his voice can still open one or stop her.
                     if(capture.length>=MAX_KEPT_SAMPLES) { dropKept();continue }
-                    if(voiceRun.sustained()) {
-                        if(!accept("sustained_voice",checkPeak,now))break
-                    } else {
-                        // His sound is over: one never heard because of the spacing is judged now, once.
-                        val opened=if(ended)(if(unjudged)reopen(true,now) else 0)
-                            else if(voiceRun.runVoiced>=REOPEN_FRAMES) { if(checkNotNull(wordCheck).spaced()){unjudged=true;0} else reopen(false,now) }
-                            else 0
-                        if(opened==3)break
-                        if(opened==0) { if(ended)dropKept();continue }
-                        if(opened==1)continue
-                    }
+                    // Sustained voice never stops her from here: the check opened below decides, with the echo and "aham" rule.
+                    // His sound is over: one never heard because of the spacing is judged now, once.
+                    val opened=if(ended)(if(unjudged)reopen(true,now) else 0)
+                        else if(voiceRun.runVoiced>=REOPEN_FRAMES) { if(checkNotNull(wordCheck).spaced()){unjudged=true;0} else reopen(false,now) }
+                        else 0
+                    if(opened==3)break
+                    if(opened==0) { if(ended)dropKept();continue }
+                    if(opened==1)continue
                 }
                 if(checking) {
                     val check=checkNotNull(wordCheck)
@@ -715,7 +712,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                         if(ended){settling=true;onset.reset();check.soundEnded()}
                     }
                     var step=check.poll()
-                    if(step.action==HandsFreeWordGate.Action.NONE && !settling && voiceRun.sustained()) step=check.sustained()
+                    if(step.action==HandsFreeWordGate.Action.NONE && !settling && voiceRun.sustained() && !speechVeto()) step=check.sustained()
                     if(step.action==HandsFreeWordGate.Action.CLOSE) {
                         val keep=!settling && step.reason=="no_word" && capture.length<MAX_KEPT_SAMPLES
                         checking=false;settling=false;checkRunning=false

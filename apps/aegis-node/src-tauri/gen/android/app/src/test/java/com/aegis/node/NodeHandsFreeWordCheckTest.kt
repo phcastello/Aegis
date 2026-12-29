@@ -52,6 +52,22 @@ class NodeHandsFreeWordCheckTest {
     private val PAUSE = HandsFreeWordGate.Action.PAUSE
     private val CLOSE = HandsFreeWordGate.Action.CLOSE
 
+    @Test fun sustainedVoiceWaitsForTheFirstAnswerOrNineHundredMillisecondsAndNeverOverridesHerOwnWords() {
+        val rig = Rig()
+        rig.begin(); rig.sound(300)
+        assertEquals(NONE, rig.check.sustained().action)
+        // The first answer (empty) came at 500 ms: nothing was said that is hers, so continuous voice may stop her.
+        rig.sound(300)
+        assertEquals(PAUSE, rig.check.sustained().action)
+        // Her own words in the first answer outweigh the sound.
+        val echo = Rig(); echo.begin(); echo.replies("o tempo hoje"); echo.sound(600)
+        assertEquals(NONE, echo.check.sustained().action)
+        // No answer at all: after 900 ms it is allowed.
+        val mute = Rig(); mute.begin(); mute.sources.last().silent = true
+        mute.sound(600); assertEquals(NONE, mute.check.sustained().action)
+        mute.at(mute.now + 400); assertEquals(PAUSE, mute.check.sustained().action)
+    }
+
     @Test fun windForTenSecondsNeverPausesCommitsOnTheScheduleAndNeverOpensMoreThanOnce() {
         val rig = Rig()
         assertEquals(HandsFreeCheckStart.CHECKING, rig.begin())
