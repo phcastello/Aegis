@@ -131,3 +131,11 @@ test('root bootstrap shares one sixty-second budget with late readiness and comm
   },{timeoutMs:60000,now:()=>clock,sleep:async ms=>{clock+=ms;}}),{message:'adb_failed operation=root_bootstrap reason=timeout'});
   assert.equal(clock,60000);assert.equal(roots,1);
 });
+
+test('a reminder notification leaves the shade only through its buttons, and a refused button still clears it', () => {
+  const actions = readFileSync(new URL('../src-tauri/gen/android/app/src/main/java/com/aegis/node/NodeReminderActions.kt', import.meta.url), 'utf8');
+  const buttons = actions.slice(actions.indexOf('fun addButtons'), actions.indexOf('fun enqueue'));
+  assert.match(buttons, /builder\.setOngoing\(true\)\.setAutoCancel\(false\)/);
+  const receiver = actions.slice(actions.indexOf('class NodeReminderActionReceiver'));
+  assert.match(receiver, /if\(!NodeReminderActions\.enqueue\(context,intent\)\) NotificationManagerCompat\.from\(context\)\s*\.cancel\("reminder:/);
+});

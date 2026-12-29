@@ -110,6 +110,9 @@ object NodeReminderActions {
   }
   }
   fun addButtons(context: Context, builder: NotificationCompat.Builder, presentation: Presentation) {
+    // A reminder leaves the shade only through its buttons (or a withdraw), never by a swipe, a "clear all" or a tap.
+    // shortcut: Android 14+ lets the owner swipe ongoing notifications; post it again from a delete intent if he moves to one.
+    builder.setOngoing(true).setAutoCancel(false)
     val scope=NodeNativeSession.read(context)?.nodeId
     for ((action,label) in listOf("acknowledge" to "OK", "snooze" to "Adiar 10 min")) {
       val intent = Intent(context, NodeReminderActionReceiver::class.java)
@@ -376,7 +379,13 @@ object NodeReminderActions {
   fun pending(context: Context): Int = Store(context).use { store -> store.readableDatabase.rawQuery("SELECT COUNT(*) FROM actions",null).use { it.moveToFirst();it.getInt(0) } }
 }
 class NodeReminderActionReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent) { try { NodeReminderActions.enqueue(context,intent) } catch(error:Exception) { notificationLog("action_persist",error) } }
+  override fun onReceive(context: Context, intent: Intent) {
+    try {
+      // A refused button (expired or replaced reminder) must still clear the shade: the notification cannot be swiped away.
+      if(!NodeReminderActions.enqueue(context,intent)) NotificationManagerCompat.from(context)
+        .cancel("reminder:${intent.getStringExtra("reminderId")}:${intent.getLongExtra("generation",-1)}",1)
+    } catch(error:Exception) { notificationLog("action_persist",error) }
+  }
 }
 
 /** FCM receivers only persist receipts; authenticated delivery runs outside the receiver. */
