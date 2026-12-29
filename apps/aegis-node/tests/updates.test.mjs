@@ -7,7 +7,7 @@ import { checkUpdate } from '../.test-build/services/updates.js';
 afterEach(() => { if (globalThis.window) clearMocks(); });
 import { validateWindowsUpdate, compareUpdateVersions } from '../.test-build/services/updateMetadata.js';
 import { useUpdates } from '../.test-build/composables/useUpdates.js';
-import { updateFailure, attemptSeconds, attemptLabel } from '../.test-build/services/updateDiagnostics.js';
+import { updateFailure, attemptSeconds, attemptLabel, traceLines } from '../.test-build/services/updateDiagnostics.js';
 
 test('automatic update checks are coalesced and do not interrupt chat on no update/network failure', async () => {
   for (const check of [async () => null, async () => { throw new Error('offline'); }]) {
@@ -398,4 +398,40 @@ test('a success is timed from the hand-over to Android, and a return without ins
   assert.equal(attemptSeconds({ status: 'failed', startedAt: 1000, committedAt: 21000, endedAt: 141000 }), 140);
   assert.equal(attemptLabel('not_finished'), 'ainda não terminou');
   assert.match(updateFailure('update_installer_returned', 'installer_launch').message, /ainda não terminou/);
+});
+
+test('"Tentar de novo" opens the installer again on the same file, with no restart, after a return or after 60 s in front', async () => {
+  for (const handedOffFor of [null, 61000]) {
+    const routes = []; const calls = { restart: 0 };
+    const answer = handedOffFor ? { ...attempt('handed_off'), route: 'installer', committedAt: Date.now() - handedOffFor } : { ...attempt('not_finished', 'update_installer_returned'), route: 'installer', returns: [40] };
+    const base = apkUpdate([attempt('handed_off'), answer], calls);
+    const updates = useUpdates(async () => ({ ...base, async install(_p, requested) { routes.push(requested); return { status: 'installer_opened' }; } }), 5);
+    await updates.start(true); await updates.install();
+    await waitFor(() => updates.state.value === 'stalled');
+    assert.equal(updates.state.value, 'stalled'); assert.equal(updates.retryOffered.value, true);
+    await updates.install('installer');
+    assert.deepEqual(routes, ['installer', 'installer']); assert.equal(calls.restart, 0); assert.equal(updates.state.value, 'opened');
+    updates.dismiss();
+  }
+  // Not before 60 s, and never offered by itself while the app is hidden.
+  const early = useUpdates(async () => apkUpdate([{ ...attempt('handed_off'), committedAt: Date.now() - 5000 }]), 5);
+  await early.start(true); await early.install(); await new Promise((r) => setTimeout(r, 40));
+  assert.equal(early.state.value, 'opened'); assert.equal(early.retryOffered.value, false);
+  early.dismiss();
+  globalThis.document = { visibilityState: 'hidden' };
+  try {
+    const hidden = useUpdates(async () => apkUpdate([{ ...attempt('handed_off'), committedAt: Date.now() - 90000 }]), 5);
+    await hidden.start(true); await hidden.install(); await new Promise((r) => setTimeout(r, 40));
+    assert.equal(hidden.state.value, 'opened'); hidden.dismiss();
+  } finally { delete globalThis.document; }
+});
+
+test('the record of the installation is read in plain Portuguese with seconds since the hand-over', () => {
+  const lines = traceLines([[1000, 'handover', ''], [1000, 'verifier_timeout', 'unreadable'], [2500, 'apk_opened', ''], [4000, 'session_created', '1'],
+    [31000, 'check_30', '1,90'], [61000, 'check_60', '0,-1'], [90000, 'process_start', '']]);
+  assert.deepEqual(lines.slice(0, 1), ['0 s: Arquivo entregue ao instalador do Android']);
+  assert.match(lines[1], /não deixa ler/); assert.equal(lines[2], '2 s: O instalador abriu o arquivo');
+  assert.match(lines[3], /^3 s: Sessão 1 criada/); assert.match(lines[4], /^30 s: Conferência aos 30 s: 1 sessão.*90%/);
+  assert.match(lines[5], /nenhuma sessão/); assert.match(lines[6], /^89 s: A Aegis iniciou um processo novo/);
+  assert.deepEqual(traceLines(undefined), []);
 });

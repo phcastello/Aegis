@@ -30,6 +30,7 @@ defineProps<{ updates: ReturnType<typeof useUpdates>; workActive?: boolean }>();
     </div>
     <div class="update-notice-actions">
       <button v-if="updates.state.value === 'available' || updates.state.value === 'error' || updates.state.value === 'permissionRequired' || updates.state.value === 'ready'" :disabled="workActive" @click="updates.install()">{{ updates.state.value === 'permissionRequired' ? 'Continuar instalação' : updates.update.value?.kind === 'apk' ? 'Baixar e instalar' : updates.readyToInstall.value ? 'Instalar e reiniciar' : 'Baixar atualização' }}</button>
+      <button v-if="updates.retryOffered.value" :disabled="workActive" @click="updates.install('installer')">Tentar de novo</button>
       <button v-if="updates.state.value === 'stalled'" @click="updates.restartApp">Fechar e tentar de novo</button>
       <button v-if="updates.installerOffered.value" :disabled="workActive" @click="updates.install(updates.otherRoute.value)">Tentar de outro jeito</button>
       <button v-if="updates.state.value !== 'installing' && updates.state.value !== 'restarting'" class="update-dismiss" @click="updates.dismiss">Agora não</button>

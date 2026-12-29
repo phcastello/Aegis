@@ -44,3 +44,27 @@ const attempts: Record<string, string> = {
 export const attemptLabel = (status: string) => attempts[status] ?? status;
 /** Seconds of the attempt; a success counts from the hand-over to Android, not from the download. */
 export const attemptSeconds = (a: { status: string; startedAt: number; committedAt: number; endedAt: number }) => Math.round((a.endedAt - (a.status === 'success' && a.committedAt ? a.committedAt : a.startedAt)) / 1000);
+
+const traceText: Record<string, (a: string) => string> = {
+  handover: () => 'Arquivo entregue ao instalador do Android',
+  apk_opened: () => 'O instalador abriu o arquivo',
+  session_created: (a) => `Sessão ${a} criada pelo Android`,
+  session_committed: (a) => `Sessão ${a} confirmada, ainda antes da verificação`,
+  session_verifying: (a) => `Sessão ${a} entregue à verificação e à instalação`,
+  session_ok: (a) => `Sessão ${a} terminou: instalada`,
+  session_failed: (a) => `Sessão ${a} terminou: falhou`,
+  process_start: () => 'A Aegis iniciou um processo novo',
+  verifier_timeout: (a) => a === 'unreadable' ? 'Tempo do verificador de pacotes: o Android não deixa ler' : `Tempo do verificador de pacotes: ${a} ms`,
+  verifier_default_response: (a) => a === 'unreadable' ? 'Resposta padrão do verificador: o Android não deixa ler' : `Resposta padrão do verificador: ${a}`,
+};
+/** One plain line per recorded step, with the seconds since the last hand-over to Android. */
+export function traceLines(trace: [number, string, string][] | undefined): string[] {
+  let zero = trace?.[0]?.[0] ?? 0;
+  return (trace ?? []).map(([t, event, arg]) => {
+    if (event === 'handover') zero = t;
+    let text = traceText[event]?.(arg);
+    const check = /^check_(\d+)$/.exec(event);
+    if (check) { const [open, progress] = arg.split(',').map(Number); text = open ? `Conferência aos ${check[1]} s: ${open} sessão(ões) do Android aberta(s), progresso ${progress}%` : `Conferência aos ${check[1]} s: nenhuma sessão do Android visível para a Aegis`; }
+    return `${Math.max(0, Math.round((t - zero) / 1000))} s: ${text ?? event}`;
+  });
+}

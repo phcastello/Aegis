@@ -61,7 +61,10 @@ object NodeUpdateInstall {
  }
  /** False when another attempt is running. */
  fun begin(c:Context,target:Long,route:String):Boolean=synchronized(lock){
-  val next=NodeUpdateMachine.begin(load(c),target,System.currentTimeMillis(),route)?:return false
+  val before=load(c)
+  val next=NodeUpdateMachine.begin(before,target,System.currentTimeMillis(),route)?:return false
+  // A retry after the hand-over keeps the record: it is one story.
+  if(before.phase!="handed_off"&&before.phase!="not_finished")NodeUpdateTrace.clear(c)
   save(c,next);true
  }
  fun phase(c:Context,phase:String){update(c){NodeUpdateMachine.phase(it,phase)}}
@@ -140,7 +143,12 @@ object NodeUpdateInstall {
  fun onStart(c:Context) {
   val app=c.applicationContext
   synchronized(lock) {
-   if(!started){started=true;update(app){NodeUpdateMachine.restarted(it,installedCode(app),System.currentTimeMillis())}}
+   if(!started){
+    started=true
+    val p=load(app).phase
+    if(p=="handed_off"||p=="not_finished"||p in NodeUpdateState.ACTIVE)NodeUpdateTrace.add(app,"process_start")
+    update(app){NodeUpdateMachine.restarted(it,installedCode(app),System.currentTimeMillis())}
+   }
    if(!load(app).active)services(app).restore()
   }
  }
@@ -148,7 +156,7 @@ object NodeUpdateInstall {
  fun control(activity:Activity,action:String):JSONObject = when(action) {
   "status"->synchronized(lock){
    // Whenever the attempt is not running, the services come back (restore does nothing twice).
-   settle(activity).json()
+   settle(activity).json().put("trace",NodeUpdateTrace.read(activity))
   }
   "restart"->restart(activity)
   else->throw IllegalArgumentException()
@@ -163,10 +171,11 @@ object NodeUpdateInstall {
    if(!load(app).active)return null
    services(app).quiesce()
    update(app){NodeUpdateMachine.handedOff(it,System.currentTimeMillis())}
+   NodeUpdateTrace.start(app)
   }
   val uri=androidx.core.content.FileProvider.getUriForFile(app,"${app.packageName}.updates",file)
   return Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-   .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+   .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK) // clear: a second open must not bring the stuck screen back
  }
  /** Back in front: still the old version after the hand-off means it is not installed yet, so the services return. */
  fun onResume(c:Context) {

@@ -6,6 +6,8 @@ import { updateFailure, type UpdatePhase } from '../services/updateDiagnostics.j
 
 export const CHECK_INTERVAL = 30 * 60 * 1000;
 const FAILED_CHECK_INTERVAL = 60 * 1000;
+// The installer of Android had this long after the hand-over; the retry is offered by itself if the app is in front.
+export const INSTALLER_OFFER_AFTER = 60 * 1000;
 
 export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs = 2000, readStatus?: () => Promise<InstallStatus>) {
   const update = shallowRef<AvailableUpdate | null>(null);
@@ -34,9 +36,10 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs 
         const s = await current.status!();
         step.value = s.status; lastAttempt.value = s;
         if (state.value !== 'opened') return;
-        if (s.status === 'failed' || s.status === 'cancelled' || s.status === 'no_answer' || s.status === 'not_finished') {
-          const failure = updateFailure(s.code, 'installer_launch'); diagnostic.value = failure; error.value = failure.message;
-          state.value = s.status === 'no_answer' || s.status === 'not_finished' ? 'stalled' : 'error'; stopPolling();
+        const quiet = s.status === 'handed_off' && s.committedAt > 0 && Date.now() - s.committedAt >= INSTALLER_OFFER_AFTER && globalThis.document?.visibilityState !== 'hidden';
+        if (quiet || s.status === 'failed' || s.status === 'cancelled' || s.status === 'no_answer' || s.status === 'not_finished') {
+          const failure = updateFailure(quiet ? 'update_installer_returned' : s.code, 'installer_launch'); diagnostic.value = failure; error.value = failure.message;
+          state.value = quiet || s.status === 'no_answer' || s.status === 'not_finished' ? 'stalled' : 'error'; stopPolling();
         } else if (s.status === 'success') stopPolling();
       } catch { /* The next question may get an answer. */ }
     }, pollMs);
@@ -89,6 +92,8 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs 
   // The installer screen of Android is the normal route; the other one is offered once it did not finish, failed or went silent.
   const installerOffered = computed(() => update.value?.kind === 'apk' && ['error', 'stalled'].includes(state.value) && diagnostic.value?.phase === 'installer_launch');
   const otherRoute = computed<'session' | 'installer'>(() => lastAttempt.value?.route === 'session' ? 'installer' : 'session');
+  // First choice when the installer of Android did not finish: open it again on the verified file, without a restart or a new download.
+  const retryOffered = computed(() => update.value?.kind === 'apk' && state.value === 'stalled' && otherRoute.value === 'session');
   const browserUrl = computed(() => installerOffered.value ? update.value?.url ?? null : null);
-  return { installerOffered, otherRoute, browserUrl, update, state, step, lastAttempt, restartApp, busy, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
+  return { retryOffered, installerOffered, otherRoute, browserUrl, update, state, step, lastAttempt, restartApp, busy, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
 }

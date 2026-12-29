@@ -28,7 +28,7 @@ import WindowsPrivateJackSettings from './components/WindowsPrivateJackSettings.
 import DesktopVoiceStatus from './components/DesktopVoiceStatus.vue';
 import { CHECK_INTERVAL, useUpdates } from './composables/useUpdates';
 import { checkUpdate, androidInstallStatus } from './services/updates';
-import { attemptLabel, attemptSeconds } from './services/updateDiagnostics';
+import { attemptLabel, attemptSeconds, traceLines } from './services/updateDiagnostics';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
 import { remindersApi } from './services/domains';
@@ -58,6 +58,8 @@ const actionSettings = ref<NotificationSettings | null>(null);
 const pendingActions = computed(() => actionSettings.value?.pendingActions ?? 0);
 const actionStatusUnavailable = computed(() => actionDiagnosticsUnavailable(actionSettings.value));
 const identity = ref<IdentityStatus | null>(null); const updates = useUpdates(() => checkUpdate(props.runtime), 2000, props.runtime.platform === 'android' ? androidInstallStatus : undefined);
+const traceCopied = ref(false);
+async function copyTrace() { try { await navigator.clipboard.writeText(traceLines(updates.lastAttempt.value?.trace).join('\n')); traceCopied.value = true; setTimeout(() => { traceCopied.value = false; }, 3000); } catch { /* The lines stay on screen to be photographed. */ } }
 const spokenReminderPreference = 'aegis.reminders.spoken';
 const speakReminders = ref(!nativeSpokenPlatform.value && localStorage.getItem(spokenReminderPreference) === 'true');
 const spokenPreferenceBusy = ref(nativeSpokenPlatform.value);
@@ -408,6 +410,10 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
           </div>
         </div>
         <p v-if="updates.lastAttempt.value && updates.lastAttempt.value.status !== 'idle'" class="settings-status update-check-status">Última instalação: {{ new Date(updates.lastAttempt.value.startedAt).toLocaleString('pt-BR') }}, {{ attemptLabel(updates.lastAttempt.value.status) }}{{ updates.lastAttempt.value.status === 'success' && updates.lastAttempt.value.endedAt ? ` em ${attemptSeconds(updates.lastAttempt.value)} s` : '' }}{{ updates.lastAttempt.value.route === 'installer' ? ' pelo instalador do Android' : '' }}{{ updates.lastAttempt.value.code ? ` (${updates.lastAttempt.value.code})` : '' }}{{ updates.lastAttempt.value.android !== undefined && updates.lastAttempt.value.android !== -100 ? `, resposta do Android: ${updates.lastAttempt.value.android}` : '' }}{{ updates.lastAttempt.value.status !== 'success' && updates.lastAttempt.value.endedAt ? `, ${attemptSeconds(updates.lastAttempt.value)} s` : '' }}{{ updates.lastAttempt.value.returns?.length ? `, voltou ao app sem instalar após ${updates.lastAttempt.value.returns.join(', ')} s` : '' }}</p>
+        <div v-if="traceLines(updates.lastAttempt.value?.trace).length" class="settings-status update-check-status">
+          <ul><li v-for="line in traceLines(updates.lastAttempt.value?.trace)" :key="line">{{ line }}</li></ul>
+          <button type="button" class="settings-row-action" @click="copyTrace">{{ traceCopied ? 'Texto copiado' : 'Copiar texto' }}</button>
+        </div>
         <p v-if="updates.checkedMessage.value" class="settings-status update-check-status" role="status"><span class="settings-dot" :class="updates.diagnostic.value ? 'settings-dot--error' : updates.update.value ? 'settings-dot--warn' : 'settings-dot--ok'"></span>{{ updates.checkedMessage.value }}</p>
       </div>
       <UpdateNotice :updates="updates" :work-active="activity" />

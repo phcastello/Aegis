@@ -56,6 +56,8 @@ test('no two components of the manifest share a class: Android would route both 
   const names = [...manifest.matchAll(/<(?:activity|service|receiver|provider)\b[^>]*?android:name="([^"]+)"/g)].map(match => match[1]);
   assert.ok(names.length > 10);
   assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
-  // The camera writes through this authority; the updates keep the plain FileProvider.
+  // The camera writes through this authority; the updates have their own class, which notes when the installer opens the file.
+  assert.match(manifest, /android:name="\.NodeUpdateFileProvider"\s+android:authorities="\$\{applicationId\}\.updates"/);
+  assert.match(kotlin('NodeUpdateInstall'), /FLAG_ACTIVITY_CLEAR_TASK/);
   assert.match(manifest, /android:name="\.NodePhotoFileProvider"\s+android:authorities="\$\{applicationId\}\.fileprovider"/);
 });

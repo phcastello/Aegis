@@ -71,7 +71,10 @@ object NodeUpdates {
   phase="installer_launch"
   // The installer screen of Android first; the session (which asks the question itself) is the second way.
   if(route=="session")NodeUpdateInstall.commit(activity,target)
-  else handoff(activity,NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException())
+  else {
+   handoff(activity,NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException())
+   NodeUpdateTrace.handedOver(activity)
+  }
   return JSONObject().put("status","installer_opened").put("route",route)
   }catch(failure:Exception) {
    val code=if(failure is Rejected)failure.safeCode else when(phase){
