@@ -24,7 +24,7 @@ test('Android cue remains gated by authenticated winner, command readiness and m
   const capture = source('NodeHandsFree').split('private fun capture(')[1];
   const activation = capture.indexOf('if(event>=0 || pendingActivation)');
   const authority = capture.indexOf('verifiedPending?.election?.canActivate()!=true', activation);
-  const ready = capture.indexOf('commandCapture=HandsFreeCommandCapture(', authority);
+  const ready = capture.indexOf('commandCapture=handsFreeCommandCapture(', authority);
   const focus = capture.indexOf('sessionMediaFocus.acquire(session)', ready);
   const cue = capture.indexOf('cueCompletion=beep(', focus);
   const stt = capture.indexOf('activeBackend.beginCapture(', cue);

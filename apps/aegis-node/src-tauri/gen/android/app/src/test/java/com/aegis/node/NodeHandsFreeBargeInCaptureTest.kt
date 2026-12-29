@@ -777,4 +777,38 @@ class NodeHandsFreeBargeInCaptureTest {
         try { assertTrue(capture.start());input.proceed.countDown();await(spoken);checkNotNull(capture.awaitCommand()) } finally { capture.close() }
         assertEquals("sustained_voice",records.first())
     }
+
+    /** A person talks over her all along: 35 room frames, then 365 loud frames. Playback head runs at 24 kHz from the first read. */
+    private fun talkingAllAlong(protectedFrames:Long):Triple<Int,Int,Int> {
+        val input=Input(flatten(List(35){frame(500)}+List(365){frame(2200)}+List(60){frame(500)}),AtomicLong())
+        val spokenAt=AtomicInteger(-1);val spoken=CountDownLatch(1)
+        val capture=HandsFreeBargeInCapture(input,{_,_,_->INDEPENDENT},{input.offset*3L/2+1},{8},{},{true},
+            {spokenAt.compareAndSet(-1,input.offset);spoken.countDown();true},gustClassifier,{input.clock.get()},
+            protectedFrames=protectedFrames)
+        try {
+            assertTrue(capture.start());input.proceed.countDown();await(spoken)
+            val loud=pcm(checkNotNull(capture.awaitCommand()).wav).count{abs(it.toInt())==2200}
+            return Triple(spokenAt.get(),loud,input.offset)
+        } finally { capture.close() }
+    }
+
+    @Test(timeout=8000) fun herFirstThreeSecondsOnHerOwnAreNotInterruptedByVoiceAndNothingOfThemIsKept() {
+        val (at,loud,_)=talkingAllAlong(HANDSFREE_OWN_RETURN_PROTECTED_FRAMES)
+        // Played frames at 24 kHz reach 72000 when 48000 microphone samples were read; the interruption comes right after.
+        assertTrue("accepted at $at",at>=48000 && at<=48000+20*320)
+        // Voice before the 3 s was neither counted nor kept: the command holds at most what came after.
+        assertTrue("kept $loud",loud<=(35+365-150+3)*320)
+        assertTrue("kept $loud",talkingAllAlong(0).second>=360*320)
+    }
+
+    @Test(timeout=8000) fun anOrdinaryAnswerIsInterruptedFromTheStartAsToday() {
+        val (at,_,_)=talkingAllAlong(0)
+        assertTrue("accepted at $at",at<48000)
+    }
+
+    @Test fun herOwnReturnOpensNoMicrophoneWhileItsAudioIsPreparedAndAnAnswerToHimStillDoes() {
+        // A research result is spoken at once: nobody talking before or during the preparation can hold it, there is nothing to hold it.
+        assertFalse(opensProcessingCapture("research-job"))
+        assertTrue(opensProcessingCapture(null))
+    }
 }

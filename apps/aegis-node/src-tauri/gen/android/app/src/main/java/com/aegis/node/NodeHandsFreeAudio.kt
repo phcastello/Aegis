@@ -43,13 +43,16 @@ internal class HandsFreeRing(private val capacity:Int=40000) {
         return length
     }
 
+    /** False when there is too little audio before the speech to measure a floor at all (a null floor then means "not measured"). */
+    fun hasFloorAudio(postSamples: Int): Boolean = (count - postSamples - 16000).coerceAtLeast(0) / HandsFreeVad.FRAME_SAMPLES >= 15
+
     /** A speech threshold derived from sustained pre-keyword audio. The recent
      * keyword and command are excluded so they cannot set their own gate. */
     fun sustainedSpeechFloor(postSamples: Int): Double? {
         val end = (count - postSamples - 16000).coerceAtLeast(0)
         val frameSize = HandsFreeVad.FRAME_SAMPLES
         val frameCount = end / frameSize
-        if (frameCount < 15) return null
+        if (!hasFloorAudio(postSamples)) return null
         val first = (head - count + capacity) % capacity
         val levels = DoubleArray(frameCount) { frame ->
             var sum = 0.0
@@ -198,6 +201,14 @@ internal class HandsFreeVad(
         const val VERSION="libfvad-532ab666-mode2-onset80ms"
     }
 }
+
+/** The one way a command capture is started, for the first call, a reply and an assistant activation. The noise floor
+ * comes from the audio before the speech (the reply itself never sets it). Only a reply too close to the start of its
+ * listening to have enough audio to measure keeps the floor of the first request; a room that was measured and found
+ * quiet or varying has no floor, the same as for a first call. */
+internal fun handsFreeCommandCapture(command:ShortArray,length:Int,classifier:HandsFreeSpeechClassifier,ring:HandsFreeRing,
+    retainedFloor:Double?,waitForActivationCue:Boolean)=HandsFreeCommandCapture(command,length,classifier,
+    waitForActivationCue=waitForActivationCue,sustainedSpeechFloor=if(ring.hasFloorAudio(length))ring.sustainedSpeechFloor(length) else retainedFloor)
 
 /** Same activation initialization used by the controller and regression tests. */
 internal class HandsFreeCommandCapture(

@@ -191,6 +191,13 @@ internal data class HandsFreeBargeInCaptureSummary(
     val mechanicalVetoFrames: Int
 )
 
+/** 3 s of playback at 24 kHz: how long her own return (a research result) cannot be interrupted. */
+internal const val HANDSFREE_OWN_RETURN_PROTECTED_FRAMES=72000L
+
+/** Her own return (a research result) has no microphone open while its audio is prepared: no undecided capture can hold it back.
+ * Only the on-screen stop and, once she plays, the protected seconds and then the normal interruption apply. */
+internal fun opensProcessingCapture(researchJobId:String?)=researchJobId==null
+
 /** One microphone, owned only for the current response and its accepted new utterance.
  * close() requests stop without joining; awaitClosed() proves stop/release completed.
  */
@@ -234,7 +241,9 @@ internal class HandsFreeBargeInCapture internal constructor(
     /** Per interruption, no text: the reason she stopped, ms from his first sound to the stop, ms of audio kept from before the check that decided. */
     private val onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
     /** Long speech: judges the audio so far near 15 s. Null keeps the 20 s limit. */
-    private val longHost: HandsFreeLongSpeechHost? = null
+    private val longHost: HandsFreeLongSpeechHost? = null,
+    /** Playback frames at the start of her own return (a research result) in which no voice counts: she cannot be held back then. */
+    private val protectedFrames: Long = 0
 ):AutoCloseable {
     constructor(
         audio:AudioRecord,
@@ -257,7 +266,8 @@ internal class HandsFreeBargeInCapture internal constructor(
         speechVeto: () -> Boolean = { false },
         wordCheck: HandsFreeWordCheck? = null,
         onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
-        longHost: HandsFreeLongSpeechHost? = null
+        longHost: HandsFreeLongSpeechHost? = null,
+        protectedFrames: Long = 0
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -278,7 +288,7 @@ internal class HandsFreeBargeInCapture internal constructor(
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
         onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit,
-        wordCheck = wordCheck, onStop = onStop, longHost = longHost)
+        wordCheck = wordCheck, onStop = onStop, longHost = longHost, protectedFrames = protectedFrames)
 
     constructor(
         audio:AudioRecord,
@@ -537,6 +547,7 @@ internal class HandsFreeBargeInCapture internal constructor(
             var pending=0
             var consumedFrames = 0L
             var wasHeld = false
+            var shielded = false
             val timing = playbackClock?.let { HandsFreeBargeInTiming(it, input::timestamp, input::discontinuity) }
             while(current()) {
                 val count = try { input.read(frame,pending,frame.size-pending) } catch (_: Exception) { -1 }
@@ -624,6 +635,15 @@ internal class HandsFreeBargeInCapture internal constructor(
                     }
                     // While a sound is checked for a word, the frame (now echo-cleaned) goes on to the command audio.
                     if(!checking&&!kept) {
+                    // Her first seconds of audible speech on her own are not interruptible: nothing heard in them is counted or kept.
+                    // No play head (no device) means nothing to protect: voice then counts, so she can always be interrupted.
+                    if(protectedFrames>0 && !held && (try{playedFrames()}catch(_:Exception){null}?.let{it<protectedFrames}==true)) {
+                        if(!shielded){shielded=true;onset.reset();clearAmbiguousRun()}
+                        // The room level still calibrates, so voice after the 3 s is judged against the room and not against itself.
+                        levels.observe(HandsFreeBargeInLevelGate.rms(frame),vad.isSpeech(frame))
+                        continue
+                    }
+                    shielded=false
                     if (clearOnsetVotes()) onset.clearVotes()
                     if (learnedEvidence && evidence == HandsFreeBargeInEvidence.INDEPENDENT) independentFrames++
                     val prefix=(heldPrefix?.also{heldPrefix=null})?:onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
@@ -667,12 +687,12 @@ internal class HandsFreeBargeInCapture internal constructor(
                             initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
                             sustainedSpeechFloor=sustainedSpeechFloor,relativeFloor=0.06)
                         state=created
-                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({_->
+                        longSpeech=longHost?.let{host->HandsFreeLongSpeech({
                             // A snapshot of what was said so far is judged apart from this thread, which keeps listening.
                             val wav=handsFreeWav(created.pcm,created.length)
                             Thread({try{longSpeech?.verdict(host.judge(wav))}finally{wav.fill(0)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
                             true
-                        },plainCommits=false)};longNotice=false
+                        })};longNotice=false
                         trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
                         created.lastActiveEndSample?.let{lastActiveAt=now-(created.length-it)*1000L/16000}
                         voiceRun.reset();mechanical.reset();recoveredSamples=0;unjudged=false
