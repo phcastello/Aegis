@@ -858,22 +858,38 @@ internal class HandsFreeRuntime(private val context:Context) {
             }
         }
     }
-    @Volatile private var researchPanelToken:String?=null
+    private val researchPanel=ResearchPanelRequests()
     /** Why the panel of a spoken research result did or did not appear: one short code per step, never content. */
-    internal fun noteResearchPanel(token:String?,code:String) {
-        if(token!=null && token==researchPanelToken)metrics.event("research_panel",JSONObject().put("code",code))
+    internal fun noteResearchPanel(token:String?,code:String,attempt:Int?=null) {
+        if(token==null || !researchPanel.isCurrent(token))return
+        if(code=="drawn")researchPanel.drawn(token)
+        metrics.event("research_panel",JSONObject().put("code",code).apply{if(attempt!=null)put("attempt",attempt)})
     }
     /** A researched answer has no wake word: show the same panel as after a call, once sound is about to start. */
     private fun presentResearchSpeech(generation:Int,token:String) {
         synchronized(lock) {
-            researchPanelToken=token
+            researchPanel.begin(token)
             if(!ownsSession(generation,token)) {noteResearchPanel(token,"not_owned");return}
             snapshotActivationScreen()
             if(!ResearchPanelDecision.decide(sessionCancelled,screenInteractive).show) {noteResearchPanel(token,"cancelled");return}
             noteResearchPanel(token,if(initialInteractive)"requested_screen_on" else "requested_screen_off")
             service?.acceptedHandsFreeActivation(token)
             showSession()
+            checkResearchPanel(generation,token)
         }
+    }
+    private fun checkResearchPanel(generation:Int,token:String) {
+        main.postDelayed({
+            synchronized(lock) {
+                val attempt=researchPanel.next(token,cancelled=!ownsSession(generation,token),
+                    speaking=status in setOf("speaking","processing"),screenTurnedOff=service?.screenTurnedOff(token)==true)
+                if(attempt!=null) {
+                    noteResearchPanel(token,"requested_again",attempt)
+                    showSession()
+                    checkResearchPanel(generation,token)
+                }
+            }
+        },ResearchPanelRequests.CHECK_MS)
     }
     private fun snapshotActivationScreen() {
         screenInteractive=context.getSystemService(PowerManager::class.java).isInteractive

@@ -51,4 +51,47 @@ class NodeHandsFreePresentationTest {
         assertTrue(policy.begin("research",true).wakeScreen)
         assertFalse(policy.begin("research",true).wakeScreen)
     }
+
+    private fun ResearchPanelRequests.ask(session:String="one",cancelled:Boolean=false,speaking:Boolean=true,screenTurnedOff:Boolean=false)=
+        next(session,cancelled,speaking,screenTurnedOff)
+    @Test fun undrawnResearchPanelIsAskedForAgainUpToThreeRequestsInTotal() {
+        val panel=ResearchPanelRequests().apply{begin("one")}
+        assertEquals(2,panel.ask())
+        assertEquals(3,panel.ask())
+        assertNull(panel.ask())
+    }
+    @Test fun researchPanelDrawnOnceIsNeverAskedForAgain() {
+        val first=ResearchPanelRequests().apply{begin("one");drawn("one")}
+        assertNull(first.ask())
+        first.begin("one")
+        assertNull(first.ask())
+        val retried=ResearchPanelRequests().apply{begin("one")}
+        assertEquals(2,retried.ask())
+        retried.drawn("one")
+        assertNull(retried.ask())
+    }
+    @Test fun dismissedCancelledOrFinishedResearchPanelIsNeverAskedForAgain() {
+        val panel=ResearchPanelRequests().apply{begin("one")}
+        // Touch outside, back and the stop button cancel the session; the screen has its own signal.
+        assertNull(panel.ask(cancelled=true))
+        assertNull(panel.ask(screenTurnedOff=true))
+        assertNull(panel.ask(speaking=false))
+        assertEquals(2,panel.ask())
+    }
+    @Test fun anotherSessionStopsTheOldRetryAndStartsItsOwnCount() {
+        val panel=ResearchPanelRequests().apply{begin("one");ask();ask();begin("two")}
+        assertNull(panel.ask("one"))
+        panel.drawn("one")
+        assertEquals(2,panel.ask("two"))
+    }
+    @Test fun screenTurnedOffBelongsToTheSessionThatWasShowing() {
+        val policy=HandsFreePresentationPolicy()
+        policy.accepted("one")
+        assertFalse(policy.turnedOff("one"))
+        policy.screenOff()
+        assertTrue(policy.turnedOff("one"))
+        assertFalse(policy.turnedOff("two"))
+        policy.accepted("two")
+        assertFalse(policy.turnedOff("two"))
+    }
 }

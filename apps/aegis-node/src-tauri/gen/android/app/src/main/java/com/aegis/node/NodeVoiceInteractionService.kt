@@ -206,6 +206,7 @@ class NodeVoiceInteractionService:VoiceInteractionService() {
     internal fun acceptedHandsFreeActivation(token:String){if(ready)presentation.accepted(token)}
     internal fun presentationDecision(token:String,wakeScreen:Boolean):HandsFreePresentationPolicy.Decision =
         if(ready)presentation.begin(token,wakeScreen) else HandsFreePresentationPolicy.Decision(false,false)
+    internal fun screenTurnedOff(token:String)=presentation.turnedOff(token)
     internal fun showHandsFreeSession(token:String,wakeScreen:Boolean=false):Boolean {
         if(!ready)return false
         presentation.accepted(token)
