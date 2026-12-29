@@ -78,6 +78,8 @@ internal class HandsFreeRealtimeTranscription(
                     checkIdentity(); checkActive(); require(text.length <= 65536)
                     val event = JSONObject(text)
                     require(event.optString("transcriptionRequestId") == requestId)
+                    // Called after the lock is released: the capture thread holds the long speech while it asks for a look (which takes this lock).
+                    var lookFresh: Int? = null
                     synchronized(lock) {
                         if (closed || failed || finalText != null) return
                         when (event.getString("type")) {
@@ -109,7 +111,7 @@ internal class HandsFreeRealtimeTranscription(
                                 looksAnswered++
                                 val total = event.getInt("words")
                                 val fresh = (total - lookedWords).coerceAtLeast(0); lookedWords = total
-                                try { onLook?.invoke(fresh) } catch (_: Exception) { /* The look cannot fail STT. */ }
+                                lookFresh = fresh
                             }
                             "final" -> {
                                 check(!checkMode && committed && finalText == null)
@@ -122,6 +124,7 @@ internal class HandsFreeRealtimeTranscription(
                             else -> error("invalid_stt_event")
                         }
                     }
+                    lookFresh?.let { try { onLook?.invoke(it) } catch (_: Exception) { /* The look cannot fail STT. */ } }
                 } catch (error: Exception) { fail(sttFailureCause(error, "protocol_error")) }
             }
             override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) { fail("socket_failure") }

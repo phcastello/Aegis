@@ -277,8 +277,8 @@ class NodeHandsFreeBackend internal constructor(
       } finally { response.fill(0) }
     } catch (_: Exception) { HandsFreeLongSpeech.Check(HandsFreeLongSpeech.Verdict.UNKNOWN, words) } finally { body.fill(0) }
   }
-  /** For a capture without a stream (speech over her voice): a piece of its audio is transcribed apart from the turn's own trace. Blank when it fails. */
-  internal fun transcribePiece(wav: ByteArray): String = try { transcribeBatch(wav, 20, traced = false) } catch (_: Exception) { "" }
+  /** For a capture without a stream (speech over her voice): a piece of its audio is transcribed apart from the turn's own trace. Null when it fails (a failure is not "no words"). */
+  internal fun transcribePiece(wav: ByteArray): String? = try { transcribeBatch(wav, 20, traced = false) } catch (_: Exception) { null }
 
   /** Words of the segment she is saying and its neighbours, for the echo rule. Memory only, never stored. */
   internal fun spokenNear(playedFrames: Long): String {

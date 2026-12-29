@@ -31,6 +31,7 @@ class NodeHandsFreeNoiseEndTest {
         val judged = CopyOnWriteArrayList<Pair<String, String>>()
         val lookReplies = AtomicInteger(); val checkAnswers = AtomicInteger()
         var asksLook = 0; var asksCheck = 0
+        var lookProbe: (() -> Unit)? = null
         lateinit var attempt: HandsFreeRealtimeTranscription
         lateinit var speech: HandsFreeLongSpeech
         var position = 0
@@ -53,7 +54,7 @@ class NodeHandsFreeNoiseEndTest {
             }))
             attempt = HandsFreeRealtimeTranscription(client, identity(server), {}, requestId = id,
                 onCheckpoint = { text -> Thread { speech.judged(text) { tail, before -> judged.add(tail to before); judge(tail, before) }; checkAnswers.incrementAndGet() }.start() },
-                onLook = { fresh -> speech.words(fresh); lookReplies.incrementAndGet() })
+                onLook = { fresh -> lookProbe?.invoke(); speech.words(fresh); lookReplies.incrementAndGet() })
             speech = HandsFreeLongSpeech({ _ -> attempt.checkpoint(true).also { if (it) asksCheck++ } }, { _ -> attempt.look().also { if (it) asksLook++ } })
             val begun = System.nanoTime()
             while (!attempt.ready() && System.nanoTime() - begun < 5_000_000_000L) Thread.sleep(5)
@@ -85,6 +86,16 @@ class NodeHandsFreeNoiseEndTest {
             assertEquals(2, r.asksLook); assertEquals(0, r.asksCheck)
             // Looks commit nothing: the only messages are the two looks.
             assertEquals(listOf("{\"type\":\"look\"}", "{\"type\":\"look\"}"), r.commands.toList())
+        }
+    }
+
+    @Test fun aLookAnswerIsHandedOverAfterTheStreamLockIsReleasedSoTheCaptureThreadCannotDeadlockWithIt() {
+        rig(Script(looks = listOf(1, 1))) { r ->
+            var lockFree = false
+            // The capture thread holds the long speech while it asks for a look (which needs the stream lock): a callback under that lock would wait for it.
+            r.lookProbe = { val t = Thread { r.attempt.supportsLongSpeech() }; t.start(); t.join(3000); lockFree = !t.isAlive }
+            r.speakTo(6.0)
+            assertTrue(lockFree)
         }
     }
 
@@ -162,12 +173,12 @@ class NodeHandsFreeNoiseEndTest {
     }
 
     // The same rules for a capture over her voice, which transcribes pieces apart. Each piece is as long as its window: its size tells which one.
-    private inner class Pieces(val said: (from: Int, to: Int) -> String, val judgeWith: (String, String) -> HandsFreeLongSpeech.Check = { _, _ -> HandsFreeLongSpeech.Check(Verdict.FOR_HER, 1) }) {
+    private inner class Pieces(val said: (from: Int, to: Int) -> String?, val judgeWith: (String, String) -> HandsFreeLongSpeech.Check = { _, _ -> HandsFreeLongSpeech.Check(Verdict.FOR_HER, 1) }) {
         var length = 0; private var from = 0
         val windows = mutableListOf<Pair<Int, Int>>()
         val judged = mutableListOf<Pair<String, String>>()
         val speech = HandsFreeLongSpeech.overPieces(object : HandsFreeLongSpeechHost {
-            override fun transcribe(wav: ByteArray): String { val w = from to from + (wav.size - 44) / 2; windows.add(w); return said(w.first, w.second) }
+            override fun transcribe(wav: ByteArray): String? { val w = from to from + (wav.size - 44) / 2; windows.add(w); return said(w.first, w.second) }
             override fun judge(tail: String, before: String): HandsFreeLongSpeech.Check { judged.add(tail to before); return judgeWith(tail, before) }
             override fun warn() {}
         }, { start -> from = start; handsFreeWav(ShortArray(s(130.0)), length - start, start) }, { it() })
@@ -189,6 +200,11 @@ class NodeHandsFreeNoiseEndTest {
         assertEquals(2, p.windows.size)
         assertTrue(p.windows.all { (a, b) -> b - a <= s(5.0) + 3200 })
         assertTrue(p.judged.isEmpty())
+    }
+
+    @Test fun overHerVoiceAFailedTranscriptionOfALookIsNoAnswerAndDoesNotEndHisSpeech() {
+        val p = Pieces({ from, _ -> if (from == 0) null else "" })
+        assertEquals(Step.GO_ON, p.speakTo(12.0).first)
     }
 
     @Test fun overHerVoiceWordsAtBothLooksGoOnToTheFirstCheckWhichJudgesTheWholeAudio() {

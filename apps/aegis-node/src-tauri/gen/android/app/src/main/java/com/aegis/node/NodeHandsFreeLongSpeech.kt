@@ -2,8 +2,8 @@ package com.aegis.node
 
 /** What a capture without a live transcription stream needs: the text of a piece of its audio, the silent judge of it, and the panel notice. */
 internal interface HandsFreeLongSpeechHost {
-    /** Transcribes [wav] apart from the turn; blank when it cannot. The caller never keeps it beyond the check. */
-    fun transcribe(wav: ByteArray): String
+    /** Transcribes [wav] apart from the turn; null when it cannot (that is not "no words"). The caller never keeps it beyond the check. */
+    fun transcribe(wav: ByteArray): String?
     /** Judges [tail] (said after [before], the text already accepted as his; blank for the first check). */
     fun judge(tail: String, before: String): HandsFreeLongSpeech.Check
     fun warn()
@@ -131,14 +131,15 @@ internal class HandsFreeLongSpeech(
         fun overPieces(host: HandsFreeLongSpeechHost, piece: (from: Int) -> ByteArray,
                        run: (() -> Unit) -> Unit = { Thread(it, "AegisLongSpeechCheck").apply { isDaemon = true; start() } }): HandsFreeLongSpeech {
             lateinit var speech: HandsFreeLongSpeech
-            fun handle(from: Int, use: (String) -> Unit): Boolean {
+            fun handle(from: Int, use: (String?) -> Unit): Boolean {
                 val wav = piece(from)
                 run { try { use(host.transcribe(wav)) } finally { wav.fill(0) } }
                 return true
             }
             speech = HandsFreeLongSpeech(
-                { from -> handle(from) { speech.judged(speech.joined(it), host::judge) } },
-                { from -> handle(from) { speech.words(wordsOf(it)) } })
+                { from -> handle(from) { speech.judged(speech.joined(it.orEmpty()), host::judge) } },
+                // A failed transcription is no answer: it must not look like a piece with no words and end his speech.
+                { from -> handle(from) { if (it != null) speech.words(wordsOf(it)) } })
             return speech
         }
         const val BASE_SAMPLES = 320000
