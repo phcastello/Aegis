@@ -35,6 +35,7 @@ public sealed class ResearchTimeLimitTests
         var metadata = ToolReceipts.MergeNotes(null, notes!);
         Assert.Contains("Outros: A, B.", ToolReceipts.DescribeNotes(metadata));
         Assert.Equal(("Só isso.", (string?)null), Aegis.Infrastructure.Chat.ResearchWorker.SplitNotes("Só isso."));
+        Assert.Equal(("Achei tudo.", (string?)null), Aegis.Infrastructure.Chat.ResearchWorker.SplitNotes("[[ANOTACOES]]\nAchei tudo."));
         Assert.Null(ToolReceipts.DescribeNotes(null));
     }
 

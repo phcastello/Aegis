@@ -242,9 +242,10 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
    val dir=CameraCapture.directory(context.cacheDir)
    try{
      val live=app.tauri.plugin.PluginManager.activity as MainActivity
-     if(live.photoOpen){invoke.resolve(JSObject());return}
+     // A tap with the app in front means no camera is open: only a quick double tap is ignored, so a lost result never blocks the button.
+     if(live.photoOpen && android.os.SystemClock.elapsedRealtime()-live.photoOpenedAt<1_500L){invoke.resolve(JSObject());return}
      val uri=androidx.core.content.FileProvider.getUriForFile(live,"${live.packageName}.fileprovider",CameraCapture.begin(dir))
-     live.photoOpen=true
+     live.photoOpen=true;live.photoOpenedAt=android.os.SystemClock.elapsedRealtime()
      MainActivity.photoInvoke=invoke
      try{live.takePhotoLauncher.launch(uri)}catch(e:Exception){live.photoOpen=false;MainActivity.photoInvoke=null;throw e}
    }catch(_:Exception){CameraCapture.claim(dir)?.delete();invoke.reject("Não foi possível abrir a câmera.")}

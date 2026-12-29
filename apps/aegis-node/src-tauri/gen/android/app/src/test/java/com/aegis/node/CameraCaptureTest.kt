@@ -41,14 +41,14 @@ class CameraCaptureTest {
     }
 
     @Test
-    fun cancelledResultWithNothingWrittenLeavesNothing() {
+    fun cancelledResultWithNothingWrittenIsNeverSilent() {
         val dir = dir()
         val target = CameraCapture.begin(dir)
-        assertEquals(CameraCapture.Outcome.Cancelled, CameraCapture.finish(dir, resultOk = false, maxBytes = max))
+        assertEquals("C", (CameraCapture.finish(dir, resultOk = false, maxBytes = max) as CameraCapture.Outcome.Failed).code)
         assertFalse(target.exists())
         assertNull(CameraCapture.claim(dir))
         val empty = CameraCapture.begin(dir); empty.createNewFile()
-        assertEquals(CameraCapture.Outcome.Cancelled, CameraCapture.finish(dir, resultOk = false, maxBytes = max))
+        assertEquals("C", (CameraCapture.finish(dir, resultOk = false, maxBytes = max) as CameraCapture.Outcome.Failed).code)
     }
 
     @Test
@@ -169,7 +169,7 @@ class CameraCaptureTest {
     fun secondTapWhileTheCameraIsOpenDoesNothing() {
         val command = source("java/com/aegis/node/NodeNotificationsPlugin.kt")
             .substringAfter("fun takePhoto").substringBefore("@Command fun takeSharedAttachments")
-        assertTrue(command.indexOf("if(live.photoOpen)") in 0 until command.indexOf("CameraCapture.begin"))
+        assertTrue(command.indexOf("if(live.photoOpen &&") in 0 until command.indexOf("CameraCapture.begin"))
         // The call stays open until the camera returns, like the gallery's.
         assertTrue(command.contains("MainActivity.photoInvoke=invoke"))
         assertTrue(source("java/com/aegis/node/MainActivity.kt").contains("photoInvoke?.resolve(JSObject())"))

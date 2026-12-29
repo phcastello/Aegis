@@ -15,7 +15,7 @@ let alive = true;
 
 const mode = ref<'test' | 'record'>('test');
 const accepted = ref(false);
-const recordMode = computed(() => mode.value === 'record' || state.value?.mode === 'record');
+const recordMode = computed(() => mode.value === 'record');
 const record = computed(() => state.value?.record ?? null);
 const KIND_TEXT = { calm: 'calma, sem cantor', singing: 'com cantor', heavy: 'pesada ou eletrônica' } as const;
 const recordText = computed(() => {

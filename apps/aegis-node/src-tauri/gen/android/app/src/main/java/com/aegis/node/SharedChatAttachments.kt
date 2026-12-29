@@ -340,7 +340,9 @@ internal object SharedChatAttachments {
         pendingPhotos = pendingPhotos + photo
     }
 
-    @Synchronized fun rejectPhoto(code: String) { pendingError = "$PHOTO_UNREADABLE (código $code)" }
+    @Synchronized fun rejectPhoto(code: String) {
+        pendingError = if (code == "C") "A câmera voltou sem foto (código C)." else "$PHOTO_UNREADABLE (código $code)"
+    }
 
     fun begin(requestId: String) { check(requests.putIfAbsent(requestId, Transfer()) == null) }
     fun cancel(requestId: String) { requests[requestId]?.cancel() }

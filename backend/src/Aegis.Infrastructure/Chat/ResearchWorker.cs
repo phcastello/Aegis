@@ -66,7 +66,9 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         var at = text.IndexOf(NotesMarker, StringComparison.Ordinal);
         if (at < 0) return (text, null);
         var notes = text[(at + NotesMarker.Length)..].Trim();
-        return (text[..at].TrimEnd(), notes.Length == 0 ? null : notes);
+        var spoken = text[..at].TrimEnd();
+        // Nothing before the marker: the notes are all there is to say.
+        return spoken.Length == 0 ? (notes, null) : (spoken, notes.Length == 0 ? null : notes);
     }
 
     public async Task<bool> ProcessNextAsync(CancellationToken stoppingToken)
@@ -162,7 +164,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             // At the safety bound nothing written is thrown away: the text stays, marked incomplete.
             var atBound = deadline.IsCancellationRequested;
             await store.FailAsync(job.JobId, atBound ? codePrefix + "_timeout" : codePrefix + "_interrupted", null, stoppingToken,
-                atBound ? content.ToString() : null);
+                atBound ? SplitNotes(content.ToString()).Spoken : null);
         }
         catch (LlmRequestException e)
         {

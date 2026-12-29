@@ -32,6 +32,7 @@ class MainActivity : TauriActivity() {
   // result is delivered to this same callback. The file is found through CameraCapture's marker.
   // True while the camera is open: a second tap must not open a second camera over the first.
   @Volatile var photoOpen=false
+  @Volatile var photoOpenedAt=0L
   // The pending takePhoto call, resolved when the camera returns. Static: the activity may be recreated meanwhile.
   companion object { @Volatile var photoInvoke:Invoke?=null }
   // The result code is not trusted (see CameraCapture.finish); a content uri returned in the data fills an empty file.

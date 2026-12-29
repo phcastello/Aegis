@@ -38,7 +38,8 @@ internal object CameraCapture {
     }
 
     // The written file decides, not the result code: some cameras answer RESULT_CANCELED after saving.
-    // An absent or empty file is a cancel unless the user confirmed (resultOk); then the step that failed is reported.
+    // No file is never silent: a camera that lost the photo and a real cancel look the same here, so the code says which step ended it.
+    // C cancelled answer and no photo.
     // M marker missing, A file absent, V file empty, R unreadable, T too large.
     fun finish(dir: File, resultOk: Boolean, maxBytes: Long, fromResult: (File) -> Unit = {}): Outcome {
         val file = claim(dir) ?: return if (resultOk) Outcome.Failed("M") else Outcome.Cancelled
@@ -46,7 +47,7 @@ internal object CameraCapture {
         if (file.length() == 0L) runCatching { fromResult(file) }
         if (file.length() == 0L) {
             file.delete()
-            return if (!resultOk) Outcome.Cancelled else Outcome.Failed(if (existed) "V" else "A")
+            return Outcome.Failed(if (!resultOk) "C" else if (existed) "V" else "A")
         }
         if (!file.canRead()) { file.delete(); return Outcome.Failed("R") }
         if (file.length() > maxBytes) { file.delete(); return Outcome.Failed("T") }
