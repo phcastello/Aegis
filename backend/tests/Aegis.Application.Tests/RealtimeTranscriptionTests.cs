@@ -444,6 +444,20 @@ public sealed class RealtimeTranscriptionTests
     }
 
     [Fact]
+    public async Task AnOldPartialIsNotProofThatHeStoppedSpeaking()
+    {
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await Send(socket, new { message_type = "partial_transcript", text = "um dois três" });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000); await Task.Delay(3400);
+        await Send(client, new { type = "look" });
+        Assert.Equal(JsonValueKind.Null, (await Read(client)).GetProperty("words").ValueKind);
+    }
+
+    [Fact]
     public async Task LooksAreRefusedInACheckSessionAndLimited()
     {
         await using var fixture = await Host(async socket => { var close = new byte[128]; await socket.ReceiveAsync(close, default); });
