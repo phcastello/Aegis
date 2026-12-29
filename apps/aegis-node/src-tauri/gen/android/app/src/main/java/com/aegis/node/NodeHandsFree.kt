@@ -1988,7 +1988,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                         lastVadFrameAtMs=readReturnedAtMs-(commandState.length-last)*1000L/16000
                     }
                     if(ended) {
-                        collection.finishCapture(captureEvent)
+                        collection.finishCapture(captureEvent,longSpeech?.cutAt)
                         val endpointAt=HandsFreeTurnLatency.now()
                         metrics.add("commandCaptureMs",now-commandStarted)
                         if(!commandState.hasUsefulAudio){captureExit="no_speech";metrics.add("commands_no_speech");return ByteArray(0)}
@@ -1997,13 +1997,10 @@ internal class HandsFreeRuntime(private val context:Context) {
                         activeTrace.markAt("endpoint_completed",endpointAt)
                         activeTrace.endpointElapsed{SystemClock.elapsedRealtime()}
                         // What came after his accepted speech was not for her: neither the streamed text nor the audio carries it.
-                        val cutAt=longSpeech?.cutAt
-                        if(cutAt!=null)longSpeech?.acceptedText?.let{realtime?.keepOnly(it)}
+                        val wavLength=handsFreeKeepAccepted(commandState,longSpeech,realtime)
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
-                        val wavStart=commandState.transcriptionStart
-                        val wavLength=commandState.transcriptionLength.let{if(cutAt!=null&&cutAt>wavStart)minOf(it,cutAt-wavStart) else it}
-                        val wav=handsFreeWav(commandState.pcm,wavLength,wavStart)
+                        val wav=handsFreeWav(commandState.pcm,wavLength,commandState.transcriptionStart)
                         capturedSpeechFloor=commandState.sustainedSpeechFloor ?: capturedSpeechFloor
                         activeTrace.mark("wav_ready");capturedTurnLatency=activeTrace;capturedSuccessfully=true
                         return wav

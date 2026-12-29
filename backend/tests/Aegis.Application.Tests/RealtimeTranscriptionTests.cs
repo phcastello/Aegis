@@ -398,6 +398,52 @@ public sealed class RealtimeTranscriptionTests
     }
 
     [Fact]
+    public async Task ALookSaysUnknownUntilThePartialArrivesAndAgainWhenPartialsStop()
+    {
+        var steps = System.Threading.Channels.Channel.CreateUnbounded<object>();
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await foreach (var message in steps.Reader.ReadAllAsync()) await Send(socket, message);
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000);
+        async Task<int?> Look()
+        {
+            await Send(client, new { type = "look" });
+            var words = (await Read(client)).GetProperty("words");
+            return words.ValueKind == JsonValueKind.Null ? null : words.GetInt32();
+        }
+        Assert.Null(await Look());
+        await steps.Writer.WriteAsync(new { message_type = "partial_transcript", text = "um dois três" }); await Task.Delay(300);
+        Assert.Equal(3, await Look());
+        // Nothing came since: the old count proves nothing.
+        Assert.Null(await Look());
+        // The same text again is fresh data: no new word.
+        await steps.Writer.WriteAsync(new { message_type = "partial_transcript", text = "um dois três" }); await Task.Delay(300);
+        Assert.Equal(3, await Look());
+        steps.Writer.Complete();
+    }
+
+    [Fact]
+    public async Task ACommitAfterThePreviousLookCountsAsData()
+    {
+        var commit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await Host(async socket => {
+            await Read(socket);
+            await commit.Task; await Send(socket, new { message_type = "committed_transcript", text = "Um, dois." });
+            var close = new byte[128]; await socket.ReceiveAsync(close, default);
+        });
+        using var client = await fixture.Connect(); await Read(client);
+        await Audio(client, 64000);
+        await Send(client, new { type = "look" });
+        Assert.Equal(JsonValueKind.Null, (await Read(client)).GetProperty("words").ValueKind);
+        commit.SetResult(); await Task.Delay(300);
+        await Send(client, new { type = "look" });
+        Assert.Equal(2, (await Read(client)).GetProperty("words").GetInt32());
+    }
+
+    [Fact]
     public async Task LooksAreRefusedInACheckSessionAndLimited()
     {
         await using var fixture = await Host(async socket => { var close = new byte[128]; await socket.ReceiveAsync(close, default); });

@@ -53,6 +53,7 @@ internal class HandsFreeActivationCollection internal constructor(
     private val captureOpen=ConcurrentHashMap.newKeySet<String>()
     private val pendingIssues=ConcurrentHashMap<String,String>()
     private val pendingCaptureDetails=ConcurrentHashMap<String,JSONObject>()
+    private val captureCuts=ConcurrentHashMap<String,Int>()
     private val pendingCaptureClose=ConcurrentHashMap.newKeySet<String>()
     private val pendingFinishes=ConcurrentHashMap<String,JSONObject>()
     private fun recordProblem(code:String){problem=code;statusDirty.set(true)}
@@ -120,7 +121,8 @@ internal class HandsFreeActivationCollection internal constructor(
         val copied=pcm.copyOfRange(offset,offset+minOf(count,3200))
         if(!enqueue {try{sessions[id]?.let{if(!it.captureClosed)try{append(it,name,copied,limit)}catch(_:Throwable){addIssue(it.metadata,"storageIssues","wav_write_failed");recordProblem("storage_failure")}}}finally{copied.fill(0)}}) {copied.fill(0);pendingIssues[id]="persistence_queue_full"}
     }
-    fun finishCapture(id:String?) {if(id==null)return;captureOpen.remove(id);if(!enqueue {sessions[id]?.let{it.captureClosed=true;checkpoint(it)}}){pendingCaptureClose.add(id);pendingIssues[id]="persistence_queue_full";enqueue {}}}
+    /** [keep]: samples of the post-activation audio to keep, when what came later was not for her. */
+    fun finishCapture(id:String?,keep:Int?=null) {if(id==null)return;captureOpen.remove(id);if(keep!=null)captureCuts[id]=keep;if(!enqueue {sessions[id]?.let{it.captureClosed=true;checkpoint(it)}}){pendingCaptureClose.add(id);pendingIssues[id]="persistence_queue_full";enqueue {}}}
     fun finish(id:String?,finalState:String,reason:String?,transcriptionStatus:String="not_started",extra:JSONObject?=null) {
         if(id==null)return
         captureOpen.remove(id)
@@ -171,6 +173,13 @@ internal class HandsFreeActivationCollection internal constructor(
         if(patchWav(File(record.folder,name)))addIssue(record.metadata,"storageIssues","wav_header_repaired")
     }
     private fun checkpoint(record:Record) {
+        // Only once closed: all PCM queued before the cut has been written by then.
+        val id=record.metadata.optString("id")
+        if(record.captureClosed)captureCuts[id]?.let{keep->
+            val file=File(record.folder,POST)
+            if(file.length()>44+keep*2L)RandomAccessFile(file,"rw").use{it.setLength(44+keep*2L)}
+            captureCuts.remove(id)
+        }
         for(name in listOf(CONTEXT,POST)) {
             val file=File(record.folder,name)
             if(file.exists()){if(patchWav(file))addIssue(record.metadata,"storageIssues","wav_header_repaired");record.metadata.put(if(name==CONTEXT)"triggerContext" else "postActivation",audioInfo(file,name))}

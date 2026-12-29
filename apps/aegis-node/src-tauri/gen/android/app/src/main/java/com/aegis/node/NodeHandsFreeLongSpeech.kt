@@ -15,7 +15,7 @@ internal interface HandsFreeLongSpeechHost {
  * (up to two minutes); not for her, it is discarded at once. A check with no new words after the previous one means
  * noise holds the capture, not speech: it ends there and what was said is sent.
  * Before the first check, two early looks (about 5 s and 10 s) only count words, without judging or committing anything:
- * no new word between them means noise holds the capture, and it ends there.
+ * no new word between them means noise holds the capture, and it ends there. A look without data (null) never ends anything.
  * From the first positive check on, only what was said after the last accepted text is judged, with the accepted text as
  * context. If that part is clearly not for her, the capture ends and only the accepted text is sent ([cutAt]).
  * Everything here counts samples, never wall time, so a fake clock is just a number. Only the accepted text stays here, in
@@ -39,6 +39,7 @@ internal class HandsFreeLongSpeech(
     private var heard = 0
     private var looksAsked = 0
     private var looksAnswered = 0
+    private var looksKnown = 0
     private var lookedAt = 0
     /** Samples up to which his speech was accepted; later speech is judged apart. */
     var acceptedAt = 0; private set
@@ -55,7 +56,8 @@ internal class HandsFreeLongSpeech(
         if (discarded) return Step.DISCARD
         if (limit == 0) return Step.END
         if (supported) {
-            if (askWords != null && asks == 0 && looksAsked < LOOKS && length < CHECK_AT) {
+            // One pending look at a time: an answer always belongs to the look that was asked last.
+            if (askWords != null && asks == 0 && looksAsked < LOOKS && looksAnswered >= looksAsked && length < CHECK_AT) {
                 val at = if (looksAsked == 0) LOOK_AT else maxOf(2 * LOOK_AT, lookedAt + LOOK_AT)
                 if (length >= at && askWords.invoke(lookedAt)) { lookedAt = length; looksAsked++ }
             }
@@ -93,13 +95,18 @@ internal class HandsFreeLongSpeech(
         // After a positive check, "not for her" needs the judge to have seen what he had said (an older server ignores it and the capture goes on).
         if (value == Verdict.NOT_FOR_HER && forHer && withContext) { limit = 0; cutAt = acceptedAt; return false }
         if (value == Verdict.FOR_HER || forHer) {
-            forHer = true; nextAt = askedAt + CHECK_EVERY_SAMPLES
-            limit = minOf(ABSOLUTE_SAMPLES, maxOf(limit, nextAt + FORCE_AFTER_SAMPLES + 1))
+            forHer = true; goOn()
             if (value == Verdict.FOR_HER) { acceptedAt = askedAt; heard = 0; return true }
         // The second "no verdict" ends the command where it is, as today.
         } else if (value == Verdict.UNKNOWN && answers >= 2) limit = 0
         return false
     }
+    private fun goOn() {
+        nextAt = askedAt + CHECK_EVERY_SAMPLES
+        limit = minOf(ABSOLUTE_SAMPLES, maxOf(limit, nextAt + FORCE_AFTER_SAMPLES + 1))
+    }
+    /** The transcription of a check failed: nothing is known about what he said, so nothing ends and the next check covers it too. */
+    @Synchronized fun unheard() { answers++; if (forHer) goOn() }
 
     /**
      * One check, the same on every path: [full] is everything said so far. The part after the accepted text is judged with the
@@ -114,9 +121,10 @@ internal class HandsFreeLongSpeech(
     /** [window] (said after the accepted text, from a capture that transcribes pieces) joined to the accepted text. */
     fun joined(window: String) = (acceptedText + " " + window).trim()
 
-    /** The count of words said since the previous look. The second look with none ends the capture before the first check. */
-    @Synchronized fun words(fresh: Int) {
-        if (++looksAnswered >= LOOKS && fresh == 0 && asks == 0 && !discarded && limit != 0) limit = 0
+    /** The count of words said since the previous look, null when nothing is known. Two known looks, the second with none, end the capture before the first check. */
+    @Synchronized fun words(fresh: Int?) {
+        looksAnswered++
+        if (fresh != null && ++looksKnown >= LOOKS && fresh == 0 && asks == 0 && !discarded && limit != 0) limit = 0
     }
 
     /** The discreet line of the last 15 s before the absolute limit. */
@@ -137,9 +145,9 @@ internal class HandsFreeLongSpeech(
                 return true
             }
             speech = HandsFreeLongSpeech(
-                { from -> handle(from) { speech.judged(speech.joined(it.orEmpty()), host::judge) } },
-                // A failed transcription is no answer: it must not look like a piece with no words and end his speech.
-                { from -> handle(from) { if (it != null) speech.words(wordsOf(it)) } })
+                // A failed transcription is not a piece with no words: it must not end his speech.
+                { from -> handle(from) { if (it == null) speech.unheard() else speech.judged(speech.joined(it), host::judge) } },
+                { from -> handle(from) { speech.words(it?.let(::wordsOf)) } })
             return speech
         }
         const val BASE_SAMPLES = 320000

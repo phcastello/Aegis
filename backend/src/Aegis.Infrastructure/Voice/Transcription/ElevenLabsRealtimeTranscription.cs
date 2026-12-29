@@ -120,6 +120,8 @@ public sealed class ElevenLabsRealtimeTranscription(
             // Words of the committed segments and of the one being spoken, only as numbers: partial text is never forwarded or kept.
             var committedWords = 0;
             var partialWords = 0;
+            // 1 when the provider sent a partial or a commit after the previous look; without it a count proves nothing.
+            var heardSinceLook = 0;
             var awaitingCheckpoint = false;
             var finalSent = false;
             var text = new StringBuilder();
@@ -231,7 +233,8 @@ public sealed class ElevenLabsRealtimeTranscription(
                 }
                 finally { commitGate.Release(); }
             }
-            // Answers with how many words were heard so far, committed or not. It commits nothing, so no word is split.
+            // Answers with how many words were heard so far, committed or not; null when the provider said nothing since the previous look.
+            // It commits nothing, so no word is split.
             async Task Look()
             {
                 await authorizeFinal(session.Token);
@@ -241,7 +244,7 @@ public sealed class ElevenLabsRealtimeTranscription(
                     if (looks >= MaximumLooks) throw new RealtimeTranscriptionException("look_limit");
                     looks++;
                     await SendJson(client, new { type = "look", transcriptionRequestId = requestId, look = looks,
-                        words = Volatile.Read(ref committedWords) + Volatile.Read(ref partialWords) }, session.Token);
+                        words = Interlocked.Exchange(ref heardSinceLook, 0) == 0 ? (int?)null : Volatile.Read(ref committedWords) + Volatile.Read(ref partialWords) }, session.Token);
                 }
                 finally { commitGate.Release(); }
             }
@@ -279,7 +282,10 @@ public sealed class ElevenLabsRealtimeTranscription(
                     if (type == "partial_transcript")
                     {
                         if (!check && root.TryGetProperty("text", out var partial) && partial.ValueKind == JsonValueKind.String)
+                        {
                             Volatile.Write(ref partialWords, WordCount(partial.GetString()!));
+                            Volatile.Write(ref heardSinceLook, 1);
+                        }
                         continue;
                     }
                     // The provider emits a second representation of each segment when timestamps
@@ -313,6 +319,7 @@ public sealed class ElevenLabsRealtimeTranscription(
                         Volatile.Write(ref committedWords, committedWords + WordCount(segment));
                         if (text.Length > MaximumTextCharacters || ++segments > 32) throw new RealtimeTranscriptionException("transcript_limit_exceeded");
                     }
+                    Volatile.Write(ref heardSinceLook, 1);
                     await commitGate.WaitAsync(session.Token);
                     try
                     {

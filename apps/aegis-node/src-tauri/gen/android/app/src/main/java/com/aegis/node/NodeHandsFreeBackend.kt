@@ -255,7 +255,7 @@ class NodeHandsFreeBackend internal constructor(
     try { return action() } finally { onStage(stage, (System.nanoTime() - start) / 1_000_000L) }
   }
 
-  internal fun beginCapture(trace: HandsFreeTurnLatency, onPartial: (String) -> Unit = {}, onCheckpoint: ((String) -> Unit)? = null, onLook: ((Int) -> Unit)? = null): HandsFreeRealtimeTranscription {
+  internal fun beginCapture(trace: HandsFreeTurnLatency, onPartial: (String) -> Unit = {}, onCheckpoint: ((String) -> Unit)? = null, onLook: ((Int?) -> Unit)? = null): HandsFreeRealtimeTranscription {
     check(!executing.get())
     if (scope == null) scope = readSession() ?: throw NodeNativeSession.IdentityUnavailable()
     checkCurrent()

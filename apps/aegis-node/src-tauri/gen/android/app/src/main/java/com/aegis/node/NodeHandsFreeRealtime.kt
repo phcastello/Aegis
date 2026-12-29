@@ -35,8 +35,8 @@ internal class HandsFreeRealtimeTranscription(
     private val onAnswer: ((String) -> Unit)? = null,
     /** Long speech: the text so far of a checkpoint that asked for the direction check. The caller judges it and never keeps it. */
     private val onCheckpoint: ((String) -> Unit)? = null,
-    /** Early look: how many words came since the previous look. Only a count, never text. */
-    private val onLook: ((Int) -> Unit)? = null
+    /** Early look: how many words came since the previous look, null when the server heard nothing new from the provider. Only a count, never text. */
+    private val onLook: ((Int?) -> Unit)? = null
 ) : HandsFreeWordSource {
     private val checkMode = onAnswer != null
     private var commitsSent = 0
@@ -79,7 +79,7 @@ internal class HandsFreeRealtimeTranscription(
                     val event = JSONObject(text)
                     require(event.optString("transcriptionRequestId") == requestId)
                     // Called after the lock is released: the capture thread holds the long speech while it asks for a look (which takes this lock).
-                    var lookFresh: Int? = null
+                    var looked = false; var lookFresh: Int? = null
                     synchronized(lock) {
                         if (closed || failed || finalText != null) return
                         when (event.getString("type")) {
@@ -108,10 +108,11 @@ internal class HandsFreeRealtimeTranscription(
                             }
                             "look" -> {
                                 check(!checkMode && ready && looksAnswered < looksSent)
-                                looksAnswered++
-                                val total = event.getInt("words")
-                                val fresh = (total - lookedWords).coerceAtLeast(0); lookedWords = total
-                                lookFresh = fresh
+                                looksAnswered++; looked = true
+                                if (!event.isNull("words")) {
+                                    val total = event.getInt("words")
+                                    lookFresh = (total - lookedWords).coerceAtLeast(0); lookedWords = total
+                                }
                             }
                             "final" -> {
                                 check(!checkMode && committed && finalText == null)
@@ -124,7 +125,7 @@ internal class HandsFreeRealtimeTranscription(
                             else -> error("invalid_stt_event")
                         }
                     }
-                    lookFresh?.let { try { onLook?.invoke(it) } catch (_: Exception) { /* The look cannot fail STT. */ } }
+                    if (looked) try { onLook?.invoke(lookFresh) } catch (_: Exception) { /* The look cannot fail STT. */ }
                 } catch (error: Exception) { fail(sttFailureCause(error, "protocol_error")) }
             }
             override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) { fail("socket_failure") }

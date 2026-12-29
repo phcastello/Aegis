@@ -137,6 +137,15 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
     Se na segunda não surgiu palavra nova desde a primeira, ou se não houve palavra em nenhuma das duas, o pedido termina
     ali e o que foi dito é enviado: um "não" curto com ruído parado ou variável termina em cerca de 10 s, não em 35 s.
     Fala longa de verdade traz palavras novas a cada olhada e segue até 2 minutos.
+  - Falta de dado não encerra nada: a olhada só vale se chegou um parcial (ou uma parte fechada) do provedor depois da olhada
+    anterior (na primeira, pelo menos um). Senão o servidor responde `words: null` e a captura segue até a checagem de 15 s.
+    O pedido só termina com duas olhadas válidas. Falando por cima da voz dela, transcrição que falha também é "não se sabe":
+    não encerra, e a checagem seguinte cobre o mesmo trecho; a segunda olhada só é pedida depois da resposta da primeira.
+  - Medido em 2026-12-29 no serviço real (`scribe_v2_realtime`, commit manual), com **voz sintética**, não com a dele. Palavras
+    em 3/5/7,5/10/12,5/15 s: fala longa 10/16/20/30/38/49 e 11/21/26/41/43/53; com chuva gravada 9/13/24/34/41/50; com
+    aspirador gravado 7/13/22/27/38/47. Uma palavra com ruído ou chuva: sempre 1. Pergunta curta com aspirador: sempre 4.
+    Só ruído: um parcial aos 2,1 s com 1 palavra inventada, depois nenhum, e texto final vazio (portanto só termina na checagem
+    de 15 s). Os parciais vêm cerca de uma vez por segundo, o primeiro aos 2,1 s, com intervalo máximo de 2,1 s.
   - A contagem não fecha parte nenhuma do áudio. O servidor responde `{"type":"look"}` com o número de palavras já ouvidas
     (partes fechadas mais a que ainda está sendo falada); o texto parcial do provedor continua sem ser enviado, guardado
     ou registrado (ver `docs/v0.10.0/hands-free-palavras.md`). O servidor anuncia `looks` no `ready`. Falando por cima
@@ -144,7 +153,9 @@ e a escuta não param durante a checagem, e o texto dela nunca é guardado nem r
   - Da primeira checagem positiva em diante, só o que foi dito DEPOIS do último texto aceito como dele é julgado, com o
     texto aceito como contexto (`before` em `POST /api/voice/direction`; o servidor responde `context: true`). Se esse
     trecho claramente não é para ela (TV, conversa ao redor), o pedido termina e só o texto aceito antes é enviado: o
-    trecho posterior não é enviado, guardado nem registrado, nem no texto nem no áudio de reserva. O juiz recebe a ordem
+    trecho posterior não entra no pedido, nem no texto nem no áudio de reserva, e não é registrado. Ele já passou pela
+    transcrição e pelo juiz. A coleta opcional de ativações, se ligada, grava durante a captura e apaga esse trecho ao
+    fechá-la; uma exportação feita no meio da captura, ou o app encerrado antes de fechá-la, ainda pode contê-lo. O juiz recebe a ordem
     de ignorar só com indício claro, e uma história ou citação dele mesmo conta como dele. Juiz sem resposta, ou servidor
     antigo (sem `context`): não corta, segue como antes. Sem palavra nova depois do texto aceito, termina e envia tudo.
   - Servidor antigo (sem `looks`): sem olhadas, primeira checagem aos 15 s e demais regras como antes. App antigo com

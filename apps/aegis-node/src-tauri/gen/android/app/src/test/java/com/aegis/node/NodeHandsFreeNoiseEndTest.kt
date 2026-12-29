@@ -23,8 +23,8 @@ class NodeHandsFreeNoiseEndTest {
     private fun identity(server: MockWebServer) = NodeNativeSession.Session(server.url("/").toString().trimEnd('/'), "node", "test-secret")
     private fun s(seconds: Double) = (seconds * 16000).toInt()
 
-    /** The server: tells what it can do, answers each look with the next count and each checkpoint with the next cumulative text. */
-    private class Script(val looksOn: Boolean = true, val looks: List<Int> = emptyList(), val checkpoints: List<String> = emptyList())
+    /** The server: tells what it can do, answers each look with the next count (null: nothing new came from the provider) and each checkpoint with the next cumulative text. */
+    private class Script(val looksOn: Boolean = true, val looks: List<Int?> = emptyList(), val checkpoints: List<String> = emptyList())
 
     private inner class Rig(val script: Script, val judge: (tail: String, before: String) -> HandsFreeLongSpeech.Check) {
         val commands = CopyOnWriteArrayList<String>()
@@ -46,7 +46,7 @@ class NodeHandsFreeNoiseEndTest {
                 override fun onMessage(ws: WebSocket, text: String) {
                     commands.add(text)
                     when {
-                        text.contains("look") -> ws.send(JSONObject().put("type", "look").put("transcriptionRequestId", id).put("look", look + 1).put("words", script.looks[look++]).toString())
+                        text.contains("look") -> ws.send(JSONObject().put("type", "look").put("transcriptionRequestId", id).put("look", look + 1).put("words", script.looks[look++] ?: JSONObject.NULL).toString())
                         text.contains("checkpoint") -> ws.send(JSONObject().put("type", "checkpoint").put("transcriptionRequestId", id).put("commit", checkpoint + 1).put("text", script.checkpoints[checkpoint++]).toString())
                         else -> ws.send(JSONObject().put("type", "final").put("transcriptionRequestId", id).put("text", "texto completo do servidor").toString())
                     }
@@ -112,6 +112,15 @@ class NodeHandsFreeNoiseEndTest {
         }
     }
 
+    private fun goesOnToTheFirstCheck(vararg looks: Int?) = rig(Script(looks = looks.toList(), checkpoints = listOf("quero saber o tempo"))) { r ->
+        assertEquals(Step.GO_ON, r.speakTo(14.9))
+        assertEquals(2, r.asksLook); assertEquals(0, r.asksCheck)
+        r.speakTo(16.5); assertEquals(1, r.asksCheck); assertTrue(r.speech.forHer)
+    }
+    @Test fun withNoPartialAtAllNothingIsKnownAndHisSpeechGoesOnToTheFirstCheck() { goesOnToTheFirstCheck(null, null) }
+    @Test fun partialsThatStopAfterTheFirstLookDoNotEndHisSpeech() { goesOnToTheFirstCheck(3, null) }
+    @Test fun aFirstLookWithoutDataLeavesNothingToCompareAndDoesNotEndHisSpeech() { goesOnToTheFirstCheck(null, 0) }
+
     @Test fun anOldServerWithoutLooksIsNeverAskedAndTheCaptureStaysAsToday() {
         rig(Script(looksOn = false, checkpoints = listOf("não"))) { r ->
             assertEquals(Step.GO_ON, r.speakTo(14.9))
@@ -134,8 +143,21 @@ class NodeHandsFreeNoiseEndTest {
             assertEquals(listOf("não" to "", "ele disse que chega amanhã e ela respondeu" to "não"), r.judged.toList())
             assertNotNull(r.speech.cutAt); assertTrue(r.speech.cutAt!! < s(17.0))
             // Only the accepted text is the result, whatever the server finishes with.
-            r.attempt.keepOnly(r.speech.acceptedText); r.attempt.commit()
+            // The same step the controller runs at the end of a command: text and audio are cut together.
+            assertEquals(r.speech.cutAt, handsFreeKeepAccepted(commandOf(r.position), r.speech, r.attempt)); r.attempt.commit()
             assertEquals("não", r.attempt.awaitFinal())
+        }
+    }
+    private fun commandOf(samples: Int) = HandsFreeCommandCapture(ShortArray(320000), 0, HandsFreeSpeechClassifier { true }).apply {
+        extendLimit(samples + 3200)
+        while (length < samples) append(ShortArray(3200) { if (it % 2 == 0) 2000 else -2000 }, 3200)
+    }
+
+    @Test fun withoutACutTheWholeCommandAndTheServersTextAreSent() {
+        rig(Script(looks = listOf(1, 1))) { r ->
+            assertEquals(Step.END, r.speakTo(11.0))
+            assertEquals(r.position, handsFreeKeepAccepted(commandOf(r.position), r.speech, r.attempt)); r.attempt.commit()
+            assertEquals("texto completo do servidor", r.attempt.awaitFinal())
         }
     }
 
@@ -172,16 +194,17 @@ class NodeHandsFreeNoiseEndTest {
         assertEquals(6, checks); assertNull(g.cutAt); assertEquals(texts, g.acceptedText)
     }
 
-    // The same rules for a capture over her voice, which transcribes pieces apart. Each piece is as long as its window: its size tells which one.
-    private inner class Pieces(val said: (from: Int, to: Int) -> String?, val judgeWith: (String, String) -> HandsFreeLongSpeech.Check = { _, _ -> HandsFreeLongSpeech.Check(Verdict.FOR_HER, 1) }) {
-        var length = 0; private var from = 0
+    // The same rules for a capture over her voice, which transcribes pieces apart. Each piece remembers its window.
+    private inner class Pieces(val said: (from: Int, to: Int) -> String?, run: (() -> Unit) -> Unit = { it() },
+                               val judgeWith: (String, String) -> HandsFreeLongSpeech.Check = { _, _ -> HandsFreeLongSpeech.Check(Verdict.FOR_HER, 1) }) {
+        var length = 0; private val asked = java.util.IdentityHashMap<ByteArray, Pair<Int, Int>>()
         val windows = mutableListOf<Pair<Int, Int>>()
         val judged = mutableListOf<Pair<String, String>>()
         val speech = HandsFreeLongSpeech.overPieces(object : HandsFreeLongSpeechHost {
-            override fun transcribe(wav: ByteArray): String? { val w = from to from + (wav.size - 44) / 2; windows.add(w); return said(w.first, w.second) }
+            override fun transcribe(wav: ByteArray): String? { val w = asked.getValue(wav); windows.add(w); return said(w.first, w.second) }
             override fun judge(tail: String, before: String): HandsFreeLongSpeech.Check { judged.add(tail to before); return judgeWith(tail, before) }
             override fun warn() {}
-        }, { start -> from = start; handsFreeWav(ShortArray(s(130.0)), length - start, start) }, { it() })
+        }, { start -> handsFreeWav(ShortArray(s(130.0)), length - start, start).also { asked[it] = start to length } }, run)
         fun speakTo(seconds: Double): Pair<Step, Int> {
             var last = Step.GO_ON
             while (length < s(seconds) && last == Step.GO_ON) {
@@ -205,6 +228,34 @@ class NodeHandsFreeNoiseEndTest {
     @Test fun overHerVoiceAFailedTranscriptionOfALookIsNoAnswerAndDoesNotEndHisSpeech() {
         val p = Pieces({ from, _ -> if (from == 0) null else "" })
         assertEquals(Step.GO_ON, p.speakTo(12.0).first)
+    }
+
+    @Test fun overHerVoiceASlowFirstLookIsAnsweredBeforeTheSecondIsAskedSoItsAnswerIsNeverTakenForTheSecond() {
+        val waiting = ArrayDeque<() -> Unit>()
+        val p = Pieces({ from, _ -> if (from == 0) "" else "quero saber o tempo" }, run = { waiting.addLast(it) })
+        // The answers come back in the opposite order of the questions whenever two are waiting.
+        fun answer() { while (waiting.isNotEmpty()) waiting.removeLast()() }
+        p.speakTo(12.0); answer()
+        p.speakTo(13.0); answer()
+        assertEquals(Step.GO_ON, p.speakTo(14.9).first)
+        assertEquals(listOf(0, s(5.0)), p.windows.map { it.first })
+    }
+
+    @Test fun overHerVoiceAFailedTranscriptionOfAFirstCheckGoesOnToTheNextOne() {
+        val p = Pieces({ from, to -> if (from == 0 && to in s(15.0)..s(18.0)) null else "palavra${from}a$to" })
+        assertEquals(Step.GO_ON, p.speakTo(25.0).first)
+        assertTrue(p.judged.isEmpty())
+        assertEquals(Step.GO_ON, p.speakTo(30.5).first)
+        assertEquals(1, p.judged.size); assertTrue(p.speech.forHer)
+    }
+
+    @Test fun overHerVoiceAFailedTranscriptionOfALaterCheckDoesNotCutAndTheNextOneCoversItsPart() {
+        val p = Pieces({ from, to -> if (from > s(14.0) && to < s(40.0)) null else "palavra${from}a$to" })
+        assertEquals(Step.GO_ON, p.speakTo(54.0).first)
+        assertEquals(1, p.judged.size); assertNull(p.speech.cutAt)
+        val accepted = p.speech.acceptedAt
+        assertEquals(Step.GO_ON, p.speakTo(60.0).first)
+        assertEquals(2, p.judged.size); assertEquals(accepted, p.windows.last().first)
     }
 
     @Test fun overHerVoiceWordsAtBothLooksGoOnToTheFirstCheckWhichJudgesTheWholeAudio() {

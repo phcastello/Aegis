@@ -353,6 +353,14 @@ internal fun handsFreeWav(samples:ShortArray,count:Int,start:Int=0):ByteArray {
     return buffer.array()
 }
 
+/** Applied when the command ends, before the final commit: when what came after his accepted speech was not for her ([HandsFreeLongSpeech.cutAt]),
+ * the stream keeps only the accepted text. Returns how many samples of the command, from its transcription start, go to the WAV. */
+internal fun handsFreeKeepAccepted(capture:HandsFreeCommandCapture,speech:HandsFreeLongSpeech?,realtime:HandsFreeRealtimeTranscription?):Int {
+    val cutAt=speech?.cutAt ?: return capture.transcriptionLength
+    realtime?.keepOnly(speech.acceptedText)
+    return minOf(capture.transcriptionLength,(cutAt-capture.transcriptionStart).coerceAtLeast(0))
+}
+
 /** A correction received while the first command is still being transcribed.
  * Preserve both utterances for one new transcription, without carrying any
  * generated assistant audio or changing the normal command-capture limit. */
