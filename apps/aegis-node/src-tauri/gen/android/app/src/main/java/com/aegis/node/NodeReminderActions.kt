@@ -8,6 +8,7 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.app.NotificationCompat
+import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.*
 import org.json.JSONArray
@@ -109,11 +110,17 @@ object NodeReminderActions {
     }
   }
   }
-  fun addButtons(context: Context, builder: NotificationCompat.Builder, presentation: Presentation) {
+  fun addButtons(context: Context, builder: NotificationCompat.Builder, presentation: Presentation, title: String, body: String) {
     // A reminder leaves the shade only through its buttons (or a withdraw), never by a swipe, a "clear all" or a tap.
-    // shortcut: Android 14+ lets the owner swipe ongoing notifications; post it again from a delete intent if he moves to one.
     builder.setOngoing(true).setAutoCancel(false)
     val scope=NodeNativeSession.read(context)?.nodeId
+    // Android 14+ lets the owner swipe ongoing notifications: the swipe brings it back, in silence. cancel() does not fire this.
+    if(Build.VERSION.SDK_INT>=34) builder.setDeleteIntent(PendingIntent.getBroadcast(context,0,
+      Intent(context,NodeReminderActionReceiver::class.java)
+        .setAction("com.aegis.node.reminder.${scope?:"unbound"}.$RESTORE.${presentation.id}.${presentation.generation}")
+        .putExtra("scopeNodeId",scope).putExtra("reminderId",presentation.id).putExtra("revision",presentation.revision)
+        .putExtra("generation",presentation.generation).putExtra("action",RESTORE).putExtra("title",title).putExtra("body",body),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
     for ((action,label) in listOf("acknowledge" to "OK", "snooze" to "Adiar 10 min")) {
       val intent = Intent(context, NodeReminderActionReceiver::class.java)
         .setAction("com.aegis.node.reminder.${scope?:"unbound"}.$action.${presentation.id}.${presentation.generation}")
@@ -124,6 +131,31 @@ object NodeReminderActions {
       builder.addAction(0,label,pending)
     }
   }
+  const val RESTORE="restore"
+  /** Posts a swiped reminder again while it still waits for an answer. */
+  fun restore(context: Context, intent: Intent) { synchronized(NodeNotificationGate.lock) {
+    val scope=intent.getStringExtra("scopeNodeId")
+    if(scope!=NodeNativeSession.read(context)?.nodeId || !NodeNativeNotifications.granted(context))return
+    val id=intent.getStringExtra("reminderId") ?: return
+    val title=intent.getStringExtra("title") ?: return
+    val body=intent.getStringExtra("body") ?: return
+    val revision=intent.getLongExtra("revision",-1); val generation=intent.getLongExtra("generation",-1)
+    Store(context).use { store ->
+      val db=store.readableDatabase
+      val waiting=db.rawQuery("SELECT 1 FROM presentations WHERE id=? AND revision=? AND generation=? AND expires>=?",
+        arrayOf(id,revision.toString(),generation.toString(),System.currentTimeMillis().toString())).use { it.moveToFirst() }
+      val withdrawn=db.rawQuery("SELECT 1 FROM withdrawals WHERE id=? AND generation>=?",arrayOf(id,generation.toString())).use { it.moveToFirst() }
+      if(!waiting || withdrawn)return
+    }
+    val open=Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      .setAction("com.aegis.node.open.$id.$generation").putExtra("reminderId",id)
+    val builder=NotificationCompat.Builder(context,NodeNativeNotifications.CHANNEL).setSmallIcon(R.drawable.ic_node_notification)
+      .setContentTitle(title).setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body)).setSilent(true)
+      .setContentIntent(PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+    addButtons(context,builder,Presentation(id,revision,generation,null,""),title,body)
+    try { NotificationManagerCompat.from(context).notify("reminder:$id:$generation",1,builder.build()) }
+    catch(error:SecurityException) { notificationLog("notification_post",error) }
+  } }
   fun enqueue(context: Context, intent: Intent): Boolean { synchronized(NodeNotificationGate.lock) {
     val capturedScope=intent.getStringExtra("scopeNodeId")
     if(capturedScope!=NodeNativeSession.read(context)?.nodeId)return false
@@ -381,6 +413,7 @@ object NodeReminderActions {
 class NodeReminderActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     try {
+      if(intent.getStringExtra("action")==NodeReminderActions.RESTORE) return NodeReminderActions.restore(context,intent)
       // A refused button (expired or replaced reminder) must still clear the shade: the notification cannot be swiped away.
       if(!NodeReminderActions.enqueue(context,intent)) NotificationManagerCompat.from(context)
         .cancel("reminder:${intent.getStringExtra("reminderId")}:${intent.getLongExtra("generation",-1)}",1)
