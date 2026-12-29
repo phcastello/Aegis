@@ -8,6 +8,8 @@ export const CHECK_INTERVAL = 30 * 60 * 1000;
 const FAILED_CHECK_INTERVAL = 60 * 1000;
 // The installer of Android had this long after the hand-over; the retry is offered by itself if the app is in front.
 export const INSTALLER_OFFER_AFTER = 60 * 1000;
+/** The last recorded check comes 120 s after the hand-over. */
+const TRACE_WATCH = 150_000;
 
 export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs = 2000, readStatus?: () => Promise<InstallStatus>) {
   const update = shallowRef<AvailableUpdate | null>(null);
@@ -35,11 +37,12 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs 
       try {
         const s = await current.status!();
         step.value = s.status; lastAttempt.value = s;
-        if (state.value !== 'opened') return;
+        if (state.value !== 'opened') { if (Date.now() - s.committedAt > TRACE_WATCH) stopPolling(); return; }
         const quiet = s.status === 'handed_off' && s.committedAt > 0 && Date.now() - s.committedAt >= INSTALLER_OFFER_AFTER && globalThis.document?.visibilityState !== 'hidden';
         if (quiet || s.status === 'failed' || s.status === 'cancelled' || s.status === 'no_answer' || s.status === 'not_finished') {
           const failure = updateFailure(quiet ? 'update_installer_returned' : s.code, 'installer_launch'); diagnostic.value = failure; error.value = failure.message;
-          state.value = quiet || s.status === 'no_answer' || s.status === 'not_finished' ? 'stalled' : 'error'; stopPolling();
+          state.value = quiet || s.status === 'no_answer' || s.status === 'not_finished' ? 'stalled' : 'error';
+          if (state.value === 'error') stopPolling(); // While stalled, the record of the steps keeps arriving.
         } else if (s.status === 'success') stopPolling();
       } catch { /* The next question may get an answer. */ }
     }, pollMs);

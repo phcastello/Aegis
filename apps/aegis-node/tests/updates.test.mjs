@@ -435,3 +435,20 @@ test('the record of the installation is read in plain Portuguese with seconds si
   assert.match(lines[5], /nenhuma sessão/); assert.match(lines[6], /^89 s: A Aegis iniciou um processo novo/);
   assert.deepEqual(traceLines(undefined), []);
 });
+
+test('the record of the steps keeps arriving while the update is stalled, and stops after the last check', async () => {
+  let asked = 0; let committedAt = Date.now() - 61000;
+  const base = apkUpdate([attempt('handed_off')]);
+  const status = async () => ({ ...attempt('handed_off'), route: 'installer', committedAt, trace: Array(++asked).fill({ at: 1, event: 'check_60' }) });
+  const updates = useUpdates(async () => ({ ...base, status }), 5);
+  await updates.start(true); await updates.install();
+  await waitFor(() => updates.state.value === 'stalled');
+  const seen = updates.lastAttempt.value.trace.length;
+  await waitFor(() => updates.lastAttempt.value.trace.length > seen + 1);
+  assert.ok(updates.lastAttempt.value.trace.length > seen + 1);
+  assert.equal(updates.state.value, 'stalled');
+  committedAt = Date.now() - 151000;
+  await new Promise((r) => setTimeout(r, 30)); const last = asked;
+  await new Promise((r) => setTimeout(r, 40)); assert.equal(asked, last);
+  updates.dismiss();
+});
