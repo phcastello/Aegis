@@ -7,7 +7,7 @@ import type { UpdatePhase } from './updateDiagnostics.js';
 
 type InstallResult = { status: 'permission_required' | 'installer_opened' | 'restarting'; route?: 'session' | 'installer' } | { status: 'failed'; phase: UpdatePhase; code: string };
 /** What Android last said about the running update; only Android installs report it. */
-export type InstallStatus = { status: 'idle' | 'downloading' | 'verifying' | 'installing' | 'waiting_user' | 'success' | 'failed' | 'cancelled' | 'no_answer' | 'handed_off'; code: string; android?: number; target?: number; route?: 'session' | 'installer'; failures?: number; startedAt: number; committedAt: number; pendingAt: number; confirmedAt: number; endedAt: number };
+export type InstallStatus = { status: 'idle' | 'downloading' | 'verifying' | 'installing' | 'waiting_user' | 'success' | 'failed' | 'cancelled' | 'no_answer' | 'handed_off' | 'not_finished'; code: string; android?: number; target?: number; route?: 'session' | 'installer'; failures?: number; returns?: number[]; startedAt: number; committedAt: number; pendingAt: number; confirmedAt: number; endedAt: number };
 type UpdateDetails = Pick<DistributionDetails, 'version'> & Partial<Omit<DistributionDetails, 'version'>> & { url?: string };
 type DesktopUpdateKind = 'installer' | 'rpm';
 

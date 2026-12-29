@@ -7,7 +7,7 @@ import { checkUpdate } from '../.test-build/services/updates.js';
 afterEach(() => { if (globalThis.window) clearMocks(); });
 import { validateWindowsUpdate, compareUpdateVersions } from '../.test-build/services/updateMetadata.js';
 import { useUpdates } from '../.test-build/composables/useUpdates.js';
-import { updateFailure } from '../.test-build/services/updateDiagnostics.js';
+import { updateFailure, attemptSeconds, attemptLabel } from '../.test-build/services/updateDiagnostics.js';
 
 test('automatic update checks are coalesced and do not interrupt chat on no update/network failure', async () => {
   for (const check of [async () => null, async () => { throw new Error('offline'); }]) {
@@ -363,22 +363,21 @@ test('a second tap while the installer is open starts nothing', async () => {
   updates.dismiss();
 });
 
-test('after a failed or silent session the old installer route is offered, first after two failures, with the browser link', async () => {
-  for (const [status, code, state] of [['failed', 'update_android_2', 'error'], ['no_answer', 'update_no_answer', 'stalled']]) {
+test('the installer screen is the first route; after a failure, silence or an unfinished return the other way is offered, with the browser link', async () => {
+  for (const [status, code, state, route, other] of [['failed', 'update_android_2', 'error', 'installer', 'session'], ['no_answer', 'update_no_answer', 'stalled', 'installer', 'session'], ['not_finished', 'update_installer_returned', 'stalled', 'installer', 'session'], ['failed', 'update_android_2', 'error', 'session', 'installer']]) {
     const routes = [];
-    const base = apkUpdate([attempt('waiting_user'), { ...attempt(status, code), failures: 2, target: 9 }]);
-    const updates = useUpdates(async () => ({ ...base, versionCode: 9, url: 'https://example.test/a.apk', async install(_p, route) { routes.push(route); return { status: 'installer_opened', route }; } }), 5);
+    const base = apkUpdate([attempt('handed_off'), { ...attempt(status, code), route, returns: [40], target: 9 }]);
+    const updates = useUpdates(async () => ({ ...base, versionCode: 9, url: 'https://example.test/a.apk', async install(_p, requested) { routes.push(requested); return { status: 'installer_opened', route: requested }; } }), 5);
     await updates.start(true); await updates.install();
     assert.equal(updates.installerOffered.value, false);
     await waitFor(() => updates.state.value === state);
-    assert.equal(updates.installerOffered.value, true); assert.equal(updates.installerFirst.value, true);
+    assert.equal(updates.installerOffered.value, true); assert.equal(updates.otherRoute.value, other);
+    // Coming back without the install is not called a failure.
+    if (status === 'not_finished') assert.match(updates.error.value, /ainda não terminou/);
     assert.equal(updates.browserUrl.value, 'https://example.test/a.apk');
-    await updates.install('installer'); assert.deepEqual(routes, ['session', 'installer']); assert.equal(updates.state.value, 'opened');
+    await updates.install(updates.otherRoute.value); assert.deepEqual(routes, ['installer', other]); assert.equal(updates.state.value, 'opened');
     updates.dismiss();
   }
-  const once = useUpdates(async () => ({ ...apkUpdate([attempt('failed', 'update_android_2')]), versionCode: 9 }), 5);
-  await once.start(true); await once.install(); await waitFor(() => once.state.value === 'error');
-  assert.equal(once.installerOffered.value, true); assert.equal(once.installerFirst.value, false);
   const bad = useUpdates(async () => ({ ...apkUpdate([attempt('failed', 'update_download_failed')]), async install() { return { status: 'failed', phase: 'download', code: 'update_download_failed' }; } }), 5);
   await bad.start(true); await bad.install();
   assert.equal(bad.installerOffered.value, false); assert.equal(bad.browserUrl.value, null);
@@ -392,4 +391,11 @@ test('the last attempt is read even when no update is available', async () => {
   const failing = useUpdates(async () => { throw new Error('update_timeout'); }, 5, async () => last);
   await failing.start(true);
   assert.equal(failing.lastAttempt.value.code, 'update_android_6');
+});
+
+test('a success is timed from the hand-over to Android, and a return without install says it has not finished', () => {
+  assert.equal(attemptSeconds({ status: 'success', startedAt: 1000, committedAt: 21000, endedAt: 141000 }), 120);
+  assert.equal(attemptSeconds({ status: 'failed', startedAt: 1000, committedAt: 21000, endedAt: 141000 }), 140);
+  assert.equal(attemptLabel('not_finished'), 'ainda não terminou');
+  assert.match(updateFailure('update_installer_returned', 'installer_launch').message, /ainda não terminou/);
 });

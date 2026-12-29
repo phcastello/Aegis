@@ -34,9 +34,9 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs 
         const s = await current.status!();
         step.value = s.status; lastAttempt.value = s;
         if (state.value !== 'opened') return;
-        if (s.status === 'failed' || s.status === 'cancelled' || s.status === 'no_answer') {
+        if (s.status === 'failed' || s.status === 'cancelled' || s.status === 'no_answer' || s.status === 'not_finished') {
           const failure = updateFailure(s.code, 'installer_launch'); diagnostic.value = failure; error.value = failure.message;
-          state.value = s.status === 'no_answer' ? 'stalled' : 'error'; stopPolling();
+          state.value = s.status === 'no_answer' || s.status === 'not_finished' ? 'stalled' : 'error'; stopPolling();
         } else if (s.status === 'success') stopPolling();
       } catch { /* The next question may get an answer. */ }
     }, pollMs);
@@ -79,16 +79,16 @@ export function useUpdates(check: () => Promise<AvailableUpdate | null>, pollMs 
     poll();
     try {
       if (update.value.prepare && !readyToInstall.value) { await update.value.prepare((received,total) => {progress.value = total ? Math.min(100,Math.round(received/total*100)) : null;}); preparedVersion.value = update.value.version; state.value = 'ready'; return; }
-      const result = await update.value.install((received, total) => { progress.value = total ? Math.min(100, Math.round(received / total * 100)) : null; }, route === 'installer' ? 'installer' : 'session');
+      const result = await update.value.install((received, total) => { progress.value = total ? Math.min(100, Math.round(received / total * 100)) : null; }, route === 'session' ? 'session' : 'installer');
       if (result?.status !== 'installer_opened') stopPolling();
       if (result?.status === 'failed') { const failure = updateFailure(result.code, result.phase); diagnostic.value = failure; error.value = failure.message; state.value = 'error'; return; }
       if (result?.status === 'restarting') { preparedVersion.value = null; state.value = 'restarting'; return; }
       state.value = result?.status === 'permission_required' ? 'permissionRequired' : 'opened';
     } catch (cause) { stopPolling(); const failure = updateFailure(cause, readyToInstall.value ? 'installer_launch' : 'download'); state.value = 'error'; error.value = failure.message; diagnostic.value = failure; }
   }
-  // The old route (the Android installer opens the verified file) is offered once the session route failed, was blocked or went silent.
+  // The installer screen of Android is the normal route; the other one is offered once it did not finish, failed or went silent.
   const installerOffered = computed(() => update.value?.kind === 'apk' && ['error', 'stalled'].includes(state.value) && diagnostic.value?.phase === 'installer_launch');
-  const installerFirst = computed(() => installerOffered.value && (lastAttempt.value?.failures ?? 0) >= 2 && (lastAttempt.value?.target === undefined || lastAttempt.value.target === update.value?.versionCode));
+  const otherRoute = computed<'session' | 'installer'>(() => lastAttempt.value?.route === 'session' ? 'installer' : 'session');
   const browserUrl = computed(() => installerOffered.value ? update.value?.url ?? null : null);
-  return { installerOffered, installerFirst, browserUrl, update, state, step, lastAttempt, restartApp, busy, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
+  return { installerOffered, otherRoute, browserUrl, update, state, step, lastAttempt, restartApp, busy, visible, error, progress, readyToInstall, checkedMessage, diagnostic, checkedAt, start, dismiss, install };
 }

@@ -191,9 +191,9 @@ async fn install_android_update(
             .await?
             .filter(|u| u.version == version)
             .ok_or("update_asset_mismatch")?;
-        // "installer" is the old route (ACTION_VIEW); anything else is the session route.
+        // The installer screen of Android is the normal route; "session" is the second way.
         let mut payload = serde_json::to_value(update).map_err(|_| "update_installer_failed")?;
-        payload["route"] = if route.as_deref() == Some("installer") { "installer" } else { "session" }.into();
+        payload["route"] = if route.as_deref() == Some("session") { "session" } else { "installer" }.into();
         let result: Result<serde_json::Value, _> = app
             .state::<native_notifications::AndroidBridge>()
             .0

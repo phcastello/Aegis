@@ -63,7 +63,7 @@ class NodeUpdateMachineTest {
   val s=m.result(committed(),-1,2_000)
   assertEquals(s,NodeUpdateState.parse(s.json().toString()))
   assertEquals(NodeUpdateState(),NodeUpdateState.parse("not json"))
-  assertEquals(setOf("status","code","android","target","startedAt","committedAt","pendingAt","confirmedAt","endedAt","route","failures"),s.json().keys().asSequence().toSet())
+  assertEquals(setOf("status","code","android","target","startedAt","committedAt","pendingAt","confirmedAt","endedAt","route","failures","returns"),s.json().keys().asSequence().toSet())
  }
 
  @Test fun `a late answer after the silence revives the attempt and takes back the failure`() {
@@ -108,20 +108,41 @@ class NodeUpdateMachineTest {
   assertEquals(2,m.result(s,6,500_000).failures)
   assertEquals(0,m.begin(s,8,600_000)!!.failures)
  }
- @Test fun `the old route hands off, comes back to the old version as a failure and counts no session failure`() {
+ @Test fun `the installer route hands off, a return on the old version is not a failure and is recorded`() {
   val handed=m.handedOff(committed(),3_000)
   assertEquals("handed_off",handed.phase);assertEquals("installer",handed.route);assertFalse(handed.active)
-  val back=m.returned(handed,6,4_000)
-  assertEquals("failed",back.phase);assertEquals("update_installer_returned",back.code);assertEquals(0,back.failures)
+  val back=m.returned(handed,6,43_000)
+  assertEquals("not_finished",back.phase);assertEquals("update_installer_returned",back.code);assertEquals(0,back.failures)
+  assertEquals(listOf(40L),back.returns)
+  // A second return adds a time; the end time stays the first.
+  val again=m.returned(back,6,103_000)
+  assertEquals(listOf(40L,100L),again.returns);assertEquals(43_000,again.endedAt)
+  assertEquals(listOf(40L,100L),NodeUpdateState.parse(again.json().toString()).returns)
   assertEquals("success",m.returned(handed,7,4_000).phase)
-  assertEquals("success",m.restarted(handed,7,4_000).phase)
   assertEquals("failed",m.failed(handed,"update_installer_failed",4_000).phase)
-  assertEquals(back,m.returned(back,6,5_000))
   assertNotNull(m.begin(handed,7,5_000))
+  assertEquals("installer",m.begin(NodeUpdateState(),7,0)!!.route);assertEquals("session",m.begin(NodeUpdateState(),7,0,"session")!!.route)
+ }
+ @Test fun `success is measured from the hand-over across the process change, also after a return or a silent session`() {
+  val handed=m.handedOff(committed(),3_000)
+  // New process, new version: the first start closes the attempt with a trace.
+  val ok=m.restarted(handed,7,123_000)
+  assertEquals("success",ok.phase);assertEquals(3_000,ok.committedAt);assertEquals(123_000,ok.endedAt)
+  assertEquals(ok,NodeUpdateState.parse(ok.json().toString()))
+  // The verifier finished late, after he had come back: still a success, the return stays recorded.
+  val late=m.restarted(m.returned(handed,6,43_000),7,500_000)
+  assertEquals("success",late.phase);assertEquals(listOf(40L),late.returns)
+  assertEquals("success",m.restarted(m.tick(committed(),1_000+90_000),7,200_000).phase)
+  // A different or old attempt is left alone: same version still installed, an hour later, or nothing started.
+  assertEquals("not_finished",m.restarted(m.returned(handed,6,43_000),6,500_000).phase)
+  assertEquals("not_finished",m.restarted(m.returned(handed,6,43_000),7,3_000+3_600_000).phase)
+  assertEquals("idle",m.restarted(NodeUpdateState(),7,1).phase)
+  // Session route: the process change also ends the session as a success.
+  assertEquals("success",m.restarted(m.result(committed(),-1,2_000),7,9_000).phase)
  }
  @Test fun `the services return once after refusal cancel failure silence and the old route coming back`() {
   val ends=listOf<(NodeUpdateState)->NodeUpdateState>(
-   {m.result(m.result(it,-1,2_000),3,3_000)},{m.result(it,6,2_000)},{m.tick(it,1_000+90_000)},{m.returned(m.handedOff(it,2_000),6,3_000)})
+   {m.result(m.result(it,-1,2_000),3,3_000)},{m.result(it,6,2_000)},{m.tick(it,1_000+90_000)},{m.returned(m.handedOff(it,2_000),6,3_000).copy(phase="idle")})
   for(end in ends) {
    var saved:String?=null;var starts=0
    val services=NodeUpdateServices({NodeUpdateSnapshot(true,false,true,true)},{saved},{saved=it},{},{starts++;assertTrue(it.monitoring&&it.handsFree&&it.retry)})
@@ -129,6 +150,20 @@ class NodeUpdateMachineTest {
    assertFalse(end(committed()).active)
    services.restore();services.restore()
    assertEquals(1,starts)
+  }
+ }
+ @Test fun `after the update the services come back as they were, once, in either order of the first start and the replaced broadcast`() {
+  for(route in listOf("installer","session")) for(order in 0..1) {
+   var saved:String?=null;var starts=0;var last:NodeUpdateSnapshot?=null
+   val services=NodeUpdateServices({NodeUpdateSnapshot(true,true,false,true)},{saved},{saved=it},{},{starts++;last=it})
+   services.quiesce();services.quiesce()
+   // A new process reads only the stored record; the two entry points race.
+   var s=if(route=="installer")m.handedOff(committed(),3_000) else m.result(committed(),-1,2_000)
+   s=m.restarted(s,7,60_000);assertEquals("success",s.phase)
+   val broadcast={services.restore()};val firstStart={services.restore()}
+   val results=if(order==0)listOf(broadcast(),firstStart()) else listOf(firstStart(),broadcast())
+   assertEquals(listOf(true,false),results);assertEquals(1,starts)
+   assertEquals(NodeUpdateSnapshot(true,true,false,true),last);assertNull(saved)
   }
  }
 }

@@ -76,27 +76,38 @@ do plugin Tauri com a chave existente e verifica o SHA-256 dos mesmos bytes ante
 de liberá-los para instalação. Nenhum caminho apaga dados, identidade,
 NodeId, pareamento, cofre ou preferências.
 
-#### Instalação no Android (a partir da `0.10.0-unstable.44`)
+#### Instalação no Android
 
-O APK verificado entra numa sessão do `PackageInstaller` (a rota oficial), com
-resposta por receptor interno. Se o Android pedir confirmação, o app abre a
-janela dele; no Android 12+ pede-se instalação sem pergunta, que só vale quando
-o próprio app foi o instalador. Antes de a pergunta abrir (ou do commit, no caso
-sem pergunta) o app para o hands-free, o serviço de monitoramento, a fala de
-lembretes e os workers; se a atualização for recusada, cancelada ou falhar, tudo
-volta como estava. Na primeira partida da versão nova (`MY_PACKAGE_REPLACED`) ou
-de qualquer processo novo, o que foi parado volta uma única vez. A página mostra
-baixando, conferindo, esperando confirmação e instalando; sem resposta do Android
-em 90 s após a confirmação (180 s se a confirmação nunca vier) ela oferece
-"Fechar e tentar de novo". Horários e resultado da última tentativa (sem dados
-pessoais) aparecem na área de atualizações. A `0.10.0-unstable.43` atualiza para
-esta pela rota antiga; o ganho começa na atualização seguinte.
+Primeira rota: a tela do instalador do Android (`ACTION_VIEW` sobre o APK
+verificado). Antes de abri-la o app para o hands-free, o serviço de
+monitoramento, a fala de lembretes e os workers. Na primeira partida da versão
+nova (`MY_PACKAGE_REPLACED` ou o primeiro processo) o que foi parado volta uma
+única vez, nas duas rotas. Segunda rota, "Tentar de outro jeito": uma sessão do
+`PackageInstaller` que sempre faz a pergunta (sem `USER_ACTION_NOT_REQUIRED`
+nem `UPDATE_PACKAGES_WITHOUT_USER_ACTION`), para nada rodar sem uma tela.
+Recusa, cancelamento ou falha devolvem os serviços; "Fechar e tentar de novo"
+continua. Sem resposta do Android em 90 s após a confirmação (180 s se a
+confirmação nunca vier) a sessão oferece essa saída.
 
-Causa do travamento (hipótese, sem aparelho para provar): o instalador por
-`ACTION_VIEW` deixava o app com serviços de microfone e localização ativos
-durante a troca, e o Android segura a instalação enquanto o processo antigo não
-sai. Segunda hipótese: verificação do Play Protect em APK desconhecido na
-primeira vez, respondida do cache na segunda.
+Por que não a sessão silenciosa: na primeira execução real (`unstable.44` para
+`.45`, Android 13) ela ficou 98 s sem pergunta nem falha e a mesma atualização
+instalou normalmente pela tela do instalador. Os serviços já estavam parados,
+então a explicação que resta é o verificador de pacotes (Google Play Protect)
+levando minutos sobre um APK que nunca viu; o Android 13 deixa o verificador
+estender a espera até uma hora, e numa sessão silenciosa a tela dele não tem
+onde aparecer. Por isso o texto avisa que a conferência do Google pode levar
+alguns minutos na primeira vez, pede para manter a tela do instalador aberta e,
+se parecer travado, para voltar à Aegis e usar as outras opções.
+
+Voltar ao app com a versão antiga ainda instalada não é falha: o estado vira
+"ainda não terminou" (o Android pode estar conferindo), os serviços voltam e as
+opções aparecem. Se a instalação terminar depois, na primeira partida da versão
+nova ela é contada como sucesso (até uma hora após a entrega ao Android).
+
+Medição, sem dado pessoal, em "Última instalação": rota, segundos da entrega do
+APK ao Android até a primeira partida da versão nova, resultado (também no
+sucesso: "instalada em N s pelo instalador do Android") e, a cada volta ao app
+sem instalar, os segundos depois da entrega (até cinco).
 
 ### Fedora x86_64
 

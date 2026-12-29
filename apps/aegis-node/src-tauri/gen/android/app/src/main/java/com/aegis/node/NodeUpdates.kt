@@ -33,7 +33,7 @@ object NodeUpdates {
    if(target!=null&&(installed>=target || System.currentTimeMillis()-file.lastModified()>TimeUnit.DAYS.toMillis(7))) file.delete()
   }
  }
- fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String,route:String="session"):JSONObject {
+ fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String,route:String="installer"):JSONObject {
   var phase="verification"
   var began=false
   try {
@@ -44,7 +44,7 @@ object NodeUpdates {
   cleanup(activity)
   val current=activity.packageManager.getPackageInfo(activity.packageName,flags())
   requireUpdate(versionCode in 1..2100000000L&&versionCode>code(current),"update_version_mismatch")
-  requireUpdate(NodeUpdateInstall.begin(activity,versionCode),"update_install_busy")
+  requireUpdate(NodeUpdateInstall.begin(activity,versionCode,route),"update_install_busy")
   began=true
   val target=File(directory(activity),"aegis-update-$versionCode.apk")
   val partial=File(target.path+".part")
@@ -69,14 +69,10 @@ object NodeUpdates {
    return JSONObject().put("status","permission_required").put("message","Permita que a Aegis abra o instalador e toque em Atualizar novamente.")
   }
   phase="installer_launch"
-  // The session route first; when it cannot even be created or committed, or the person asked for it, the old route.
-  var used=route
-  if(route=="session") try{NodeUpdateInstall.commit(activity,target)}catch(_:Exception){used="installer"}
-  if(used=="installer") {
-   val intent=NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException()
-   handoff(activity,intent)
-  }
-  return JSONObject().put("status","installer_opened").put("route",used)
+  // The installer screen of Android first; the session (which asks the question itself) is the second way.
+  if(route=="session")NodeUpdateInstall.commit(activity,target)
+  else handoff(activity,NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException())
+  return JSONObject().put("status","installer_opened").put("route",route)
   }catch(failure:Exception) {
    val code=if(failure is Rejected)failure.safeCode else when(phase){
     "download"->"update_download_failed";"verification"->"update_archive_invalid"

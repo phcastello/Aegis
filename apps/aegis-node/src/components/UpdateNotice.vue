@@ -20,19 +20,18 @@ defineProps<{ updates: ReturnType<typeof useUpdates>; workActive?: boolean }>();
       <span v-else-if="updates.state.value === 'ready'">Download concluído. Instale quando terminar seu trabalho. A Aegis será reiniciada.</span>
       <span v-else-if="updates.state.value === 'permissionRequired'">Autorize a instalação pela Aegis nas configurações do Android e toque em Continuar instalação.</span>
       <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'installing'">Instalando a atualização. O Android pode levar alguns instantes e o app pode fechar sozinho. Abra de novo depois.</span>
-      <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'handed_off'">O instalador do Android foi aberto. Toque em instalar lá.</span>
+      <span v-else-if="updates.state.value === 'opened' && updates.step.value === 'handed_off'">O instalador do Android foi aberto. Toque em instalar lá e deixe essa tela aberta: na primeira vez, a verificação do Google pode levar alguns minutos. Se parecer travado, volte para a Aegis e veja as outras opções.</span>
       <span v-else-if="updates.state.value === 'opened'">Esperando sua confirmação na janela do Android.</span>
       <span v-else-if="updates.state.value === 'stalled'">{{ updates.error.value }}</span>
       <span v-else-if="updates.state.value === 'restarting'">Atualização instalada. Reiniciando a Aegis…</span>
-      <span v-else>{{ updates.error.value ?? (workActive ? 'Finalize a gravação ou a resposta antes de atualizar.' : updates.update.value?.kind === 'apk' ? 'A instalação exige sua confirmação no Android.' : 'Baixe agora e confirme a instalação quando estiver pronto.') }}</span>
+      <span v-else>{{ updates.error.value ?? (workActive ? 'Finalize a gravação ou a resposta antes de atualizar.' : updates.update.value?.kind === 'apk' ? 'A instalação abre o instalador do Android. Na primeira vez, a verificação do Google pode levar alguns minutos.' : 'Baixe agora e confirme a instalação quando estiver pronto.') }}</span>
       <small v-if="updates.browserUrl.value">Se nada funcionar, você também pode baixar a atualização pelo navegador: <a :href="updates.browserUrl.value" target="_blank" rel="noopener noreferrer">baixar o APK</a>.</small>
       <small v-if="updates.diagnostic.value">Código: {{ updates.diagnostic.value.code }}</small>
     </div>
     <div class="update-notice-actions">
-      <button v-if="updates.installerOffered.value && updates.installerFirst.value === true" :disabled="workActive" @click="updates.install('installer')">Abrir o instalador do Android</button>
       <button v-if="updates.state.value === 'available' || updates.state.value === 'error' || updates.state.value === 'permissionRequired' || updates.state.value === 'ready'" :disabled="workActive" @click="updates.install()">{{ updates.state.value === 'permissionRequired' ? 'Continuar instalação' : updates.update.value?.kind === 'apk' ? 'Baixar e instalar' : updates.readyToInstall.value ? 'Instalar e reiniciar' : 'Baixar atualização' }}</button>
       <button v-if="updates.state.value === 'stalled'" @click="updates.restartApp">Fechar e tentar de novo</button>
-      <button v-if="updates.installerOffered.value && updates.installerFirst.value === false" :disabled="workActive" @click="updates.install('installer')">Abrir o instalador do Android</button>
+      <button v-if="updates.installerOffered.value" :disabled="workActive" @click="updates.install(updates.otherRoute.value)">Tentar de outro jeito</button>
       <button v-if="updates.state.value !== 'installing' && updates.state.value !== 'restarting'" class="update-dismiss" @click="updates.dismiss">Agora não</button>
     </div>
   </aside>

@@ -8,17 +8,22 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 const kotlin = (name) => read(`src-tauri/gen/android/app/src/main/java/com/aegis/node/${name}.kt`);
 const manifest = read('src-tauri/gen/android/app/src/main/AndroidManifest.xml');
 
-test('the update goes through a PackageInstaller session, never the file viewer intent', () => {
+test('the installer screen is the first route and the session, which asks the question itself, the second', () => {
   const updates = kotlin('NodeUpdates');
   assert.doesNotMatch(updates, /ACTION_VIEW|FileProvider|package-archive/);
+  assert.match(updates, /route:String="installer"/);
+  assert.match(kotlin('NodeNotificationsPlugin'), /optString\("route","installer"\)/);
+  assert.match(read('src-tauri/src/lib.rs'), /Some\("session"\) \{ "session" \} else \{ "installer" \}/);
   const install = kotlin('NodeUpdateInstall');
-  for (const needle of ['createSession', 'openWrite', 'session.commit', 'STATUS_PENDING_USER_ACTION', 'setRequireUserAction', 'abandonSession', 'mySessions']) assert.ok(install.includes(needle), needle);
+  assert.match(install, /ACTION_VIEW/);
+  assert.doesNotMatch(install, /USER_ACTION_NOT_REQUIRED|setRequireUserAction/);
+  for (const needle of ['createSession', 'openWrite', 'session.commit', 'STATUS_PENDING_USER_ACTION', 'abandonSession', 'mySessions']) assert.ok(install.includes(needle), needle);
   assert.match(install, /FLAG_MUTABLE/, 'the status intent must be mutable so Android can add the confirmation');
   assert.match(install, /Intent\(app,NodeUpdateStatusReceiver::class\.java\)/, 'a mutable PendingIntent needs an explicit target');
 });
 
 test('manifest declares the receivers and the permissions the session route needs', () => {
-  assert.match(manifest, /UPDATE_PACKAGES_WITHOUT_USER_ACTION/);
+  assert.doesNotMatch(manifest, /UPDATE_PACKAGES_WITHOUT_USER_ACTION/);
   assert.match(manifest, /REQUEST_INSTALL_PACKAGES/);
   assert.match(manifest, /<receiver android:name="\.NodeUpdateStatusReceiver" android:exported="false" \/>/);
   assert.match(manifest, /<receiver android:name="\.NodeUpdateReplacedReceiver" android:exported="false">\s*<intent-filter>\s*<action android:name="android.intent.action.MY_PACKAGE_REPLACED" \/>/);

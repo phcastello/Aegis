@@ -60,8 +60,8 @@ object NodeUpdateInstall {
   return if(Build.VERSION.SDK_INT>=28)info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
  }
  /** False when another attempt is running. */
- fun begin(c:Context,target:Long):Boolean=synchronized(lock){
-  val next=NodeUpdateMachine.begin(load(c),target,System.currentTimeMillis())?:return false
+ fun begin(c:Context,target:Long,route:String):Boolean=synchronized(lock){
+  val next=NodeUpdateMachine.begin(load(c),target,System.currentTimeMillis(),route)?:return false
   save(c,next);true
  }
  fun phase(c:Context,phase:String){update(c){NodeUpdateMachine.phase(it,phase)}}
@@ -77,8 +77,6 @@ object NodeUpdateInstall {
   val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
   params.setAppPackageName(app.packageName)
   params.setSize(file.length())
-  // Android 12+ may skip the question when it allows a self-update; otherwise the question still comes.
-  if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
   val id=installer.createSession(params)
   try {
    check(prefs(app).edit().putInt("session",id).commit())
@@ -86,8 +84,7 @@ object NodeUpdateInstall {
     file.inputStream().use{input->session.openWrite("aegis-update.apk",0,file.length()).use{out->input.copyTo(out);session.fsync(out)}}
     synchronized(lock) {
      register(app,installer,id)
-     // Android may replace the app with no question, so the services always stop before the commit.
-     services(app).quiesce()
+     // Android asks first; the services stop when the question comes or the work starts.
      update(app){NodeUpdateMachine.committed(it,System.currentTimeMillis())}
      val flags=PendingIntent.FLAG_UPDATE_CURRENT or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
      session.commit(PendingIntent.getBroadcast(app,id,Intent(app,NodeUpdateStatusReceiver::class.java),flags).intentSender)
@@ -171,11 +168,11 @@ object NodeUpdateInstall {
   return Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
  }
- /** Back in front: still the old version after the hand-off means nothing was installed, so the services return. */
+ /** Back in front: still the old version after the hand-off means it is not installed yet, so the services return. */
  fun onResume(c:Context) {
   val app=c.applicationContext
   synchronized(lock) {
-   if(load(app).phase!="handed_off")return
+   if(load(app).phase!="handed_off"&&load(app).phase!="not_finished")return
    save(app,NodeUpdateMachine.returned(load(app),installedCode(app),System.currentTimeMillis()))
    services(app).restore()
   }

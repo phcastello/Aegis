@@ -25,7 +25,7 @@ const messages: Record<string, [UpdatePhase, string]> = {
   update_android_7: ['installer_launch', 'A atualização não é compatível com este celular.'],
   update_android_8: ['installer_launch', 'O Android demorou demais para instalar. Tente de novo.'],
   update_no_answer: ['installer_launch', 'O Android não respondeu. Feche a Aegis e abra de novo para tentar outra vez.'],
-  update_installer_returned: ['installer_launch', 'O instalador do Android foi fechado sem instalar a atualização. Tente de novo.'],
+  update_installer_returned: ['installer_launch', 'A atualização ainda não terminou. O Android pode estar conferindo o arquivo. Se não terminar, use as opções abaixo.'],
   update_installer_failed: ['installer_launch', 'Não foi possível abrir o instalador do sistema.'],
 };
 
@@ -39,6 +39,8 @@ export function updateFailure(error: unknown, fallback: UpdatePhase) {
 
 const attempts: Record<string, string> = {
   downloading: 'baixando', verifying: 'conferindo', installing: 'instalando', waiting_user: 'esperando confirmação',
-  success: 'instalada', failed: 'falhou', cancelled: 'cancelada', no_answer: 'sem resposta do Android', handed_off: 'instalador do Android aberto',
+  success: 'instalada', failed: 'falhou', cancelled: 'cancelada', no_answer: 'sem resposta do Android', handed_off: 'instalador do Android aberto', not_finished: 'ainda não terminou',
 };
 export const attemptLabel = (status: string) => attempts[status] ?? status;
+/** Seconds of the attempt; a success counts from the hand-over to Android, not from the download. */
+export const attemptSeconds = (a: { status: string; startedAt: number; committedAt: number; endedAt: number }) => Math.round((a.endedAt - (a.status === 'success' && a.committedAt ? a.committedAt : a.startedAt)) / 1000);

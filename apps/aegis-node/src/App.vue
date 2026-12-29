@@ -28,7 +28,7 @@ import WindowsPrivateJackSettings from './components/WindowsPrivateJackSettings.
 import DesktopVoiceStatus from './components/DesktopVoiceStatus.vue';
 import { CHECK_INTERVAL, useUpdates } from './composables/useUpdates';
 import { checkUpdate, androidInstallStatus } from './services/updates';
-import { attemptLabel } from './services/updateDiagnostics';
+import { attemptLabel, attemptSeconds } from './services/updateDiagnostics';
 import type { RuntimeInfo } from './services/runtime';
 import { readConversationChanges, type ConversationChangeSnapshot } from './services/conversationChanges';
 import { remindersApi } from './services/domains';
@@ -407,7 +407,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
             <span v-if="updates.checkedAt.value" class="settings-row-subtitle">Última consulta: {{ new Date(updates.checkedAt.value).toLocaleString('pt-BR') }}<span v-if="updates.diagnostic.value"> · Código: {{ updates.diagnostic.value.code }}</span></span>
           </div>
         </div>
-        <p v-if="updates.lastAttempt.value && updates.lastAttempt.value.status !== 'idle'" class="settings-status update-check-status">Última instalação: {{ new Date(updates.lastAttempt.value.startedAt).toLocaleString('pt-BR') }}, {{ attemptLabel(updates.lastAttempt.value.status) }}{{ updates.lastAttempt.value.route === 'installer' ? ' pelo instalador do Android' : '' }}{{ updates.lastAttempt.value.code ? ` (${updates.lastAttempt.value.code})` : '' }}{{ updates.lastAttempt.value.android !== undefined && updates.lastAttempt.value.android !== -100 ? `, resposta do Android: ${updates.lastAttempt.value.android}` : '' }}{{ updates.lastAttempt.value.endedAt ? `, ${Math.round((updates.lastAttempt.value.endedAt - updates.lastAttempt.value.startedAt) / 1000)} s` : '' }}</p>
+        <p v-if="updates.lastAttempt.value && updates.lastAttempt.value.status !== 'idle'" class="settings-status update-check-status">Última instalação: {{ new Date(updates.lastAttempt.value.startedAt).toLocaleString('pt-BR') }}, {{ attemptLabel(updates.lastAttempt.value.status) }}{{ updates.lastAttempt.value.status === 'success' && updates.lastAttempt.value.endedAt ? ` em ${attemptSeconds(updates.lastAttempt.value)} s` : '' }}{{ updates.lastAttempt.value.route === 'installer' ? ' pelo instalador do Android' : '' }}{{ updates.lastAttempt.value.code ? ` (${updates.lastAttempt.value.code})` : '' }}{{ updates.lastAttempt.value.android !== undefined && updates.lastAttempt.value.android !== -100 ? `, resposta do Android: ${updates.lastAttempt.value.android}` : '' }}{{ updates.lastAttempt.value.status !== 'success' && updates.lastAttempt.value.endedAt ? `, ${attemptSeconds(updates.lastAttempt.value)} s` : '' }}{{ updates.lastAttempt.value.returns?.length ? `, voltou ao app sem instalar após ${updates.lastAttempt.value.returns.join(', ')} s` : '' }}</p>
         <p v-if="updates.checkedMessage.value" class="settings-status update-check-status" role="status"><span class="settings-dot" :class="updates.diagnostic.value ? 'settings-dot--error' : updates.update.value ? 'settings-dot--warn' : 'settings-dot--ok'"></span>{{ updates.checkedMessage.value }}</p>
       </div>
       <UpdateNotice :updates="updates" :work-active="activity" />
