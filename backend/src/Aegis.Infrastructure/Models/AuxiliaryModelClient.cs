@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Aegis.Application.Llm;
 using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Models;
@@ -63,7 +64,8 @@ public sealed class AuxiliaryModelClient
                 ? CreateAnthropicRequest(prompt, key, options!.UtilityModel)
                 : CreateOpenAiRequest(prompt, key);
             using var response = await (useAnthropic ? anthropic! : openAi).SendAsync(request, ct);
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+                throw new ProviderHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
             using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var root = body.RootElement;
             var text = useAnthropic ? ReadAnthropic(root) : ReadOpenAi(root, prompt.RequireCompletedStatus);

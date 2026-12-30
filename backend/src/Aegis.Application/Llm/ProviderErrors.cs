@@ -54,6 +54,17 @@ public static class ProviderErrors
         return new ProviderError(message, errorType, audit);
     }
 
+    // The account cannot pay, whatever the status (Anthropic answers 400 for it): the same request may work elsewhere.
+    public static bool IsOutOfCredit(ProviderHttpException error)
+    {
+        var (type, message) = ReadErrorBody(error.Body);
+        return error.Status == 402 || NoCredit($"{type} {message}".ToLowerInvariant());
+    }
+
+    // Anthropic gives no code for these two 400s ("credit balance is too low" and a spend limit), only the message.
+    private static bool NoCredit(string lower) =>
+        lower.Contains("credit balance") || lower.Contains("api usage limits") || lower.Contains("insufficient_quota") || lower.Contains("billing");
+
     private static string? Cause(string lower, int? status)
     {
         if (lower.Contains("image") && lower.Contains("too many") || lower.Contains("more than 20 images") || lower.Contains("too many images"))
@@ -64,7 +75,7 @@ public static class ProviderErrors
         if (status == 413 || lower.Contains("request_too_large") || lower.Contains("prompt is too long") ||
             lower.Contains("too many tokens") || lower.Contains("context length"))
             return "A conversa ou os anexos ficaram grandes demais para o modelo. Comece outra conversa ou envie menos arquivos.";
-        if (lower.Contains("credit balance") || lower.Contains("insufficient_quota") || lower.Contains("billing"))
+        if (NoCredit(lower))
             return "A conta do provedor do modelo está sem crédito. Recarregue a conta e tente de novo.";
         if (status is 401 or 403 || lower.Contains("authentication_error") || lower.Contains("permission_error") || lower.Contains("api key"))
             return "O provedor recusou a autenticação do modelo. Avise quem cuida da instalação.";

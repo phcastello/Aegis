@@ -104,6 +104,32 @@ public sealed class ProviderRoutingTests
         Assert.Equal(attempts == 2 ? "openai" : "anthropic", failure.AuditData.Provider);
     }
 
+    [Theory]
+    [InlineData(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.", 2)]
+    [InlineData(400, "invalid_request_error", "You have reached your specified API usage limits.", 2)]
+    [InlineData(402, "billing_error", "Payment required.", 2)]
+    [InlineData(400, "invalid_request_error", "messages: at least one message is required", 1)]
+    [InlineData(400, "invalid_request_error", null, 1)]
+    public async Task AnAccountWithoutCreditSwitchesButARefusedRequestDoesNot(int status, string type, string? message, int attempts)
+    {
+        foreach (var stream in new[] { false, true })
+        {
+            var calls = new List<string>();
+            var router = Route(name => new Stub(_ =>
+            {
+                calls.Add(name);
+                throw new LlmRequestException("Refused", new(name, "mock", stream, 1, "{}", status, null, null, null),
+                    new ProviderHttpException(status, System.Text.Json.JsonSerializer.Serialize(new { type = "error", error = new { type, message } })));
+            }), "openai");
+            await Assert.ThrowsAsync<LlmRequestException>(async () =>
+            {
+                if (!stream) { await router.RespondWithToolsAsync(Request); return; }
+                await foreach (var _ in router.RespondWithToolsStreamAsync(Request)) { }
+            });
+            Assert.Equal(attempts, calls.Count);
+        }
+    }
+
     [Fact]
     public async Task DoesNotSwitchAfterCancellationOrFirstVisibleChunk()
     {

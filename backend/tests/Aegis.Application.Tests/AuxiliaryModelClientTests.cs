@@ -106,8 +106,10 @@ public sealed class AuxiliaryModelClientTests
         Assert.Equal(1, second.Count);
     }
 
-    [Fact]
-    public async Task AnthropicFallbackUsesSeparateExtractionKeyAndOriginalSchema()
+    [Theory]
+    [InlineData(503, "")]
+    [InlineData(400, """{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}""")]
+    public async Task AnthropicFallbackUsesSeparateExtractionKeyAndOriginalSchema(int status, string refusal)
     {
         var second = new Handler((request, body) =>
         {
@@ -119,7 +121,7 @@ public sealed class AuxiliaryModelClientTests
             Assert.True(format.GetProperty("strict").GetBoolean());
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { output_text = """{"candidates":[]}""" }) };
         });
-        var first = new Handler((_, _) => new(HttpStatusCode.ServiceUnavailable));
+        var first = new Handler((_, _) => new((HttpStatusCode)status) { Content = new StringContent(refusal) });
         using var open = second.Client();
         using var claude = first.Client();
         using var metrics = new AegisMetrics();

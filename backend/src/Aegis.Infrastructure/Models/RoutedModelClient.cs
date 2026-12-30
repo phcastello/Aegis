@@ -16,11 +16,13 @@ internal static class ProviderFailure
         if (error is LlmRequestException request)
         {
             if (request.PreventFallback) return false;
+            if (request.InnerException is ProviderHttpException refused && ProviderErrors.IsOutOfCredit(refused)) return true;
             if (request.AuditData.HttpStatusCode is int status) return Retryable(status);
             return request.InnerException is { } cause && IsTransient(cause, ct);
         }
         return error switch
         {
+            ProviderHttpException refused when ProviderErrors.IsOutOfCredit(refused) => true,
             HttpRequestException { StatusCode: { } status } => Retryable((int)status),
             HttpRequestException or OperationCanceledException or TimeoutException => true,
             _ => false
@@ -53,7 +55,7 @@ internal sealed class RoutedModelClient(
 
     private IAegisModelClient Fallback()
     {
-        logger.LogWarning("Transient AI provider failure. Switching from {Primary} to {Fallback} for this turn.",
+        logger.LogWarning("AI provider unavailable or out of credit. Switching from {Primary} to {Fallback} for this turn.",
             route.DefaultProvider, route.FallbackProvider);
         return resolve(route.FallbackProvider!);
     }
