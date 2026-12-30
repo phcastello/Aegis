@@ -24,18 +24,20 @@ public sealed class AuxiliaryModelClient
     private readonly AnthropicOptions? options;
     private readonly string primary = AiProviderOptions.OpenAI;
     private readonly string? fallback;
+    private readonly ProviderCreditState? credit;
 
     // Keep direct construction of the legacy OpenAI adapters (e.g. for provider-specific tests).
     internal static AuxiliaryModelClient OpenAiOnly { get; } = new();
     private AuxiliaryModelClient() { }
 
     public AuxiliaryModelClient(HttpClient anthropic, IOptions<AiProviderOptions> providers,
-        IOptions<AnthropicOptions> options)
+        IOptions<AnthropicOptions> options, ProviderCreditState? credit = null)
     {
         this.anthropic = anthropic;
         this.options = options.Value;
         primary = providers.Value.DefaultProvider;
         fallback = providers.Value.FallbackProvider;
+        this.credit = credit;
     }
 
     internal async Task<AuxiliaryResult> SendAsync(HttpClient openAi, string? openAiKey, AuxiliaryPrompt prompt,
@@ -43,11 +45,14 @@ public sealed class AuxiliaryModelClient
     {
         try
         {
-            return await SendOnceAsync(primary);
+            var result = await SendOnceAsync(primary);
+            credit?.MainAnswered();
+            return result;
         }
         catch (Exception error) when (!string.IsNullOrWhiteSpace(fallback) &&
             !string.Equals(primary, fallback, StringComparison.OrdinalIgnoreCase) && ProviderFailure.IsTransient(error, ct))
         {
+            credit?.Switched(error);
             return await SendOnceAsync(fallback!);
         }
 

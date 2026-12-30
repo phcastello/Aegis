@@ -217,14 +217,40 @@ public sealed class AuxiliaryModelClientTests
         Assert.Equal(0, second.Count);
     }
 
+    [Theory]
+    [InlineData(400, "Your credit balance is too low to access the Anthropic API.", true)]
+    [InlineData(529, "Overloaded", false)]
+    public async Task HelperCallsKeepTheCreditNotice(int status, string message, bool noticed)
+    {
+        var refused = true;
+        var claude = new Handler((_, _) => refused
+            ? new((HttpStatusCode)status) { Content = JsonContent.Create(new { type = "error", error = new { type = "invalid_request_error", message } }) }
+            : Message("ok"));
+        var openAi = new Handler((_, _) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { output_text = "ok" }) });
+        using var claudeHttp = claude.Client();
+        using var openHttp = openAi.Client();
+        var credit = new ProviderCreditState(Options.Create(new AiProviderOptions { DefaultProvider = "anthropic", FallbackProvider = "openai" }));
+        var router = Router(claudeHttp, "anthropic", "openai", credit: credit);
+        var prompt = new AuxiliaryPrompt("policy", "test", 50, "gpt-mock", "low");
+
+        await router.SendAsync(openHttp, "open-key", prompt, default);
+        Assert.Equal(1, openAi.Count);
+        Assert.Equal(noticed ? new ProviderCreditNotice("anthropic", "openai") : null, credit.Notice);
+        refused = false;
+        await router.SendAsync(openHttp, "open-key", prompt, default);
+        Assert.Equal(1, openAi.Count);
+        Assert.Null(credit.Notice);
+    }
+
     private static string UserInput(JsonElement body) =>
         body.GetProperty("messages")[0].GetProperty("content").GetString()!;
     private static JsonElement Schema(JsonElement body) =>
         body.GetProperty("output_config").GetProperty("format").GetProperty("schema");
 
-    private static AuxiliaryModelClient Router(HttpClient claude, string primary, string? fallback = null, string model = "claude-haiku-5-5") =>
+    private static AuxiliaryModelClient Router(HttpClient claude, string primary, string? fallback = null, string model = "claude-haiku-5-5",
+        ProviderCreditState? credit = null) =>
         new(claude, Options.Create(new AiProviderOptions { DefaultProvider = primary, FallbackProvider = fallback }),
-            Options.Create(new AnthropicOptions { ApiKey = "claude-key", UtilityModel = model }));
+            Options.Create(new AnthropicOptions { ApiKey = "claude-key", UtilityModel = model }), credit);
 
     private static HttpResponseMessage Message(string text, string reason = "end_turn") => new(HttpStatusCode.OK)
     {

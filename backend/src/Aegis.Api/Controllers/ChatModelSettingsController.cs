@@ -12,12 +12,14 @@ namespace Aegis.Api.Controllers;
 [Route("api/chat/model-settings")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [RequestSizeLimit(16384)]
-public sealed class ChatModelSettingsController(IChatModelSettings chatModels, IOptions<AnthropicOptions> anthropic) : ControllerBase
+public sealed class ChatModelSettingsController(IChatModelSettings chatModels, IOptions<AnthropicOptions> anthropic,
+    ProviderCreditState credit) : ControllerBase
 {
     public sealed record ChatModelRequest(string? Model, string? ReasoningEffort, Guid Revision);
     // Model and effort are the values a new text turn will use: the owner's choice, else the configured defaults.
     public sealed record ChatModelView(string Model, string ReasoningEffort, bool Saved, Guid Revision,
-        IReadOnlyList<ChatModelOption> Models, IReadOnlyList<ChatModelOption> Efforts);
+        IReadOnlyList<ChatModelOption> Models, IReadOnlyList<ChatModelOption> Efforts,
+        ProviderCreditNotice? CreditNotice);
     public sealed record ChatModelSaveResult(bool Applied, ChatModelView Settings);
 
     [HttpGet]
@@ -34,5 +36,5 @@ public sealed class ChatModelSettingsController(IChatModelSettings chatModels, I
 
     private ChatModelView View(ChatModelChoice choice) => new(
         choice.Model ?? anthropic.Value.ChatModel, choice.ReasoningEffort ?? anthropic.Value.ChatReasoningEffort,
-        choice.Model is not null, choice.Revision, ChatModelCatalog.Models, ChatModelCatalog.Efforts);
+        choice.Model is not null, choice.Revision, ChatModelCatalog.Models, ChatModelCatalog.Efforts, credit.Notice);
 }

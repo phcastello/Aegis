@@ -130,6 +130,74 @@ public sealed class ProviderRoutingTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheCreditNoticeLastsUntilTheMainProviderAnswersAgain(bool stream)
+    {
+        Exception? refusal = NoCredit();
+        var credit = Credit();
+        var router = Route(name => new Stub(_ => name == "anthropic" && refusal is not null ? throw refusal
+            : new("ok", name, "mock", ModelPurpose.Chat, [], [], null, null, new(name, "mock", stream, 1, "{}", 200, "{}", null, null))),
+            credit: credit);
+        async Task Ask(ModelToolRequest request)
+        {
+            if (!stream) { await router.RespondWithToolsAsync(request); return; }
+            await foreach (var _ in router.RespondWithToolsStreamAsync(request)) { }
+        }
+
+        Assert.Null(credit.Notice);
+        await Ask(Request);
+        Assert.Equal(new("anthropic", "openai"), credit.Notice);
+        await Ask(Request with { ContinuationProvider = "openai" });
+        Assert.NotNull(credit.Notice);
+        refusal = Unavailable(503);
+        await Ask(Request);
+        Assert.NotNull(credit.Notice);
+        refusal = null;
+        await Ask(Request);
+        Assert.Null(credit.Notice);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(429)]
+    [InlineData(503)]
+    [InlineData(529)]
+    public async Task ATemporaryFailureSwitchesWithoutACreditNotice(int? status)
+    {
+        var credit = Credit();
+        var router = Route(name => new Stub(_ => name == "anthropic" ? throw Unavailable(status)
+            : new("ok", name, "mock", ModelPurpose.Chat, [], [], null, null, new(name, "mock", false, 1, "{}", 200, "{}", null, null))),
+            credit: credit);
+        Assert.Equal("openai", (await router.RespondWithToolsAsync(Request)).Provider);
+        await foreach (var _ in router.RespondWithToolsStreamAsync(Request)) { }
+        Assert.Null(credit.Notice);
+    }
+
+    [Fact]
+    public void InstalledServicesShareOneCreditState()
+    {
+        using var services = Services("anthropic", "openai", "fake", "fake");
+        var credit = services.GetRequiredService<ProviderCreditState>();
+        credit.Switched(NoCredit());
+        Assert.Equal(new("anthropic", "openai"), credit.Notice);
+        Assert.Same(credit, services.GetRequiredService<ProviderCreditState>());
+        // Both clients take the state as an optional argument: prove the container gives it to them.
+        foreach (var client in new object[] { services.GetRequiredService<IAegisModelClient>(), services.GetRequiredService<AuxiliaryModelClient>() })
+            Assert.Contains(client.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic),
+                field => ReferenceEquals(field.GetValue(client), credit));
+    }
+
+    private static ProviderCreditState Credit() =>
+        new(Options.Create(new AiProviderOptions { DefaultProvider = "anthropic", FallbackProvider = "openai" }));
+
+    private static LlmRequestException NoCredit() => new("Refused", new("anthropic", "mock", false, 1, "{}", 400, null, null, null),
+        new ProviderHttpException(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to access the Anthropic API.\"}}"));
+
+    private static LlmRequestException Unavailable(int? status) => new("Unavailable", new("anthropic", "mock", false, 1, "{}", status, null, null, null),
+        status is int code ? new ProviderHttpException(code, "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}") : new HttpRequestException());
+
     [Fact]
     public async Task DoesNotSwitchAfterCancellationOrFirstVisibleChunk()
     {
@@ -196,9 +264,9 @@ public sealed class ProviderRoutingTests
         Assert.Equal("anthropic", (await router.RespondWithToolsAsync(Request)).Provider);
     }
 
-    private static RoutedModelClient Route(Func<string, IAegisModelClient> resolve, string? fallback = "openai") =>
+    private static RoutedModelClient Route(Func<string, IAegisModelClient> resolve, string? fallback = "openai", ProviderCreditState? credit = null) =>
         new(Options.Create(new AiProviderOptions { DefaultProvider = "anthropic", FallbackProvider = fallback }),
-            resolve, NullLogger<RoutedModelClient>.Instance);
+            resolve, NullLogger<RoutedModelClient>.Instance, credit);
 
     private sealed class Stub(Func<ModelToolRequest, ModelToolResponse> respond, bool partial = false) : IAegisModelClient
     {

@@ -78,6 +78,12 @@ resultados de ferramentas e retomadas de uma pesquisa do Claude, ficam no mesmo
 provedor. Isso evita repetir uma ação já executada, como enviar um e-mail.
 Uma chamada auxiliar independente segue a mesma configuração e tem seu próprio prazo.
 
+A troca também acontece quando a conta do provedor principal está sem crédito. Nesse caso o chat
+mostra uma linha discreta acima da barra de mensagem, como "Respondendo pela OpenAI. A Anthropic
+está sem crédito.", que some quando o principal volta a responder. O estado fica só na memória do
+servidor e chega ao aplicativo no campo `creditNotice` de `GET /api/chat/model-settings`, lido ao
+abrir ou voltar ao aplicativo e depois de cada resposta. Falhas temporárias não mostram a linha, e ela não é falada.
+
 ## Como funciona
 
 A interface `IAegisModelClient` e o `AegisToolLoop` continuam comuns. O roteador resolve

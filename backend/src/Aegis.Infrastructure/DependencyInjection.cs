@@ -154,6 +154,7 @@ public static class DependencyInjection
         if (IsAnthropicRoute(configuration))
             services.AddTransient<IModelCacheWarmer>(sp => sp.GetRequiredService<AnthropicMessagesClient>());
         services.AddTransient<Func<string, IAegisModelClient>>(sp => name => sp.GetRequiredKeyedService<IAegisModelClient>(name));
+        services.AddSingleton<ProviderCreditState>();
         services.AddTransient<IAegisModelClient, RoutedModelClient>();
 
         services.Configure<AegisTtsOptions>(options =>

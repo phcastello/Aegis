@@ -16,18 +16,25 @@ internal static class ProviderFailure
         if (error is LlmRequestException request)
         {
             if (request.PreventFallback) return false;
-            if (request.InnerException is ProviderHttpException refused && ProviderErrors.IsOutOfCredit(refused)) return true;
+            if (IsOutOfCredit(request)) return true;
             if (request.AuditData.HttpStatusCode is int status) return Retryable(status);
             return request.InnerException is { } cause && IsTransient(cause, ct);
         }
         return error switch
         {
-            ProviderHttpException refused when ProviderErrors.IsOutOfCredit(refused) => true,
+            ProviderHttpException when IsOutOfCredit(error) => true,
             HttpRequestException { StatusCode: { } status } => Retryable((int)status),
             HttpRequestException or OperationCanceledException or TimeoutException => true,
             _ => false
         };
     }
+
+    public static bool IsOutOfCredit(Exception? error) => error switch
+    {
+        ProviderHttpException refused => ProviderErrors.IsOutOfCredit(refused),
+        LlmRequestException request => IsOutOfCredit(request.InnerException),
+        _ => false
+    };
 
     private static bool Retryable(int status) => status is 408 or 429 or >= 500 and <= 599;
 }
@@ -36,7 +43,7 @@ internal static class ProviderFailure
 /// stay with the original provider, even when it was the fallback.</summary>
 internal sealed class RoutedModelClient(
     IOptions<AiProviderOptions> options, Func<string, IAegisModelClient> resolve,
-    ILogger<RoutedModelClient> logger) : IAegisModelClient
+    ILogger<RoutedModelClient> logger, ProviderCreditState? credit = null) : IAegisModelClient
 {
     private readonly AiProviderOptions route = options.Value;
 
@@ -53,8 +60,15 @@ internal sealed class RoutedModelClient(
         request.PreviousResponseId is null && request.ToolOutputs is not { Count: > 0 } &&
         ProviderFailure.IsTransient(error, ct);
 
-    private IAegisModelClient Fallback()
+    private void Answered(ModelToolRequest request)
     {
+        // A continuation pinned to the reserve says nothing about the main account.
+        if ((request.ContinuationProvider ?? route.DefaultProvider) == route.DefaultProvider) credit?.MainAnswered();
+    }
+
+    private IAegisModelClient Fallback(Exception error)
+    {
+        credit?.Switched(error);
         logger.LogWarning("AI provider unavailable or out of credit. Switching from {Primary} to {Fallback} for this turn.",
             route.DefaultProvider, route.FallbackProvider);
         return resolve(route.FallbackProvider!);
@@ -65,12 +79,14 @@ internal sealed class RoutedModelClient(
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return await Primary(request).RespondWithToolsAsync(request, cancellationToken);
+            var response = await Primary(request).RespondWithToolsAsync(request, cancellationToken);
+            Answered(request);
+            return response;
         }
         catch (Exception error) when (CanSwitch(request, error, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return await Fallback().RespondWithToolsAsync(request, cancellationToken);
+            return await Fallback(error).RespondWithToolsAsync(request, cancellationToken);
         }
     }
 
@@ -81,23 +97,26 @@ internal sealed class RoutedModelClient(
         // Only opening the stream is eligible. Never replay after text, status, tools or speech.
         IAsyncEnumerator<ModelToolStreamChunk>? stream = null;
         bool hasItem;
+        Exception? failure = null;
         try
         {
             stream = Primary(request).RespondWithToolsStreamAsync(request, cancellationToken).GetAsyncEnumerator(cancellationToken);
             hasItem = await stream.MoveNextAsync();
+            Answered(request);
         }
         catch (Exception error)
         {
             if (stream is not null) await stream.DisposeAsync();
             if (!CanSwitch(request, error, cancellationToken)) throw;
             stream = null;
+            failure = error;
             hasItem = false;
         }
 
         if (stream is null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await foreach (var chunk in Fallback().RespondWithToolsStreamAsync(request, cancellationToken))
+            await foreach (var chunk in Fallback(failure!).RespondWithToolsStreamAsync(request, cancellationToken))
                 yield return chunk;
             yield break;
         }

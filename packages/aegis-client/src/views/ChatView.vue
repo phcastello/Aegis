@@ -20,6 +20,7 @@ import ConversationMenu from '../components/ConversationMenu.vue';
 import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
+import { creditNoticeText } from '../services/chatModelSettings';
 import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
 import { draftSaver, loadDraft } from '../services/draftStore';
 import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, oversizedImage, pickedFile, releaseAttachment, sentPreviewUrl, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
@@ -39,6 +40,7 @@ import {
   getConversation,
   getPrimaryConversation,
   getProactiveActivity, getProactiveMessages, markProactiveRead,
+  getChatModelSettings,
   getConversations,
   getEmailStatus,
   getHealth,
@@ -1325,9 +1327,21 @@ function resetConversationChanges(): void {
   for (const timer of backgroundPolls.values()) clearTimeout(timer);
   backgroundPolls.clear();
 }
+const creditNotice = ref('');
+let creditNoticeRead = 0;
+// Read on opening, on return to the app and after each answer. A failed read keeps the line as it was.
+async function refreshCreditNotice(): Promise<void> {
+  const read = ++creditNoticeRead;
+  try {
+    const text = creditNoticeText(await getChatModelSettings());
+    if (read === creditNoticeRead) creditNotice.value = text;
+  } catch { /* The next answer reads it again. */ }
+}
+
 function conversationChanged(id: string, awaitTitle = true, refreshAfterTurn = false): void {
   if (deletedConversations.has(id)) return;
   if (refreshAfterTurn || conversationId.value === id || researchByConversation.has(id)) void refreshResearchJobs(id, refreshAfterTurn);
+  if (refreshAfterTurn) void refreshCreditNotice();
   conversationSync.invalidate(id);
   clearTimeout(conversationSyncTimer);
   conversationSyncTimer = setTimeout(flushConversationChanges, 120);
@@ -1470,7 +1484,11 @@ function scheduleConversationHeadSync(immediate = false): void {
   }, immediate ? 0 : foreground ? 15000 : 5000);
 }
 
-function conversationHeadForeground(): void { scheduleConversationHeadSync(true); schedulePushRecovery(); }
+function conversationHeadForeground(): void {
+  scheduleConversationHeadSync(true);
+  schedulePushRecovery();
+  if (document.visibilityState === 'visible') void refreshCreditNotice();
+}
 watch(() => props.conversationPushActive, active => {
   if (active) {
     for (const timer of historyRefreshTimers.values()) clearTimeout(timer);
@@ -1890,6 +1908,7 @@ async function handleSubmit(resendId?: string): Promise<void> {
         activeTurns.delete(turnId);
         if (files.length) conversationChanged(id, false);
         void refreshResearchJobs(id, true);
+        void refreshCreditNotice();
         if (owner.toolState === 'completed' || owner.toolState === 'failed') {
           showToolStatus(owner.toolMessage ?? '', owner.toolState, owner, owner.researchActive);
         } else if (owner.researchActive && owner.researchSites.size) {
@@ -2612,6 +2631,7 @@ onMounted(() => {
   void voice.refreshStatus();
   void transcription.refreshStatus();
   void checkServerHealth();
+  void refreshCreditNotice();
 });
 
 onBeforeUnmount(() => {
@@ -2818,6 +2838,7 @@ onBeforeUnmount(() => {
           <button type="button" aria-label="Cancelar edição" title="Cancelar edição" :disabled="!!sentEdit" @click="cancelEdit">×</button>
         </div>
         <p v-if="spokenActionFeedback && spokenActionFeedback.conversationId === conversationId" class="composer-hint" role="status">{{ spokenActionFeedback.text }}</p>
+        <p v-if="creditNotice" class="composer-credit" role="status">{{ creditNotice }}</p>
         <div class="composer-box" :class="{ 'composer-box--with-files': composerFiles.length }">
           <ul v-if="composerFiles.length" class="attachment-previews" :inert="!!sentEdit" aria-label="Anexos da mensagem">
             <AttachmentPreview v-for="(file, index) in composerFiles" :key="file.localId" :file="file"

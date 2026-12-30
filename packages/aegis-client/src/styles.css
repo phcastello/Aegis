@@ -1495,6 +1495,14 @@ button:disabled {
   cursor: pointer;
 }
 
+.composer-credit {
+  margin: 0;
+  padding-left: 7px;
+  color: var(--quiet);
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
+
 .composer-hint {
   padding-left: 7px;
   color: var(--quiet);

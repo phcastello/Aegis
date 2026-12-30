@@ -10,6 +10,16 @@ export interface ChatModelSettings {
   revision: string;
   models: ChatModelOption[];
   efforts: ChatModelOption[];
+  // Present while the reserve provider answers because the main one has no credit. Older servers do not send it.
+  creditNotice?: { outOfCredit: string; answering: string } | null;
+}
+
+const PROVIDER_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI' };
+
+export function creditNoticeText({ creditNotice }: Pick<ChatModelSettings, 'creditNotice'>): string {
+  if (!creditNotice) return '';
+  const name = (id: string) => PROVIDER_NAMES[id] ?? id;
+  return `Respondendo pela ${name(creditNotice.answering)}. A ${name(creditNotice.outOfCredit)} está sem crédito.`;
 }
 
 export interface ChatModelSaveResult {

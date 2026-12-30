@@ -86,7 +86,8 @@ public sealed class ChatModelChoiceTests
         await using var db = new AegisDbContext(database);
         await db.Database.EnsureCreatedAsync();
         var settings = new OwnerChatModelStore(db, Options.Create(new AnthropicOptions()));
-        var controller = new ChatModelSettingsController(settings, Options.Create(new AnthropicOptions()));
+        var credit = new ProviderCreditState(Options.Create(new AiProviderOptions { DefaultProvider = "anthropic", FallbackProvider = "openai" }));
+        var controller = new ChatModelSettingsController(settings, Options.Create(new AnthropicOptions()), credit);
         var revision = (await settings.ReadAsync(default)).Revision;
 
         Assert.IsType<BadRequestObjectResult>((await controller.Put(new("gpt-6.1-terra", "low", revision), default)).Result);
@@ -99,6 +100,9 @@ public sealed class ChatModelChoiceTests
         var fresh = await controller.Get(default);
         Assert.Equal("high", fresh.ReasoningEffort);
         Assert.True(fresh.Saved);
+        Assert.Null(fresh.CreditNotice);
+        credit.Switched(new ProviderHttpException(402, "{}"));
+        Assert.Equal(new("anthropic", "openai"), (await controller.Get(default)).CreditNotice);
 
         var stale = Saved(await controller.Put(new("claude-haiku-5-5", "low", revision), default));
         Assert.False(stale.Applied);
