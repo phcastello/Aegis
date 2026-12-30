@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "highWaterMark": 10000044,
+  "highWaterMark": 10000045,
   "reservations": [
     {
       "schema": 2,
@@ -3880,6 +3880,38 @@
       "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
       "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
       "versionCode": 10000044
+    },
+    {
+      "schema": 2,
+      "sha": "8d576a129051dbea565bf1e92d0206a6e35570f0",
+      "branch": "feat/v0.10.0-calibration",
+      "number": 50,
+      "platform": "both",
+      "version": "0.10.0-unstable.50",
+      "kind": "normal",
+      "sourceCommit": "8d576a129051dbea565bf1e92d0206a6e35570f0",
+      "sourceVersion": "0.10.0",
+      "compatibility": {
+        "api": 1,
+        "nodeData": 1
+      },
+      "fedora": true,
+      "deployment": {
+        "sourceCommit": "8d576a129051dbea565bf1e92d0206a6e35570f0",
+        "backend": "a6fd4d6242b9f4af8d585c43e679bb9850459970",
+        "pwa": "27d49b2247297eb7da4c8f5b7b26eefbb7c119d4",
+        "compatibility": {
+          "api": 1,
+          "nodeData": 1
+        }
+      },
+      "publishedAt": "2026-12-30T10:48:52.380Z",
+      "repository": "phcastello/Aegis",
+      "runId": "52734161114",
+      "runAttempt": 1,
+      "controlSha": "ce49c13fcdbf2d9cbe8c3cf0501ad1a293acfd7a",
+      "limits": "Authorized development publication; deployment contracts prepared before dispatch. No physical acceptance.",
+      "versionCode": 10000045
     }
   ],
   "recommended": {
