@@ -147,6 +147,18 @@ public sealed class AttachImageToolTests
     }
 
     [Fact]
+    public void ParallelToolsKeepEveryFileTheyPublish()
+    {
+        for (var round = 0; round < 50; round++)
+        {
+            var artifacts = new ScriptArtifacts();
+            Parallel.For(0, 200, index => artifacts.PublishImage($"{index}.png", Guid.NewGuid(), "https://example.com/foto"));
+            // All 200 names are there, so not even one more file fits.
+            Assert.Throws<ArgumentException>(() => artifacts.CheckFileCount([]));
+        }
+    }
+
+    [Fact]
     public async Task DiscardsStagedImageWhenTheAnswerFailsAfterIt()
     {
         using var handler = new ScriptedHandler(_ => Image(Png));
