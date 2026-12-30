@@ -57,10 +57,11 @@ const traceText: Record<string, (a: string) => string> = {
   verifier_timeout: (a) => a === 'unreadable' ? 'Tempo do verificador de pacotes: o Android não deixa ler' : `Tempo do verificador de pacotes: ${a} ms`,
   verifier_default_response: (a) => a === 'unreadable' ? 'Resposta padrão do verificador: o Android não deixa ler' : `Resposta padrão do verificador: ${a}`,
 };
-/** One plain line per recorded step, with the seconds since the last hand-over to Android. */
+/** One plain line per recorded step, with the seconds since the last hand-over to Android; nothing if it never got there. */
 export function traceLines(trace: [number, string, string][] | undefined): string[] {
-  let zero = trace?.[0]?.[0] ?? 0;
-  return (trace ?? []).map(([t, event, arg]) => {
+  if (!trace?.some(([, event]) => event === 'handover')) return [];
+  let zero = trace[0][0];
+  return trace.map(([t, event, arg]) => {
     if (event === 'handover') zero = t;
     let text = traceText[event]?.(arg);
     const check = /^check_(\d+)$/.exec(event);
