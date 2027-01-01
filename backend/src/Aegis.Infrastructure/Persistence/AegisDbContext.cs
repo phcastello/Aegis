@@ -252,6 +252,7 @@ public sealed class AegisDbContext(
     public DbSet<LlmRequestAudit> LlmRequestAudits => Set<LlmRequestAudit>();
 
     public DbSet<WebSearchUsageEntry> WebSearchUsage => Set<WebSearchUsageEntry>();
+    public DbSet<ModelUsageEntry> ModelUsage => Set<ModelUsageEntry>();
 
     public DbSet<NodeMusicTest> NodeMusicTests => Set<NodeMusicTest>();
 
@@ -1036,6 +1037,17 @@ public sealed class AegisDbContext(
             entity.Property(item => item.FirstObservedAt).IsRequired();
             entity.Property(item => item.LastObservedAt).IsRequired();
             entity.HasIndex(item => item.FirstObservedAt);
+        });
+
+        modelBuilder.Entity<ModelUsageEntry>(entity =>
+        {
+            entity.ToTable("model_usage");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedOnAdd();
+            entity.Property(item => item.Purpose).HasMaxLength(40).IsRequired();
+            entity.Property(item => item.Provider).HasMaxLength(20).IsRequired();
+            entity.Property(item => item.Model).HasMaxLength(80).IsRequired();
+            entity.HasIndex(item => item.At);
         });
 
         modelBuilder.Entity<LlmRequestAudit>(entity =>

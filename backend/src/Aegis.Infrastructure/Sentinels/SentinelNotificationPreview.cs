@@ -127,7 +127,7 @@ internal sealed class SentinelNotificationPreviewGenerator(HttpClient http, IOpt
                 additionalProperties = false
             };
             var prompt = new AuxiliaryPrompt(Instructions, summary, 128, Model, "none",
-                "sentinel_notification_preview", schema, RequireCompletedStatus: true);
+                "sentinel_notification_preview", schema, RequireCompletedStatus: true, Purpose: "preview");
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(http, options.Value.ApiKey, prompt, timeout.Token);
             return result.Text is null ? null : SentinelNotificationPreview.Parse(result.Text, summary);

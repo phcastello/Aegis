@@ -134,7 +134,7 @@ public sealed class OpenAiMemoryClaimExtractionClient(HttpClient http, MemoryAut
         try
         {
             var prompt = new AuxiliaryPrompt(policy, JsonSerializer.Serialize(payload, JsonOptions),
-                maxTokens, options.Model, options.ReasoningEffort, name, schema, CacheInstructions: true, Careful: careful);
+                maxTokens, options.Model, options.ReasoningEffort, name, schema, CacheInstructions: true, Careful: careful, Purpose: "memory_learning");
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(http, options.ApiKey, prompt, timeout.Token);
             metrics.MemoryExtractionInputTokens.Add(result.InputTokens);

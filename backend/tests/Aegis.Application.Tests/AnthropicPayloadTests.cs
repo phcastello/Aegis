@@ -363,6 +363,19 @@ public sealed class AnthropicPayloadTests
         Assert.Equal(ContextText + "\n\n" + OriginText, messages[4].GetProperty("content").GetString());
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(4, true)]
+    public void OnlyACallWithLaterRoundsAsksForTheEndOfRequestCacheEntry(int rounds, bool entry)
+    {
+        var request = new ModelToolRequest(new ModelRequest("", "pedido atual", InputItems: Turn(ContextText)) { StableInputCount = 4 },
+            [], MaxIterations: rounds, InputItems: [.. Turn(ContextText), Dev(GuideText)]);
+        var body = Json(AnthropicPayload.Create(request, new AnthropicOptions(), stream: false));
+        Assert.Equal(entry, body.TryGetProperty("cache_control", out _));
+        // The fixed prefix is cached either way.
+        Assert.Equal("ephemeral", body.GetProperty("system")[0].GetProperty("cache_control").GetProperty("type").GetString());
+    }
+
     [Fact]
     public void LaterRoundsOfTheTurnKeepTheSameSystemAndHistoryBytes()
     {

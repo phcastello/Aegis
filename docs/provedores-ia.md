@@ -136,6 +136,53 @@ curto: 35 mil tokens de ferramentas e identidade já eram lidos do cache. Os cer
 turno grava apenas a troca anterior (cerca de 350 tokens). A entrada dura 5 minutos
 sem uso. Trocar o catálogo de ferramentas entre rodadas ainda invalida o cache daquela rodada.
 
+As chamadas que declaram uma única rodada (`MaxIterations: 1`, como a resposta de recusa) não pedem a
+entrada no fim do pedido, que nunca seria lida e custa 25% a mais que a entrada comum.
+
+### Uso e custo de IA
+
+Quase toda chamada paga a um modelo deixa uma linha em `model_usage`: quando, para quê
+(`chat`, `voice`, `voice_judge`, `voice_warm`, `research`, `sentinel_*`, `reminder_intervention`,
+`preview`, `title`, `memory_learning`, `embedding`, `refusal`), provedor, modelo, tokens de
+entrada (sem cache), leitura de cache, gravação de cache, saída, buscas e se deu certo.
+Nenhum texto e nenhum identificador de conteúdo. A resposta de recusa tem finalidade própria
+(`refusal`) e uma única rodada. Uma gravação que falha apenas registra o tipo do erro; a resposta segue.
+As linhas com mais de 13 meses saem uma vez por dia.
+
+Chamada interrompida (o proprietário aperta parar, estouro de tempo, erro de rede ou evento `error`
+do fluxo) deixa uma linha com `Succeeded=false`. No Claude, ela leva as contagens que o provedor já
+tinha enviado em `message_start` (entrada, leitura e gravação de cache); se nada chegou, ou nos
+clientes OpenAI e auxiliares, que só recebem a contagem no fim, a linha tem zeros. Uma resposta HTTP de
+erro também deixa a linha vazia.
+
+Não deixam linha:
+
+- a transcrição de voz (o código não conhece o tamanho cobrado);
+- o aquecimento de cache da voz (`WarmAsync`) que falha ou é cancelado, e a chamada de incorporação
+  (`embedding`) que falha;
+- a resposta de recusa que falha ou estoura o tempo (a chamada de recusa bem-sucedida deixa linha);
+- uma resposta 200 cujo corpo não traz o bloco `usage`;
+- a gravação que não termina: a linha é escrita fora do caminho da resposta, com limite de 5 segundos,
+  e falha em silêncio se o banco não responde;
+- chamadas feitas antes desta versão.
+
+Uma resposta 200 que o código não consegue ler deixa uma linha vazia e com falha, mesmo que o
+provedor tenha cobrado. Os nomes seguem as
+[convenções GenAI do OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-metrics/)
+(`input`, `output`, leitura e criação de cache), em uma tabela bem menor do que a do
+[LiteLLM](https://docs.litellm.ai/docs/proxy/spend_logs) ou do [Langfuse](https://langfuse.com/docs/model-usage-and-cost).
+
+A tabela de preços está em `ModelPricing`, com o link e a data da fonte. Só modelos conhecidos
+pelo nome exato (com ou sem sufixo de data) têm preço: um modelo novo, mesmo de uma família
+conhecida, mostra os tokens e fica sem preço até alguém ler a página de preços. O preço do
+Haiku 5.5 vale até 100 mil tokens de entrada por pedido; acima disso o valor real é maior e a
+estimativa fica abaixo. O total é sempre uma estimativa.
+A tela Configurações, Uso de IA mostra hoje, 7 e 30 dias por finalidade. Não avisa nem limita.
+
+Cache de 1 hora: estudado e descartado. O saldo medido era de cerca de US$ 0,52 em 14 dias e uma
+troca do catálogo de ferramentas entre a busca e a pesquisa nativa (cerca de US$ 0,045 a 0,09 por
+turno) consumia o ganho; todo o cache continua no tempo padrão de 5 minutos.
+
 Para integrar outro provedor, registre um novo cliente e suas opções, valide a rota
 e implemente os formatos auxiliares e capacidades que ele oferecer. Novos provedores
 devem passar pelos testes de cancelamento, privacidade, continuidade e ferramentas.

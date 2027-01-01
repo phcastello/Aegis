@@ -76,6 +76,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, BackgroundWorkStatusTool>();
         services.AddHostedService<ResearchWorker>();
         services.AddSingleton<IWebSearchUsageRecorder, WebSearchUsageRecorder>();
+        services.AddSingleton<IModelUsageLedger, ModelUsageLedger>();
 
         services.Configure<OpenAIOptions>(options =>
         {

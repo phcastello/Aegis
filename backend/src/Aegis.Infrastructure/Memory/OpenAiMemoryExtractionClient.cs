@@ -59,7 +59,7 @@ public sealed class OpenAiMemoryExtractionClient(HttpClient http, MemoryAutomati
         {
             var prompt = new AuxiliaryPrompt(Policy, JsonSerializer.Serialize(contextPayload, JsonOptions),
                 options.MaxOutputTokens, options.Model, options.ReasoningEffort, "aegis_memory_extraction",
-                OutputSchema, CacheInstructions: true);
+                OutputSchema, CacheInstructions: true, Purpose: "memory_learning");
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(http, options.ApiKey, prompt, timeout.Token);
             metrics.MemoryExtractionInputTokens.Add(result.InputTokens);

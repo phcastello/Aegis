@@ -638,6 +638,11 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn("build-backend", host.events)
         self.assertNotIn("backup", host.events)
 
+    def test_usage_ledger_migration_is_registered_with_its_exact_bytes(self):
+        name = "20270101024443_AddModelUsage"
+        path = Path(__file__).resolve().parents[1] / f"backend/src/Aegis.Infrastructure/Migrations/{name}.cs"
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), dev.SAFE_MIGRATIONS[name])
+
     def test_migration_review_binds_exact_bytes_not_name_or_keyword(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

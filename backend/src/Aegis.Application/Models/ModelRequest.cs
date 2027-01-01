@@ -22,4 +22,11 @@ public sealed record ModelRequest(
 
     /// <summary>Owner-facing turn or owner's background research: a provider refusal is answered by another model. Other callers leave it false.</summary>
     public bool AnswerRefusals { get; init; }
+
+    /// <summary>Why the call is made, for the usage ledger only. Unset: the "purpose" metadata, else voice or chat.</summary>
+    public string? Use { get; init; }
+
+    public string UsePurpose =>
+        Use ?? (Metadata is not null && Metadata.TryGetValue("purpose", out var tag) && !tag.Equals("Chat", StringComparison.OrdinalIgnoreCase)
+            ? tag : Voice ? "voice" : "chat");
 }

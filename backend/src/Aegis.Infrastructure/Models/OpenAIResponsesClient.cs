@@ -22,7 +22,8 @@ public sealed class OpenAIResponsesClient(
     IOptions<OpenAIOptions> options,
     AegisMetrics metrics,
     ILogger<OpenAIResponsesClient> logger,
-    IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
+    IWebSearchUsageRecorder? webSearchUsage = null,
+    IModelUsageLedger? ledger = null) : IAegisModelClient
 {
     private const string Provider = "openai";
     private const string FinalAnswerPhase = "final_answer";
@@ -39,6 +40,7 @@ public sealed class OpenAIResponsesClient(
         CancellationToken cancellationToken = default)
     {
         var model = ChooseModel();
+        var call = new ModelUsageCall(ledger, request.Request.UsePurpose, Provider, model);
         var payload = CreateRequestPayload(
             request.Request with { Purpose = ModelPurpose.Chat },
             model,
@@ -73,12 +75,13 @@ public sealed class OpenAIResponsesClient(
             if (!response.IsSuccessStatusCode)
             {
                 await usageCollector.ObserveFailureBodyAsync(responseBody);
+                call.Abandon();
                 throw new InvalidOperationException($"Model tool request failed with HTTP {httpStatusCode}.");
             }
 
             using var document = JsonDocument.Parse(responseBody);
             await usageCollector.ObserveResponseAsync(document.RootElement);
-            RecordUsage(document.RootElement);
+            RecordUsage(document.RootElement, request.Request.UsePurpose, call);
             var content = ExtractOutputText(document.RootElement);
             var toolCalls = ExtractToolCalls(document.RootElement);
             stopwatch.Stop();
@@ -120,11 +123,31 @@ public sealed class OpenAIResponsesClient(
                 responseBody,
                 stopwatch.ElapsedMilliseconds);
         }
+        finally
+        {
+            // Stop, timeout or transport error after the request left: still one (empty) row.
+            call.Abandon();
+        }
     }
 
     public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(
         ModelToolRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var call = new ModelUsageCall(ledger, request.Request.UsePurpose, Provider, ChooseModel());
+        try
+        {
+            await foreach (var chunk in StreamAsync(request, call, cancellationToken)) yield return chunk;
+        }
+        finally
+        {
+            call.Abandon();
+        }
+    }
+
+    private async IAsyncEnumerable<ModelToolStreamChunk> StreamAsync(
+        ModelToolRequest request, ModelUsageCall call,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var model = ChooseModel();
         var payload = CreateRequestPayload(
@@ -180,6 +203,7 @@ public sealed class OpenAIResponsesClient(
             {
                 responseBody.Append(await response.Content.ReadAsStringAsync(cancellationToken));
                 await usageCollector.ObserveFailureBodyAsync(responseBody.ToString());
+                call.Abandon();
                 throw new InvalidOperationException($"Model tool stream request failed with HTTP {httpStatusCode}.");
             }
         }
@@ -405,7 +429,7 @@ public sealed class OpenAIResponsesClient(
         }
 
         var toolCalls = ExtractToolCalls(completedResponse.Value);
-        RecordUsage(completedResponse.Value);
+        RecordUsage(completedResponse.Value, request.Request.UsePurpose, call);
         if (toolCalls.Count == 0 && emittedContent.Length == 0)
         {
             var finalText = ExtractOutputText(completedResponse.Value);
@@ -500,8 +524,9 @@ public sealed class OpenAIResponsesClient(
         return request;
     }
 
-    private void RecordUsage(JsonElement response)
+    private void RecordUsage(JsonElement response, string purpose, ModelUsageCall call)
     {
+        call.Finish();
         if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
         static long Read(JsonElement parent, string name) =>
             parent.TryGetProperty(name, out var value) && value.TryGetInt64(out var count) ? count : 0;
@@ -520,6 +545,9 @@ public sealed class OpenAIResponsesClient(
             metrics.LlmCacheWriteTokens.Add(cacheWriteTokens);
         }
         var responseModel = response.TryGetProperty("model", out var model) ? model.GetString() : null;
+        // OpenAI's input count includes the cached part; the ledger keeps the parts apart.
+        ledger?.Record(new(purpose, Provider, responseModel ?? "", Math.Max(0, inputTokens - cachedTokens - cacheWriteTokens), cachedTokens,
+            cacheWriteTokens, outputTokens));
         logger.LogInformation("OpenAI usage {Model}: {InputTokens} input, {CachedInputTokens} cached, {CacheWriteTokens} cache write, {OutputTokens} output tokens.",
             responseModel, inputTokens, cachedTokens, cacheWriteTokens, outputTokens);
     }
