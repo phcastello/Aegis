@@ -10,7 +10,7 @@ O TTS de produção não foi alterado; seu acesso administrativo está pendente.
 
 O trabalho começou no HEAD remoto atualizado de `feat/v0.8.0-hands-free`,
 `3c04ea255ec9cfbb05124c5e830f9305fd0e3340`, na worktree
-`/home/phc/Aegis-hands-free`. A worktree original e suas alterações foram
+`~/Aegis-hands-free`. A worktree original e suas alterações foram
 preservadas. `git diff f916703 3c04ea2 -- backend` estava vazio.
 
 | Componente antes dos testes | Fonte/identidade observada |
@@ -44,7 +44,7 @@ consumiu aproximadamente API 268 MiB, PostgreSQL 65 MiB, Qdrant 209 MiB e
 Neo4j 614 MiB em uma observação; isso não é um perfil de pico.
 
 Endpoints usados: API real em `http://127.0.0.1:8090`, proxy habitual
-`https://aegis.phcastello.com`, TTS privado `http://10.1.1.47:8001`, provedores
+`https://aegis.phcastello.com`, TTS privado `http://localhost:8001`, provedores
 OpenAI e ElevenLabs já configurados. APIs de benchmark usaram portas efêmeras
 somente em loopback. Configuração efetiva, imagens, endpoints e logs completos
 sem exposição de credenciais ficaram privadamente em
@@ -389,7 +389,7 @@ ela continua compatível. O procedimento abaixo está documentado, **não execut
 
 ```sh
 docker compose -p aegis \
-  -f /home/phc/.local/state/aegis/publish-dev/20261031T184053Z-c8dc04ca/previous.compose.private.json \
+  -f ~/.local/state/aegis/publish-dev/20261031T184053Z-c8dc04ca/previous.compose.private.json \
   up -d --no-deps --no-build aegis-api
 docker exec aegis-pwa nginx -s reload
 ```

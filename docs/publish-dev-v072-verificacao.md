@@ -19,7 +19,7 @@ PWA ou aplicativos, e uma reexecução sem componentes pendentes.
 | Migration necessária | `20261022133709_ReminderInterventions`, já registrada; nenhuma reaplicação na instalação real |
 
 O acesso utilizado foi o socket Docker local no servidor privado. O projeto
-Compose continua `aegis`, originado em `/home/phc/Aegis/docker-compose.yml` e seu
+Compose continua `aegis`, originado em `~/Aegis/docker-compose.yml` e seu
 override operacional. O orquestrador mantém uma composição privada resolvida por
 execução, com imagens fixadas e os mesmos ambientes/mounts. Não muda o checkout
 original com alterações do proprietário. Não abriu SSH, Docker TCP ou portas de
@@ -27,7 +27,7 @@ banco, não instalou runner e não alterou credenciais, volumes ou identidades.
 PostgreSQL, Qdrant e Neo4j mantiveram os mesmos containers, sem reinício.
 
 O proxy existente é Nginx Proxy Manager: `aegis.phcastello.com` encaminha para
-`10.1.1.22:5173`. O HTTPS externo e a API direta responderam 200. Os bytes de
+`<host>:5173`. O HTTPS externo e a API direta responderam 200. Os bytes de
 `index.html` e `sw.js` servidos por HTTPS conferem com a PWA em execução, e o
 service worker tem `Cache-Control: no-cache`. O teste de upgrade em Chromium
 preservou fila de ações e dados do usuário em fixtures.

@@ -1,6 +1,6 @@
 # v0.10.0: Glad You Didn't Ask
 
-Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.50` (2026-12-30, commit `8d576a12`, Android, Windows e Fedora). A última estável é a v0.9.0 (2026-11-29). "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
+Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.51` (2027-01-01, commit `5ebf2a86`, Android, Windows e Fedora). A última estável é a v0.9.0 (2026-11-29). "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
 
 | Etapa | O que é | Situação |
 | --- | --- | --- |
@@ -23,8 +23,8 @@ Nada abaixo foi feito. Marque cada item na hora. Os itens com **(proprietário)*
 
 ### Antes
 
-1. **(proprietário)** Confirmar o número 0.10.0 e o codinome "Glad You Didn’t Ask". Ambos já constam em `releaseIdentity.ts` e `package.json`; o `AGENTS.md` exige a confirmação dele.
-2. **(proprietário)** Decidir a revisão jurídica da cláusula de atribuição, da permissão para Google Play Services e Firebase e dos avisos de terceiros dos instaladores (pendência em [licenciamento](../licenciamento.md)). Sem isso o lançamento não sai.
+1. Número 0.10.0 e codinome "Glad You Didn’t Ask": confirmados pelo proprietário em 2027-01-01; constam em `releaseIdentity.ts` e `package.json`.
+2. Licença decidida em 2027-01-01: todos os direitos reservados, sem licença concedida, código público só para leitura ([licenciamento](../licenciamento.md)).
 3. **(proprietário)** Homologar em aparelho o que falta: Fedora físico, lembretes falados, proatividade, mãos livres com música e volume zero, atualização do Android com "Tentar de novo" (`unstable.50` para a seguinte), agenda com conta Google real.
 4. Integrar a `main` na branch de desenvolvimento (um commit novo da `main`, `ce49c13`; cinco arquivos em conflito, solução descrita no relatório do ensaio). Fazer por merge, nunca por rebase nem reescrevendo o histórico. Precisa de autorização do proprietário.
 5. Rodar a suíte completa na branch integrada: `npm run check`, `npm test`, `npm run test:release` em `apps/aegis-node`, `npm test` do gateway, `dotnet test backend/Aegis.sln`, testes Android e Rust, `node scripts/check-docs.mjs`.
@@ -45,4 +45,4 @@ Nada abaixo foi feito. Marque cada item na hora. Os itens com **(proprietário)*
 14. Excluir do GitHub as páginas e os assets das pré-releases `unstable`, inclusive sobras de linhas anteriores. Preservar tags Git, histórico, o ledger de distribuição, as releases estáveis e os assets dos feeds vigentes. Conferir os feeds e os instaladores de novo.
 15. Atualizar este roadmap e o Trello com a situação final.
 
-Prontas e ainda não publicadas em 2027-01-01: a tela "Uso de IA", a tela "Gravar chamadas" e os testes que faltavam. As escolhas do período estão no [registro de decisões](registro-de-decisoes.md).
+A tela "Uso de IA", a tela "Gravar chamadas" e os testes que faltavam entraram na `unstable.51`. As escolhas do período estão no [registro de decisões](registro-de-decisoes.md).

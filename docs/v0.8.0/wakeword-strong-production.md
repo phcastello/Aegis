@@ -12,7 +12,7 @@ reescrever seus resultados históricos.
 
 Branch isolada `feat/v0.8.0-wakeword-strong-production`, base `cd35c3f` de
 `feat/v0.8.0-hands-free-polish`. Worktree
-`/home/phc/Aegis-wakeword-strong-production`. As outras branches e alterações
+`~/Aegis-wakeword-strong-production`. As outras branches e alterações
 locais foram preservadas. O polish de continuidade de dez segundos, painel,
 sincronização e coleta de ativações permanece na base.
 
@@ -55,7 +55,7 @@ recriação do Node ou desinstalação.
 
 Arquivos preparados no servidor, em diretório 0700 e arquivos 0600:
 
-`/home/phc/.cache/aegis-wakeword-strong-production/transfer/`
+`~/.cache/aegis-wakeword-strong-production/transfer/`
 
 - `aegis-strong-epoch02.int8.tflite`: novo modelo para importar.
 - `aegis-baseline-rollback.int8.tflite`: baseline intacto para retorno.

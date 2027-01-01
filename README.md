@@ -1,10 +1,10 @@
-# Aegis v0.9.0 — Thinking Outside
+# Aegis v0.10.0 — Glad You Didn’t Ask
 
 Aegis é uma assistente pessoal desenvolvida para uso próprio, com foco em privacidade, controle e uma personalidade própria. Reúne conversa por texto e voz, memória, integrações com Google, lembretes e ações nos dispositivos pareados.
 
 O backend e os dados são administrados pelo proprietário. Os modelos de linguagem são acessados por API; a Aegis não é uma IA inteiramente local nem um serviço público de cadastro.
 
-**Versão estável.** [Notas da v0.9.0](https://github.com/phcastello/Aegis/releases/tag/v0.9.0)
+**Versão estável.** [Notas da v0.10.0](docs/v0.10.0/notas-da-versao.md) e [página da release](https://github.com/phcastello/Aegis/releases/tag/v0.10.0)
 
 ## O que ela faz
 
@@ -12,11 +12,12 @@ O backend e os dados são administrados pelo proprietário. Os modelos de lingua
 - **Pesquisa web** com citações e trabalhos que podem continuar em segundo plano.
 - **Anexos e Python** para ler documentos, imagens, planilhas e vídeos, cruzar dados e entregar arquivos na conversa.
 - **Instruções personalizadas** para ajustar como a Aegis responde.
-- **Hands-free:** ativação local por “Aegis” no Android e Windows, continuidade de conversa, interrupção por voz e coordenação para um Node responder à chamada.
+- **Hands-free:** ativação local por “Aegis” no Android, Windows e Fedora, continuidade de conversa, interrupção por voz e coordenação para um Node responder à chamada.
 - **Memória e integrações:** recuperação de informações pessoais e operações conversacionais com Gmail e Google Calendar.
 - **Lembretes:** avisos únicos ou recorrentes, reconhecimento e adiamento, com entrega aos dispositivos elegíveis.
 - **Lugares:** lembretes de chegada e saída no Android, considerando os locais cadastrados e o celular escolhido como fonte de localização.
-- **Proatividade:** acompanhamento de falhas que exigem atenção, com comunicação relevante e correlação de incidentes para reduzir avisos redundantes.
+- **Proatividade:** avisos automáticos (Sentinels) de Gmail, contas, encomendas, agenda, GitHub, notícias de fontes oficiais e alerta vermelho do INMET perto de casa, com critério para falar ou ficar em silêncio.
+- **Memória por afirmações com data** e mapa da memória; câmera, fotos e arquivos no chat; editar e reenviar mensagens; lembretes falados; tela de uso de IA.
 
 Cada instalação nativa pareada é um **Node**: um dispositivo com identidade, permissões, capacidades e disponibilidade próprias.
 
@@ -26,6 +27,7 @@ Cada instalação nativa pareada é um **Node**: um dispositivo com identidade, 
 | --- | --- |
 | Android ARM64 | Chat, hands-free, notificações nativas, lembretes e monitoramento geográfico em segundo plano. |
 | Windows x86_64 | Chat, hands-free, notificações nativas, gerenciamento dos dispositivos e execução na bandeja. |
+| Fedora x86_64 | Chat, hands-free e gerenciamento dos dispositivos, em RPM. Ainda sem teste em notebook físico. |
 
 O antigo chat Web/PWA deu lugar a uma página de downloads e retorno das autorizações Google na v0.8.0. A conversa é feita nos aplicativos nativos.
 
@@ -33,10 +35,11 @@ O antigo chat Web/PWA deu lugar a uma página de downloads e retorno das autoriz
 
 | Plataforma | Instalador oficial |
 | --- | --- |
-| Android | [Aegis-Android-arm64.apk](https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Android-arm64.apk) |
-| Windows | [Aegis-Windows-x86_64-Setup.exe](https://github.com/phcastello/Aegis/releases/download/node-v0.9.0/Aegis-Windows-x86_64-Setup.exe) |
+| Android | [Aegis-Android-arm64.apk](https://github.com/phcastello/Aegis/releases/download/node-v0.10.0/Aegis-Android-arm64.apk) |
+| Windows | [Aegis-Windows-x86_64-Setup.exe](https://github.com/phcastello/Aegis/releases/download/node-v0.10.0/Aegis-Windows-x86_64-Setup.exe) |
+| Fedora | [Aegis-Fedora-x86_64.rpm](https://github.com/phcastello/Aegis/releases/download/node-fedora-v0.10.0/Aegis-Fedora-x86_64.rpm), instalação em [Fedora](docs/v0.10.0/fedora.md) |
 
-As assinaturas e os hashes acompanham os instaladores, configurados para o backend pessoal do projeto. [Distribuição nativa da v0.9.0](https://github.com/phcastello/Aegis/releases/tag/node-v0.9.0)
+As assinaturas e os hashes acompanham os instaladores, configurados para o backend pessoal do projeto. [Distribuição nativa da v0.10.0](https://github.com/phcastello/Aegis/releases/tag/node-v0.10.0)
 
 **Atualize por Configurações → Atualizações ou instale sobre a versão existente. Não desinstale para atualizar.** O Android solicita confirmação para instalar o APK. No Windows, o SmartScreen pode indicar editor desconhecido: a assinatura do updater é independente de um certificado comercial de editor.
 
@@ -57,8 +60,8 @@ A área real representa o lugar. Uma área de proximidade, aprovada separadament
 | Diretório | Responsabilidade |
 | --- | --- |
 | `backend/` | API e serviços .NET para conversa, integrações, memória, pesquisa, análise de arquivos, lembretes e gerenciamento de Nodes. |
-| `apps/aegis-node/` | Aplicativo Tauri 2 para Android e Windows, com Rust e integração nativa Android. |
-| `packages/aegis-client/` | Interface Vue compartilhada pelos aplicativos Android e Windows. |
+| `apps/aegis-node/` | Aplicativo Tauri 2 para Android, Windows e Fedora, com Rust e integração nativa Android. |
+| `packages/aegis-client/` | Interface Vue compartilhada pelos aplicativos Android, Windows e Fedora. |
 | `frontend/aegis-pwa/` | Gateway estático de downloads e retorno OAuth, proxy HTTP da API e transição do antigo service worker (nome de diretório legado). |
 | `docs/` | Documentação técnica e registros dos lançamentos. |
 
@@ -91,6 +94,7 @@ O [registro técnico da v0.7.2](docs/v0.7.2-implementation.md) preserva as etapa
 
 | Versão | Codinome | Principais mudanças |
 | --- | --- | --- |
+| [v0.10.0](docs/v0.10.0/notas-da-versao.md) | Glad You Didn’t Ask | Avisos automáticos com critério, memória nova, lembretes falados, aplicativo Fedora e todos os direitos reservados (código público só para leitura). |
 | [v0.9.0](https://github.com/phcastello/Aegis/releases/tag/v0.9.0) | Thinking Outside | Pesquisa web com fontes, anexos multimodais, análises em Python e instruções personalizadas. |
 | [v0.8.0](docs/v0.8.0-release-notes.md) | I Miss the Peace and Quiet | Ativação por voz, continuidade da conversa e coordenação entre Nodes. |
 | [v0.7.2](docs/v0.7.2-release-notes.md) | It's Not Stalking. It's a Feature. | Avisos proativos, conversas simultâneas e feed único de atualizações. |

@@ -7,8 +7,10 @@ dos aplicativos nativos.
 
 - [Desenvolvimento nativo](../apps/aegis-node/README.md): requisitos e comandos atuais.
 - [Desenvolvimento e testes](testes.md): suítes, execução e limites das evidências.
+- [Licenciamento](licenciamento.md): todos os direitos reservados, código público só para leitura, e os avisos de terceiros.
 - [Provedores de IA](provedores-ia.md) explica como configurar modelos, chaves e fallback.
 - [Operação privada](operacao-privada.md): Compose, migrations, backup e recuperação.
+- [Notas da v0.10.0](v0.10.0/notas-da-versao.md), [roteiro e lista de lançamento](v0.10.0/roadmap.md) e [aplicativo Fedora](v0.10.0/fedora.md).
 - [Configurações reorganizadas (v0.10.0)](v0.10.0/configuracoes.md): seções, grupos, lugares das funções e verificação.
 - [Latência da voz de ponta a ponta (v0.10.0)](v0.10.0/latencia-ponta-a-ponta.md): onde o tempo vai, o que dá para cortar para a resposta começar em até 3 s e as decisões pendentes.
 - [Memória por afirmações (v0.10.0)](v0.10.0/memoria.md): dados, aprendizado, busca, voz, esquecimento e volta.
@@ -20,7 +22,7 @@ dos aplicativos nativos.
   remoções seletivas e consumidores preservados.
 - [Configuração de FCM Android](android-fcm-setup.md): entrega nativa, distinta do Web Push antigo.
 - Notas de lançamento: [v0.7.0](v0.7.0-release-notes.md), [v0.7.1](v0.7.1-release-notes.md),
-  [v0.7.2](v0.7.2-release-notes.md) e [v0.8.0](v0.8.0-release-notes.md).
+  [v0.7.2](v0.7.2-release-notes.md), [v0.8.0](v0.8.0-release-notes.md) e [v0.10.0](v0.10.0/notas-da-versao.md).
 
 O [registro integrado da v0.7.0](v0.7.0-completion.md), seus documentos Stage 01–07,
 os relatórios de verificação e o [README anterior](arquivo/README-ate-v0.7.1.md)

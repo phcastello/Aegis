@@ -1,6 +1,6 @@
 # Verificação e publicação do incremento hands-free
 
-Verificações em 31/10/2026, na worktree isolada `/home/phc/Aegis-hands-free`.
+Verificações em 31/10/2026, na worktree isolada `~/Aegis-hands-free`.
 Os logs completos de desenvolvimento ficam em `/tmp/aegis-hands-free-*.log`;
 áudios, pesos e relatórios acústicos completos permanecem em armazenamento privado.
 

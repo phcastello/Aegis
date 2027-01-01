@@ -2,12 +2,13 @@
 
 # Aegis v0.10.0: Glad You Didn’t Ask
 
-Rascunho de 2026-12-31 para revisão do proprietário. Ainda não foi publicado. A data, o link dos instaladores e a linha "testado em aparelho" são preenchidos no dia do lançamento (veja a [lista de lançamento](roadmap.md#lista-de-lançamento)).
+Texto final, pronto para a release. A data de publicação e o link dos instaladores entram na hora de publicar (veja a [lista de lançamento](roadmap.md#lista-de-lançamento)). O que foi visto em aparelho e o que não foi está nas seções abaixo.
 
-Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Versão mais recente de teste: `0.10.0-unstable.50`.
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Cobre tudo até `0.10.0-unstable.51` (2027-01-01, fonte `5ebf2a86`).
 
 ## Em resumo
 
+A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de forma mais fiel, fala lembretes no celular, mostra quanto gasta de IA, ganha a versão para Fedora e passa a declarar todos os direitos reservados: o código é público só para leitura.
 
 ## Comprovado em uso
 
@@ -22,6 +23,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado 
 - **Escolha do modelo de resposta** no cabeçalho do chat e troca de provedor quando falta crédito, com uma linha discreta avisando.
 - **Configurações reorganizadas**: grupos, ícones e textos de ajuda dobráveis.
 - **Resposta em segundo plano**: a resposta digitada continua no servidor mesmo se a conexão cair.
+- **Uso de IA** (Configurações): cada chamada a um modelo deixa uma linha sem texto (finalidade, provedor, modelo, tokens, buscas, resultado). A tela mostra o gasto estimado, só para modelos de preço conhecido ([provedores](../provedores-ia.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
+- **Gravar chamadas** (Configurações → Áudio e voz, celular): grava chamadas guiadas de "Aegis" e outras falas para treinar de novo a palavra de ativação. Nada começa sozinho e nada é enviado sem ele ([detalhe](hands-free-gravar-chamadas.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
+- **Iniciativa própria** com lugar fixo na rotina, memória revisitada em até 14 dias e, nas configurações, a cobertura da memória, os assuntos investigados e quando olha de novo ([proatividade](proatividade.md)). Entrou depois da `unstable.50`; ainda não foi vista em uso.
+- **Licença**: todos os direitos reservados, sem licença concedida; autoria e avisos de terceiros em Configurações → Sobre.
 
 ### Alterado
 
@@ -32,6 +37,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado 
 
 - Vários casos de silêncio no modo mãos livres (fala longa cortada, pedido perdido, resposta que nunca termina).
 - Arquivos perdidos quando várias ferramentas de uma resposta publicavam ao mesmo tempo.
+- Avisos retidos que se perdiam, e tela pausada que prometia avisos que não viriam.
 
 ## Ainda precisa de teste em aparelho
 
@@ -49,7 +55,8 @@ Estes itens passaram nos testes automáticos e nos simulados, mas nenhum teste a
 ## Limites conhecidos
 
 - WhatsApp não entra nesta versão.
-- O inventário completo de licenças dos instaladores e a revisão jurídica da cláusula de atribuição continuam pendentes ([licenciamento](../licenciamento.md)).
+- Todos os direitos reservados, por decisão do proprietário: o código é público só para leitura, e usar, copiar ou distribuir exige permissão por escrito. Não houve revisão jurídica. Detalhes em [licenciamento](../licenciamento.md).
+- O que entrou depois da `unstable.50` passou em testes automáticos e simulados, sem chamada paga ao vivo.
 
 ## Para quem vai atualizar
 
