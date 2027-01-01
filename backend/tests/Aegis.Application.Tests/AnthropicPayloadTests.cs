@@ -363,6 +363,22 @@ public sealed class AnthropicPayloadTests
         Assert.Equal(ContextText + "\n\n" + OriginText, messages[4].GetProperty("content").GetString());
     }
 
+    [Theory]
+    [InlineData(null, false, "1h")]
+    [InlineData(null, true, "1h")]
+    [InlineData("sentinel_evaluation", false, null)]
+    [InlineData("research", false, null)]
+    public void TheFixedPrefixLivesOneHourOnlyForOwnerTurnsAndComesBeforeTheFiveMinuteBoundary(string? use, bool voice, string? ttl)
+    {
+        var request = new ModelRequest("", "pedido atual", InputItems: Turn(ContextText), Voice: voice) { StableInputCount = 4, Use = use };
+        var body = Send("claude-sonnet-5-5", request, [.. Turn(ContextText), Dev(GuideText)]);
+        var control = body.GetProperty("system")[0].GetProperty("cache_control");
+        Assert.Equal(ttl, control.TryGetProperty("ttl", out var value) ? value.GetString() : null);
+        // The API rejects a longer lifetime after a shorter one: the system block precedes every message, and the boundary keeps the default.
+        var boundary = body.GetProperty("messages")[2].GetProperty("content");
+        Assert.False(boundary[boundary.GetArrayLength() - 1].GetProperty("cache_control").TryGetProperty("ttl", out _));
+    }
+
     [Fact]
     public void LaterRoundsOfTheTurnKeepTheSameSystemAndHistoryBytes()
     {

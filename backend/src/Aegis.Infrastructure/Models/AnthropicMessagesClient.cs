@@ -16,7 +16,7 @@ namespace Aegis.Infrastructure.Models;
 
 internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<AnthropicOptions> options,
     AegisMetrics metrics, IWebSearchUsageRecorder? webSearchUsage = null,
-    ILogger<AnthropicMessagesClient>? logger = null, TimeProvider? clock = null) : IAegisModelClient, IModelCacheWarmer
+    ILogger<AnthropicMessagesClient>? logger = null, TimeProvider? clock = null, IModelUsageLedger? ledger = null) : IAegisModelClient, IModelCacheWarmer
 {
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private const string Provider = AiProviderOptions.Anthropic;
@@ -87,6 +87,9 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         long Tokens(string name) =>
             doc.RootElement.TryGetProperty("usage", out var usage) && usage.TryGetProperty(name, out var value) && value.TryGetInt64(out var count)
                 ? count : 0;
+        if (doc.RootElement.TryGetProperty("usage", out var total))
+            ledger?.Record(new("voice_warm", Provider, AnthropicMessage.String(doc.RootElement, "model") ?? "", Tokens("input_tokens"),
+                Tokens("cache_read_input_tokens"), Tokens("cache_creation_input_tokens") - HourWrites(total), HourWrites(total), Tokens("output_tokens")));
         logger?.LogInformation("voice cache warm: wrote {Written}, read {Read}",
             Tokens("cache_creation_input_tokens"), Tokens("cache_read_input_tokens"));
     }
@@ -138,7 +141,10 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 using var httpResponse = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
                 status = (int)httpResponse.StatusCode;
                 if (!httpResponse.IsSuccessStatusCode)
+                {
+                    ledger?.Record(new(request.Request.UsePurpose, Provider, payload["model"]?.GetValue<string>() ?? "", Succeeded: false));
                     throw new ProviderHttpException(status.Value, await httpResponse.Content.ReadAsStringAsync(token));
+                }
                 await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
                 JsonElement response;
                 var stopped = false;
@@ -174,7 +180,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 }
 
                 TurnLatencyProfile.Mark("model.response_complete");
-                usage.Add(response, metrics);
+                usage.Add(response, metrics, ledger, request.Request.UsePurpose, payload["model"]?.GetValue<string>());
                 await collector.ObserveResponseAsync(AnthropicMessage.Project(response));
                 var stop = AnthropicMessage.Required(response, "stop_reason");
                 // A pause after the limit is not continued: what is finished is kept.
@@ -281,7 +287,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
         // Counted like every other Claude call; the audit row was already written, so it keeps the first call's usage only.
-        usage.Add(root, metrics);
+        usage.Add(root, metrics, ledger, "refusal", ask.Request.Model);
         if (AnthropicMessage.String(root, "stop_reason") != "end_turn") return null;
         var text = string.Concat(root.GetProperty("content").EnumerateArray()
             .Where(block => AnthropicMessage.String(block, "type") == "text")
@@ -297,6 +303,11 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
     private static string? Joined(string? shown, string? reply) =>
         reply is null ? shown : string.IsNullOrEmpty(shown) ? reply : shown + "\n\n" + reply;
 
+    // The split of cache writes by lifetime is absent from older responses: all writes then count as 5 minutes.
+    private static long HourWrites(JsonElement usage) =>
+        usage.TryGetProperty("cache_creation", out var split) && split.ValueKind == JsonValueKind.Object &&
+        split.TryGetProperty("ephemeral_1h_input_tokens", out var hour) && hour.TryGetInt64(out var count) ? count : 0;
+
     private sealed class UsageTotals
     {
         private long input, output, read, write, searches, fetches;
@@ -306,7 +317,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             server_tool_use = new { web_search_requests = searches, web_fetch_requests = fetches }
         };
 
-        public void Add(JsonElement response, AegisMetrics counters)
+        public void Add(JsonElement response, AegisMetrics counters, IModelUsageLedger? ledger = null, string purpose = "other", string? requested = null)
         {
             if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
             static long Count(JsonElement value, string key) =>
@@ -320,6 +331,12 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             counters.LlmCachedInputTokens.Add(cached);
             counters.LlmCacheWriteTokens.Add(written);
             counters.LlmOutputTokens.Add(generated);
+            if (ledger is not null)
+            {
+                var hour = HourWrites(usage);
+                ledger.Record(new(purpose, Provider, AnthropicMessage.String(response, "model") ?? requested ?? "", fresh, cached, written - hour, hour, generated,
+                    usage.TryGetProperty("server_tool_use", out var used) && used.ValueKind == JsonValueKind.Object ? (int)Count(used, "web_search_requests") : 0));
+            }
             input += fresh;
             output += generated;
             read += cached;

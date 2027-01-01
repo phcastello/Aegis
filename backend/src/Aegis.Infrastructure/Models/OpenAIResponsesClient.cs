@@ -22,7 +22,8 @@ public sealed class OpenAIResponsesClient(
     IOptions<OpenAIOptions> options,
     AegisMetrics metrics,
     ILogger<OpenAIResponsesClient> logger,
-    IWebSearchUsageRecorder? webSearchUsage = null) : IAegisModelClient
+    IWebSearchUsageRecorder? webSearchUsage = null,
+    IModelUsageLedger? ledger = null) : IAegisModelClient
 {
     private const string Provider = "openai";
     private const string FinalAnswerPhase = "final_answer";
@@ -73,12 +74,13 @@ public sealed class OpenAIResponsesClient(
             if (!response.IsSuccessStatusCode)
             {
                 await usageCollector.ObserveFailureBodyAsync(responseBody);
+                ledger?.Record(new(request.Request.UsePurpose, Provider, model, Succeeded: false));
                 throw new InvalidOperationException($"Model tool request failed with HTTP {httpStatusCode}.");
             }
 
             using var document = JsonDocument.Parse(responseBody);
             await usageCollector.ObserveResponseAsync(document.RootElement);
-            RecordUsage(document.RootElement);
+            RecordUsage(document.RootElement, request.Request.UsePurpose);
             var content = ExtractOutputText(document.RootElement);
             var toolCalls = ExtractToolCalls(document.RootElement);
             stopwatch.Stop();
@@ -180,6 +182,7 @@ public sealed class OpenAIResponsesClient(
             {
                 responseBody.Append(await response.Content.ReadAsStringAsync(cancellationToken));
                 await usageCollector.ObserveFailureBodyAsync(responseBody.ToString());
+                ledger?.Record(new(request.Request.UsePurpose, Provider, model, Succeeded: false));
                 throw new InvalidOperationException($"Model tool stream request failed with HTTP {httpStatusCode}.");
             }
         }
@@ -405,7 +408,7 @@ public sealed class OpenAIResponsesClient(
         }
 
         var toolCalls = ExtractToolCalls(completedResponse.Value);
-        RecordUsage(completedResponse.Value);
+        RecordUsage(completedResponse.Value, request.Request.UsePurpose);
         if (toolCalls.Count == 0 && emittedContent.Length == 0)
         {
             var finalText = ExtractOutputText(completedResponse.Value);
@@ -500,7 +503,7 @@ public sealed class OpenAIResponsesClient(
         return request;
     }
 
-    private void RecordUsage(JsonElement response)
+    private void RecordUsage(JsonElement response, string purpose)
     {
         if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
         static long Read(JsonElement parent, string name) =>
@@ -520,6 +523,9 @@ public sealed class OpenAIResponsesClient(
             metrics.LlmCacheWriteTokens.Add(cacheWriteTokens);
         }
         var responseModel = response.TryGetProperty("model", out var model) ? model.GetString() : null;
+        // OpenAI's input count includes the cached part; the ledger keeps the parts apart.
+        ledger?.Record(new(purpose, Provider, responseModel ?? "", Math.Max(0, inputTokens - cachedTokens - cacheWriteTokens), cachedTokens,
+            cacheWriteTokens, 0, outputTokens));
         logger.LogInformation("OpenAI usage {Model}: {InputTokens} input, {CachedInputTokens} cached, {CacheWriteTokens} cache write, {OutputTokens} output tokens.",
             responseModel, inputTokens, cachedTokens, cacheWriteTokens, outputTokens);
     }

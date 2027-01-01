@@ -65,7 +65,7 @@ public sealed partial class SentinelTaskResearcher(IAegisModelClient model, IPub
         var rules = Message("developer", Policy + SentinelEvaluator.NoticeContextPolicy);
         var user = Message("user", brief);
         var request = new ModelRequest(Policy, brief, InputItems: [rules, user],
-            AuditInputItems: [rules, Message("user", "[sentinel_task_brief_redacted]")]);
+            AuditInputItems: [rules, Message("user", "[sentinel_task_brief_redacted]")]) { Use = "sentinel_task" };
         var response = await loop.RunAsync(request, new ToolExecutionContext(Guid.Empty, Guid.Empty, objective), ct);
         if (response.Ignored || response.ToolCalls.Count != 0 || string.IsNullOrWhiteSpace(response.Content) ||
             response.Content.Length > MaximumOutputLength)

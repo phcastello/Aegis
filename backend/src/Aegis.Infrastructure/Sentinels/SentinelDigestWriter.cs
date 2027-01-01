@@ -53,7 +53,7 @@ internal sealed partial class SentinelDigestWriter(HttpClient http, IOptions<Ope
         try
         {
             var prompt = new AuxiliaryPrompt(Instructions, string.Join('\n', summaries.Select((summary, index) => $"{index + 1}. {summary}")),
-                2400, Model, "none", "sentinel_digest", Schema, RequireCompletedStatus: true);
+                2400, Model, "none", "sentinel_digest", Schema, RequireCompletedStatus: true, Purpose: "sentinel_digest");
             // A missing key throws MissingAuxiliaryKeyException (an InvalidOperationException), which lands in the catch below.
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(http, options.Value.ApiKey, prompt, timeout.Token);

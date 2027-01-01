@@ -27,7 +27,7 @@ public sealed class OpenAiTitleGenerator(
         try
         {
             var prompt = new AuxiliaryPrompt(Instructions, $"Mensagem: {userContent}\nResposta: {assistantContent}",
-                Math.Clamp(options.Value.MaxOutputTokens, 16, 128), options.Value.Model, options.Value.ReasoningEffort);
+                Math.Clamp(options.Value.MaxOutputTokens, 16, 128), options.Value.Model, options.Value.ReasoningEffort, Purpose: "title");
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(httpClient, openAiOptions.Value.ApiKey, prompt, timeout.Token);
             if (!string.IsNullOrWhiteSpace(result.Text)) return result.Text;

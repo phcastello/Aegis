@@ -17,7 +17,7 @@ public sealed class VoiceDirectionSecondOpinion(
     {
         try
         {
-            var prompt = new AuxiliaryPrompt(instructions, input, 16, titleOptions.Value.Model, titleOptions.Value.ReasoningEffort);
+            var prompt = new AuxiliaryPrompt(instructions, input, 16, titleOptions.Value.Model, titleOptions.Value.ReasoningEffort, Purpose: "voice_judge");
             var result = await (auxiliary ?? AuxiliaryModelClient.OpenAiOnly)
                 .SendAsync(httpClient, openAiOptions.Value.ApiKey, prompt, cancellationToken);
             return Verdict(result.Text);

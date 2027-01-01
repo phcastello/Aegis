@@ -5,13 +5,14 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aegis.Application.Llm;
+using Aegis.Application.Models;
 using Microsoft.Extensions.Options;
 
 namespace Aegis.Infrastructure.Models;
 
 internal sealed record AuxiliaryPrompt(string Instructions, string Input, int MaxTokens, string OpenAiModel,
     string OpenAiEffort, string? SchemaName = null, object? Schema = null, bool CacheInstructions = false,
-    bool RequireCompletedStatus = false, bool Careful = false);
+    bool RequireCompletedStatus = false, bool Careful = false, string Purpose = "other");
 
 internal sealed record AuxiliaryResult(string? Text, long InputTokens = 0, long OutputTokens = 0,
     long CachedTokens = 0, long CacheWriteTokens = 0, string? Model = null);
@@ -25,19 +26,21 @@ public sealed class AuxiliaryModelClient
     private readonly string primary = AiProviderOptions.OpenAI;
     private readonly string? fallback;
     private readonly ProviderCreditState? credit;
+    private readonly IModelUsageLedger? ledger;
 
     // Keep direct construction of the legacy OpenAI adapters (e.g. for provider-specific tests).
     internal static AuxiliaryModelClient OpenAiOnly { get; } = new();
     private AuxiliaryModelClient() { }
 
     public AuxiliaryModelClient(HttpClient anthropic, IOptions<AiProviderOptions> providers,
-        IOptions<AnthropicOptions> options, ProviderCreditState? credit = null)
+        IOptions<AnthropicOptions> options, ProviderCreditState? credit = null, IModelUsageLedger? ledger = null)
     {
         this.anthropic = anthropic;
         this.options = options.Value;
         primary = providers.Value.DefaultProvider;
         fallback = providers.Value.FallbackProvider;
         this.credit = credit;
+        this.ledger = ledger;
     }
 
     internal async Task<AuxiliaryResult> SendAsync(HttpClient openAi, string? openAiKey, AuxiliaryPrompt prompt,
@@ -70,7 +73,10 @@ public sealed class AuxiliaryModelClient
                 : CreateOpenAiRequest(prompt, key);
             using var response = await (useAnthropic ? anthropic! : openAi).SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
+            {
+                ledger?.Record(new(prompt.Purpose, provider.ToLowerInvariant(), useAnthropic ? options!.UtilityModel : prompt.OpenAiModel, Succeeded: false));
                 throw new ProviderHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+            }
             using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var root = body.RootElement;
             var text = useAnthropic ? ReadAnthropic(root) : ReadOpenAi(root, prompt.RequireCompletedStatus);
@@ -82,6 +88,11 @@ public sealed class AuxiliaryModelClient
             var written = useAnthropic ? Count(usage, "cache_creation_input_tokens") : Count(details, "cache_write_tokens");
             // Aegis metrics include both cache reads and writes in total input.
             var input = Count(usage, "input_tokens") + (useAnthropic ? cached + written : 0);
+            var hour = useAnthropic && usage.TryGetProperty("cache_creation", out var split) ? Count(split, "ephemeral_1h_input_tokens") : 0;
+            var responseModel = root.TryGetProperty("model", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null;
+            ledger?.Record(new(prompt.Purpose, provider.ToLowerInvariant(), responseModel ?? "",
+                useAnthropic ? Count(usage, "input_tokens") : Math.Max(0, Count(usage, "input_tokens") - cached - written), cached, written - hour, hour,
+                Count(usage, "output_tokens")));
             return new(text, input, Count(usage, "output_tokens"), cached, written,
                 root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
         }
