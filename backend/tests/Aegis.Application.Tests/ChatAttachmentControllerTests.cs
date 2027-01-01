@@ -199,6 +199,27 @@ public sealed class ChatAttachmentControllerTests
     }
 
     [Fact]
+    public async Task DownloadGivesTheOriginalBytesWithItsNameAndRangesAndOnlyThroughTheMessageThatOwnsIt()
+    {
+        await using var h = await ChatEditHarness.CreateAsync();
+        var csv = "total\n42"u8.ToArray();
+        var (message, file) = await SeedFileAsync(h, "relatório.csv", "text/csv", csv);
+        var controller = Controller(h);
+        var served = Assert.IsType<FileStreamResult>(await controller.GetAttachment(message, file, h.Db, default));
+        Assert.Equal("text/csv", served.ContentType);
+        Assert.Equal("relatório.csv", served.FileDownloadName);
+        Assert.True(served.EnableRangeProcessing);
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
+        using var copy = new MemoryStream();
+        await served.FileStream.CopyToAsync(copy);
+        Assert.Equal(csv, copy.ToArray());
+
+        // Another message does not own the file.
+        var (other, _) = await SeedFileAsync(h, "outro.csv", "text/csv", csv);
+        Assert.IsType<NotFoundResult>(await Controller(h).GetAttachment(other, file, h.Db, default));
+    }
+
+    [Fact]
     public async Task EditRefusedAndReusedTurnAnswer400And409ThroughTheController()
     {
         await using var h = await ChatEditHarness.CreateAsync();

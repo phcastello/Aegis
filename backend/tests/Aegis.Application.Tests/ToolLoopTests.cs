@@ -691,6 +691,17 @@ public sealed class ToolLoopTests
     }
 
     [Fact]
+    public async Task ACallToAnUnavailablePythonRunnerAnswersThatItIsUnavailableWithoutRunning()
+    {
+        var runner = new FakePythonRunner("ok", isAvailable: false);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "dados");
+        var result = await new PythonScriptTool(runner).ExecuteAsync(JsonSerializer.SerializeToElement(new { code = "print(1)", input = (string?)null }), context);
+        Assert.False(result.Success);
+        Assert.Equal("python_unavailable", result.ErrorCode);
+        Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
     public async Task PythonToolForwardsArbitraryTextAndRejectsOversizeUtf8BeforeExecution()
     {
         var runner = new FakePythonRunner("ok");
