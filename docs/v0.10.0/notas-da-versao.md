@@ -8,6 +8,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado 
 
 ## Em resumo
 
+A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de forma mais fiel, fala lembretes no celular, ganha a versão para Fedora e passa a ter a licença definida: todos os direitos reservados (código público só para leitura).
 
 ## Comprovado em uso
 
@@ -22,6 +23,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado 
 - **Escolha do modelo de resposta** no cabeçalho do chat e troca de provedor quando falta crédito, com uma linha discreta avisando.
 - **Configurações reorganizadas**: grupos, ícones e textos de ajuda dobráveis.
 - **Resposta em segundo plano**: a resposta digitada continua no servidor mesmo se a conexão cair.
+- **Licença**: todos os direitos reservados (código público somente para leitura, sem licença concedida), autoria e avisos de terceiros em Configurações → Sobre.
 
 ### Alterado
 

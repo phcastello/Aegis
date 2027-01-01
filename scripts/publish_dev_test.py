@@ -109,7 +109,7 @@ class PublicationTests(unittest.TestCase):
                  (["packages/aegis-client/src/App.vue"], {"native"}),
                  (["backend/a.cs", "apps/aegis-node/src/App.vue"], {"backend", "native"}),
                  (["LICENSE"], {"native"}),
-                 (["AUTHORS.md", "NOTICE.md"], {"native"})]
+                 (["AUTHORS.md", "NOTICE.md", "THIRD-PARTY-NOTICES.md"], {"native"})]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(dev.scope(paths), expected)
