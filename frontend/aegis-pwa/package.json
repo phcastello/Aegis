@@ -2,6 +2,7 @@
   "name": "aegis-web-gateway",
   "private": true,
   "version": "0.10.0",
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

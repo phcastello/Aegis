@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Isolated CPU training/runtime plus public, pinned feature/TTS models.
 set -euo pipefail
 comparison_root="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/aegis-wakeword-poc/comparison}"

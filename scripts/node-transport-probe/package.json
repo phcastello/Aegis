@@ -1,5 +1,6 @@
 {
   "name": "aegis-node-transport-probe",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "scripts": {
