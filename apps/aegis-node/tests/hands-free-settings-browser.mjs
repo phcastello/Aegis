@@ -247,7 +247,7 @@ try {
     assert.equal(await hf.getByRole('button', { name, exact: true }).isEnabled(), true);
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isChecked(), false);
   assert.equal(await hf.getByText('Modelo instalado:', { exact: false }).count(), 0, 'no model identity is invented before import');
-  assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))]), ['state'], 'query never requests permissions/configuration');
+  assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))].sort()), ['callRecordState', 'state'], 'query only reads state (the wake state and the count of kept call recordings), never requests permissions/configuration');
 
   assert.equal(await hf.getByRole('button', { name: 'Cancelar interação', exact: true }).count(), 0, 'voice settings have no cancel row; interactions are cancelled where they show');
   for (const identity of [
@@ -260,7 +260,7 @@ try {
     await hf.getByText(`Modelo instalado: ${identity.modelName}`, { exact: true }).waitFor();
     assert.equal(await hf.getByRole('button', { name: 'Importar modelo novamente', exact: true }).isEnabled(), true);
   }
-  assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))]), ['state'], 'model labels never replace or enable a model implicitly');
+  assert.deepEqual(await page.evaluate(() => [...new Set(window.hfFixture.calls.map(x => x.operation))].sort()), ['callRecordState', 'state'], 'model labels never replace or enable a model implicitly');
 
   await page.evaluate(() => { window.hfFixture.fail = 'timeout'; });
   await refreshState(page);
@@ -469,7 +469,7 @@ try {
   await battery.getByText('O teste foi interrompido. Encerre para voltar às configurações anteriores.', { exact: true }).waitFor();
   assert.equal(await hf.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).count(), 0);
   await battery.getByRole('button', { name: 'Exportar relatório de bateria (sem áudio)', exact: true }).click();
-  assert.equal(await page.evaluate(() => window.hfFixture.calls.at(-1).operation), 'batteryExport');
+  assert.equal(await page.evaluate(() => window.hfFixture.calls.filter(c => c.operation !== 'callRecordState').at(-1).operation), 'batteryExport');
   assert.equal(await hf.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isEnabled(), false);
   await battery.getByRole('button', { name: 'Encerrar teste e voltar às configurações anteriores', exact: true }).click();
   await battery.getByRole('button', { name: 'A · Escuta desligada', exact: true }).waitFor();
