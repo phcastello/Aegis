@@ -145,7 +145,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-LEGAL_TEXTS = ("LICENSE", "AUTHORS.md", "NOTICE.md")
+LEGAL_TEXTS = ("LICENSE", "AUTHORS.md", "NOTICE.md", "THIRD-PARTY-NOTICES.md")
 
 
 def scope(paths):

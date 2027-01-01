@@ -21,8 +21,8 @@ Em particular:
   Apache-2.0; os avisos existentes são preservados.
 - Pacotes npm, crates Rust, pacotes NuGet e bibliotecas Android: sujeitos às
   respectivas licenças e avisos; constar em um manifesto não os relicencia.
-  A lista dos que entram em cada instalador está em Configurações → Sobre e em
-  [`docs/licenciamento.md`](docs/licenciamento.md).
+  A lista dos que entram em cada instalador, com a licença e o texto de cada uma,
+  está em [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) e em Configurações → Sobre.
 - Google Play Services e Firebase (Android): sujeitos aos seus próprios termos.
 - APIs hospedadas, dados e mapas, serviços de voz, modelos e infraestrutura:
   seus termos continuam aplicáveis. Preserve a atribuição dos mapas onde apresentada.
