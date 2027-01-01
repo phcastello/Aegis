@@ -1,6 +1,6 @@
 # v0.10.0: Glad You Didn't Ask
 
-Situação em 2026-12-31. Última versão de teste publicada: `0.10.0-unstable.50` (2026-12-30, commit `8d576a12`, Android, Windows e Fedora). A última estável é a v0.9.0 (2026-11-29). "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
+Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.50` (2026-12-30, commit `8d576a12`, Android, Windows e Fedora). A última estável é a v0.9.0 (2026-11-29). "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
 
 | Etapa | O que é | Situação |
 | --- | --- | --- |
