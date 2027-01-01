@@ -61,6 +61,36 @@ public sealed class SentinelEngineTests
         }, "20261130013109_AddSentinelInfrastructure");
 
     [NodePostgresTests.PostgresFact]
+    public Task AnOlderObservationOfTheSameFactArrivingLateIsSilentAsStaleEvidence() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            var clock = new TestClock();
+            var source = new TestSource();
+            var model = new TestModel();
+            var evaluator = new SentinelEvaluator(model);
+            source.Enqueue(null, "baseline", Observation("old", clock.GetUtcNow().AddDays(-1), FirstDeadline));
+            var sentinel = await CreateAsync(create, source, clock);
+
+            var observedAt = clock.GetUtcNow();
+            source.Enqueue("baseline", "after-new", Observation("new", observedAt, SecondDeadline));
+            model.Enqueue(Notify("prazo-quarta-20h", SecondDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            // The message with the superseded deadline is read only now, but it was observed before the notified one.
+            clock.Advance(TimeSpan.FromMinutes(10));
+            source.Enqueue("after-new", "after-old", Observation("late-old", observedAt.AddMinutes(-30), FirstDeadline));
+            model.Enqueue(Notify("prazo-segunda-18h", FirstDeadline));
+            Assert.True(await RunAsync(create, source, evaluator, clock));
+
+            var history = await HistoryAsync(create, source, clock, sentinel.Id);
+            Assert.Equal(2, history.Count);
+            Assert.Single(history, item => item.Outcome == "notified");
+            var late = Assert.Single(history, item => item.Outcome == "silent");
+            Assert.Equal("stale_evidence", late.Reason);
+            Assert.Null(late.MessageId);
+        });
+
+    [NodePostgresTests.PostgresFact]
     public Task GmailDeadlineNotifiesOnceKeepsRoutineRepliesSilentAndNotifiesMaterialChange() =>
         NodePostgresTests.WithDatabase(async create =>
         {
