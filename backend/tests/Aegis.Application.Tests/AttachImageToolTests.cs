@@ -253,7 +253,7 @@ public sealed class AttachImageToolTests
 
     private sealed class RecordingStore : IScriptArtifactStore
     {
-        public Dictionary<string, Guid> Staged { get; } = [];
+        public System.Collections.Concurrent.ConcurrentDictionary<string, Guid> Staged { get; } = new();
         public List<ScriptArtifactFile> StagedFiles { get; } = [];
         public List<Guid> Discarded { get; } = [];
 
@@ -265,7 +265,7 @@ public sealed class AttachImageToolTests
                 var id = Guid.NewGuid();
                 context.Artifacts.TrackReservation(this, id);
                 Staged[file.FileName] = id;
-                StagedFiles.Add(file);
+                lock (StagedFiles) StagedFiles.Add(file);
                 result[file.FileName] = id;
             }
             return Task.FromResult<IReadOnlyDictionary<string, Guid>>(result);
