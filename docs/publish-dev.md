@@ -22,6 +22,8 @@ Nodes. Backend altera só a API; o gateway estático altera só o componente pri
 Documentação não publica componentes. Componente sem identidade
 verificável é reconstruído uma vez. `--rebuild backend` ou `--rebuild pwa` força
 somente esse componente privado, sem forçar uma versão nativa; `--full` força todos.
+`--rebuild native` solicita uma prévia nativa mesmo quando a mudança está
+restrita à distribuição. O publicador verifica os serviços privados já em execução.
 API nova provoca apenas reload do nginx do gateway para resolver seu novo IP.
 
 O agente executa os testes pertinentes antes do commit/push. `publish-dev` constrói

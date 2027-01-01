@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parameters, assertTrustedDispatch, assertPlanAttempt, verifyReservedAttempt, assertEnvironment, assertIncreasing, prepareCandidate, manifest, verifyInput, resolvePreview, output } from './native-preview.mjs';
 import { githubFixture } from './distribution-state.fixture.mjs';
-import { recommendedFeed } from './distribution-state.mjs';
+import { fedoraFeedPath, recommendedFeed } from './distribution-state.mjs';
 import { metadata } from '../../apps/aegis-node/scripts/release-metadata.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -111,6 +111,9 @@ test('temporary synchronization updates all consumers without changing branch fi
     assert.ok(candidateCapabilities.includes('android-hands-free'), 'Android setup command must be explicitly selected before distribution.');
     candidateConfig.plugins.updater.endpoints = [recommendedFeed];
     writeFileSync(configPath, JSON.stringify(candidateConfig));
+    const linuxPath = join(work, 'apps/aegis-node/src-tauri/tauri.linux.conf.json');
+    const linuxConfig = { plugins: { updater: { endpoints: [new URL(fedoraFeedPath, recommendedFeed).href] } } };
+    writeFileSync(linuxPath, JSON.stringify(linuxConfig));
     const independentCode = plan.versionCode + 1;
     prepareCandidate(work, root, plan.version, independentCode, true);
     assert.equal(JSON.parse(readFileSync(join(work, files[0]))).version, plan.version);
@@ -139,8 +142,6 @@ test('temporary synchronization updates all consumers without changing branch fi
       assert.match(check.stderr, /Release family 20\.99 requires a codename/);
     }
     writeFileSync(join(work, files[0]), previousManifest);
-    const linuxPath = join(work, 'apps/aegis-node/src-tauri/tauri.linux.conf.json');
-    const linuxConfig = JSON.parse(readFileSync(linuxPath));
     linuxConfig.plugins.updater.endpoints = [recommendedFeed];
     writeFileSync(linuxPath, JSON.stringify(linuxConfig));
     assert.throws(() => prepareCandidate(work, root, plan.version, plan.versionCode, true), /exact Fedora endpoint/);

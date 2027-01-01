@@ -1020,8 +1020,8 @@ def main():
     parser = argparse.ArgumentParser(description="Publish selected development code on the existing private Aegis host.")
     parser.add_argument("--ref", required=True, help="pushed branch or full commit SHA")
     parser.add_argument("--full", action="store_true", help="explicitly rebuild all components, allocating a native preview")
-    parser.add_argument("--rebuild", action="append", choices=("backend", "pwa"), default=[],
-                        help="force a private component rebuild without forcing a native preview")
+    parser.add_argument("--rebuild", action="append", choices=("backend", "pwa", "native"), default=[],
+                        help="force a component rebuild; native allocates a preview")
     parser.add_argument("--minimum-preview-number", type=int, default=1,
                         help="use at least this number for the next unstable (1..65535)")
     parser.add_argument("--plan", action="store_true", help="inspect and print scope without builds/deploy/versions")

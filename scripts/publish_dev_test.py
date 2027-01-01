@@ -609,6 +609,12 @@ class PublicationTests(unittest.TestCase):
                     patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as result:
                 dev.main()
             self.assertEqual(result.exception.code, 2)
+    def test_exhausted_fedora_preview_range_blocks_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, calls = self.native_fixture(directory, fedora_tags=("0.7.2-unstable.65535",))
+            with self.assertRaisesRegex(dev.Blocked, "Preview number exceeds the native version range"):
+                host.native(plan(("native",), branch="development", compatibility={"api": 1, "nodeData": 1}))
+            self.assertFalse(any(call[1] == "POST" for call in calls))
 
     def test_unsupported_private_contract_blocks_before_native_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:
