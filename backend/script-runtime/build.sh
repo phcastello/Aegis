@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 set -eu
 
 case "$1" in

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Public software/model downloads only. No recordings are read or uploaded.
 set -euo pipefail
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]] ||

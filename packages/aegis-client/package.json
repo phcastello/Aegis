@@ -1,6 +1,7 @@
 {
   "name": "@aegis/client",
   "version": "0.10.0",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "exports": {

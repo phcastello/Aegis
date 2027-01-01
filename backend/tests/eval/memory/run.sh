@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Offline memory evaluation with a disposable PostgreSQL (see README.md). Touches no other container.
 # Usage: run.sh <run-name> [<dotnet --filter>]   |   run.sh --cleanup
 # Env: EVAL_OUT (output root, default $HOME/aegis-memory-eval), EVAL_ONLY (story ids), EVAL_LOGS (log dir),

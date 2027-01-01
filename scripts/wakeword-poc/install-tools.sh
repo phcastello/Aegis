@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Install pinned PoC tools only; no application dependencies.
 set -euo pipefail
 

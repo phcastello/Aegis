@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Fixed five-candidate CPU protocol. Stop other experiment jobs beforehand.
 set -euo pipefail
 comparison_cache="${AEGIS_WAKEWORD_POC_CACHE:-$HOME/.cache/aegis-wakeword-poc}/comparison"
