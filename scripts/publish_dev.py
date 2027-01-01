@@ -100,21 +100,21 @@ SAFE_MIGRATIONS = {
         "9797d59ddd7971ee437a5091c860f6f8814f192728abefe37d4c897a92a24ab9",
     # Up widens one check constraint with the Held extraction status. No row changes.
     "20261224000000_HeldMemoryExtractionJobs":
-        "e0b17bec681bf7097a79974f0871d087691b039463a1cc1ce83ec67d30a54c17",
+        "ed07187d783bcefa12b5b0a30d4082f3d523a78a56cae1546f293644363a0eaa",
     # Up creates one new table, notice_lessons. No existing table changes.
     "20261224120000_AddNoticeLessons":
-        "b7d10ad583cb83940b694d63c2b9efe3cec3f7c5e983e32de668ea96b5954790",
+        "a601af224a6831ea741e6d1ce6df78e892ff6e8982ae25b9e8f7404c674d8117",
     # Up adds one nullable SupersededAt column to chat_messages. No row changes;
     # hiding is done by the application query filter.
     "20261226120000_AddChatMessageSupersession":
-        "a1d2e58cc1192da1d3f6eeabf568365206ce93a49185073b33ae83015ac9ac3f",
+        "9b14bd80889345adfe157b2348be53834dfc5b430843f38ae2f5fadeb375e3fe",
     # Up adds three nullable columns (Width, Height, SourceUrl) to chat_attachments.
     # No row changes; old images are measured on their first preview.
     "20261226180000_AddChatAttachmentImageInfo":
-        "78dcfb5a5b232c81535d9de2b9261bf00451a7209f4b497cf38359684cac1f4b",
+        "ba57f6577a821293907475539053f195f0cb096a032081af2a7b25d136c2ff31",
     # Up creates one new table, node_music_tests. No existing table changes.
     "20261227060000_AddNodeMusicTests":
-        "2df138a0ad0f223b988e0576e0beb3093a4db63ed15dc1474c5172a8d8dc7781",
+        "0ae97371392f92785cf2ac1d5ff79a3679ed4798cfa4d3bed49158cd5c95f6cb",
     # Up creates one new table, model_usage, and one index on its time column. No existing table changes.
     "20270101024443_AddModelUsage":
         "bb63a65b4fe1aa6ecf2c7102c965cc42f508ad7aeab09095b19b6e057047bec9",
