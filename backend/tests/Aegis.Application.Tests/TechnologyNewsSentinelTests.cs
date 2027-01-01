@@ -261,6 +261,33 @@ public sealed class TechnologyNewsSentinelTests
     }
 
     [Fact]
+    public async Task TheWorkerLimitCountsTheLastTwentyFourHoursAndOpensAfterThem()
+    {
+        await using var f = new Fixture();
+        var transactions = new ReminderInterventionStore(f.Db, f.Clock);
+        var source = new OverDeliveredNews(f.Clock) { Count = 2 };
+        ISentinelSource[] sources = [source];
+        var service = new SentinelService(f.Db, transactions, sources, f.Clock);
+        var processor = new SentinelProcessor(f.Db, transactions, sources, new UnexpectedGmailEvaluator(), f.Clock);
+        var news = await service.EnableTechnologyNewsAsync(Interests, default);
+        Assert.True(await processor.ProcessNextAsync(default));
+
+        // Six hours later two notices are still inside the window, so a source that ignores the allowance is held back.
+        f.Clock.Advance(TimeSpan.FromHours(6));
+        source.Offset = 2; source.Count = 1;
+        Assert.True(await processor.ProcessNextAsync(default));
+        var held = await Notices(f, news.Id);
+        Assert.Equal(2, held.Count(item => item.Outcome == "notified"));
+        Assert.Equal("news_volume_limit", Assert.Single(held, item => item.Outcome == "silent").Reason);
+
+        // Once the first two notices are more than 24 hours old, the next one goes out.
+        f.Clock.Advance(TimeSpan.FromHours(18) + TimeSpan.FromMinutes(1));
+        source.Offset = 3;
+        Assert.True(await processor.ProcessNextAsync(default));
+        Assert.Equal(3, (await Notices(f, news.Id)).Count(item => item.Outcome == "notified"));
+    }
+
+    [Fact]
     public async Task TheSourceNeverReturnsMoreNoticesThanTheMaximum()
     {
         await using var f = new Fixture();
@@ -314,18 +341,20 @@ public sealed class TechnologyNewsSentinelTests
     private sealed class OverDeliveredNews(TimeProvider clock) : ISentinelSource
     {
         public string Kind => TechnologyNewsSource.SourceKind;
+        public int Offset { get; set; }
+        public int Count { get; set; } = 3;
 
         public Task<SentinelSourceBatch> ReadAsync(string? cursor, DateTimeOffset? lastSyncedAt, CancellationToken ct)
         {
             var now = clock.GetUtcNow();
-            var observations = Enumerable.Range(1, 3).Select(i =>
+            var observations = Enumerable.Range(1 + Offset, Count).Select(i =>
             {
                 var fact = new SentinelConfirmedFact($"fact{i}", $"material{i}",
                     [new SentinelEvidenceLink("Circuito Diário", "circuito", $"https://circuito.example.test/{i}")]);
                 return new SentinelObservation($"story:{i}", fact.FactKey, now.AddMinutes(-2), Headline, "", Summary, null,
                     fact.Links[0].Url, ConfirmedFact: fact);
             }).ToArray();
-            return Task.FromResult(new SentinelSourceBatch("snapshot-over", observations, Round: TechnologyNewsSource.StoriesSelected));
+            return Task.FromResult(new SentinelSourceBatch("snapshot-over" + Offset, observations, Round: TechnologyNewsSource.StoriesSelected));
         }
 
         public Task<SentinelObservation?> RecheckAsync(SentinelObservation prior, CancellationToken ct) => Task.FromResult<SentinelObservation?>(null);

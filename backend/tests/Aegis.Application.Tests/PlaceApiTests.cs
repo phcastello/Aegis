@@ -573,6 +573,51 @@ public sealed class PlaceApiTests
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { useReportedActivity = true })).StatusCode);
     }
 
+    // Two computers tied on activity: the node order is random, so the priority alone must decide, whichever id is smaller.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TwoComputersTiedOnActivityAreDecidedByPriorityNotByNodeId(bool favorLargerId)
+    {
+        const string path = "/api/nodes/reminders/spoken-claim";
+        await using var host = await Host.Create();
+        var phone = await host.Pair();
+        var windows = await host.Pair("windows");
+        var linux = await host.Pair("linux");
+        var now = host.Clock.Now;
+        var reminder = new Reminder("Synthetic reminder for the tie", now, "UTC", null, now.AddMinutes(-1));
+        reminder.BeginTrigger(now);
+        var larger = windows.Id.CompareTo(linux.Id) > 0 ? windows : linux;
+        var favored = favorLargerId ? larger : larger == windows ? linux : windows;
+        var other = favored == windows ? linux : windows;
+        await using (var db = host.Db())
+        {
+            var source = new NodeLocationProfile(phone.Id); source.Select(true);
+            db.Set<NodeLocationProfile>().Add(source);
+            foreach (var node in new[] { phone.Id, windows.Id, linux.Id })
+                db.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(node, "audio.input", 1), new NodeCapabilitySnapshot(node, "audio.output", 1));
+            (await db.Nodes.SingleAsync(node => node.Id == favored.Id)).SetTargetPriority(20, now);
+            db.Reminders.Add(reminder);
+            await db.SaveChangesAsync();
+        }
+        host.Authenticate(phone.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("/api/nodes/reminders/home-observation",
+            new ReminderHomeObservation(reminder.Id, 1, "home", false))).StatusCode);
+        // Both only have media playing, so neither has recent input and the order falls through to priority.
+        foreach (var node in new[] { other, favored })
+        {
+            host.Authenticate(node.Credential);
+            Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path,
+                new { idleMilliseconds = 1_800_000, privateAudio = false, mediaPlaying = true })).StatusCode);
+        }
+
+        host.Clock.Now = now.AddSeconds(6);
+        host.Authenticate(other.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync(path, new { useReportedActivity = true })).StatusCode);
+        host.Authenticate(favored.Credential);
+        Assert.Equal(reminder.Id, (await Read(await host.Client.PostAsJsonAsync(path, new { useReportedActivity = true }))).GetProperty("reminderId").GetGuid());
+    }
+
     [Theory]
     [InlineData(200, true, 3_000, true, "windows")]
     [InlineData(3_000, true, 200, true, "linux")]
