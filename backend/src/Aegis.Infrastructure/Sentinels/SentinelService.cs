@@ -254,8 +254,9 @@ public sealed class SentinelService(AegisDbContext db, ReminderInterventionStore
         var cursor = await db.SentinelSourceStates.AsNoTracking().Where(s => s.SentinelId == id && s.Kind == InitiativeSource.SourceKind)
             .Select(s => s.Cursor).SingleOrDefaultAsync(ct);
         if (cursor is null) return null;
-        var next = await db.Sentinels.AsNoTracking().Where(s => s.Id == id).Select(s => s.NextRunAt).SingleAsync(ct);
-        return InitiativeSource.ReadStatus(cursor, next, clock.GetUtcNow());
+        var row = await db.Sentinels.AsNoTracking().Where(s => s.Id == id).SingleAsync(ct);
+        var now = clock.GetUtcNow();
+        return InitiativeSource.ReadStatus(cursor, row.NextRunAt, now, ViewState(row, now) == "active");
     }
 
     public async Task<IReadOnlyList<SentinelHistoryItem>> HistoryAsync(Guid id, int limit, CancellationToken ct)

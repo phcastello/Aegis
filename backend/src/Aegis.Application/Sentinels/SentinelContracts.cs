@@ -59,13 +59,17 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
     string? ReferenceUrl, DateTimeOffset? RecheckAt, Guid? MessageId);
 
 // What the initiative has been looking into, in plain words: Recent is newest first; Covered and Pool measure the memory rotation.
-// PassSince is the local day the present pass began; Late says the pass, or the routine look, has not kept the bound of BoundDays.
+// PassSince is the local day the present pass began; Late says a memory has waited longer than BoundDays, or the routine look is overdue.
+// MemoryChars is the text the rotation must read and ReadableChars what it can read inside the bound; TooBig says the first is more than the second.
+// LongestWaitDays is how long the memory that has waited longest has gone without being shown, as far as the cursor knows.
+// While the initiative is paused or off, NextRunAt is null and Late is false.
 // Subjects is the same list as Recent with each part apart (the public question only when it was researched), for the settings screen.
 public sealed record InitiativeStatus(IReadOnlyList<string> Recent, DateTimeOffset? NextRunAt, int Covered, int Pool, string? Problem,
     IReadOnlyList<string>? Looks = null, DateOnly? PassSince = null, bool Late = false, int BoundDays = 0,
-    IReadOnlyList<InitiativeSubject>? Subjects = null);
+    IReadOnlyList<InitiativeSubject>? Subjects = null, int MemoryChars = 0, int ReadableChars = 0, bool TooBig = false, int? LongestWaitDays = null);
 
-public sealed record InitiativeSubject(string Subject, string? Question, DateOnly Date, bool Told, string Why, DateOnly? Next);
+// Waiting: a notice was found and is held until the conversation ends, so it was not told yet.
+public sealed record InitiativeSubject(string Subject, string? Question, DateOnly Date, bool Told, string Why, DateOnly? Next, bool Waiting = false);
 
 public interface ISentinelService
 {

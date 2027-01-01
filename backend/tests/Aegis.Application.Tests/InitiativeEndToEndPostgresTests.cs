@@ -106,6 +106,14 @@ public sealed class InitiativeEndToEndPostgresTests
                 Assert.NotNull(status.Problem);
                 Assert.Equal(failingDay.AddHours(1), status.NextRunAt);
                 Assert.True(status.Pool > 200);
+
+                // Paused by the owner: no next look is promised and nothing is called late, even a day later.
+                var service = new SentinelService(check, new ReminderInterventionStore(check, clock), [Source(check, clock, model, researcher)], clock);
+                await service.UpdateAsync(sentinel.Id, null, null, null, "paused", default);
+                clock.Set(failingDay.AddDays(30));
+                var paused = await service.InitiativeStatusAsync(sentinel.Id, default);
+                Assert.Null(paused!.NextRunAt);
+                Assert.False(paused.Late);
             }
         });
 

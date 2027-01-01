@@ -31,6 +31,23 @@ public sealed class InitiativeSourceTests
         Assert.DoesNotContain("Beatriz", call.Objective);
     }
 
+    // The question is public, but the subject title names a person: the screen and the chat show a neutral text, never the name.
+    [Fact]
+    public async Task ASubjectTitleThatNamesAPersonIsNotShown()
+    {
+        var model = new QueueModel(Think("Transferência da Marta Lobo", "Quais são as regras públicas de transferência entre cursos técnicos?", 30), Judge(notify: false, "not_relevant"));
+        var researcher = new FakeResearcher();
+        var batch = await Source(model, researcher, blockedNames: ["Marta Lobo"]).ReadAsync(null, null, Context(), default);
+
+        Assert.Single(researcher.Calls);
+        var status = InitiativeSource.ReadStatus(batch.Cursor, Now, Now);
+        var subject = Assert.Single(status.Subjects!);
+        Assert.DoesNotContain("Marta", subject.Subject);
+        Assert.Contains("não mostrado", subject.Subject);
+        Assert.NotNull(subject.Question);
+        Assert.DoesNotContain("Marta", string.Join(' ', status.Recent));
+    }
+
     [Fact]
     public async Task RefusesAQuestionWithAKnownPersonsName()
     {
@@ -363,7 +380,7 @@ public sealed class InitiativeSourceTests
             rounds++;
             using var input = JsonDocument.Parse(model.Inputs.Single());
             var sent = input.RootElement.GetProperty("memories").EnumerateArray().Select(item => item.GetProperty("text").GetString()!).ToList();
-            Assert.True(sent.Sum(text => text.Length) <= 40_000);
+            Assert.True(sent.Sum(text => text.Length) <= InitiativeSource.ThinkBudget);
             Assert.Equal(sent.Count, sent.Distinct().Count());
             seen.UnionWith(sent);
         }

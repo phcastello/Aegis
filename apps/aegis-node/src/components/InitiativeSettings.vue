@@ -1,14 +1,16 @@
 <!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
-import { coveragePercent, coverageText, dayText, lateText, nextLookText, subjectDetail, type InitiativeScreen } from '../services/initiative';
+import { coveragePercent, coverageText, dayText, lateText, nextLookText, subjectDetail, tooBigText, type InitiativeScreen } from '../services/initiative';
 
 const screen = ref<InitiativeScreen | null>(null);
 const busy = ref(false);
 const error = ref('');
+// Only a running initiative promises a next look, warns of delay or reports a failure: a paused one does none of it.
+const running = computed(() => screen.value?.state === 'active');
 
 async function load() {
   busy.value = true;
@@ -28,7 +30,8 @@ onMounted(load);
       <p v-if="screen.state === 'none'" class="settings-row-subtitle">A iniciativa não está ligada. Peça à Aegis na conversa para pensar e pesquisar por conta própria.</p>
       <p v-else-if="!screen.status" class="settings-row-subtitle">Ainda não olhei nada. A primeira olhada vem num momento calmo.</p>
       <template v-else>
-        <p v-if="screen.state === 'paused'" class="settings-row-subtitle">A iniciativa está pausada.</p>
+        <p v-if="screen.state === 'paused'" class="settings-row-subtitle">A iniciativa está pausada. Não vou olhar nada até você ligar de novo.</p>
+        <p v-else-if="!running" class="settings-row-subtitle">A iniciativa não está ativa.</p>
         <div class="settings-group" role="group" aria-labelledby="initiative-memory">
           <h3 id="initiative-memory" class="settings-group-title">Suas memórias</h3>
           <div class="settings-row initiative-row">
@@ -36,9 +39,10 @@ onMounted(load);
               <span class="settings-row-title">{{ coverageText(screen.status) }}</span>
               <span class="usage-bar" aria-hidden="true"><span :style="{ width: coveragePercent(screen.status) + '%' }"></span></span>
               <span class="settings-row-subtitle">Meu compromisso é passar por todas elas a cada {{ screen.status.boundDays }} dias.</span>
-              <span v-if="screen.status.late" class="settings-error" role="alert">{{ lateText(screen.status) }}</span>
-              <span v-if="screen.status.problem" class="settings-error" role="alert">Falha atual: {{ screen.status.problem }}.</span>
-              <span class="settings-row-subtitle">{{ nextLookText(screen.status) }}</span>
+              <span v-if="running && screen.status.late" class="settings-error" role="alert">{{ lateText(screen.status) }}</span>
+              <span v-else-if="screen.status.tooBig" :class="running ? 'settings-error' : 'settings-row-subtitle'" :role="running ? 'alert' : undefined">{{ tooBigText(screen.status) }}</span>
+              <span v-if="running && screen.status.problem" class="settings-error" role="alert">Falha atual: {{ screen.status.problem }}.</span>
+              <span v-if="running" class="settings-row-subtitle">{{ nextLookText(screen.status) }}</span>
             </div>
           </div>
         </div>
