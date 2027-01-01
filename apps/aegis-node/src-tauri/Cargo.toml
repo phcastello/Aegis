@@ -5,6 +5,7 @@ description = "Aegis desktop and Android client"
 authors = ["Aegis contributors"]
 edition = "2021"
 rust-version = "1.94"
+publish = false
 
 [lib]
 # Different names for the library and binary avoid Windows linker conflicts.

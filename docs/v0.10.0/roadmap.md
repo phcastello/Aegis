@@ -12,6 +12,7 @@ Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.5
 | 5 | Novas fontes | Em uso: notícias (fontes oficiais), clima (alerta vermelho do INMET perto de casa), agenda, GitHub, contas, encomendas e tarefas. WhatsApp não bloqueia a versão |
 | 6 | Calibração | Avaliação com modelo feita em 2026-12-24 (83 de 90, mais 13 de 13 nos casos de lições e memória). Falta a parte física da [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
 
+Entraram durante o desenvolvimento e estão nas versões de teste: memória nova ([contrato](memoria.md)), [mapa da memória](mapa-da-memoria.md), [editar e reenviar mensagem](editar-mensagem.md), [imagens e câmera](imagens.md), [resposta em segundo plano](resposta-em-segundo-plano.md), seletor de modelo, troca de provedor, [configurações novas](configuracoes.md), mãos livres com interrupção só por palavra e pausa com o volume zerado, instalador do Android com nova tentativa, e a licença do projeto (todos os direitos reservados).
 
 Ainda em aberto para depois da v0.10.0: full duplex, lista de compras, despensa, refeições e tarefas pessoais.
 

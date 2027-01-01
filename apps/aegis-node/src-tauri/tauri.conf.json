@@ -42,6 +42,8 @@
   },
   "bundle": {
     "active": true,
+    "copyright": "Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.",
+    "license": "LicenseRef-Proprietary",
     "targets": [
       "nsis"
     ],

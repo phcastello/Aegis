@@ -6,7 +6,6 @@ import { clientEnvironment, openClientLink } from '../services/clientEnvironment
 import license from '../../../../LICENSE?raw';
 import authors from '../../../../AUTHORS.md?raw';
 import notices from '../../../../NOTICE.md?raw';
-import libraries from '../../../../THIRD-PARTY-NOTICES.md?raw';
 
 const sourceUrl = 'https://github.com/phcastello/Aegis';
 const linkError = ref<string | null>(null);
@@ -23,7 +22,6 @@ const texts = [
   { title: 'Licença: todos os direitos reservados (LICENSE)', body: license },
   { title: 'Autoria (AUTHORS.md)', body: authors },
   { title: 'Avisos de terceiros (NOTICE.md)', body: notices },
-  { title: 'Licenças das bibliotecas (THIRD-PARTY-NOTICES.md)', body: libraries },
 ];
 </script>
 
