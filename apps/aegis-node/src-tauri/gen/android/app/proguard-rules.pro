@@ -70,6 +70,14 @@
   public java.lang.String handsFreeMusicTestRecord(java.lang.String);
   public java.lang.String handsFreeMusicTestRecordEnd(java.lang.String);
   public java.lang.String handsFreeMusicTestSend(java.lang.String);
+  public java.lang.String handsFreeCallRecordState(java.lang.String);
+  public java.lang.String handsFreeCallRecordStart(java.lang.String);
+  public java.lang.String handsFreeCallRecordPause(java.lang.String);
+  public java.lang.String handsFreeCallRecordEnd(java.lang.String);
+  public java.lang.String handsFreeCallRecordList(java.lang.String);
+  public java.lang.String handsFreeCallRecordClip(java.lang.String);
+  public java.lang.String handsFreeCallRecordDiscard(java.lang.String);
+  public java.lang.String handsFreeCallRecordSend(java.lang.String);
 }
 -keep class com.aegis.node.MicroWakeWordNative { *; }
 -keep class com.aegis.node.HandsFreeSpeechVadNative { *; }
