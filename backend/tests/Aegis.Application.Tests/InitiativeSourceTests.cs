@@ -75,6 +75,20 @@ public sealed class InitiativeSourceTests
         Assert.Equal("no_new_subject", second.Round);
     }
 
+    // The prompt carries only the subject of a held entry, so the code itself refuses the same question under another title.
+    [Fact]
+    public async Task DoesNotRepeatAHeldSubjectUnderAnotherTitle()
+    {
+        var researcher = new FakeResearcher();
+        var first = await Source(new QueueModel(Think("Prazo da matrícula", Question, 30), Judge(notify: false, "not_relevant")),
+            researcher, clock: Now).ReadAsync(null, null, Context(), default);
+        var second = await Source(new QueueModel(Think("Datas de abertura da inscrição", Question, 30)), researcher, clock: Due(first.Cursor, Now.AddDays(1)))
+            .ReadAsync(first.Cursor, null, Context(), default);
+
+        Assert.Single(researcher.Calls);
+        Assert.Equal("no_new_subject", second.Round);
+    }
+
     [Fact]
     public async Task SilentPathRecordsItsReason()
     {

@@ -38,7 +38,7 @@ const modes = {
   // Paused: the server sends no next look and no late, and the screen shows none even if a fixture still carries them.
   paused: { state: 'paused', status: status({ covered: 1382, late: true, problem: 'a pesquisa na internet falhou' }) },
   pausedClean: { state: 'paused', status: status({ covered: 1382, nextRunAt: null }) },
-  tooBig: { state: 'active', status: status({ late: true, longestWaitDays: 18, tooBig: true, memoryChars: 1370000, readableChars: 1487000 }) },
+  tooBig: { state: 'active', status: status({ late: true, longestWaitDays: 18, tooBig: true, memoryChars: 1700000, readableChars: 1487000 }) },
 };
 try {
   for (const viewport of [{ width: 360, height: 740 }, { width: 1280, height: 800 }]) {
