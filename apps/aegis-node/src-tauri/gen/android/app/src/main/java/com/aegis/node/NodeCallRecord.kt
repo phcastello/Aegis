@@ -57,7 +57,7 @@ internal object NodeCallRecord {
         val dataset = NodeWakeDataset.get(context)
         val epoch = dataset.epoch
         val engine = HandsFreeCallRecording(AndroidMusicTestHost(context, activity), session, plan, prefs.getInt("done", 0),
-            { dataset.epoch != null }, { vibrate(context) }, { clip -> save(dataset, epoch, clip) }) { prefs.edit().putInt("done", it).apply() }
+            { dataset.epoch != null }, { vibrate(context) }, { clip -> save(dataset, epoch, session, clip) }) { prefs.edit().putInt("done", it).apply() }
         val thread = Thread(engine::run, "AegisCallRecording").apply { isDaemon = true }
         run = Run(engine, thread)
         thread.start()
@@ -68,13 +68,13 @@ internal object NodeCallRecord {
         context.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
-    private fun save(dataset: NodeWakeDataset, epoch: String?, clip: CallClip): Boolean {
+    private fun save(dataset: NodeWakeDataset, epoch: String?, session: String, clip: CallClip): Boolean {
         if (epoch == null) return false
         val at = System.currentTimeMillis()
         val group = UUID.nameUUIDFromBytes(("group:" + clip.id).toByteArray()).toString()
         val meta = JSONObject().put("origin", "guided_call").put("activatedAt", java.time.OffsetDateTime.now().toString())
             .put("groupId", group).put("situation", clip.situation).put("speaker", clip.speaker).put("withCall", clip.withCall)
-        return dataset.keep(WakeDatasetClip(epoch, 0L, clip.pcm, meta, clip.id), KeptCall(clip.id, clip.situation, clip.speaker, clip.withCall, at, clip.level))
+        return dataset.keep(WakeDatasetClip(epoch, 0L, clip.pcm, meta, clip.id), KeptCall(clip.id, clip.situation, clip.speaker, clip.withCall, at, clip.level, session))
     }
 
     fun pause(context: Context): String { cancel("paused"); join(); return state(context) }
@@ -91,7 +91,7 @@ internal object NodeCallRecord {
         val rows = JSONArray()
         for (c in NodeWakeDataset.get(context).kept())
             rows.put(JSONObject().put("id", c.id).put("situation", c.situation).put("speaker", c.speaker)
-                .put("withCall", c.withCall).put("at", c.at).put("level", c.level))
+                .put("withCall", c.withCall).put("at", c.at).put("level", c.level).put("block", c.block))
         return JSONObject().put("clips", rows).toString()
     }
 

@@ -219,7 +219,7 @@ internal fun wakeDatasetQueueFiles(directory: File?): WakeDatasetQueueFiles {
 }
 
 /** What the owner sees of a kept clip. Never audio. */
-internal data class KeptCall(val id: String, val situation: String, val speaker: String, val withCall: Boolean, val at: Long, val level: Double)
+internal data class KeptCall(val id: String, val situation: String, val speaker: String, val withCall: Boolean, val at: Long, val level: Double, val block: String = "")
 
 private fun writeFile(target: File, data: ByteArray) {
     val tmp = File(target.parentFile, target.name + ".tmp")
@@ -233,14 +233,14 @@ private fun writeFile(target: File, data: ByteArray) {
 internal fun writeKept(directory: File, info: KeptCall, payload: ByteArray) {
     writeFile(File(directory, info.id + ".keep"), payload)
     val json = JSONObject().put("id", info.id).put("situation", info.situation).put("speaker", info.speaker)
-        .put("withCall", info.withCall).put("at", info.at).put("level", info.level)
+        .put("withCall", info.withCall).put("at", info.at).put("level", info.level).put("block", info.block)
     writeFile(File(directory, info.id + ".info"), json.toString().toByteArray())
 }
 
 internal fun keptCalls(directory: File?): List<KeptCall> = directory?.listFiles().orEmpty()
     .filter { it.extension == "info" && File(it.parent, it.nameWithoutExtension + ".keep").isFile }
     .mapNotNull { runCatching { JSONObject(it.readText()).let { j -> KeptCall(j.getString("id"), j.getString("situation"),
-        j.getString("speaker"), j.getBoolean("withCall"), j.getLong("at"), j.getDouble("level")) } }.getOrNull() }
+        j.getString("speaker"), j.getBoolean("withCall"), j.getLong("at"), j.getDouble("level"), j.optString("block")) } }.getOrNull() }
     .sortedBy { it.at }
 
 /** The WAV of one kept clip as base64, for the player in the review screen. */

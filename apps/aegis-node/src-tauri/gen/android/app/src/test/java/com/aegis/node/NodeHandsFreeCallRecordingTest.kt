@@ -97,12 +97,12 @@ class NodeHandsFreeCallRecordingTest {
     @Test fun keptClipsWaitForReviewAreDiscardedOneByOneAndOnlyReleasedOnSend() {
         val dir = java.nio.file.Files.createTempDirectory("kept-test").toFile()
         try {
-            fun info(id: String, at: Long) = KeptCall(id, "far", "me", true, at, -30.0)
+            fun info(id: String, at: Long) = KeptCall(id, "far", "me", true, at, -30.0, "session-1")
             val a = "00000000-0000-4000-8000-00000000000a"; val b = "00000000-0000-4000-8000-00000000000b"
             val wav = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
             writeKept(dir, info(b, 20), """{"origin":"guided_call","wav":"$wav"}""".toByteArray())
             writeKept(dir, info(a, 10), """{"origin":"guided_call","wav":"$wav"}""".toByteArray())
-            assertEquals(listOf(a, b), keptCalls(dir).map { it.id })
+            assertEquals(listOf(a, b), keptCalls(dir).map { it.id }); assertEquals("session-1", keptCalls(dir).first().block)
             assertEquals(wav, keptWav(dir, a)); assertNull(keptWav(dir, "../x"))
             // Nothing is queued while kept, even after a restart.
             val scheduled = mutableListOf<String>()
