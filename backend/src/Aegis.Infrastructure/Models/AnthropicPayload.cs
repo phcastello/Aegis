@@ -156,9 +156,11 @@ internal static class AnthropicPayload
             ["messages"] = messages,
             ["max_tokens"] = options.MaxOutputTokens,
             ["stream"] = stream,
-            ["output_config"] = new { effort },
-            ["cache_control"] = new { type = "ephemeral" }
+            ["output_config"] = new { effort }
         };
+        // The end-of-request entry only serves a later round or turn. A call that declares a single round never has one,
+        // and its write costs 25% more than plain input. The system breakpoint below is independent of it.
+        if (request.MaxIterations != 1) payload["cache_control"] = new { type = "ephemeral" };
         if (instructions.Count > 0)
         {
             // Keep the identity and tool catalogue cacheable independently of runtime data. They change only with a release,

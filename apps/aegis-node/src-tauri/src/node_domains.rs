@@ -28,6 +28,11 @@ pub async fn node_custom_instructions(
     }
 }
 
+#[tauri::command]
+pub async fn node_ai_usage(runtime: tauri::State<'_, NodeRuntime>) -> Result<Value, String> {
+    runtime.domain_call(reqwest::Method::GET, "/settings/ai-usage".to_owned(), Value::Null).await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum WakeDatasetRequest {

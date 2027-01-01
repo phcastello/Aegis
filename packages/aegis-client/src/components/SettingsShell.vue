@@ -6,7 +6,7 @@ import { dismissKeyboard } from '../services/navigation';
 import { autoSpeak, setAutoSpeakPreference } from '../services/voicePreference';
 import SettingsIcon, { type SettingsIconName } from './SettingsIcon.vue';
 import VoiceInputSettings from './VoiceInputSettings.vue';
-export type SettingsSection = 'devices' | 'reminders' | 'places' | 'updates' | 'audio' | 'personality' | 'about';
+export type SettingsSection = 'devices' | 'reminders' | 'places' | 'updates' | 'audio' | 'personality' | 'usage' | 'about';
 const props = withDefaults(defineProps<{
   section: SettingsSection | null; dirty?: boolean;
   // Phone only: 'menu' opens on the navigation list, 'detail' (deep links) on the section.
@@ -18,7 +18,7 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const pending = ref<SettingsSection | 'close' | 'menu' | { proceed: () => void; cancel: () => void } | null>(null);
 const groups: { title: string; items: { id: SettingsSection; label: string; icon: SettingsIconName }[] }[] = [
   { title: 'Geral', items: [{ id: 'devices', label: 'Dispositivos', icon: 'devices' }, { id: 'reminders', label: 'Lembretes', icon: 'bell' }, { id: 'places', label: 'Lugares', icon: 'map-pin' }] },
-  { title: 'Assistente', items: [{ id: 'audio', label: 'Áudio e voz', icon: 'mic' }, { id: 'personality', label: 'Personalidade', icon: 'sparkles' }] },
+  { title: 'Assistente', items: [{ id: 'audio', label: 'Áudio e voz', icon: 'mic' }, { id: 'personality', label: 'Personalidade', icon: 'sparkles' }, { id: 'usage', label: 'Uso de IA', icon: 'activity' }] },
   { title: 'Aplicativo', items: [{ id: 'updates', label: 'Atualizações', icon: 'download' }, { id: 'about', label: 'Sobre', icon: 'info' }] },
 ];
 const sectionLabel = computed(() => groups.flatMap(group => group.items).find(item => item.id === props.section)?.label ?? '');
