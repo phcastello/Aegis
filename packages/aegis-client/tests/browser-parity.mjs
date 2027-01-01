@@ -257,14 +257,14 @@ try {
      await panel.getByRole('button',{name:'Baixar e instalar',exact:true}).click();
      await panel.getByText('A assinatura do instalador não corresponde à Aegis instalada.',{exact:true}).waitFor();
      await panel.locator('.update-notice').getByText('Código: update_signature_mismatch',{exact:true}).waitFor();
-     assert.equal(await panel.getByText('Confirme a instalação na janela do sistema.',{exact:true}).count(),0);
+     assert.equal(await panel.getByText('Esperando sua confirmação na janela do Android.',{exact:true}).count(),0);
      if(process.env.PARITY_SCREENSHOT_DIR)await page.screenshot({path:`${process.env.PARITY_SCREENSHOT_DIR}/native-update-verification-mobile.png`});
      await page.evaluate(()=>window.fixtureInstallResult={status:'permission_required'});
      await panel.getByRole('button',{name:'Baixar e instalar',exact:true}).click();
      await panel.getByRole('button',{name:'Continuar instalação',exact:true}).waitFor();
      await page.evaluate(()=>window.fixtureInstallResult={status:'installer_opened'});
      await panel.getByRole('button',{name:'Continuar instalação',exact:true}).click();
-     await panel.getByText('Confirme a instalação na janela do sistema.',{exact:true}).waitFor();
+     await panel.getByText('Esperando sua confirmação na janela do Android.',{exact:true}).waitFor();
      assert.equal(await page.evaluate(()=>window.nativeCalls.filter(command=>command==='install_android_update').length),3,'Native installer requests follow only the three explicit UI actions');
      await openSection('Sobre');
      assert.equal(await panel.locator('.update-notice').count(),0);
