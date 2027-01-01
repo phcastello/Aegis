@@ -60,6 +60,10 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private readonly TimeSpan sourceLimit = roundLimit ?? RoundLimit - TimeSpan.FromSeconds(30);
     private const int LedgerLimit = 60;
     private const int MaximumLookRecords = 12;
+    // The bound: every memory of the rotation reaches the thinking step at least once in this many days (pace and its cost in
+    // docs/v0.10.0/proatividade.md). The pace aims at PassTarget days, so days of failure still fit inside the bound.
+    public const int CoverageDays = 14;
+    private const int PassTarget = 8;
     // Rhythm: a check every CheckEvery; looks at least MinimumLookGap apart; at most five looks a day and a day's cost under US$ 1.
     private static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan MinimumLookGap = TimeSpan.FromMinutes(60);
@@ -73,6 +77,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     public const double ThinkBase = 0.01;
     public const double ThinkPerChar = 0.03 / 40_000;
     public const double QuestionCost = 0.23;
+    // Money the day's routine look keeps for its thinking while it has not happened: the other looks leave it untouched.
+    private const double RoutineReserve = ThinkBase + ThinkPerChar * ThinkBudget;
     // Quiet hours: 22:00 to 07:00 in the owner's zone, a constant until the owner says otherwise.
     private const int QuietStartHour = 22;
     private const int QuietEndHour = 7;
@@ -135,12 +141,14 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     // Covered and Pool measure the memory rotation. The rhythm fields are additive: an older cursor reads them as null or zero.
     // Watermark: the newest memory seen. LastLookAt: when the signals were last used. LastModelAt: the last model look, retries included.
     // NextQuietAt: the drawn time of the routine look. LookDay, DayLooks, DaySpent, DayDone: the owner's local day (looks started,
-    // US$ spent, looks that settled). Period: the interval the routine was drawn for. Held: notices waiting for a settled, awake owner.
+    // US$ spent, routine looks that settled). Period: the interval the routine was drawn for. Held: notices waiting for a settled, awake owner.
+    // PassStart: the local day the present pass over the memory began; Covered counts from it. Only routine looks move the pass.
     private sealed record State(List<InitiativeEntry> Ledger, string? Position, DateOnly? Day = null, int Failures = 0,
         DateOnly? FailingSince = null, bool Reported = false, string? LastFailure = null, int Covered = 0, int Pool = 0,
         string? FailingStage = null, DateTimeOffset? Watermark = null, DateTimeOffset? LastLookAt = null, DateTimeOffset? LastModelAt = null,
         DateTimeOffset? NextQuietAt = null, DateOnly? LookDay = null, int DayLooks = 0, double DaySpent = 0, int DayDone = 0, int? Period = null,
-        DateTimeOffset? LastRevisitAt = null, DateOnly? DayStartDone = null, List<LookRecord>? Looks = null, List<SentinelObservation>? Held = null);
+        DateTimeOffset? LastRevisitAt = null, DateOnly? DayStartDone = null, List<LookRecord>? Looks = null, List<SentinelObservation>? Held = null,
+        DateOnly? PassStart = null);
     private sealed record LookRecord(DateTimeOffset At, string Kind, int Questions, bool Failed = false);
     private sealed record JudgeOutput(bool? Notify, string? Reason, string? Text);
 
@@ -223,8 +231,10 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
 
     // What the owner asks: the latest subjects in plain words, the memory coverage, the latest looks and any failure that has not ended yet.
     // The next look is "no later than": the routine look or the next check, whichever comes first. It is a limit, not a promised hour.
-    public static InitiativeStatus ReadStatus(string? cursor, DateTimeOffset nextRunAt)
+    // Late: the pass over the memory is older than the bound, or the routine look is a day overdue (server off, failures, cost cap).
+    public static InitiativeStatus ReadStatus(string? cursor, DateTimeOffset nextRunAt, DateTimeOffset? at = null)
     {
+        var now = at ?? DateTimeOffset.UtcNow;
         var state = ReadState(cursor);
         var recent = state.Ledger.AsEnumerable().Reverse().Take(10)
             .Select(entry => $"{entry.Date:dd/MM/yyyy} {entry.Subject}: {PlainOutcome(entry)}").ToList();
@@ -232,8 +242,26 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var looks = (state.Looks ?? []).AsEnumerable().Reverse().Take(10)
             .Select(look => $"{ToOwnerTime(look.At):dd/MM/yyyy HH:mm} · {KindWords(look.Kind)} · {look.Questions} pergunta(s)" + (look.Failed ? " · falhou, tento de novo" : "")).ToList();
         var noLaterThan = state.NextQuietAt is { } quiet && quiet > nextRunAt ? quiet : nextRunAt;
-        return new(recent, noLaterThan, state.Covered, state.Pool, problem, looks);
+        var late = state.Pool > 0 && state.Covered < state.Pool && state.PassStart is { } start && LocalDay(now).DayNumber - start.DayNumber > CoverageDays
+            || state.NextQuietAt is { } due && now - due > TimeSpan.FromDays(1);
+        // Only a researched question is kept in the ledger, and only after the personal-data check: it is safe to show.
+        var subjects = state.Ledger.AsEnumerable().Reverse().Take(20).Select(entry => new InitiativeSubject(entry.Subject, entry.Question,
+            entry.Date, entry.Outcome == "notified", WhyWords(entry), entry.Next > entry.Date ? entry.Next : null)).ToList();
+        return new(recent, noLaterThan, state.Covered, state.Pool, problem, looks, state.PassStart, late, CoverageDays, subjects);
     }
+
+    // Why a subject ended as it did, for the owner. The judge writes its own short code: the known ones have words, the others a neutral line.
+    private static string WhyWords(InitiativeEntry entry) => entry.Outcome == "notified" ? "era novidade que valia para você" : entry.Reason switch
+    {
+        "already_followed" => "já acompanho isso numa tarefa",
+        "contains_email" or "contains_phone" or "contains_postal_code" or "contains_street_number" or "contains_document_number" or "contains_person_name"
+            => "a pergunta teria dado pessoal, então não pesquisei",
+        "nothing_found" => "a pesquisa não achou fonte oficial",
+        "research_failed" => "a pesquisa na internet falhou",
+        "not_relevant" => "não tem a ver com a sua vida agora",
+        "already_known" => "você já sabe disso",
+        _ => "achei que não valia avisar agora",
+    };
 
     private static string PlainOutcome(InitiativeEntry entry)
     {
@@ -284,16 +312,21 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         if (state.Watermark is null) state = Seed(state, fresh, minutes, localToday, now);
         // A new frequency takes effect at once: the routine looks of the day are drawn again.
         else if (state.Period is { } drawnFor && drawnFor != minutes)
-            state = state with { Period = minutes, NextQuietAt = NextRoutine(state.DayDone, minutes, localToday, now) };
+            state = state with { Period = minutes, NextQuietAt = NextRoutine(state.DayDone, Places(minutes, state, localToday), localToday, now) };
         else state = state with { Period = minutes };
+        // An older cursor has no pass start: its pass, with the covered count it already has, is counted from today.
+        state = state with { PassStart = state.PassStart ?? localToday };
         if (InQuiet(now)) return Finish(state, null, null, worked, [], null, today, now, QuietEnd(now) + Jitter(QuietJitter));
 
         var since = state.LastLookAt ?? now;
         var signals = watch is null ? InitiativeWatch.None : await watch.ReadAsync(state.Watermark ?? now, since, now, ct);
         var talking = signals.ExtractionPending || (signals.LastActivityAt is { } activity && now - activity < Settle);
-        // By 21:00 a day without any look gets one even in a conversation; what it finds waits until the conversation settles.
-        var evening = ToOwnerTime(now).Hour >= EveningHour && state.DayLooks == 0;
-        if (talking && !evening) return Finish(state, null, null, worked, [], null, today, now, Wake(state, now));
+        // By 21:00 a day without its routine look gets one even in a conversation; what it finds waits until the conversation settles.
+        var evening = ToOwnerTime(now).Hour >= EveningHour && state.DayDone == 0;
+        var routine = state.NextQuietAt is { } quietAt && quietAt <= now || evening;
+        // Behind its pace, the routine look goes on beside a conversation (not beside a memory being written); what it finds is held.
+        var behind = routine && Behind(state, localToday);
+        if (talking && !evening && !(behind && !signals.ExtractionPending)) return Finish(state, null, null, worked, [], null, today, now, Wake(state, now));
         if (!talking && state.Held is { Count: > 0 } held)
             return Finish(state with { Held = null }, null, null, worked, held.Take(available).Select(notice => notice with { ObservedAt = now }).ToList(), null, today, now, Wake(state, now));
 
@@ -308,8 +341,10 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             state = state with { DayStartDone = localToday };
             dayStart = false;
         }
-        var routine = state.NextQuietAt is { } quietAt && quietAt <= now || evening;
-        var label = signals.DateMarks > 0 ? "date" : signals.NewMemories > 0 ? "new" : revisit ? "revisit" : dayStart ? "day" : routine ? "quiet" : null;
+        // The routine look has a place of its own: no other look may take the last free one; at the evening, or behind the pace, it goes first.
+        var spare = state.DayDone > 0 || state.DayLooks + 1 < MaximumLooksPerDay;
+        var label = evening || !spare || behind ? (routine ? "quiet" : null) : signals.DateMarks > 0 ? "date" : signals.NewMemories > 0 ? "new" : revisit ? "revisit"
+            : dayStart ? "day" : routine ? "quiet" : null;
         if (label is null) return Finish(state, null, null, worked, [], null, today, now, Wake(state, now));
 
         // A date that arrives now is the only look that does not wait for the gap between looks. Quiet hours still apply.
@@ -331,7 +366,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             log?.LogWarning("Initiative memory read failed: {Exception}.", error.GetType().Name);
             return Finish(state, "memory_read_failed", "think", worked, [], null, today, now, null);
         }
-        // A shorter interval means more looks a day, each over a proportionally smaller part of the memory.
+        // A shorter interval means more looks a day: the reminders and near memories of each are a proportional part.
         var share = Math.Min(1d, minutes / 1440d);
         var reminderBudget = label switch { "day" => DayBudget, "new" or "date" => 3_000, "revisit" => 0, _ => (int)(RemindersBudget * share) };
         var reminders = Fit(label == "day" ? personal.Reminders.Where(reminder => DueBy(reminder, localToday.AddDays(2))) : personal.Reminders,
@@ -343,8 +378,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             var (slice, position, pool, shown) = Window(personal.Memories, reminders.Sum(reminder => reminder.Length) + Overhead(state.Ledger, signals.Followed, lessonTexts), state.Position, share);
             // Covered counts the memories shown in this pass. A finished pass reads as complete until the next round starts a new one.
             var covered = Math.Min(pool, (state.Covered >= state.Pool ? 0 : state.Covered) + shown);
-            // A failed quiet look still moves the position, so one bad slice cannot block the rotation forever.
-            moved = state with { Position = position, Covered = covered, Pool = pool };
+            moved = state with { Position = position, Covered = covered, Pool = pool, PassStart = state.Covered >= state.Pool ? localToday : state.PassStart };
             window = slice;
         }
         else if (label == "new") window = Fit(personal.Memories.Where(memory => memory.Created > state.Watermark), memory => memory.Line, NewBudget);
@@ -353,7 +387,10 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         // The budget of the day is spent as the work is done: the thinking when it is sent, each question when its research starts.
         var spend = new Spend(state.DaySpent);
         var evidence = ThinkEvidence(label, window, reminders, signals.Followed, lessonTexts, state.Ledger, now);
-        if (!spend.Take(ThinkBase + ThinkPerChar * (ThinkPolicy.Length + evidence.Length), QuestionCost))
+        // Until the day's routine look happens, the other looks leave its thinking paid for, and its first try needs no money for a question.
+        var kept = label != "quiet" && state.DayDone == 0 ? RoutineReserve : 0;
+        var firstTry = label == "quiet" && state.DayDone == 0 && !(state.Looks ?? []).Any(look => look.Kind == "quiet" && LocalDay(look.At) == localToday);
+        if (!spend.Take(ThinkBase + ThinkPerChar * (ThinkPolicy.Length + evidence.Length), firstTry ? 0 : QuestionCost + kept))
             return Finish(state, null, null, worked, [], "daily_budget_reached", today, now, NextMorning(now));
         moved = moved with { LastModelAt = now, DayLooks = state.DayLooks + 1 };
         State Paid(State value) => value with { DaySpent = spend.Spent };
@@ -362,7 +399,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         try { questions = await ThinkAsync(evidence, window, ct); worked.Add("think"); }
         catch (Exception error) when (Technical(error, ct) is { } code)
         {
-            return Finish(Logged(Paid(moved), label, 0, now, true), code, "think", worked, [], null, today, now, null);
+            return Finish(Logged(Paid(label == "quiet" ? Unseen(moved, state, code, localToday) : moved), label, 0, now, true), code, "think", worked, [], null, today, now, null);
         }
         if (questions.Count == 0)
         {
@@ -399,7 +436,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 round = "already_followed";
                 continue;
             }
-            if (!spend.Take(QuestionCost)) break;
+            if (!spend.Take(QuestionCost, kept)) break;
             asked++;
 
             try
@@ -412,7 +449,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
                 {
                     try { research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false); }
                     // An unreadable answer is usually a one-off: one more try, paid like a question, before leaving it for the next round.
-                    catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_task_output" && spend.Take(QuestionCost))
+                    catch (SentinelSourceException error) when (error.Code == "sentinel_invalid_task_output" && spend.Take(QuestionCost, kept))
                     {
                         research = await researcher.ResearchAsync(ResearchBrief + question.PublicQuestion, [], MaximumFacts, ct, withLessons: false);
                     }
@@ -492,7 +529,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var at = now + CheckEvery;
         if (state.NextQuietAt is { } quiet && quiet > now && quiet < at) at = quiet;
         var evening = LocalAt(LocalDay(now), TimeSpan.FromHours(EveningHour));
-        if (state.DayLooks == 0 && evening > now && evening < at) at = evening;
+        if (state.DayDone == 0 && evening > now && evening < at) at = evening;
         return Calm(at);
     }
 
@@ -518,15 +555,14 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
     private State Seed(State state, bool fresh, int minutes, DateOnly localToday, DateTimeOffset now) => state with
     {
         Watermark = now, LastLookAt = now, LastRevisitAt = now, Period = minutes,
-        NextQuietAt = fresh ? now : NextRoutine(0, minutes, localToday, now),
+        NextQuietAt = fresh ? now : NextRoutine(0, Looks(minutes), localToday, now),
     };
 
     // The routine looks of a local day: DayDone looks settled, so the rest are drawn in what remains of the waking hours, one for each
-    // of the looks the frequency asks for (a day is 1440 minutes, at most five). Once the day is done, the next one is drawn
+    // of the looks the day has places for. Once the day is done, the next one is drawn
     // in the next day's window (the whole window for one look a day), so the look never settles at one hour.
-    private DateTimeOffset NextRoutine(int done, int minutes, DateOnly localToday, DateTimeOffset notBefore)
+    private DateTimeOffset NextRoutine(int done, int looks, DateOnly localToday, DateTimeOffset notBefore)
     {
-        var looks = Math.Clamp(1440 / Math.Max(1, minutes), 1, MaximumLooksPerDay);
         var from = Max(notBefore, LocalAt(localToday, WindowStart));
         var to = LocalAt(localToday, WindowEnd);
         if (done < looks && from < to) return from + (to - from) * (drawn() / (looks - done));
@@ -535,10 +571,29 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         return start + (LocalAt(localToday.AddDays(1), WindowEnd) - start) * (drawn() / looks);
     }
 
-    // A look that ended its work uses up its signals. A routine look, or the last look the day's frequency allows, draws the next one.
+    // The routine looks a day has places for: the frequency asks for some (a day is 1440 minutes, at most five); a pass behind its
+    // pace takes all the places the day has, and goes back to the frequency once it catches up.
+    private static int Looks(int minutes) => Math.Clamp(1440 / Math.Max(1, minutes), 1, MaximumLooksPerDay);
+
+    private static int Places(int minutes, State state, DateOnly today) => Behind(state, today) ? MaximumLooksPerDay : Looks(minutes);
+
+    // Behind the pace: a pass is due in PassTarget days, so each day of it owes a tenth of the memory.
+    private static bool Behind(State state, DateOnly today) => state.PassStart is { } start && state.Pool > 0 && state.Covered < state.Pool &&
+        (long)state.Covered * PassTarget < (long)state.Pool * (today.DayNumber - start.DayNumber);
+
+    // A failed routine look saw nothing: the same slice comes back at the retry. A reply that stays unreadable on a second day passes
+    // the slice, uncounted, so one bad slice cannot block the rotation.
+    private static State Unseen(State moved, State before, string code, DateOnly today) => moved with
+    {
+        Position = code == "model_output_invalid" && before.FailingSince is { } since && since < today ? moved.Position : before.Position,
+        Covered = before.Covered, Pool = before.Pool, PassStart = before.PassStart,
+    };
+
+    // A look that ended its work uses up its signals. A routine look draws the next one; the other looks leave the routine alone.
     private State Settled(State state, string label, InitiativeWatch signals, int asked, int minutes, DateOnly localToday, DateTimeOffset now)
     {
-        var done = state.DayDone + 1;
+        var routine = label == "quiet";
+        var done = state.DayDone + (routine ? 1 : 0);
         var settled = Logged(state, label, asked, now, false) with
         {
             LastLookAt = now,
@@ -547,10 +602,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             DayStartDone = label == "day" ? localToday : state.DayStartDone,
             LastRevisitAt = label == "revisit" ? now : state.LastRevisitAt,
         };
-        var looks = Math.Clamp(1440 / Math.Max(1, minutes), 1, MaximumLooksPerDay);
-        return label == "quiet" || done >= looks
-            ? settled with { NextQuietAt = NextRoutine(done, minutes, localToday, now + MinimumLookGap) }
-            : settled;
+        return routine ? settled with { NextQuietAt = NextRoutine(done, Places(minutes, settled, localToday), localToday, now + MinimumLookGap) } : settled;
     }
 
     private static State Logged(State state, string label, int asked, DateTimeOffset now, bool failed) =>
@@ -602,6 +654,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         _ => "houve uma falha interna",
     };
 
+    // Every routine look reads the whole budget, so the memory a day covers does not shrink when the owner asks for more looks.
     // Near memories come first; the rest rotate by key from where the last quiet look stopped, wrap at the end, and never repeat within a look.
     // A stored position that no longer exists is simply passed: the next key in order is the one that follows it.
     private static (List<InitiativeMemory> Items, string? Position, int Pool, int Shown) Window(IReadOnlyList<InitiativeMemory> memories,
@@ -613,7 +666,7 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
         var rest = memories.Where(memory => !sent.Contains(memory.Id)).OrderBy(memory => memory.Key, StringComparer.Ordinal).ToList();
         var start = Math.Max(0, rest.FindIndex(memory => position is not null && string.CompareOrdinal(memory.Key, position) > 0));
         var rotation = rest.Skip(start).Concat(rest.Take(start));
-        var slice = Fit(rotation, memory => memory.Line, (int)(ThinkBudget * share) - reminderCharacters - near.Sum(memory => memory.Line.Length));
+        var slice = Fit(rotation, memory => memory.Line, ThinkBudget - reminderCharacters - near.Sum(memory => memory.Line.Length));
         return (near.Concat(slice).ToList(), slice.Count > 0 ? slice[^1].Key : position, rest.Count, slice.Count);
     }
 

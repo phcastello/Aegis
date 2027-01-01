@@ -250,17 +250,27 @@ public sealed class InitiativeSourceTests
         Assert.Equal(person, InitiativeSource.IsPersonKind(kind));
 
     [Fact]
-    public async Task ATechnicalFailureIsRetriedInAnHourAndMovesTheRotation()
+    public async Task ATechnicalFailureIsRetriedInAnHourAndLeavesTheRotationWhereItWasUntilASecondDay()
     {
-        var model = new QueueModel("resposta sem objeto", "outra resposta sem objeto");
-        var batch = await Source(model, new FakeResearcher(), memories: ["Memória um.", "Memória dois."])
-            .ReadAsync(null, null, Context(), default);
+        var model = new QueueModel("resposta sem objeto", "outra resposta sem objeto", "e mais uma sem objeto");
+        var memories = new[] { "Memória um.", "Memória dois." };
+        var batch = await Source(model, new FakeResearcher(), memories: memories).ReadAsync(null, null, Context(), default);
 
         Assert.Equal("model_output_invalid", batch.Round);
         Assert.Equal(Now.AddHours(1), batch.RecheckAt);
         Assert.Empty(batch.Observations);
-        using var state = JsonDocument.Parse(batch.Cursor!);
-        Assert.Equal("00001", state.RootElement.GetProperty("position").GetString());
+        // The failed look saw nothing: the slice is not passed and not counted, so the retry reads it again.
+        using var first = JsonDocument.Parse(batch.Cursor!);
+        Assert.Equal(JsonValueKind.Null, first.RootElement.GetProperty("position").ValueKind);
+        Assert.Equal(0, first.RootElement.GetProperty("covered").GetInt32());
+        var again = await Source(model, new FakeResearcher(), memories: memories, clock: Now.AddHours(1)).ReadAsync(batch.Cursor, null, Context(), default);
+        using var retry = JsonDocument.Parse(again.Cursor!);
+        Assert.Equal(JsonValueKind.Null, retry.RootElement.GetProperty("position").ValueKind);
+        // A reply still unreadable on the next day passes the slice, uncounted, so one bad slice cannot block the rotation.
+        var nextDay = await Source(model, new FakeResearcher(), memories: memories, clock: Now.AddDays(1)).ReadAsync(again.Cursor, null, Context(), default);
+        using var passed = JsonDocument.Parse(nextDay.Cursor!);
+        Assert.Equal("00001", passed.RootElement.GetProperty("position").GetString());
+        Assert.Equal(0, passed.RootElement.GetProperty("covered").GetInt32());
     }
 
     [Fact]

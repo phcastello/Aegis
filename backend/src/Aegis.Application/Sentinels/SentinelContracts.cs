@@ -59,8 +59,13 @@ public sealed record SentinelHistoryItem(Guid Id, string Source, DateTimeOffset 
     string? ReferenceUrl, DateTimeOffset? RecheckAt, Guid? MessageId);
 
 // What the initiative has been looking into, in plain words: Recent is newest first; Covered and Pool measure the memory rotation.
+// PassSince is the local day the present pass began; Late says the pass, or the routine look, has not kept the bound of BoundDays.
+// Subjects is the same list as Recent with each part apart (the public question only when it was researched), for the settings screen.
 public sealed record InitiativeStatus(IReadOnlyList<string> Recent, DateTimeOffset? NextRunAt, int Covered, int Pool, string? Problem,
-    IReadOnlyList<string>? Looks = null);
+    IReadOnlyList<string>? Looks = null, DateOnly? PassSince = null, bool Late = false, int BoundDays = 0,
+    IReadOnlyList<InitiativeSubject>? Subjects = null);
+
+public sealed record InitiativeSubject(string Subject, string? Question, DateOnly Date, bool Told, string Why, DateOnly? Next);
 
 public interface ISentinelService
 {
