@@ -56,6 +56,9 @@ internal fun exerciseReminderNotificationActions(render:(String)->org.json.JSONO
       .putExtra("reminderId",id).putExtra("revision",2L).putExtra("generation",2L).putExtra("action","acknowledge").putExtra("scopeNodeId",java.util.UUID.randomUUID().toString()))
     android.os.SystemClock.sleep(200)
     android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("aegis-native-reminders-v1.db").path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use{db->db.rawQuery("SELECT COUNT(*) FROM actions WHERE reminderId=?",arrayOf(id)).use{it.moveToFirst();org.junit.Assert.assertEquals(0,it.getInt(0))}}
+    // A refused button (foreign scope here) must still clear the ongoing notification, which cannot be swiped away; post it again for the next step.
+    awaitFrameworkReminderWithdrawal(manager,id,2)
+    org.junit.Assert.assertEquals("success",render(notify(id,2)).getString("status"))
     val current=awaitFrameworkReminder(manager,id,2).notification
     current.actions[1].actionIntent.send()
     val deadline=android.os.SystemClock.elapsedRealtime()+5000
