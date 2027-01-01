@@ -30,8 +30,8 @@ public sealed class ModelUsageLedger(IServiceScopeFactory scopes, ILogger<ModelU
             db.ModelUsage.Add(new ModelUsageEntry
             {
                 At = now, Purpose = Clip(row.Purpose, 40), Provider = Clip(row.Provider, 20), Model = Clip(row.Model, 80),
-                InputTokens = row.InputTokens, CacheReadTokens = row.CacheReadTokens, CacheWrite5mTokens = row.CacheWrite5mTokens,
-                CacheWrite1hTokens = row.CacheWrite1hTokens, OutputTokens = row.OutputTokens, WebSearches = row.WebSearches,
+                InputTokens = row.InputTokens, CacheReadTokens = row.CacheReadTokens, CacheWriteTokens = row.CacheWriteTokens,
+                OutputTokens = row.OutputTokens, WebSearches = row.WebSearches,
                 Succeeded = row.Succeeded
             });
             await db.SaveChangesAsync(timeout.Token);

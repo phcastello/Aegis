@@ -68,33 +68,43 @@ public sealed class AuxiliaryModelClient
             var key = useAnthropic ? options?.ApiKey : openAiKey;
             if (string.IsNullOrWhiteSpace(key)) throw new MissingAuxiliaryKeyException();
 
-            using var request = useAnthropic
-                ? CreateAnthropicRequest(prompt, key, options!.UtilityModel)
-                : CreateOpenAiRequest(prompt, key);
-            using var response = await (useAnthropic ? anthropic! : openAi).SendAsync(request, ct);
-            if (!response.IsSuccessStatusCode)
+            var call = new ModelUsageCall(ledger, prompt.Purpose, provider.ToLowerInvariant(), useAnthropic ? options!.UtilityModel : prompt.OpenAiModel);
+            try
             {
-                ledger?.Record(new(prompt.Purpose, provider.ToLowerInvariant(), useAnthropic ? options!.UtilityModel : prompt.OpenAiModel, Succeeded: false));
-                throw new ProviderHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
-            }
-            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            var root = body.RootElement;
-            var text = useAnthropic ? ReadAnthropic(root) : ReadOpenAi(root, prompt.RequireCompletedStatus);
-            if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
-                return new(text);
+                using var request = useAnthropic
+                    ? CreateAnthropicRequest(prompt, key, options!.UtilityModel)
+                    : CreateOpenAiRequest(prompt, key);
+                using var response = await (useAnthropic ? anthropic! : openAi).SendAsync(request, ct);
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new ProviderHttpException((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+                }
+                using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                var root = body.RootElement;
+                var text = useAnthropic ? ReadAnthropic(root) : ReadOpenAi(root, prompt.RequireCompletedStatus);
+                if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                {
+                    call.Finish();
+                    return new(text);
+                }
 
-            usage.TryGetProperty("input_tokens_details", out var details);
-            var cached = useAnthropic ? Count(usage, "cache_read_input_tokens") : Count(details, "cached_tokens");
-            var written = useAnthropic ? Count(usage, "cache_creation_input_tokens") : Count(details, "cache_write_tokens");
-            // Aegis metrics include both cache reads and writes in total input.
-            var input = Count(usage, "input_tokens") + (useAnthropic ? cached + written : 0);
-            var hour = useAnthropic && usage.TryGetProperty("cache_creation", out var split) ? Count(split, "ephemeral_1h_input_tokens") : 0;
-            var responseModel = root.TryGetProperty("model", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null;
-            ledger?.Record(new(prompt.Purpose, provider.ToLowerInvariant(), responseModel ?? "",
-                useAnthropic ? Count(usage, "input_tokens") : Math.Max(0, Count(usage, "input_tokens") - cached - written), cached, written - hour, hour,
-                Count(usage, "output_tokens")));
-            return new(text, input, Count(usage, "output_tokens"), cached, written,
-                root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
+                usage.TryGetProperty("input_tokens_details", out var details);
+                var cached = useAnthropic ? Count(usage, "cache_read_input_tokens") : Count(details, "cached_tokens");
+                var written = useAnthropic ? Count(usage, "cache_creation_input_tokens") : Count(details, "cache_write_tokens");
+                // Aegis metrics include both cache reads and writes in total input.
+                var input = Count(usage, "input_tokens") + (useAnthropic ? cached + written : 0);
+                var responseModel = root.TryGetProperty("model", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null;
+                call.Record(new(prompt.Purpose, provider.ToLowerInvariant(), responseModel ?? "",
+                    useAnthropic ? Count(usage, "input_tokens") : Math.Max(0, Count(usage, "input_tokens") - cached - written), cached, written,
+                    Count(usage, "output_tokens")));
+                return new(text, input, Count(usage, "output_tokens"), cached, written,
+                    root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
+            }
+            finally
+            {
+                // A non-2xx answer, a stop, a timeout or a transport error: still one row, empty and failed.
+                call.Abandon();
+            }
         }
     }
 

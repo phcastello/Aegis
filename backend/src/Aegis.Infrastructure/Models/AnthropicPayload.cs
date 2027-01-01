@@ -163,12 +163,8 @@ internal static class AnthropicPayload
         if (request.MaxIterations != 1) payload["cache_control"] = new { type = "ephemeral" };
         if (instructions.Count > 0)
         {
-            // Keep the identity and tool catalogue cacheable independently of runtime data. They change only with a release,
-            // so an owner turn keeps them one hour (he often waits 5 to 60 minutes between turns); the conversation after them
-            // keeps 5 minutes (the API wants longer lifetimes first). Background calls are rarer than hourly: a 1 hour write would not pay.
-            object control = request.Request.UsePurpose is "chat" or "voice"
-                ? new { type = "ephemeral", ttl = "1h" } : new { type = "ephemeral" };
-            var system = new List<object> { new { type = "text", text = instructions[0], cache_control = control } };
+            // Keep the identity and tool catalogue cacheable independently of runtime data.
+            var system = new List<object> { new { type = "text", text = instructions[0], cache_control = new { type = "ephemeral" } } };
             if (instructions.Count > 1) system.Add(new { type = "text", text = string.Join("\n\n", instructions.Skip(1)) });
             payload["system"] = system;
         }

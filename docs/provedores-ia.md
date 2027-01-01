@@ -136,45 +136,52 @@ curto: 35 mil tokens de ferramentas e identidade já eram lidos do cache. Os cer
 turno grava apenas a troca anterior (cerca de 350 tokens). A entrada dura 5 minutos
 sem uso. Trocar o catálogo de ferramentas entre rodadas ainda invalida o cache daquela rodada.
 
-#### Vida do cache: 1 hora para o que não muda
-
-O bloco de identidade (que cobre as ferramentas) só muda com uma versão nova. Nos turnos do
-proprietário (texto e voz) ele é gravado com `ttl: "1h"`; a conversa depois dele continua nos
-5 minutos padrão. A API exige que a vida mais longa venha primeiro, e ela vem: ferramentas,
-identidade e só então as mensagens. Chamadas de fundo (Sentinels, pesquisa, memória) ficam em
-5 minutos, porque acontecem menos de uma vez por hora e a gravação de 1 hora custaria mais.
-Preços por milhão de tokens no Sonnet 5.6: entrada 2, gravação de 5 minutos 2,50, gravação de
-1 hora 4, leitura 0,10.
-
-Medição de 2026-12-16 a 12-30 no Sonnet 5.6 (87 turnos de conversa): 21 primeiros
-passos de turno chegaram 5 a 60 minutos depois do anterior e regravaram cerca de 30 mil
-tokens fixos cada; 22 chegaram depois de mais de 1 hora. Com 1 hora, os 21 passam a ler
-(ganho de 30 mil × (2,50 − 0,10) = US$ 0,07 cada, US$ 1,51); os 22 continuam gravando, agora
-por 4 em vez de 2,50 (perda de US$ 0,045 cada, US$ 0,99). Saldo: cerca de US$ 0,52 em 14 dias, e
-o mesmo raciocínio vale para o Opus 5.6. A conta é a mesma com qualquer preço, porque as
-proporções são fixas: compensa quando os intervalos de mais de 1 hora são menos de 1,6 vezes os
-de 5 a 60 minutos. Se ele passar a falar com a Aegis só uma vez por dia, passa a custar até
-60% a mais na parte fixa, e o livro de uso abaixo mostra isso (gravações de 1 hora contra leituras).
-Uma versão nova muda o prefixo e perde a gravação de 1 hora que ainda estava viva.
-As chamadas que declaram uma única rodada (`MaxIterations: 1`) não pedem mais a entrada no
-fim do pedido, que nunca seria lida e custa 25% a mais que a entrada comum.
+As chamadas que declaram uma única rodada (`MaxIterations: 1`, como a resposta de recusa) não pedem a
+entrada no fim do pedido, que nunca seria lida e custa 25% a mais que a entrada comum.
 
 ### Uso e custo de IA
 
-Toda chamada paga a um modelo deixa uma linha em `model_usage`: quando, para quê
+Quase toda chamada paga a um modelo deixa uma linha em `model_usage`: quando, para quê
 (`chat`, `voice`, `voice_judge`, `voice_warm`, `research`, `sentinel_*`, `reminder_intervention`,
 `preview`, `title`, `memory_learning`, `embedding`, `refusal`), provedor, modelo, tokens de
-entrada, leitura de cache, gravações de 5 minutos e de 1 hora, saída, buscas e se deu certo.
-Nenhum texto e nenhum identificador de conteúdo. Uma gravação que falha apenas registra o tipo do
-erro; a resposta segue. As linhas com mais de 13 meses saem uma vez por dia. A transcrição de voz
-fica de fora: o código não conhece o tamanho cobrado. Os nomes seguem as
+entrada (sem cache), leitura de cache, gravação de cache, saída, buscas e se deu certo.
+Nenhum texto e nenhum identificador de conteúdo. A resposta de recusa tem finalidade própria
+(`refusal`) e uma única rodada. Uma gravação que falha apenas registra o tipo do erro; a resposta segue.
+As linhas com mais de 13 meses saem uma vez por dia.
+
+Chamada interrompida (o proprietário aperta parar, estouro de tempo, erro de rede ou evento `error`
+do fluxo) deixa uma linha com `Succeeded=false`. No Claude, ela leva as contagens que o provedor já
+tinha enviado em `message_start` (entrada, leitura e gravação de cache); se nada chegou, ou nos
+clientes OpenAI e auxiliares, que só recebem a contagem no fim, a linha tem zeros. Uma resposta HTTP de
+erro também deixa a linha vazia.
+
+Não deixam linha:
+
+- a transcrição de voz (o código não conhece o tamanho cobrado);
+- o aquecimento de cache da voz (`WarmAsync`) que falha ou é cancelado, e a chamada de incorporação
+  (`embedding`) que falha;
+- a resposta de recusa que falha ou estoura o tempo (a chamada de recusa bem-sucedida deixa linha);
+- uma resposta 200 cujo corpo não traz o bloco `usage`;
+- a gravação que não termina: a linha é escrita fora do caminho da resposta, com limite de 5 segundos,
+  e falha em silêncio se o banco não responde;
+- chamadas feitas antes desta versão.
+
+Uma resposta 200 que o código não consegue ler deixa uma linha vazia e com falha, mesmo que o
+provedor tenha cobrado. Os nomes seguem as
 [convenções GenAI do OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-metrics/)
 (`input`, `output`, leitura e criação de cache), em uma tabela bem menor do que a do
 [LiteLLM](https://docs.litellm.ai/docs/proxy/spend_logs) ou do [Langfuse](https://langfuse.com/docs/model-usage-and-cost).
 
-A tabela de preços está em `ModelPricing`, por prefixo de modelo, com o link e a data da fonte.
-Modelo sem prefixo conhecido mostra os tokens e fica sem preço; o total é sempre uma estimativa.
+A tabela de preços está em `ModelPricing`, com o link e a data da fonte. Só modelos conhecidos
+pelo nome exato (com ou sem sufixo de data) têm preço: um modelo novo, mesmo de uma família
+conhecida, mostra os tokens e fica sem preço até alguém ler a página de preços. O preço do
+Haiku 5.5 vale até 100 mil tokens de entrada por pedido; acima disso o valor real é maior e a
+estimativa fica abaixo. O total é sempre uma estimativa.
 A tela Configurações, Uso de IA mostra hoje, 7 e 30 dias por finalidade. Não avisa nem limita.
+
+Cache de 1 hora: estudado e descartado. O saldo medido era de cerca de US$ 0,52 em 14 dias e uma
+troca do catálogo de ferramentas entre a busca e a pesquisa nativa (cerca de US$ 0,045 a 0,09 por
+turno) consumia o ganho; todo o cache continua no tempo padrão de 5 minutos.
 
 Para integrar outro provedor, registre um novo cliente e suas opções, valide a rota
 e implemente os formatos auxiliares e capacidades que ele oferecer. Novos provedores

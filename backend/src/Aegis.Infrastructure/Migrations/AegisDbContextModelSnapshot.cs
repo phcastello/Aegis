@@ -1487,10 +1487,7 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<long>("CacheReadTokens")
                         .HasColumnType("bigint");
 
-                    b.Property<long>("CacheWrite1hTokens")
-                        .HasColumnType("bigint");
-
-                    b.Property<long>("CacheWrite5mTokens")
+                    b.Property<long>("CacheWriteTokens")
                         .HasColumnType("bigint");
 
                     b.Property<long>("InputTokens")

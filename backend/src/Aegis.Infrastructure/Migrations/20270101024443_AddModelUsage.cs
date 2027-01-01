@@ -24,8 +24,7 @@ namespace Aegis.Infrastructure.Migrations
                     Model = table.Column<string>(type: "character varying(80)", maxLength: 80, nullable: false),
                     InputTokens = table.Column<long>(type: "bigint", nullable: false),
                     CacheReadTokens = table.Column<long>(type: "bigint", nullable: false),
-                    CacheWrite5mTokens = table.Column<long>(type: "bigint", nullable: false),
-                    CacheWrite1hTokens = table.Column<long>(type: "bigint", nullable: false),
+                    CacheWriteTokens = table.Column<long>(type: "bigint", nullable: false),
                     OutputTokens = table.Column<long>(type: "bigint", nullable: false),
                     WebSearches = table.Column<int>(type: "integer", nullable: false),
                     Succeeded = table.Column<bool>(type: "boolean", nullable: false)

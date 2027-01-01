@@ -115,6 +115,9 @@ SAFE_MIGRATIONS = {
     # Up creates one new table, node_music_tests. No existing table changes.
     "20261227060000_AddNodeMusicTests":
         "2df138a0ad0f223b988e0576e0beb3093a4db63ed15dc1474c5172a8d8dc7781",
+    # Up creates one new table, model_usage, and one index on its time column. No existing table changes.
+    "20270101024443_AddModelUsage":
+        "bb63a65b4fe1aa6ecf2c7102c965cc42f508ad7aeab09095b19b6e057047bec9",
 }
 
 

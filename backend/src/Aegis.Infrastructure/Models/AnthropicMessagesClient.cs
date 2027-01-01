@@ -87,9 +87,9 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         long Tokens(string name) =>
             doc.RootElement.TryGetProperty("usage", out var usage) && usage.TryGetProperty(name, out var value) && value.TryGetInt64(out var count)
                 ? count : 0;
-        if (doc.RootElement.TryGetProperty("usage", out var total))
+        if (doc.RootElement.TryGetProperty("usage", out _))
             ledger?.Record(new("voice_warm", Provider, AnthropicMessage.String(doc.RootElement, "model") ?? "", Tokens("input_tokens"),
-                Tokens("cache_read_input_tokens"), Tokens("cache_creation_input_tokens") - HourWrites(total), HourWrites(total), Tokens("output_tokens")));
+                Tokens("cache_read_input_tokens"), Tokens("cache_creation_input_tokens"), Tokens("output_tokens")));
         logger?.LogInformation("voice cache warm: wrote {Written}, read {Read}",
             Tokens("cache_creation_input_tokens"), Tokens("cache_read_input_tokens"));
     }
@@ -138,49 +138,61 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 TurnLatencyProfile.Mark("model.request_start");
                 metrics.LlmModelCalls.Add(1);
                 status = null;
-                using var httpResponse = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-                status = (int)httpResponse.StatusCode;
-                if (!httpResponse.IsSuccessStatusCode)
-                {
-                    ledger?.Record(new(request.Request.UsePurpose, Provider, payload["model"]?.GetValue<string>() ?? "", Succeeded: false));
-                    throw new ProviderHttpException(status.Value, await httpResponse.Content.ReadAsStringAsync(token));
-                }
-                await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
                 JsonElement response;
                 var stopped = false;
-                if (stream)
+                AnthropicStream? parser = null;
+                var counted = false;
+                // A call that ends before its last frame (stop by the owner, timeout, stream error) was still charged for what the provider
+                // had already counted: message_start carries the input and cache counts. Write that, or an empty failed row.
+                try
                 {
-                    var parser = new AnthropicStream(request);
-                    using var reader = new StreamReader(input);
-                    while (true)
+                    using var httpResponse = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+                    status = (int)httpResponse.StatusCode;
+                    if (!httpResponse.IsSuccessStatusCode)
                     {
-                        var next = reader.ReadLineAsync(token).AsTask();
-                        if (request.ResearchStopsAt is { } limit && parser.CanCut && !await ArrivesBeforeAsync(next, limit, token))
-                        {
-                            // The abandoned read ends with the response; its failure is not news.
-                            _ = next.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            stopped = true;
-                            break;
-                        }
-                        if (await next is not { } line) break;
-                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-                        using var frame = JsonDocument.Parse(line.AsMemory(5));
-                        var chunks = parser.Accept(frame.RootElement);
-                        if (parser.WebObservation is { } observation)
-                            await collector.ObserveResponseAsync(observation);
-                        foreach (var chunk in chunks) yield return chunk;
-                        if (parser.Completed.HasValue) break;
+                        ledger?.Record(new(request.Request.UsePurpose, Provider, payload["model"]?.GetValue<string>() ?? "", Succeeded: false));
+                        counted = true;
+                        throw new ProviderHttpException(status.Value, await httpResponse.Content.ReadAsStringAsync(token));
                     }
-                    response = stopped ? parser.Interrupted() : parser.Completed ?? throw AnthropicMessage.Invalid();
+                    await using var input = await httpResponse.Content.ReadAsStreamAsync(token);
+                    if (stream)
+                    {
+                        parser = new AnthropicStream(request);
+                        using var reader = new StreamReader(input);
+                        while (true)
+                        {
+                            var next = reader.ReadLineAsync(token).AsTask();
+                            if (request.ResearchStopsAt is { } limit && parser.CanCut && !await ArrivesBeforeAsync(next, limit, token))
+                            {
+                                // The abandoned read ends with the response; its failure is not news.
+                                _ = next.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                                stopped = true;
+                                break;
+                            }
+                            if (await next is not { } line) break;
+                            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                            using var frame = JsonDocument.Parse(line.AsMemory(5));
+                            var chunks = parser.Accept(frame.RootElement);
+                            if (parser.WebObservation is { } observation)
+                                await collector.ObserveResponseAsync(observation);
+                            foreach (var chunk in chunks) yield return chunk;
+                            if (parser.Completed.HasValue) break;
+                        }
+                        response = stopped ? parser.Interrupted() : parser.Completed ?? throw AnthropicMessage.Invalid();
+                    }
+                    else
+                    {
+                        using var doc = await JsonDocument.ParseAsync(input, cancellationToken: token);
+                        response = doc.RootElement.Clone();
+                    }
+                    TurnLatencyProfile.Mark("model.response_complete");
+                    usage.Add(response, metrics, ledger, request.Request.UsePurpose, payload["model"]?.GetValue<string>());
+                    counted = true;
                 }
-                else
+                finally
                 {
-                    using var doc = await JsonDocument.ParseAsync(input, cancellationToken: token);
-                    response = doc.RootElement.Clone();
+                    if (!counted) AbandonRound(usage, parser, request.Request.UsePurpose, payload["model"]?.GetValue<string>() ?? "");
                 }
-
-                TurnLatencyProfile.Mark("model.response_complete");
-                usage.Add(response, metrics, ledger, request.Request.UsePurpose, payload["model"]?.GetValue<string>());
                 await collector.ObserveResponseAsync(AnthropicMessage.Project(response));
                 var stop = AnthropicMessage.Required(response, "stop_reason");
                 // A pause after the limit is not continued: what is finished is kept.
@@ -237,6 +249,16 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         }
     }
 
+    // The round ended without a complete message: keep what the provider had already counted (message_start), else an empty failed row.
+    private void AbandonRound(UsageTotals usage, AnthropicStream? parser, string purpose, string model)
+    {
+        JsonElement? received = null;
+        try { received = parser?.Interrupted(); }
+        catch (Exception) { /* a half-built message has no usable count: the empty row below still stands for the call */ }
+        if (received is { } partial && usage.Add(partial, metrics, ledger, purpose, model, succeeded: false)) return;
+        ledger?.Record(new(purpose, Provider, model, Succeeded: false));
+    }
+
     // True when the read finishes before the limit. After the limit it is false at once, also while the provider is silent (a search runs).
     private async Task<bool> ArrivesBeforeAsync(Task read, DateTimeOffset limit, CancellationToken token)
     {
@@ -262,7 +284,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             $"Categoria informada pela API: {category ?? "nenhuma"}\nExplicação informada pela API: {explanation ?? "nenhuma"}\n" +
             $"Texto já mostrado antes da recusa: {(shown.Length > 0 ? shown : "nenhum")}";
         var ask = new ModelToolRequest(new ModelRequest($"{request.Request.Instructions}\n\n{RefusalRules}", input,
-            Model: model, ReasoningEffort: "low"), []);
+            Model: model, ReasoningEffort: "low") { Use = "refusal" }, [], MaxIterations: 1);
         string? reply = null;
         try
         {
@@ -287,7 +309,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
         // Counted like every other Claude call; the audit row was already written, so it keeps the first call's usage only.
-        usage.Add(root, metrics, ledger, "refusal", ask.Request.Model);
+        usage.Add(root, metrics, ledger, ask.Request.UsePurpose, ask.Request.Model);
         if (AnthropicMessage.String(root, "stop_reason") != "end_turn") return null;
         var text = string.Concat(root.GetProperty("content").EnumerateArray()
             .Where(block => AnthropicMessage.String(block, "type") == "text")
@@ -303,11 +325,6 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
     private static string? Joined(string? shown, string? reply) =>
         reply is null ? shown : string.IsNullOrEmpty(shown) ? reply : shown + "\n\n" + reply;
 
-    // The split of cache writes by lifetime is absent from older responses: all writes then count as 5 minutes.
-    private static long HourWrites(JsonElement usage) =>
-        usage.TryGetProperty("cache_creation", out var split) && split.ValueKind == JsonValueKind.Object &&
-        split.TryGetProperty("ephemeral_1h_input_tokens", out var hour) && hour.TryGetInt64(out var count) ? count : 0;
-
     private sealed class UsageTotals
     {
         private long input, output, read, write, searches, fetches;
@@ -317,9 +334,10 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             server_tool_use = new { web_search_requests = searches, web_fetch_requests = fetches }
         };
 
-        public void Add(JsonElement response, AegisMetrics counters, IModelUsageLedger? ledger = null, string purpose = "other", string? requested = null)
+        public bool Add(JsonElement response, AegisMetrics counters, IModelUsageLedger? ledger = null, string purpose = "other", string? requested = null,
+            bool succeeded = true)
         {
-            if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
+            if (!response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return false;
             static long Count(JsonElement value, string key) =>
                 value.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt64(out var count) ? count : 0;
             var fresh = Count(usage, "input_tokens");
@@ -333,9 +351,8 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
             counters.LlmOutputTokens.Add(generated);
             if (ledger is not null)
             {
-                var hour = HourWrites(usage);
-                ledger.Record(new(purpose, Provider, AnthropicMessage.String(response, "model") ?? requested ?? "", fresh, cached, written - hour, hour, generated,
-                    usage.TryGetProperty("server_tool_use", out var used) && used.ValueKind == JsonValueKind.Object ? (int)Count(used, "web_search_requests") : 0));
+                ledger.Record(new(purpose, Provider, AnthropicMessage.String(response, "model") ?? requested ?? "", fresh, cached, written, generated,
+                    usage.TryGetProperty("server_tool_use", out var used) && used.ValueKind == JsonValueKind.Object ? (int)Count(used, "web_search_requests") : 0, succeeded));
             }
             input += fresh;
             output += generated;
@@ -346,6 +363,7 @@ internal sealed class AnthropicMessagesClient(HttpClient http, IOptions<Anthropi
                 searches += Count(tools, "web_search_requests");
                 fetches += Count(tools, "web_fetch_requests");
             }
+            return true;
         }
     }
 }

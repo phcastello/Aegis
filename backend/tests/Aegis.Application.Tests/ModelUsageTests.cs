@@ -43,13 +43,22 @@ public sealed class ModelUsageTests
     [Fact]
     public void PricesFollowTheModelPrefixAndAnUnknownModelHasNone()
     {
-        // 1M fresh + 1M read + 1M 5-minute write + 1M 1-hour write + 1M output + 1000 searches on Sonnet 5.6.
-        Assert.Equal(2m + 0.10m + 2.5m + 4m + 10m + 10m, ModelPricing.Cost("claude-sonnet-5-6-20270101", 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1000));
+        // 1M fresh + 1M read + 1M write + 1M output + 1000 searches on Sonnet 5.6.
+        Assert.Equal(2m + 0.10m + 2.5m + 10m + 10m, ModelPricing.Cost("claude-sonnet-5-6-20270101", 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1000));
         Assert.Equal(ModelPricing.Find("claude-sonnet-5-6"), ModelPricing.Find("claude-sonnet-5-5"));
-        Assert.Equal(0.5m, ModelPricing.Cost("claude-haiku-5-5", 0, 0, 0, 0, 1_000_000, 0));
-        Assert.Null(ModelPricing.Cost("gpt-unknown", 1, 1, 1, 1, 1, 1));
-        Assert.Null(ModelPricing.Cost(null, 1, 1, 1, 1, 1, 1));
+        Assert.Equal(0.5m, ModelPricing.Cost("claude-haiku-5-5", 0, 0, 0, 1_000_000, 0));
+        Assert.Null(ModelPricing.Cost("gpt-unknown", 1, 1, 1, 1, 1));
+        Assert.Null(ModelPricing.Cost(null, 1, 1, 1, 1, 1));
     }
+
+    [Theory]
+    [InlineData("claude-sonnet-5-7")]
+    [InlineData("claude-sonnet-5-60")]
+    [InlineData("claude-opus-5-7")]
+    [InlineData("claude-opus-5")]
+    [InlineData("claude-haiku-5-6")]
+    [InlineData("claude-sonnet-5")]
+    public void AModelNotOnTheListNeverGetsTheGuessedPriceOfItsFamily(string model) => Assert.Null(ModelPricing.Find(model));
 
     [Fact]
     public async Task EveryClaudeRoundLeavesARowWithTheCacheSplitAndAFailureLeavesAnEmptyOne()
@@ -63,7 +72,6 @@ public sealed class ModelUsageTests
                 usage = new
                 {
                     input_tokens = 5, cache_read_input_tokens = 100, cache_creation_input_tokens = 70, output_tokens = 9,
-                    cache_creation = new { ephemeral_5m_input_tokens = 20, ephemeral_1h_input_tokens = 50 },
                     server_tool_use = new { web_search_requests = 2 }
                 }
             }) });
@@ -76,7 +84,7 @@ public sealed class ModelUsageTests
 
         await client.RespondWithToolsAsync(request);
         var row = Assert.Single(ledger.Rows);
-        Assert.Equal(new ModelUsageRow("sentinel_evaluation", "anthropic", "claude-haiku-5-5", 5, 100, 20, 50, 9, 2), row);
+        Assert.Equal(new ModelUsageRow("sentinel_evaluation", "anthropic", "claude-haiku-5-5", 5, 100, 70, 9, 2), row);
 
         fail = true;
         await Assert.ThrowsAnyAsync<Exception>(() => client.RespondWithToolsAsync(request));
@@ -97,7 +105,7 @@ public sealed class ModelUsageTests
             Options.Create(new AnthropicOptions { ApiKey = "k" }), ledger: ledger);
         await auxiliary.SendAsync(http, null, new AuxiliaryPrompt("p", "i", 16, "m", "low", Purpose: "title"), default);
         // The ledger keeps the provider's own split: the 10 fresh tokens are not 19.
-        Assert.Equal(new ModelUsageRow("title", "anthropic", "claude-haiku-5-5", 10, 7, 2, 0, 5), Assert.Single(ledger.Rows));
+        Assert.Equal(new ModelUsageRow("title", "anthropic", "claude-haiku-5-5", 10, 7, 2, 5), Assert.Single(ledger.Rows));
     }
 
     [NodePostgresTests.PostgresFact]
@@ -124,6 +132,12 @@ public sealed class ModelUsageTests
             var line = Assert.Single(report.Periods[0].Lines);
             Assert.Equal(new ModelUsageLine("chat", 2, 1_000_005, 0, 0, 0, 2m, 1, 1), line);
 
+            // The screen's own entry point: local midnight carries the -03:00 offset, which Npgsql refuses as a timestamptz parameter.
+            var viaController = await new Aegis.Api.Controllers.ModelUsageController(Create(), clock).Get(default);
+            Assert.Equal(2, Assert.Single(viaController.Periods[0].Lines).Calls);
+            var offsetStart = new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.FromHours(-3));
+            Assert.Equal(2, Assert.Single((await ModelUsageReport.ReadAsync(Create(), clock.Now, offsetStart)).Periods[0].Lines).Calls);
+
             // Past 13 months both rows go, the first write of the next day prunes, and the new row stays.
             clock.Now = clock.Now.AddDays(400);
             Assert.True(await ledger.WriteAsync(new("title", "anthropic", "claude-haiku-5-5", 1)));
@@ -135,6 +149,146 @@ public sealed class ModelUsageTests
             Assert.False(await broken.WriteAsync(new("chat", "anthropic", "m")));
         }
         finally { await setup.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
+    }
+
+    private static string Start(string model) => "data: " + JsonSerializer.Serialize(new
+    {
+        type = "message_start",
+        message = new
+        {
+            id = "m", type = "message", role = "assistant", model, content = Array.Empty<object>(),
+            usage = new { input_tokens = 5, cache_read_input_tokens = 100, cache_creation_input_tokens = 70, output_tokens = 1 }
+        }
+    }) + "\n\n";
+
+    // A response that sends its first frames and then stops, is cancelled, or times out while the owner waits.
+    private sealed class HalfStream(string first, Func<Task> then) : Stream
+    {
+        private byte[]? data = Encoding.UTF8.GetBytes(first);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (data is { } bytes) { data = null; bytes.CopyTo(buffer); return bytes.Length; }
+            await then();
+            ct.ThrowIfCancellationRequested();
+            return 0;
+        }
+    }
+
+    // stop: the owner presses stop; timeout: the HTTP client gives up; error: the provider sends an error frame.
+    private static Exception Failure(string how, CancellationTokenSource owner)
+    {
+        if (how == "stop") owner.Cancel();
+        return how switch
+        {
+            "stop" => new OperationCanceledException(owner.Token),
+            "timeout" => new TaskCanceledException("timed out", new TimeoutException()),
+            _ => new HttpRequestException("connection reset")
+        };
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("timeout")]
+    [InlineData("error")]
+    public async Task ACallCutShortOnTheStreamStillWritesTheUsageTheProviderAlreadyCounted(string how)
+    {
+        using var owner = new CancellationTokenSource();
+        var body = Start("claude-haiku-5-5") + (how == "error" ? "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n" : "");
+        var handler = new Handler2((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new HalfStream(body, () => how == "error" ? Task.CompletedTask : throw Failure(how, owner)))
+        }));
+        using var http = handler.Client();
+        using var metrics = new AegisMetrics();
+        var ledger = new Ledger();
+        var client = new AnthropicMessagesClient(http, Options.Create(new AnthropicOptions { ApiKey = "k" }), metrics, ledger: ledger);
+        var request = new ModelToolRequest(new ModelRequest("", "", InputItems: [JsonSerializer.SerializeToElement(new { role = "user", content = "x" })],
+            Model: "claude-haiku-5-5", ReasoningEffort: "low"), []);
+
+        await Assert.ThrowsAnyAsync<Exception>(async () => { await foreach (var _ in client.RespondWithToolsStreamAsync(request, owner.Token)) { } });
+        Assert.Equal(new ModelUsageRow("chat", "anthropic", "claude-haiku-5-5", 5, 100, 70, 1, Succeeded: false), Assert.Single(ledger.Rows));
+    }
+
+    [Theory]
+    [InlineData("stop", true)]
+    [InlineData("timeout", true)]
+    [InlineData("error", true)]
+    [InlineData("stop", false)]
+    [InlineData("timeout", false)]
+    [InlineData("error", false)]
+    public async Task ACallCutShortBeforeAnyCountLeavesOneEmptyFailedRowOnEveryClient(string how, bool streamed)
+    {
+        var owner = new CancellationTokenSource();
+        var handler = new Handler2((_, _) => throw Failure(how, owner));
+        using var http = handler.Client();
+        using var metrics = new AegisMetrics();
+        var ledger = new Ledger();
+        var anthropic = new AnthropicMessagesClient(http, Options.Create(new AnthropicOptions { ApiKey = "k" }), metrics, ledger: ledger);
+        var openAi = new OpenAIResponsesClient(http, Options.Create(new OpenAIOptions { ApiKey = "k" }), metrics,
+            NullLogger<OpenAIResponsesClient>.Instance, ledger: ledger);
+        var request = new ModelToolRequest(new ModelRequest("", "", InputItems: [JsonSerializer.SerializeToElement(new { role = "user", content = "x" })],
+            Model: "claude-haiku-5-5", ReasoningEffort: "low"), []);
+        async Task Run(IAegisModelClient client)
+        {
+            if (streamed) await foreach (var _ in client.RespondWithToolsStreamAsync(request, owner.Token)) { }
+            else await client.RespondWithToolsAsync(request, owner.Token);
+        }
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Run(anthropic));
+        owner = new();
+        await Assert.ThrowsAnyAsync<Exception>(() => Run(openAi));
+        owner = new();
+        var auxiliary = new AuxiliaryModelClient(http, Options.Create(new AiProviderOptions { DefaultProvider = "anthropic" }),
+            Options.Create(new AnthropicOptions { ApiKey = "k" }), ledger: ledger);
+        await Assert.ThrowsAnyAsync<Exception>(() => auxiliary.SendAsync(http, null, new AuxiliaryPrompt("p", "i", 16, "m", "low", Purpose: "title"), owner.Token));
+
+        Assert.Equal(["chat:anthropic", "chat:openai", "title:anthropic"], ledger.Rows.Select(row => row.Purpose + ":" + row.Provider));
+        Assert.All(ledger.Rows, row => Assert.Equal(new ModelUsageRow(row.Purpose, row.Provider, row.Model, Succeeded: false), row));
+    }
+
+    [Fact]
+    public async Task TheRefusalReplyIsOneRoundWithoutTheEndOfRequestEntryAndCountsAsRefusal()
+    {
+        var bodies = new List<string>();
+        var handler = new Handler2(async (message, ct) =>
+        {
+            bodies.Add(await message.Content!.ReadAsStringAsync(ct));
+            var refused = bodies.Count == 1;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
+            {
+                id = "m", role = "assistant", model = "claude-opus-5-6", stop_reason = refused ? "refusal" : "end_turn",
+                content = refused ? Array.Empty<object>() : [new { type = "text", text = "Nao posso ajudar com isso." }],
+                usage = new { input_tokens = 3, output_tokens = 2 }
+            }) };
+        });
+        using var http = handler.Client();
+        using var metrics = new AegisMetrics();
+        var ledger = new Ledger();
+        var client = new AnthropicMessagesClient(http, Options.Create(new AnthropicOptions { ApiKey = "k" }), metrics, ledger: ledger);
+        var request = new ModelToolRequest(new ModelRequest("", "pedido", InputItems: [JsonSerializer.SerializeToElement(new { role = "user", content = "x" })],
+            Model: "claude-opus-5-6") { AnswerRefusals = true }, []);
+
+        var answer = await client.RespondWithToolsAsync(request);
+        Assert.Contains("Nao posso ajudar", answer.Content);
+        Assert.Equal(["chat", "refusal"], ledger.Rows.Select(row => row.Purpose));
+        Assert.True(JsonDocument.Parse(bodies[0]).RootElement.TryGetProperty("cache_control", out _));
+        Assert.False(JsonDocument.Parse(bodies[1]).RootElement.TryGetProperty("cache_control", out _));
+    }
+
+    private sealed class Handler2(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply) : HttpMessageHandler
+    {
+        public HttpClient Client() => new(this) { BaseAddress = new Uri("https://api.anthropic.com/") };
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => reply(request, ct);
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
