@@ -32,6 +32,7 @@
     "allow-node-places",
     "allow-node-custom-instructions",
     "allow-node-ai-usage",
+    "allow-node-initiative",
     "allow-node-wake-dataset",
     "allow-node-location",
     "allow-node-geofences",

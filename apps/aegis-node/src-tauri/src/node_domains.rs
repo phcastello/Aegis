@@ -33,6 +33,11 @@ pub async fn node_ai_usage(runtime: tauri::State<'_, NodeRuntime>) -> Result<Val
     runtime.domain_call(reqwest::Method::GET, "/settings/ai-usage".to_owned(), Value::Null).await
 }
 
+#[tauri::command]
+pub async fn node_initiative(runtime: tauri::State<'_, NodeRuntime>) -> Result<Value, String> {
+    runtime.domain_call(reqwest::Method::GET, "/settings/initiative".to_owned(), Value::Null).await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum WakeDatasetRequest {

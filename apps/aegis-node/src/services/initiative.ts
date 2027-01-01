@@ -1,0 +1,46 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
+// Mirrors GET /api/nodes/settings/initiative: what the initiative has gone through and investigated. The reasons already come in plain Portuguese.
+export interface InitiativeSubject { subject: string; question: string | null; date: string; told: boolean; why: string; next: string | null }
+export interface InitiativeStatus {
+  recent: string[]; nextRunAt: string | null; covered: number; pool: number; problem: string | null; looks: string[] | null;
+  passSince: string | null; late: boolean; boundDays: number; subjects: InitiativeSubject[] | null;
+}
+/** state: "none" (never turned on) or the sentinel's own state; status is null until the first round. */
+export interface InitiativeScreen { state: string; status: InitiativeStatus | null }
+
+/** "2027-01-05" to "05/01/2027", with no time zone in the way. */
+export function dayText(iso: string): string {
+  const [year, month, day] = iso.slice(0, 10).split('-');
+  return `${day}/${month}/${year}`;
+}
+
+const number = (value: number) => value.toLocaleString('pt-BR');
+
+/** How much of the memory the present pass has gone through, and since when. */
+export function coverageText(status: InitiativeStatus): string {
+  if (status.pool <= 0) return 'Ainda não passei pelas suas memórias.';
+  const since = status.passSince ? ` desde ${dayText(status.passSince)}` : '';
+  if (status.covered >= status.pool) return `Passei por todas as ${number(status.pool)} memórias neste ciclo${since}.`;
+  return `Já passei por ${number(status.covered)} de ${number(status.pool)} memórias${since}.`;
+}
+
+export function coveragePercent(status: InitiativeStatus): number {
+  return status.pool > 0 ? Math.min(100, Math.round(status.covered / status.pool * 100)) : 0;
+}
+
+/** The limit for the next look, in the owner's zone. It is a limit, not a promised hour. */
+export function nextLookText(status: InitiativeStatus): string {
+  if (!status.nextRunAt) return 'Ainda não há uma próxima olhada marcada.';
+  const when = new Date(status.nextRunAt).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+  return `Olho de novo quando houver novidade ou, no mais tardar, até ${when.replace(',', ' às')}.`;
+}
+
+export function lateText(status: InitiativeStatus): string {
+  return `Estou atrasada: a meta é passar por toda a memória a cada ${status.boundDays} dias e este ciclo não está nesse ritmo. Pode ser falha, limite de gasto do dia ou o servidor parado.`;
+}
+
+export function subjectDetail(subject: InitiativeSubject): string {
+  const parts = [dayText(subject.date), subject.told ? 'Avisei' : 'Fiquei em silêncio', subject.why];
+  return parts.join(' · ');
+}

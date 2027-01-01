@@ -14,6 +14,7 @@
     "test:call-record-browser": "node tests/call-record-browser.mjs",
     "test:update-screen-browser": "node tests/update-screen-browser.mjs",
     "test:usage-screen-browser": "node tests/usage-screen-browser.mjs",
+    "test:initiative-screen-browser": "node tests/initiative-screen-browser.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "dev:desktop": "tauri dev --target x86_64-pc-windows-msvc",

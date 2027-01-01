@@ -13,6 +13,7 @@ import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import AegisMark from '@aegis/client/components/AegisMark.vue';
 import PersonalitySettings from './components/PersonalitySettings.vue';
 import UsageSettings from './components/UsageSettings.vue';
+import InitiativeSettings from './components/InitiativeSettings.vue';
 import { getReleaseIdentity } from '@aegis/client/services/releaseIdentity';
 import { openClientLink } from '@aegis/client/services/clientEnvironment';
 import { CURRENT_CONVERSATION_KEY } from '@aegis/client/services/conversationSession';
@@ -367,6 +368,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
     <NodesPanel v-if="section === 'devices'" :platform="runtime.platform" @dirty="dirty = $event" />
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <UsageSettings v-else-if="section === 'usage'" />
+    <InitiativeSettings v-else-if="section === 'initiative'" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event">
       <template v-if="runtime.platform !== 'unsupported'" #preferences>
         <section class="settings-group" aria-labelledby="spoken-reminders-title">
