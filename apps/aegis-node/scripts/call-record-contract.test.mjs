@@ -49,3 +49,17 @@ test('the screen is reachable only from the Android hands-free settings, never s
   const script = screen.split('</script>')[0];
   assert.doesNotMatch(script.slice(script.indexOf('onMounted(')), /callRecordStart|start\(/);
 });
+
+test('clips play from a Blob URL, the only media source the app policy allows, and the engine never trims a window', () => {
+  const screen = source('src/components/CallRecordScreen.vue');
+  assert.doesNotMatch(screen, /data:audio/);
+  assert.match(screen, /URL\.createObjectURL\(new Blob\(/);
+  assert.match(screen, /URL\.revokeObjectURL\(playerUrl\)/);
+  const engine = android('NodeHandsFreeCallRecording');
+  assert.doesNotMatch(engine, /fun cut\(|KEEP_SAMPLES/);
+  assert.ok(engine.indexOf('kind = "ask"') < engine.indexOf('kind = "lead"') && engine.indexOf('kind = "lead"') < engine.indexOf('kind = "call"'));
+});
+
+test('the collection screen says that waiting clips go away with the collection', () => {
+  assert.match(source('src/components/HandsFreeSettings.vue'), /hf-kept-warning[^]*Se você desligar a coleta/);
+});

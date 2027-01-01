@@ -2,12 +2,13 @@
 
 <script setup lang="ts">
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { batteryRateDifference, batteryRunsForComparison, latestBatteryRuns, type HandsFreeBatteryMode, type HandsFreeMediaReferenceStatus } from '../services/handsFree';
 import { useHandsFreeSettings } from '../composables/useHandsFreeSettings';
 import WakeDatasetReview from './WakeDatasetReview.vue';
 import MusicTestScreen from './MusicTestScreen.vue';
 import CallRecordScreen from './CallRecordScreen.vue';
+import { callRecordState } from '../services/callRecord';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' | 'linux' }>(), { platform: 'android' });
@@ -58,6 +59,13 @@ const deleteArmed = ref(false);
 const reviewingWakeDataset = ref(false);
 const musicTestOpen = ref(false);
 const callRecordOpen = ref(false);
+/** Clips of "Gravar chamadas" waiting for review live in the collection's folder: turning the collection off deletes them. */
+const keptWaiting = ref(0);
+async function refreshKept(): Promise<void> {
+  if (props.platform !== 'android') return;
+  try { keptWaiting.value = (await callRecordState()).kept; } catch { keptWaiting.value = 0; }
+}
+watch(() => [state.value?.collection?.enabled, state.value?.collection?.bytes, callRecordOpen.value], () => { void refreshKept(); }, { immediate: true });
 let stopVoiceEvents: UnlistenFn | undefined;
 let mounted = false;
 onMounted(async () => {
@@ -203,6 +211,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             </div>
             <input id="hf-collect" type="checkbox" class="settings-switch" :checked="state.collection.enabled" :disabled="!canConfigure" @change="configureCollection(($event.target as HTMLInputElement).checked, state.collection.limitMiB)" />
           </div>
+          <p v-if="keptWaiting > 0" class="settings-muted hf-kept-warning" role="status"><strong>{{ keptWaiting }} {{ keptWaiting === 1 ? 'gravação de chamada espera' : 'gravações de chamadas esperam' }} revisão.</strong> Se você desligar a coleta, {{ keptWaiting === 1 ? 'ela será apagada' : 'elas serão apagadas' }} sem ser {{ keptWaiting === 1 ? 'enviada' : 'enviadas' }}. Revise e envie antes, em “Gravar chamadas”.</p>
           <div class="settings-row">
             <span class="settings-row-icon"><SettingsIcon name="sliders" /></span>
             <label class="settings-row-title" for="hf-limit">Limite de armazenamento</label>

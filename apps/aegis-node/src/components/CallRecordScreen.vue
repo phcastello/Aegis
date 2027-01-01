@@ -4,7 +4,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   callRecordClip, callRecordDiscard, callRecordEnd, callRecordList, callRecordPause, callRecordSend, callRecordStart, callRecordState,
-  clipName, COUNTS, label, QUIET_DB, reasonText, sendText, SITUATIONS, SPEAKERS, WORDS,
+  blockText, clipName, COUNTS, label, QUIET_DB, reasonText, sendText, SITUATIONS, SPEAKERS, WORDS,
   type CallRecordState, type CallSituation, type CallSpeaker, type CallWord, type KeptClip
 } from '../services/callRecord';
 
@@ -24,6 +24,7 @@ const word = ref<CallWord>('aegis');
 const count = ref(20);
 let timer: ReturnType<typeof setInterval> | undefined;
 let player: HTMLAudioElement | undefined;
+let playerUrl = '';
 let alive = true;
 
 const running = computed(() => state.value?.status === 'running');
@@ -36,7 +37,8 @@ const prompt = computed(() => {
   const asking = record.value ? record.value.withCall : word.value === 'aegis';
   switch (step.value?.kind) {
     case 'ready': return { big: 'Prepare-se', small: 'Deixe o celular onde ele fica e vá para o lugar da situação. Já vai começar.' };
-    case 'ask': case 'call': return { big: asking ? 'Agora: diga “Aegis”' : 'Agora: diga outra coisa', small: asking ? 'Fale como falaria de verdade.' : 'Uma frase curta do dia a dia, sem dizer “Aegis”.' };
+    case 'ask': case 'lead': return { big: 'Prepare-se', small: 'A gravação já começou. Só fale quando aparecer “Agora”.' };
+    case 'call': return { big: asking ? 'Agora: diga “Aegis”' : 'Agora: diga outra coisa', small: asking ? 'Fale como falaria de verdade.' : 'Uma frase curta do dia a dia, sem dizer “Aegis”.' };
     case 'rest': return { big: 'Aguarde', small: 'A próxima chamada vem com uma vibração. Nenhum som toca, para não entrar na gravação.' };
     default: return { big: 'Preparando…', small: '' };
   }
@@ -66,15 +68,27 @@ async function discard(ids: string[]): Promise<void> {
   await loadClips();
 }
 async function send(): Promise<void> { await run(callRecordSend); await loadClips(); }
-async function play(id: string): Promise<void> {
+/** A Blob URL, as WakeDatasetReview does: the app's content policy allows `blob:` for media and refuses `data:`. */
+function stopPlayer(): void {
   player?.pause();
-  if (playing.value === id) { playing.value = ''; return; }
+  player = undefined;
+  if (playerUrl) URL.revokeObjectURL(playerUrl);
+  playerUrl = '';
+  playing.value = '';
+}
+async function play(id: string): Promise<void> {
+  const same = playing.value === id;
+  stopPlayer();
+  if (same) return;
   try {
-    player = new Audio(`data:audio/wav;base64,${await callRecordClip(id)}`);
-    player.onended = () => { playing.value = ''; };
-    playing.value = id;
-    await player.play();
-  } catch { playing.value = ''; failed.value = true; }
+    const data = Uint8Array.from(atob(await callRecordClip(id)), character => character.charCodeAt(0));
+    if (!alive) return;
+    const url = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
+    const audio = new Audio(url);
+    player = audio; playerUrl = url; playing.value = id;
+    audio.onended = () => { if (player === audio) stopPlayer(); };
+    await audio.play();
+  } catch { stopPlayer(); failed.value = true; }
 }
 const blocks = computed(() => [...new Set(clips.value.map(clip => clip.block))].map(block => ({ block, clips: clips.value.filter(clip => clip.block === block) })));
 const time = (at: number) => new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -87,7 +101,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   clearInterval(timer);
-  player?.pause();
+  stopPlayer();
   document.removeEventListener('visibilitychange', leaveWhenHidden);
   if (running.value) void callRecordPause().catch(() => undefined);
   alive = false;
@@ -101,9 +115,9 @@ onBeforeUnmount(() => {
     <template v-if="running">
       <p class="call-record-progress">{{ record ? `${record.done} de ${record.target} chamadas guardadas` : '' }}</p>
       <div class="call-record-stage" role="status" aria-live="polite">
-        <p class="call-record-big-text" :class="{ 'call-record-now': step?.kind === 'ask' || step?.kind === 'call' }">{{ prompt.big }}</p>
+        <p class="call-record-big-text" :class="{ 'call-record-now': step?.kind === 'call' }">{{ prompt.big }}</p>
         <p class="call-record-small-text">{{ prompt.small }}</p>
-        <p v-if="(step?.secondsLeft ?? 0) > 0 && step?.kind !== 'ask'" class="call-record-count" aria-hidden="true">{{ step?.secondsLeft }}</p>
+        <p v-if="(step?.secondsLeft ?? 0) > 0 && step?.kind !== 'ask' && step?.kind !== 'lead'" class="call-record-count" aria-hidden="true">{{ step?.secondsLeft }}</p>
       </div>
       <div class="call-record-actions">
         <button type="button" class="call-record-big call-record-stop" @click="pause">Pausar</button>
@@ -176,7 +190,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </template>
-      <p v-if="!(state?.status === 'finished') && !open" class="call-record-note">Deixe a tela ligada. Um bloco de 20 leva uns 3 minutos e você pode pausar e continuar.</p>
+      <p v-if="!(state?.status === 'finished') && !open" class="call-record-note">A cada chamada o celular vibra uma vez. Diga a palavra com calma, cerca de um segundo e meio depois da vibração, quando aparecer “Agora” na tela; longe da tela, conte só pela vibração. Deixe a tela ligada: {{ count }} chamadas levam cerca de {{ blockText(count) }} e você pode pausar e continuar.</p>
       <p v-if="blocker" class="call-record-warn" role="alert">{{ blocker }}</p>
       <p v-if="failed" class="call-record-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
       <div class="call-record-actions">

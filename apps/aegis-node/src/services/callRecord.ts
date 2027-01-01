@@ -17,9 +17,19 @@ export const SITUATIONS: readonly { id: CallSituation; label: string }[] = [
 export const SPEAKERS: readonly { id: CallSpeaker; label: string }[] = [{ id: 'me', label: 'Eu' }, { id: 'other_man', label: 'Outro homem' }, { id: 'woman', label: 'Uma mulher' }];
 export const WORDS: readonly { id: CallWord; label: string }[] = [{ id: 'aegis', label: 'A palavra Aegis' }, { id: 'other', label: 'Outras coisas' }];
 export const COUNTS: readonly number[] = [10, 20, 30, 50];
+/** Seconds of each part of a block, the same as the constants of HandsFreeCallRecording.kt (a test compares them). */
+export const TIMING = { ready: 5, rest: 2, wait: 0.5, window: 4 } as const;
+export const blockSeconds = (count: number): number => TIMING.ready + count * (TIMING.rest + TIMING.wait + TIMING.window);
+/** The real length of a block in everyday words, to the nearest half minute. */
+export function blockText(count: number): string {
+  const halves = Math.max(1, Math.round(blockSeconds(count) / 30));
+  const minutes = Math.floor(halves / 2);
+  const whole = minutes === 0 ? 'meio minuto' : `${minutes} ${minutes === 1 ? 'minuto' : 'minutos'}`;
+  return halves % 2 === 0 ? whole : minutes === 0 ? whole : `${whole} e meio`;
+}
 export const label = (list: readonly { id: string; label: string }[], id: string): string => list.find(item => item.id === id)?.label ?? id;
 
-export interface CallRecordStep { kind: 'preparing' | 'ready' | 'rest' | 'ask' | 'call' | 'finishing' | 'done'; secondsLeft: number }
+export interface CallRecordStep { kind: 'preparing' | 'ready' | 'rest' | 'ask' | 'lead' | 'call' | 'finishing' | 'done'; secondsLeft: number }
 export interface CallRecordProgress { done: number; target: number; situation: CallSituation; speaker: CallSpeaker; withCall: boolean }
 export interface CallRecordState {
   status: CallRecordStatus; reason: string | null; step: CallRecordStep | null; record: CallRecordProgress | null;
@@ -34,7 +44,7 @@ const finite = (value: unknown): number => (typeof value === 'number' && Number.
 const oneOf = <T extends string>(list: readonly { id: T }[], value: unknown): T => (list.some(item => item.id === value) ? value as T : bad());
 
 const STATUSES: readonly string[] = ['idle', 'ready', 'running', 'finished', 'stopped', 'failed'];
-const STEPS: readonly string[] = ['preparing', 'ready', 'rest', 'ask', 'call', 'finishing', 'done'];
+const STEPS: readonly string[] = ['preparing', 'ready', 'rest', 'ask', 'lead', 'call', 'finishing', 'done'];
 
 export function parseCallRecordState(value: unknown): CallRecordState {
   const row = record(value);

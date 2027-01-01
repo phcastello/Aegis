@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.min
 
-/** One call ("Aegis" or other speech) cut to what is kept, with the labels the owner chose before the block. */
+/** One call ("Aegis" or other speech), the whole window as heard, with the labels the owner chose before the block. */
 internal class CallClip(val id: String, val situation: String, val speaker: String, val withCall: Boolean,
     val level: Double, val pcm: ShortArray)
 
@@ -38,30 +38,13 @@ internal class HandsFreeCallRecording(
     companion object {
         const val RATE = HandsFreeMusicTest.RATE
         const val READY_SECONDS = 5
-        /** The motor must be still before the window opens. */
-        const val WAIT_MS = 800
-        const val WINDOW_SECONDS = 3.5
+        /** The 0.2 s motor pulse plus its tail: thrown away, so the buzz never enters the clip. */
+        const val WAIT_MS = 500
+        /** Kept before the "Agora" cue: the earliest natural reaction (0.2 s after it) still has about 1 s of silence before the word. */
+        const val LEAD_SECONDS = 1
+        /** The whole window is sent as it was heard, no cutting: lead, a slow reaction (up to 0.7 s), a word of up to 1 s and at least 1 s after. */
+        const val WINDOW_SECONDS = 4
         const val REST_SECONDS = 2
-        /** About 1 s before and after a word of about 0.6 s. */
-        const val KEEP_SAMPLES = 41600
-
-        /** The [KEEP_SAMPLES] around the loudest fifth of a second, so the word stays in and the silence mostly goes. */
-        fun cut(pcm: ShortArray): ShortArray {
-            if (pcm.size <= KEEP_SAMPLES) return pcm.copyOf()
-            val step = RATE / 5
-            var best = 0
-            var bestSum = -1.0
-            var at = 0
-            while (at < pcm.size) {
-                val end = min(pcm.size, at + step)
-                var sum = 0.0
-                for (i in at until end) sum += pcm[i].toDouble() * pcm[i]
-                if (sum > bestSum) { bestSum = sum; best = (at + end) / 2 }
-                at = end
-            }
-            val from = (best - KEEP_SAMPLES / 2).coerceIn(0, pcm.size - KEEP_SAMPLES)
-            return pcm.copyOfRange(from, from + KEEP_SAMPLES)
-        }
 
         fun clipId(session: String, n: Int): String = UUID.nameUUIDFromBytes("guided_call:$session:$n".toByteArray()).toString()
     }
@@ -116,24 +99,26 @@ internal class HandsFreeCallRecording(
     }
 
     private fun recordBlock(capture: MusicCapture) {
-        read(capture, READY_SECONDS * RATE, keep = false, kind = "ready")
+        read(capture, READY_SECONDS * RATE, kind = "ready")
         while (done < plan.target) {
             step("rest", REST_SECONDS)
-            read(capture, REST_SECONDS * RATE, keep = false, kind = "rest")
+            read(capture, REST_SECONDS * RATE, kind = "rest")
             vibrate()
-            read(capture, WAIT_MS * RATE / 1000, keep = false, kind = "ask")
-            val window = read(capture, (WINDOW_SECONDS * RATE).toInt(), keep = true, kind = "call")
+            read(capture, WAIT_MS * RATE / 1000, kind = "ask")
+            val window = ShortArray(WINDOW_SECONDS * RATE)
+            read(capture, LEAD_SECONDS * RATE, into = window, at = 0, kind = "lead")
+            read(capture, window.size - LEAD_SECONDS * RATE, into = window, at = LEAD_SECONDS * RATE, kind = "call")
             val level = HandsFreeMusicTest.levels(window, window.size).first
-            val clip = CallClip(clipId(session, done), plan.situation, plan.speaker, plan.withCall, Math.round(level * 10) / 10.0, cut(window))
+            val clip = CallClip(clipId(session, done), plan.situation, plan.speaker, plan.withCall, Math.round(level * 10) / 10.0, window)
             if (!save(clip)) throw MusicStopped("storage_full")
             done++
             onDone(done)
         }
     }
 
-    private fun read(capture: MusicCapture, total: Int, keep: Boolean, kind: String): ShortArray {
+    /** Reads [total] samples; with [into] they are kept from [at], otherwise thrown away. */
+    private fun read(capture: MusicCapture, total: Int, kind: String, into: ShortArray? = null, at: Int = 0) {
         step(kind, (total + RATE - 1) / RATE)
-        val out = ShortArray(if (keep) total else 0)
         val chunk = ShortArray(1280)
         var got = 0
         while (got < total) {
@@ -141,11 +126,10 @@ internal class HandsFreeCallRecording(
             val n = capture.read(chunk, min(chunk.size, total - got))
             if (n <= 0) throw MusicStopped("capture_failed")
             capture.problem()?.let { throw MusicStopped(it) }
-            if (keep) System.arraycopy(chunk, 0, out, got, n)
+            if (into != null) System.arraycopy(chunk, 0, into, at + got, n)
             got += n
-            if (kind == "call" || kind == "rest" || kind == "ready") stepSeconds = (total - got + RATE - 1) / RATE
+            if (kind != "ask") stepSeconds = (total - got + RATE - 1) / RATE
         }
-        return out
     }
 
     /** What the screen needs while it runs. Never audio. */

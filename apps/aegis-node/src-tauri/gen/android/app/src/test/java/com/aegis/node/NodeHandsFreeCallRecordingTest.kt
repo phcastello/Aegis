@@ -15,6 +15,7 @@ class NodeHandsFreeCallRecordingTest {
         val events = mutableListOf<String>()
         val opened = mutableListOf<MusicWay>()
         var onRead: () -> Unit = {}
+        var feed: (ShortArray, Int) -> Int = { buffer, count -> onRead(); events.add("read"); for (i in 0 until count) buffer[i] = 1000; count }
         override fun readiness(): String? = null
         override fun inCall() = false
         override fun state() = MusicAudioState(0, 12, 15, false, "media=true", false)
@@ -26,7 +27,7 @@ class NodeHandsFreeCallRecordingTest {
         override fun open(way: MusicWay): MusicOpen {
             opened.add(way)
             return MusicOpen.Ready(ProbedCapture(
-                source = { buffer, count -> onRead(); events.add("read"); for (i in 0 until count) buffer[i] = 1000; count },
+                source = { buffer, count -> feed(buffer, count) },
                 routed = { 7 }, effectActive = { true }, silenced = { false }, release = {}))
         }
     }
@@ -43,7 +44,7 @@ class NodeHandsFreeCallRecordingTest {
         assertEquals("finished", engine.status)
         assertEquals(3, saved.size)
         assertEquals(setOf(MusicWay.MIC), phone.opened.toSet()) // the wake word listening's own microphone
-        assertTrue(saved.all { it.situation == "shower" && it.speaker == "woman" && it.withCall && it.pcm.size == HandsFreeCallRecording.KEEP_SAMPLES })
+        assertTrue(saved.all { it.situation == "shower" && it.speaker == "woman" && it.withCall && it.pcm.size == HandsFreeCallRecording.WINDOW_SECONDS * HandsFreeCallRecording.RATE })
         assertEquals(3, saved.map { it.id }.toSet().size)
         // Between the vibration and the first kept read there is the waiting time, which is read and thrown away.
         val at = phone.events.indexOf("vibrate")
@@ -79,13 +80,29 @@ class NodeHandsFreeCallRecordingTest {
         assertTrue(saved.isEmpty())
     }
 
-    @Test fun theKeptPieceFollowsTheWordNotTheSilenceAndKeepsAboutASecondAroundIt() {
-        val pcm = ShortArray(56000)
-        for (i in 50000 until 52000) pcm[i] = 9000
-        val kept = HandsFreeCallRecording.cut(pcm)
-        assertEquals(HandsFreeCallRecording.KEEP_SAMPLES, kept.size)
-        assertEquals(2000, kept.count { it.toInt() == 9000 })
-        assertEquals(2.6, HandsFreeCallRecording.KEEP_SAMPLES / 16000.0, 0.001)
+    @Test fun theWholeWindowIsKeptUncutAndStartsOnlyAfterThePulseAndAboutASecondBeforeTheAgoraCue() {
+        val phone = Phone(); val saved = mutableListOf<CallClip>()
+        var at = 0
+        lateinit var engine: HandsFreeCallRecording
+        engine = engine(phone, saved, target = 1)
+        val kinds = mutableListOf<Pair<String, Int>>() // step at each read, with the samples heard so far
+        phone.onRead = { kinds.add(engine.progress().getJSONObject("step").getString("kind") to at) }
+        val rate = HandsFreeCallRecording.RATE
+        // Every sample carries its own position, so the clip shows exactly which part of the stream it holds.
+        phone.feed = { buffer, count -> phone.onRead(); phone.events.add("read"); for (i in 0 until count) buffer[i] = ((at + i) % 32000).toShort(); at += count; count }
+        engine.run()
+        val clip = saved.single()
+        val windowStart = (HandsFreeCallRecording.READY_SECONDS + HandsFreeCallRecording.REST_SECONDS) * rate + HandsFreeCallRecording.WAIT_MS * rate / 1000
+        assertEquals(4.0, clip.pcm.size / rate.toDouble(), 0.0001) // no automatic trimming
+        assertEquals((windowStart % 32000).toShort(), clip.pcm.first())
+        assertEquals(((windowStart + clip.pcm.size - 1) % 32000).toShort(), clip.pcm.last())
+        // The pulse passes while the screen still says to get ready; the cue comes when recording is already going.
+        val firstLead = kinds.first { it.first == "lead" }.second
+        val firstCall = kinds.first { it.first == "call" }.second
+        assertEquals(windowStart, firstLead)
+        assertTrue(firstCall - windowStart >= HandsFreeCallRecording.LEAD_SECONDS * rate - 1280) // at least 1 s kept before "Agora"
+        assertTrue(kinds.indexOfFirst { it.first == "ask" } < kinds.indexOfFirst { it.first == "lead" })
+        assertTrue(HandsFreeCallRecording.WAIT_MS >= 300) // the 200 ms motor pulse has stopped before the clip starts
     }
 
     @Test fun onlyKnownSituationsSpeakersAndSizesAreAccepted() {

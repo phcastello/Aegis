@@ -67,7 +67,7 @@ public sealed class WakeDatasetTests : IDisposable
     {
         var store = Store();
         var guided = Sample() with { Origin = "guided_call", Disposition = "candidate", CommandDisposition = null, Situation = "shower", Speaker = "woman", WithCall = true };
-        guided = Long(44000, guided); // 2.75 s, longer than any other origin may send.
+        guided = Long(64000, guided); // the whole 4 s window, twice what any other origin may send.
         await store.SaveAsync(node, id, guided, default);
         var other = Guid.NewGuid();
         await store.SaveAsync(node, other, Long(44000, guided) with { Situation = "far", Speaker = "me", WithCall = false }, default);
