@@ -39,15 +39,17 @@ internal object NodeHandsFreeMusicTest {
         return HandsFreeMusicScorer(detector, checker) { verifier?.close(); MicroWakeWordNative.destroy(handle); pack.close() }
     }
 
+    fun busy() = run?.thread?.isAlive == true || NodeMusicRecord.alive()
+
     @Synchronized fun record(activity: Activity): String {
-        if (run?.thread?.isAlive == true) return state()
+        if (run?.thread?.isAlive == true || NodeCallRecord.alive()) return state()
         return NodeMusicRecord.start(activity) ?: state()
     }
 
     @Synchronized fun recordEnd(context: Context): String { stop(); NodeMusicRecord.end(context); return state() }
 
     @Synchronized fun start(activity: Activity): String {
-        if (run?.thread?.isAlive == true || NodeMusicRecord.alive()) return state()
+        if (run?.thread?.isAlive == true || NodeMusicRecord.alive() || NodeCallRecord.alive()) return state()
         NodeMusicRecord.forget()
         sendStatus = "idle"; sendBody = null
         val device = JSONObject().put("sdk", Build.VERSION.SDK_INT).put("model", Build.MODEL.take(40))
@@ -68,8 +70,9 @@ internal object NodeHandsFreeMusicTest {
         val current = run
         current?.engine?.cancel(why)
         NodeMusicRecord.cancel(why)
+        NodeCallRecord.cancel(why)
         if (wait && current != null && current.thread !== Thread.currentThread()) current.thread.join(4000)
-        if (wait) NodeMusicRecord.join()
+        if (wait) { NodeMusicRecord.join(); NodeCallRecord.join() }
         return state()
     }
 

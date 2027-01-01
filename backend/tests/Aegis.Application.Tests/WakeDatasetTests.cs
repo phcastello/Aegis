@@ -49,6 +49,43 @@ public sealed class WakeDatasetTests : IDisposable
             await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
     }
 
+    private static WakeSample Long(int samples, WakeSample template)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new BinaryWriter(buffer))
+        {
+            writer.Write("RIFF"u8); writer.Write(36 + samples * 2); writer.Write("WAVEfmt "u8);
+            writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(16000); writer.Write(32000);
+            writer.Write((short)2); writer.Write((short)16); writer.Write("data"u8); writer.Write(samples * 2); writer.Write(new byte[samples * 2]);
+        }
+        var wav = buffer.ToArray();
+        return template with { Wav = wav, Sha256 = Convert.ToHexString(SHA256.HashData(wav)) };
+    }
+
+    [Fact]
+    public async Task GuidedCallsArriveLabelledAsTheirOwnOriginAndOldSamplesStillWork()
+    {
+        var store = Store();
+        var guided = Sample() with { Origin = "guided_call", Disposition = "candidate", CommandDisposition = null, Situation = "shower", Speaker = "woman", WithCall = true };
+        guided = Long(64000, guided); // the whole 4 s window, twice what any other origin may send.
+        await store.SaveAsync(node, id, guided, default);
+        var other = Guid.NewGuid();
+        await store.SaveAsync(node, other, Long(44000, guided) with { Situation = "far", Speaker = "me", WithCall = false }, default);
+        await store.SaveAsync(node, Guid.NewGuid(), Sample(), default); // an old wake sample is untouched
+        var rows = (await store.ReviewAsync(null, null, 0, default)).Samples.Where(row => row.Origin == "guided_call").ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal(("shower", "woman", "correct"), (rows.Single(r => r.EventId == id).Situation, rows.Single(r => r.EventId == id).Speaker, rows.Single(r => r.EventId == id).HumanLabel));
+        Assert.Equal("false_positive", rows.Single(r => r.EventId == other).HumanLabel);
+        Assert.Empty((await store.ReviewAsync(null, "unreviewed", 0, default)).Samples.Where(row => row.Origin == "guided_call"));
+
+        foreach (var wrong in new[] {
+            guided with { Situation = null }, guided with { Situation = "beach" }, guided with { Speaker = "child" }, guided with { Speaker = null },
+            guided with { WithCall = null }, guided with { Block = 1 }, guided with { MusicKind = "calm" },
+            Long(64001, guided), Long(44000, Sample()) with { Origin = "wake_word" }, Sample() with { Situation = "far" },
+            Sample() with { Origin = "music_aec", Block = 1, Distance = 1, MusicKind = "calm", Level = -30, WithCall = true, Situation = "far" } })
+            await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
+    }
+
     [Fact]
     public async Task NodesInOneElectionKeepIndependentAudioAndLabelsUnderTheSameGroup()
     {

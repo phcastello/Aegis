@@ -40,6 +40,36 @@ fn music_test_control(operation: &str, answer: Option<&str>) -> Result<Option<(&
     }))
 }
 
+/// Closed controls of the "Gravar chamadas" screen. Only fixed words and one id ever reach the phone.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+fn call_record_control(operation: &str, arg: Option<&str>) -> Result<Option<(&'static str, Value)>, HandsFreeError> {
+    let bad = || HandsFreeError::new("invalid_request");
+    let id = |value: Option<&str>| -> Result<String, HandsFreeError> {
+        let value = value.ok_or_else(bad)?;
+        if value == "all" || (value.len() == 36 && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) { Ok(value.to_string()) } else { Err(bad()) }
+    };
+    Ok(Some(match operation {
+        "callRecordState" => ("handsFreeCallRecordState", json!({})),
+        "callRecordPause" => ("handsFreeCallRecordPause", json!({})),
+        "callRecordEnd" => ("handsFreeCallRecordEnd", json!({})),
+        "callRecordList" => ("handsFreeCallRecordList", json!({})),
+        "callRecordSend" => ("handsFreeCallRecordSend", json!({})),
+        "callRecordClip" => ("handsFreeCallRecordClip", json!({"id": id(arg).and_then(|v| if v == "all" { Err(bad()) } else { Ok(v) })?})),
+        "callRecordDiscard" => ("handsFreeCallRecordDiscard", json!({"id": id(arg)?})),
+        "callRecordStart" => {
+            // Empty means: continue the paused block. Otherwise "situation|speaker|word|count", every part checked here.
+            let Some(arg) = arg.filter(|a| !a.is_empty()) else { return Ok(Some(("handsFreeCallRecordStart", json!({})))) };
+            let parts: Vec<&str> = arg.split('|').collect();
+            let [situation, speaker, word, count] = parts.as_slice() else { return Err(bad()) };
+            let count: u32 = count.parse().map_err(|_| bad())?;
+            if !matches!(*situation, "near" | "far" | "other_room" | "tv_on" | "shower" | "fan" | "quiet_voice" | "sleepy" | "hurry" | "street" | "other")
+                || !matches!(*speaker, "me" | "other_man" | "woman") || !matches!(*word, "aegis" | "other") || !(1..=50).contains(&count) { return Err(bad()); }
+            ("handsFreeCallRecordStart", json!({"situation": situation, "speaker": speaker, "withCall": *word == "aegis", "target": count}))
+        }
+        _ => return Ok(None),
+    }))
+}
+
 fn battery_auto_control(operation: &str) -> Result<(&'static str, Value), HandsFreeError> {
     match operation {
         "batteryAutoStart" => Ok(("handsFreeBatteryAutoStart", json!({"validation":false}))),
@@ -191,10 +221,11 @@ pub async fn node_hands_free(
     assistant_message_id: Option<String>,
     speech_request_id: Option<String>,
     music_answer: Option<String>,
+    call_arg: Option<String>,
 ) -> Result<Value, HandsFreeError> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer);
+        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer, call_arg);
         return tauri::async_runtime::spawn_blocking(move || {
             use tauri::Manager;
             #[cfg(windows)]
@@ -215,6 +246,9 @@ pub async fn node_hands_free(
     let (method, payload) = match operation.as_str() {
         "musicTestState" | "musicTestStart" | "musicTestAnswer" | "musicTestStop" | "musicTestSend" | "musicTestRecord" | "musicTestRecordEnd" => {
             music_test_control(operation.as_str(), music_answer.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
+        }
+        op if op.starts_with("callRecord") => {
+            call_record_control(op, call_arg.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
         }
         "state" => ("handsFreeState", json!({})),
         "conversationChanges" => ("conversationChanges", json!({})),
@@ -359,6 +393,24 @@ mod battery_tests {
 #[cfg(test)]
 mod music_test_tests {
     use super::*;
+    #[test]
+    fn only_closed_call_record_operations_reach_the_phone() {
+        assert_eq!(call_record_control("callRecordState", None).unwrap(), Some(("handsFreeCallRecordState", json!({}))));
+        assert_eq!(call_record_control("callRecordStart", Some("far|woman|aegis|20")).unwrap(),
+            Some(("handsFreeCallRecordStart", json!({"situation":"far","speaker":"woman","withCall":true,"target":20}))));
+        assert_eq!(call_record_control("callRecordStart", None).unwrap(), Some(("handsFreeCallRecordStart", json!({}))));
+        for wrong in ["beach|me|aegis|20", "far|child|aegis|20", "far|me|title|20", "far|me|aegis|0", "far|me|aegis|51", "far|me|aegis", "far|me|aegis|x"] {
+            assert_eq!(call_record_control("callRecordStart", Some(wrong)).unwrap_err().code, "invalid_request", "{wrong}");
+        }
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(call_record_control("callRecordClip", Some(id)).unwrap(), Some(("handsFreeCallRecordClip", json!({"id": id}))));
+        assert!(call_record_control("callRecordClip", Some("all")).is_err());
+        assert_eq!(call_record_control("callRecordDiscard", Some("all")).unwrap(), Some(("handsFreeCallRecordDiscard", json!({"id": "all"}))));
+        assert!(call_record_control("callRecordDiscard", Some("../x")).is_err());
+        assert!(call_record_control("callRecordDiscard", None).is_err());
+        assert_eq!(call_record_control("state", None).unwrap(), None);
+    }
+
     #[test]
     fn only_the_five_closed_operations_reach_the_native_music_test() {
         for (operation, method) in [("musicTestState", "handsFreeMusicTestState"), ("musicTestStart", "handsFreeMusicTestStart"),

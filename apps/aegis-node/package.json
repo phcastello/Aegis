@@ -11,6 +11,7 @@
     "test": "tsc -p tsconfig.test.json && node --test tests/*.test.mjs scripts/linux-cue-order-contract.test.mjs ../../packages/aegis-client/tests/*.test.mjs",
     "test:hands-free-settings-browser": "node tests/hands-free-settings-browser.mjs",
     "test:music-test-browser": "node tests/music-test-browser.mjs",
+    "test:call-record-browser": "node tests/call-record-browser.mjs",
     "test:update-screen-browser": "node tests/update-screen-browser.mjs",
     "test:usage-screen-browser": "node tests/usage-screen-browser.mjs",
     "preview": "vite preview",

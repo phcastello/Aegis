@@ -8,11 +8,17 @@ namespace Aegis.Api.Nodes;
 public sealed record WakeDatasetEntry(Guid NodeId, Guid EventId, DateTimeOffset ActivatedAt, Guid GroupId,
     string Origin, string? ModelVersion, double? DecisionScore, double? VerifierScore, string Disposition,
     string? CommandDisposition, bool HasPostAudio, long Bytes, string? HumanLabel = null, string? CommandLabel = null,
-    DateTimeOffset? ReviewedAt = null)
+    DateTimeOffset? ReviewedAt = null, string? Situation = null, string? Speaker = null)
 {
+    // A guided call is labelled by who recorded it: a call counts as a correct wake, any other speech as not one.
     public static WakeDatasetEntry From(Guid node, Guid id, WakeSample source, long bytes) =>
-        new(node, id, source.ActivatedAt, source.GroupId, source.Origin, source.ModelVersion, source.DecisionScore,
-            source.VerifierScore, source.Disposition, source.CommandDisposition, source.PostWav is not null, bytes);
+        new WakeDatasetEntry(node, id, source.ActivatedAt, source.GroupId, source.Origin, source.ModelVersion, source.DecisionScore,
+            source.VerifierScore, source.Disposition, source.CommandDisposition, source.PostWav is not null, bytes,
+            Situation: source.Situation, Speaker: source.Speaker) with
+        {
+            HumanLabel = source.Origin == "guided_call" ? (source.WithCall == true ? "correct" : "false_positive") : null,
+            ReviewedAt = source.Origin == "guided_call" ? source.ActivatedAt : null
+        };
 }
 
 public sealed record WakeDatasetLabels(string? HumanLabel, string? CommandLabel);

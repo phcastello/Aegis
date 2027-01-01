@@ -2,11 +2,13 @@
 
 <script setup lang="ts">
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { batteryRateDifference, batteryRunsForComparison, latestBatteryRuns, type HandsFreeBatteryMode, type HandsFreeMediaReferenceStatus } from '../services/handsFree';
 import { useHandsFreeSettings } from '../composables/useHandsFreeSettings';
 import WakeDatasetReview from './WakeDatasetReview.vue';
 import MusicTestScreen from './MusicTestScreen.vue';
+import CallRecordScreen from './CallRecordScreen.vue';
+import { callRecordState } from '../services/callRecord';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
 const props = withDefaults(defineProps<{ platform?: 'android' | 'windows' | 'linux' }>(), { platform: 'android' });
@@ -56,6 +58,14 @@ const samplesSummary = computed(() => [
 const deleteArmed = ref(false);
 const reviewingWakeDataset = ref(false);
 const musicTestOpen = ref(false);
+const callRecordOpen = ref(false);
+/** Clips of "Gravar chamadas" waiting for review live in the collection's folder: turning the collection off deletes them. */
+const keptWaiting = ref(0);
+async function refreshKept(): Promise<void> {
+  if (props.platform !== 'android') return;
+  try { keptWaiting.value = (await callRecordState()).kept; } catch { keptWaiting.value = 0; }
+}
+watch(() => [state.value?.collection?.enabled, state.value?.collection?.bytes, callRecordOpen.value], () => { void refreshKept(); }, { immediate: true });
 let stopVoiceEvents: UnlistenFn | undefined;
 let mounted = false;
 onMounted(async () => {
@@ -146,6 +156,15 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
           <SettingsIcon :name="musicTestOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
         </div>
         <MusicTestScreen v-if="musicTestOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="musicTestOpen = false" />
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="mic" /></span>
+          <div class="settings-row-text">
+            <button type="button" class="settings-row-title settings-row-action" :aria-expanded="callRecordOpen" :disabled="!canConfigure" @click="callRecordOpen = !callRecordOpen">Gravar chamadas</button>
+            <span class="settings-row-subtitle">Grave chamadas “Aegis” em várias situações para treinar a palavra.</span>
+          </div>
+          <SettingsIcon :name="callRecordOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
+        </div>
+        <CallRecordScreen v-if="callRecordOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="callRecordOpen = false" />
       </div>
       <details v-if="state.wakeSync || state.collection || props.platform === 'android'" class="settings-expander">
         <summary>
@@ -192,6 +211,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             </div>
             <input id="hf-collect" type="checkbox" class="settings-switch" :checked="state.collection.enabled" :disabled="!canConfigure" @change="configureCollection(($event.target as HTMLInputElement).checked, state.collection.limitMiB)" />
           </div>
+          <p v-if="keptWaiting > 0" class="settings-muted hf-kept-warning" role="status"><strong>{{ keptWaiting }} {{ keptWaiting === 1 ? 'gravação de chamada espera' : 'gravações de chamadas esperam' }} revisão.</strong> Se você desligar a coleta, {{ keptWaiting === 1 ? 'ela será apagada' : 'elas serão apagadas' }} sem ser {{ keptWaiting === 1 ? 'enviada' : 'enviadas' }}. Revise e envie antes, em “Gravar chamadas”.</p>
           <div class="settings-row">
             <span class="settings-row-icon"><SettingsIcon name="sliders" /></span>
             <label class="settings-row-title" for="hf-limit">Limite de armazenamento</label>
