@@ -19,6 +19,8 @@ rota privada ativa e preserve a configuração do proxy e do firewall.
 
 Copie `.env.example` para um arquivo local ignorado pelo Git e configure os provedores utilizados. Os valores de senha do exemplo são de desenvolvimento. Antes da operação privada, configure suas credenciais locais e mantenha `POSTGRES_PASSWORD`, `POSTGRES_USER`, `POSTGRES_DB` e `AEGIS_DB_CONNECTION_STRING` coerentes; mantenha também a configuração do Neo4j coerente. A mudança de senha de um banco existente requer seu procedimento administrativo próprio; editar `.env` não troca a senha persistida.
 
+A API só inicia com a chave do provedor de IA escolhido (`OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`, ver [provedores de IA](provedores-ia.md)); sem ela o container sai com "OPENAI_API_KEY is required for this route". Na instalação nova, as migrations da seção seguinte precisam terminar antes de `up aegis-api`.
+
 Todos os binds publicados no host usam loopback por padrão:
 
 | Configuração | Efeito |
