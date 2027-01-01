@@ -17,7 +17,7 @@ namespace Aegis.Application.Tests;
 // in the evidence of a think call that the model answered. The test measures only that, so it does not copy a rule of the source.
 public sealed partial class InitiativeCoverageSimulationTests(ITestOutputHelper output)
 {
-    public enum Talk { Never, Several, Relentless }
+    public enum Talk { Never, Several, Relentless, Evening, Wall }
 
     private static readonly TimeSpan Zone = TimeSpan.FromHours(-3);
     private static readonly DateTimeOffset Start = new(2027, 3, 1, 3, 0, 0, TimeSpan.Zero); // 00:00 local
@@ -103,6 +103,44 @@ public sealed partial class InitiativeCoverageSimulationTests(ITestOutputHelper 
         Assert.DoesNotContain(status.Subjects!, subject => subject.Why.Contains('_'));
     }
 
+    // The last free place of the day belongs to the routine look: a new memory arriving when four looks are used does not take it.
+    [Fact]
+    public async Task TheLastPlaceOfTheDayIsKeptForTheRoutineLook()
+    {
+        const string cursor = """
+            {"ledger":[],"position":"00010","day":"2027-01-01","covered":10,"pool":1382,"watermark":"2027-01-01T10:00:00+00:00",
+            "lastLookAt":"2027-01-01T10:00:00+00:00","lastModelAt":"2027-01-01T10:00:00+00:00","nextQuietAt":"2027-01-01T13:00:00+00:00","lookDay":"2027-01-01",
+            "dayLooks":4,"daySpent":0.2,"dayDone":0,"period":1440,"lastRevisitAt":"2027-01-01T10:00:00+00:00","dayStartDone":"2027-01-01","passStart":"2027-01-01"}
+            """;
+        var now = new DateTimeOffset(2027, 1, 1, 14, 0, 0, TimeSpan.Zero);
+        var memories = Enumerable.Range(0, 100).Select(index => new Mem($"b{index:D4}", $"Memória fictícia «b{index:D4}»: xxxx", index.ToString("D5"), now.AddYears(-1), null)).ToList();
+        var thinks = new List<(DateTimeOffset At, double Cost, string Reason)>();
+        var source = new InitiativeSource(new Researcher(() => now, []), new Model(() => now, _ => false, memories, thinks),
+            (_, _) => Task.FromResult(new InitiativeContext(memories.Select(memory => new InitiativeMemory(memory.Guid, memory.Text, memory.Key, false, memory.Added)).ToList(), [], [], [])),
+            null, new Clock(now), null, watch: new Watch((_, _, _) => new InitiativeWatch(1, now.AddHours(-1), now.AddHours(-3), false, 0, false, 0, [])), draw: () => 0.5);
+        await source.ReadAsync(cursor, null, new SentinelSourceContext(InitiativeSource.Objective, [], 2, null, 1440), default);
+        Assert.Equal("quiet", Assert.Single(thinks).Reason);
+    }
+
+    // The day's routine look has not happened: a new-memory look that would leave less than its thinking under the cap does not start.
+    [Fact]
+    public async Task TheMoneyForTheRoutineLookIsKeptByTheOtherLooks()
+    {
+        const string cursor = """
+            {"ledger":[],"position":"00010","day":"2027-01-01","covered":10,"pool":1382,"watermark":"2027-01-01T10:00:00+00:00",
+            "lastLookAt":"2027-01-01T10:00:00+00:00","lastModelAt":"2027-01-01T10:00:00+00:00","nextQuietAt":"2027-01-01T13:00:00+00:00","lookDay":"2027-01-01",
+            "dayLooks":1,"daySpent":0.70,"dayDone":0,"period":1440,"lastRevisitAt":"2027-01-01T10:00:00+00:00","dayStartDone":"2027-01-01","passStart":"2027-01-01"}
+            """;
+        var now = new DateTimeOffset(2027, 1, 1, 14, 0, 0, TimeSpan.Zero);
+        var memories = Enumerable.Range(0, 100).Select(index => new Mem($"b{index:D4}", $"Memória fictícia «b{index:D4}»: xxxx", index.ToString("D5"), now.AddYears(-1), null)).ToList();
+        var thinks = new List<(DateTimeOffset At, double Cost, string Reason)>();
+        var source = new InitiativeSource(new Researcher(() => now, []), new Model(() => now, _ => false, memories, thinks),
+            (_, _) => Task.FromResult(new InitiativeContext(memories.Select(memory => new InitiativeMemory(memory.Guid, memory.Text, memory.Key, false, memory.Added)).ToList(), [], [], [])),
+            null, new Clock(now), null, watch: new Watch((_, _, _) => new InitiativeWatch(1, now.AddHours(-1), now.AddHours(-3), false, 0, false, 0, [])), draw: () => 0.5);
+        await source.ReadAsync(cursor, null, new SentinelSourceContext(InitiativeSource.Objective, [], 2, null, 1440), default);
+        Assert.Empty(thinks);
+    }
+
     public static IEnumerable<object[]> Cases() =>
         from interval in new[] { 1440, 720, 240 }
         from length in new[] { 150, 400 }
@@ -169,6 +207,8 @@ public sealed partial class InitiativeCoverageSimulationTests(ITestOutputHelper 
                 DateTimeOffset At(double hour) => Start.AddDays(day).AddHours(hour);
                 void Chat(double from, double to) { for (var at = At(from); at <= At(to); at = at.AddMinutes(5)) chats.Add(at); }
                 if (talk == Talk.Several) { Chat(7.67, 7.92); Chat(12, 12.33); Chat(16, 16.33); fresh.AddRange([At(7.83), At(12.17), At(16.17)]); }
+                else if (talk == Talk.Evening) { if (day % 3 != 2) Chat(18, 22.5); fresh.AddRange([At(18.2), At(19.2), At(20.2), At(21.2), At(22.2)]); }
+                else if (talk == Talk.Wall) { Chat(0, 23.9); for (var hour = 0; hour < 24; hour++) fresh.Add(At(hour + 0.1)); }
                 else { Chat(7.5, 22.5); fresh.AddRange([At(9), At(12), At(15), At(18), At(20)]); }
                 dates.Add(At(14));
             }
