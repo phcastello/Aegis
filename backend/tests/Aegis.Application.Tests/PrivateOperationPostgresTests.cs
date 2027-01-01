@@ -222,7 +222,7 @@ public sealed class PrivateOperationPostgresTests
                 var huge = Path.Combine(folder, "enorme.bin");
                 await using (var sparse = File.Create(huge)) sparse.SetLength(ChatUploadLimits.MaxFileBytes + 1L);
                 var big = await Assert.ThrowsAsync<ArgumentException>(() => store.StageAsync([new("enorme.bin", huge)], oversized, default));
-                Assert.Contains("512 MiB", big.Message);
+                Assert.Contains("gerado excede 512 MiB", big.Message);
             }
             await using var reopened = create();
             Assert.False(await reopened.ChatUploads.AnyAsync(upload => upload.AttachmentId == null));
