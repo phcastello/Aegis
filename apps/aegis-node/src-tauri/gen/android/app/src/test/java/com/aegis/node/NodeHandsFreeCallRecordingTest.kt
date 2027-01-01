@@ -81,10 +81,10 @@ class NodeHandsFreeCallRecordingTest {
 
     @Test fun theKeptPieceFollowsTheWordNotTheSilenceAndKeepsAboutASecondAroundIt() {
         val pcm = ShortArray(56000)
-        for (i in 30000 until 39600) pcm[i] = 9000
+        for (i in 50000 until 52000) pcm[i] = 9000
         val kept = HandsFreeCallRecording.cut(pcm)
         assertEquals(HandsFreeCallRecording.KEEP_SAMPLES, kept.size)
-        assertTrue(kept.count { it.toInt() == 9000 } > 9000)
+        assertEquals(2000, kept.count { it.toInt() == 9000 })
         assertEquals(2.6, HandsFreeCallRecording.KEEP_SAMPLES / 16000.0, 0.001)
     }
 
