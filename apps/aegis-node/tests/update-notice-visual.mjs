@@ -58,6 +58,7 @@ const updates = {
   update: ref(null), state: ref('available'), visible: ref(true),
   progress: ref(null), readyToInstall: ref(false), error: ref(null),
   diagnostic: ref(null), checkedMessage: ref(null), checkedAt: ref(null),
+  step: ref(null), browserUrl: ref(null), retryOffered: ref(false), installerOffered: ref(false), otherRoute: ref('session'), restartApp: () => {},
   start: async () => {},
   install: async () => { window.__visualCalls.install++; },
   dismiss: () => { window.__visualCalls.dismiss++; },
@@ -275,7 +276,7 @@ try {
     await menu.waitFor();
     assert.equal(await card.count(), 0, 'the section is not mounted under the phone menu');
     assert.equal(await back.isVisible(), false, 'the menu has no back button');
-    assert.deepEqual(await menu.getByRole('button').allTextContents(), ['Dispositivos', 'Lembretes', 'Lugares', 'Áudio e voz', 'Personalidade', 'Atualizações', 'Sobre'], 'menu buttons carry exactly the section labels');
+    assert.deepEqual(await menu.getByRole('button').allTextContents(), ['Dispositivos', 'Lembretes', 'Lugares', 'Áudio e voz', 'Personalidade', 'Uso de IA', 'Iniciativa', 'Atualizações', 'Sobre'], 'menu buttons carry exactly the section labels');
     await menu.getByRole('button', { name: 'Atualizações', exact: true }).click();
     await card.waitFor();
     assert.equal(await requestBack(), true, 'native Back returns to the menu the user came from');
