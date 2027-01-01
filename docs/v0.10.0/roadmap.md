@@ -13,7 +13,7 @@ Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.5
 | 6 | Calibração | Avaliação com modelo feita em 2026-12-24 (83 de 90, mais 13 de 13 nos casos de lições e memória). Falta a parte física da [matriz de qualidade](../propostas/matriz-qualidade-v0.10.md) |
 
 
-Ainda em aberto para depois da v0.10.0: tela de gravação das 200 chamadas de ativação, full duplex, lista de compras, despensa, refeições e tarefas pessoais.
+Ainda em aberto para depois da v0.10.0: full duplex, lista de compras, despensa, refeições e tarefas pessoais.
 
 A versão estável depende da aprovação do proprietário. O detalhe da proatividade está em [proatividade.md](proatividade.md).
 
@@ -44,3 +44,5 @@ Nada abaixo foi feito. Marque cada item na hora. Os itens com **(proprietário)*
 13. Confirmar que os instaladores estão disponíveis e que os feeds recomendados apontam para a estável.
 14. Excluir do GitHub as páginas e os assets das pré-releases `unstable`, inclusive sobras de linhas anteriores. Preservar tags Git, histórico, o ledger de distribuição, as releases estáveis e os assets dos feeds vigentes. Conferir os feeds e os instaladores de novo.
 15. Atualizar este roadmap e o Trello com a situação final.
+
+Prontas e ainda não publicadas em 2027-01-01: a tela "Uso de IA", a tela "Gravar chamadas" e os testes que faltavam. As escolhas do período estão no [registro de decisões](registro-de-decisoes.md).
