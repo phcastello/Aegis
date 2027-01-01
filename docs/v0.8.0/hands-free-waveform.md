@@ -1,7 +1,7 @@
 # Aegis v0.8.0 — waveform temporal hands-free
 
 Correção na branch `feat/v0.8.0-hands-free-waveform`, worktree isolada
-`/home/phc/Aegis-hands-free-waveform`, base `af2855c` de
+`~/Aegis-hands-free-waveform`, base `af2855c` de
 `feat/v0.8.0-wakeword-strong-production` (`0.8.0-unstable.13`). A autorização
 do Strong, rollback ao baseline, configuração, métricas e coleta de ativações
 foram preservados. Não houve treinamento, calibração, mudança de pesos ou

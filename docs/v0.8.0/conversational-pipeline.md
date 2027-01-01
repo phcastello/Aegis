@@ -123,7 +123,7 @@ notificação ocultada pelo proprietário.
 
 O baseline histórico está em [hands-free-latency.md](hands-free-latency.md).
 Esta rodada começou na branch atualizada `86e2409`, na worktree já existente
-`/home/phc/Aegis-hands-free`; a worktree original e o trabalho posterior foram
+`~/Aegis-hands-free`; a worktree original e o trabalho posterior foram
 preservados. Foram usados serviços/provedores reais, bancos e identidades
 sintéticos descartáveis, sem copiar conversas, memórias ou contas do proprietário.
 As operações reais de ferramentas foram de leitura. O corpus, os prompts e os
@@ -347,8 +347,8 @@ Rollback de API/PWA mantém o ambiente low e as imagens anteriores congeladas
 na operação privada acima. Procedimento documentado, não executado:
 
 ```sh
-docker compose --project-directory /home/phc/Aegis -p aegis \
-  -f /home/phc/.local/state/aegis/publish-dev/20261101T003658Z-81d6cfce/previous.compose.private.json \
+docker compose --project-directory ~/Aegis -p aegis \
+  -f ~/.local/state/aegis/publish-dev/20261101T003658Z-81d6cfce/previous.compose.private.json \
   up -d --no-deps --no-build aegis-api aegis-pwa
 docker exec aegis-pwa nginx -s reload
 ```

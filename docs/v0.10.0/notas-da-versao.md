@@ -2,13 +2,13 @@
 
 # Aegis v0.10.0: Glad You Didn’t Ask
 
-Rascunho de 2026-12-31 para revisão do proprietário. Ainda não foi publicado. A data, o link dos instaladores e a linha "testado em aparelho" são preenchidos no dia do lançamento (veja a [lista de lançamento](roadmap.md#lista-de-lançamento)).
+Texto final, pronto para a release. A data de publicação e o link dos instaladores entram na hora de publicar (veja a [lista de lançamento](roadmap.md#lista-de-lançamento)). O que foi visto em aparelho e o que não foi está nas seções abaixo.
 
-Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Versão mais recente de teste: `0.10.0-unstable.50`.
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Cobre tudo até `0.10.0-unstable.51` (2027-01-01, fonte `5ebf2a86`).
 
 ## Em resumo
 
-A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de forma mais fiel, fala lembretes no celular, ganha a versão para Fedora e passa a ter a licença definida: todos os direitos reservados (código público só para leitura).
+A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de forma mais fiel, fala lembretes no celular, mostra quanto gasta de IA, ganha a versão para Fedora e passa a declarar todos os direitos reservados: o código é público só para leitura.
 
 ## Comprovado em uso
 
@@ -20,20 +20,27 @@ A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de f
 - **Memória nova**, por afirmações com data: guarda planos como planos, corrige quem, o quê e quando, e não traz de volta uma leitura já corrigida. A memória antiga foi importada. Há também um **mapa da memória** com grupos, legendas e datas.
 - **Câmera, fotos e arquivos** no botão **+** do celular. A câmera foi confirmada funcionando na `unstable.45`; o menu, no celular dele.
 - **Editar e reenviar uma mensagem**, e guardar o rascunho por conversa.
-- **Escolha do modelo de resposta** no cabeçalho do chat e troca de provedor quando falta crédito, com uma linha discreta avisando.
+- **Escolha do modelo de resposta** na barra de mensagem e troca de provedor quando falta crédito, com uma linha discreta avisando.
 - **Configurações reorganizadas**: grupos, ícones e textos de ajuda dobráveis.
 - **Resposta em segundo plano**: a resposta digitada continua no servidor mesmo se a conexão cair.
-- **Licença**: todos os direitos reservados (código público somente para leitura, sem licença concedida), autoria e avisos de terceiros em Configurações → Sobre.
+- **Licença**: todos os direitos reservados, sem licença concedida; autoria e avisos de terceiros em Configurações → Sobre.
 
 ### Alterado
 
-- Por voz, só uma palavra reconhecida interrompe a Aegis; ruído ou TV não a calam. Teste com fala sobre ruído: 80 de 80 acertos, mas no celular a interrupção ainda precisa de prova (veja abaixo).
+- Por voz, só uma palavra reconhecida interrompe a Aegis, para que ruído não a cale. Teste com fala sobre ruído: 80 de 80 acertos; com a TV ligada e no celular, a interrupção ainda precisa de prova (veja abaixo).
 - A pesquisa por voz para em 20 segundos, diz o que achou e oferece pesquisar mais a fundo. Fala longa do proprietário vai até 2 minutos.
 
 ### Corrigido
 
 - Vários casos de silêncio no modo mãos livres (fala longa cortada, pedido perdido, resposta que nunca termina).
 - Arquivos perdidos quando várias ferramentas de uma resposta publicavam ao mesmo tempo.
+- Avisos retidos que se perdiam, e tela pausada que prometia avisos que não viriam.
+
+## Adicionado, mas ainda não visto em uso
+
+- **Uso de IA** (Configurações): cada chamada a um modelo deixa uma linha sem texto (finalidade, provedor, modelo, tokens, buscas, resultado). A tela mostra o gasto estimado, só para modelos de preço conhecido ([provedores](../provedores-ia.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
+- **Gravar chamadas** (Configurações → Áudio e voz, celular): grava chamadas guiadas de "Aegis" e outras falas para treinar de novo a palavra de ativação. Nada começa sozinho e nada é enviado sem ele ([detalhe](hands-free-gravar-chamadas.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
+- **Iniciativa própria** com lugar fixo na rotina, memória revisitada em até 14 dias e, nas configurações, a cobertura da memória, os assuntos investigados e quando olha de novo ([proatividade](proatividade.md)). Entrou depois da `unstable.50`; ainda não foi vista em uso.
 
 ## Ainda precisa de teste em aparelho
 
@@ -51,7 +58,8 @@ Estes itens passaram nos testes automáticos e nos simulados, mas nenhum teste a
 ## Limites conhecidos
 
 - WhatsApp não entra nesta versão.
-- O inventário completo de licenças dos instaladores e a revisão jurídica da cláusula de atribuição continuam pendentes ([licenciamento](../licenciamento.md)).
+- Todos os direitos reservados, por decisão do proprietário: o código é público só para leitura, e usar, copiar ou distribuir exige permissão por escrito. Não houve revisão jurídica. Detalhes em [licenciamento](../licenciamento.md).
+- O que entrou depois da `unstable.50` passou em testes automáticos e simulados, sem chamada paga ao vivo.
 
 ## Para quem vai atualizar
 

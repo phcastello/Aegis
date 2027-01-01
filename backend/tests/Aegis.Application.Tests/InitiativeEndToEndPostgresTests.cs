@@ -177,6 +177,27 @@ public sealed class InitiativeEndToEndPostgresTests
         });
 
     [NodePostgresTests.PostgresFact]
+    public Task ANoticeFoundBeforeTheRoundTimesOutIsHeldAndItsCostIsCounted() =>
+        NodePostgresTests.WithDatabase(async create =>
+        {
+            // The clock moves during the round, as it does in real use, so the check before the delivery reads the database.
+            var clock = new MovingClock(Start);
+            var model = new ScriptedModel(TwoThinks("Prazo da matrícula", "Bolsas de estudo"), Judge(notify: true, "deadline_near", Notice));
+            var researcher = new PageResearcher { HangAfterFirst = true, OnHang = () => clock.Set(Start.AddMinutes(5)) };
+            var conversationId = await SeedAsync(create);
+            await using (var db = create())
+                await new SentinelService(db, new ReminderInterventionStore(db, clock), [Source(db, clock, model, researcher)], clock)
+                    .CreateAsync(conversationId, "", ["initiative"], null, default);
+
+            Assert.True(await RoundAsync(create, clock, model, researcher, roundLimit: TimeSpan.FromSeconds(5)));
+            await using var check = create();
+            using var cursor = JsonDocument.Parse((await check.SentinelSourceStates.SingleAsync(s => s.Kind == "initiative")).Cursor!);
+            Assert.Single(cursor.RootElement.GetProperty("held").EnumerateArray());
+            Assert.Equal(1, cursor.RootElement.GetProperty("dayLooks").GetInt32());
+            Assert.True(cursor.RootElement.GetProperty("daySpent").GetDouble() > 0);
+        });
+
+    [NodePostgresTests.PostgresFact]
     public Task TheNextDayRoundRunsAfterTwoNoticesAndTheSameDayStaysLimited() =>
         NodePostgresTests.WithDatabase(async create =>
         {
@@ -446,12 +467,17 @@ public sealed class InitiativeEndToEndPostgresTests
 
         // Every question after the first never answers, until the caller cancels it.
         public bool HangAfterFirst { get; init; }
+        public Action? OnHang { get; init; }
 
         public async Task<SentinelTaskRound> ResearchAsync(string objective, IReadOnlyList<SentinelKnownFact> recent, int maximum,
             CancellationToken ct, bool withLessons = true)
         {
             Questions.Add(objective);
-            if (HangAfterFirst && Questions.Count > 1) await Task.Delay(Timeout.Infinite, ct);
+            if (HangAfterFirst && Questions.Count > 1)
+            {
+                OnHang?.Invoke();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
             var fact = new SentinelTaskFact("matricula-prazo", "inscricoes-abertas", "A escola publicou o calendário da matrícula.",
                 [new SentinelEvidenceLink("Escola Oficial", "escola.example.test", Url)]);
             return new SentinelTaskRound(Start, [fact], null);

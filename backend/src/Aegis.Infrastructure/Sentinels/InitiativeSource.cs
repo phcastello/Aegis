@@ -618,7 +618,8 @@ public sealed partial class InitiativeSource(ISentinelTaskResearcher researcher,
             var again = await watch.ReadAsync(started, started, end, ct);
             return again.ExtractionPending || again.LastActivityAt is { } activity && end - activity < Settle;
         }
-        catch (Exception error) when (error is not OperationCanceledException) { return true; }
+        // The round's own time limit may already be over here: hold the notice, so the finished work is still saved.
+        catch (Exception) { return true; }
     }
 
     // The next check: in 20 minutes, or earlier when the routine look or the evening chance of a day without a look comes first.

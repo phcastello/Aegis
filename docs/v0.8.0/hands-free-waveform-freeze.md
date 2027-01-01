@@ -7,7 +7,7 @@ desativado para pesquisas: ele não foi reativado, chamado ou modificado.
 
 Branch isolada `fix/v0.8.0-hands-free-waveform-freeze`, base `2a415b0` da
 `feat/v0.8.0-hands-free-waveform`, worktree
-`/home/phc/Aegis-hands-free-waveform-freeze`.
+`~/Aegis-hands-free-waveform-freeze`.
 
 ## Causa reproduzida
 
@@ -107,7 +107,7 @@ apps/aegis-node/src-tauri/gen/android/gradlew \
 O [README do harness](../../scripts/hands-free/android-view-runtime/README.md)
 explica a obtenção do JAR e a comparação com a revisão anterior. Evidências
 e JARs imutáveis foram preservados em
-`/home/phc/.cache/aegis-hands-free-waveform-freeze/validation-v1/`.
+`~/.cache/aegis-hands-free-waveform-freeze/validation-v1/`.
 
 ## Arquivos e operação
 
@@ -145,9 +145,9 @@ As identidades autorizadas Strong/baseline continuam no DEX. Não há pesos priv
 dois modelos privados, independentemente do nome de arquivo.
 
 Evidência da preparação:
-`/home/phc/.local/state/aegis/publish-dev/20261105T230747Z-47d756a0/`.
+`~/.local/state/aegis/publish-dev/20261105T230747Z-47d756a0/`.
 Verificação do artefato e cópia oficial privada:
-`/home/phc/.cache/aegis-hands-free-waveform-freeze/official-0.8.0-unstable.15/`.
+`~/.cache/aegis-hands-free-waveform-freeze/official-0.8.0-unstable.15/`.
 
 Uma revisão independente comparou os dez containers em execução antes e depois:
 IDs, imagens e horários de início permaneceram idênticos. Não houve migrations,

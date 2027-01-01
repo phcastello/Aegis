@@ -1,7 +1,7 @@
 # Aegis v0.8.0 — I Miss the Peace and Quiet
 
 Rodada de refinamento na branch `feat/v0.8.0-hands-free-polish`, worktree isolada
-`/home/phc/Aegis-hands-free-polish`. A base hands-free `c7779ab` foi atualizada
+`~/Aegis-hands-free-polish`. A base hands-free `c7779ab` foi atualizada
 para `6c201ab`, descendente publicado que documenta a `unstable.10`, antes de
 integrar as alterações. A coleta privada de ativações e suas correções de ciclo
 de vida foram preservadas. A worktree inicial e as demais sessões não foram

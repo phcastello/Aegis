@@ -29,6 +29,8 @@ Todos os binds publicados no host usam loopback por padrão:
 | `AEGIS_HTTP_BIND_ADDRESS=<IP da interface privada>` | Opção explícita para acesso pela interface VPN/LAN escolhida. Configure a política de rede e HTTPS correspondente. |
 | `AEGIS_DATA_BIND_ADDRESS=127.0.0.1` | PostgreSQL, Qdrant e Neo4j permanecem no loopback do host. Os serviços Docker continuam se comunicando pela rede interna. |
 
+**Nunca exponha a API à internet.** O chat, a escolha do modelo e o mapa da memória não pedem login: quem alcança a rede da Aegis lê toda a memória. A VPN privada é a única barreira dessas telas.
+
 Não é necessário publicar os bancos em outras interfaces para que a API Docker os alcance. A mudança dos padrões versionados não comprova a exposição efetiva da instalação atual: firewall, VPN e proxy reais não foram inspecionados nesta tarefa.
 
 Os nomes dos containers e dos quatro volumes (`postgres_data`, `qdrant_data`, `neo4j_data`, `data_protection_keys`) continuam iguais. Em uma instalação existente, execute na mesma pasta e com o mesmo projeto Compose usado antes; preserve um eventual `COMPOSE_PROJECT_NAME` ou `-p` já adotado. Trocar o nome do projeto pode selecionar volumes novos e aparentar perda de dados. Não remova volumes para atualizar. Preserve o key ring Data Protection, os arquivos FCM e as identidades pareadas.

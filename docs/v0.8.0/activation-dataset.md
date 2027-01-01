@@ -6,8 +6,8 @@ visualizador PCM, sem manter a tela ligada. A descrição superior e os flags de
 energia abaixo registram o comportamento da `unstable.10`.
 
 Correção derivada de `feat/v0.8.0-hands-free` em `c7779ab`, na branch
-`fix/v0.8.0-activation-lifecycle`, worktree `/home/phc/Aegis-activation-fix`.
-A pasta inicial `/home/phc/Aegis` estava em `feat/v0.7.0-completion` com alterações
+`fix/v0.8.0-activation-lifecycle`, worktree `~/Aegis-activation-fix`.
+A pasta inicial `~/Aegis` estava em `feat/v0.7.0-completion` com alterações
 locais; essas alterações, arquivos não rastreados e as outras worktrees foram preservados.
 
 ## Detector e separação do PCM

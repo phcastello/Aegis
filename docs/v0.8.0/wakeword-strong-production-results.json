@@ -14,7 +14,7 @@
     "versionCode": 8000013,
     "sourceCommit": "9f9a2949271f5e785eb5c0882cc6bde6a94c9196",
     "run": "https://github.com/phcastello/Aegis/actions/runs/42112457332",
-    "apk": "/home/phc/.cache/aegis-wakeword-strong-production/official-0.8.0-unstable.13/Aegis-Android-arm64.apk",
+    "apk": "~/.cache/aegis-wakeword-strong-production/official-0.8.0-unstable.13/Aegis-Android-arm64.apk",
     "apk_url": "https://github.com/phcastello/Aegis/releases/download/node-v0.8.0-unstable.13/Aegis-Android-arm64.apk",
     "apk_sha256": "1669f6cc9950625f31df69af765db4d7c543c95c55792dddbc261881c07d2cfe",
     "apk_bytes": 27852221,
@@ -39,13 +39,13 @@
       "file": "aegis-strong-epoch02.int8.tflite",
       "sha256": "1e7c686420f65d8da892f02c71d945f03a8dd528a1005de8c9c8482dce52ad2e",
       "bytes": 39552,
-      "source": "/home/phc/.cache/aegis-wakeword-tradeoff/frozen-v1/strong/aegis.int8.tflite"
+      "source": "~/.cache/aegis-wakeword-tradeoff/frozen-v1/strong/aegis.int8.tflite"
     },
     "baseline": {
       "file": "aegis-baseline-rollback.int8.tflite",
       "sha256": "f9be8104b6a82dc91ed38febd1601e07eca0ef51f2ebbec4899e06f6e3aea514",
       "bytes": 39552,
-      "source": "/home/phc/.cache/aegis-wakeword-tradeoff/frozen-v1/baseline/aegis.int8.tflite"
+      "source": "~/.cache/aegis-wakeword-tradeoff/frozen-v1/baseline/aegis.int8.tflite"
     }
   },
   "detectorConfig": {
@@ -209,10 +209,10 @@
     "newActivationStrongAudit": "pending; do not claim active before verification"
   },
   "privateArtifacts": {
-    "root": "/home/phc/.cache/aegis-wakeword-strong-production",
-    "transfer": "/home/phc/.cache/aegis-wakeword-strong-production/transfer",
-    "strongFile": "/home/phc/.cache/aegis-wakeword-strong-production/transfer/aegis-strong-epoch02.int8.tflite",
-    "baselineRollbackFile": "/home/phc/.cache/aegis-wakeword-strong-production/transfer/aegis-baseline-rollback.int8.tflite"
+    "root": "~/.cache/aegis-wakeword-strong-production",
+    "transfer": "~/.cache/aegis-wakeword-strong-production/transfer",
+    "strongFile": "~/.cache/aegis-wakeword-strong-production/transfer/aegis-strong-epoch02.int8.tflite",
+    "baselineRollbackFile": "~/.cache/aegis-wakeword-strong-production/transfer/aegis-baseline-rollback.int8.tflite"
   },
   "rollback": [
     "Disable hands-free",
