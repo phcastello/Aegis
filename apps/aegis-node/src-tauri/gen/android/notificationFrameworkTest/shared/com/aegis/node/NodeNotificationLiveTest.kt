@@ -169,7 +169,8 @@ class NodeNotificationLiveTest {
     tap(edit)
     awaitUi("Boolean(document.querySelector('.reminder-editor'))","Enabled Edit touch opens the editor")
     awaitUi("document.activeElement===document.querySelector('#reminder-editor-title')","Opened editor heading receives focus")
-    awaitUi("(()=>{const heading=document.querySelector('#reminder-editor-title'),content=document.querySelector('.settings-content');if(!heading||!content)return false;const h=heading.getBoundingClientRect(),c=content.getBoundingClientRect();return h.top>=c.top&&h.bottom<=c.bottom})()","Opened editor heading is within the scrolled viewport")
+    // One CSS pixel of slack: scroll positions are rounded to device pixels on a fractional screen density.
+    awaitUi("(()=>{const heading=document.querySelector('#reminder-editor-title'),content=document.querySelector('.settings-content');if(!heading||!content)return false;const h=heading.getBoundingClientRect(),c=content.getBoundingClientRect();return h.top>=c.top-1&&h.bottom<=c.bottom+1})()","Opened editor heading is within the scrolled viewport")
     // The production list uses v-show, so this fixture and its scroll distance
     // must remain connected while the editor is visible.
     awaitUi("document.querySelector('[data-android-ui-fixture=\"scroll\"]')?.isConnected===true","Scrolled list fixture survives editor opening")
