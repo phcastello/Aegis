@@ -9,6 +9,7 @@
   ],
   "permissions": [
     "allow-check-android-update",
-    "allow-install-android-update"
+    "allow-install-android-update",
+    "allow-android-update-control"
   ]
 }

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Display-only history. Fixed positions and cadence; narrower windows keep
 // fewer of the newest measurements instead of stretching bars or compressing time.
 export const VOICE_HISTORY_STEP_MS = 60;

@@ -12,6 +12,8 @@ class NodeMessagingService:FirebaseMessagingService() {
    val data=message.data
    val bound=NodeNativeNotifications.prefs(this).getString("nodeId",null)
    if(bound==null || data["nodeId"]!=bound) return
+   // Answer status carries ids and a phase only; it has its own strict parser and never touches the notification gate.
+   if(data["type"]=="answer.status") { NodeAnswerStatus.fromPush(this,data,bound); return }
    if(data["type"] in setOf("reminder.notify","reminder.withdraw","conversation.notify","domain.sync")) {
     val base=setOf("nodeId","type","version","commandId","expiresAt")
     val input=if(data["type"]=="domain.sync") {

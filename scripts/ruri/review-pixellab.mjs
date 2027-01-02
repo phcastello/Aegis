@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Reproducible, pre-integration review of the owner's current PixelLab export.
 // The original idle atlas is used only for the approved idle playback.
 import { createHash } from 'node:crypto';

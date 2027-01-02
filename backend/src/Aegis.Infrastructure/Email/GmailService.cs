@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -192,6 +194,13 @@ public sealed partial class GmailService(
         CancellationToken cancellationToken = default)
     {
         return ModifyLabelsAsync(EmailActionTypes.UnmarkImportant, emailIds, [], ["IMPORTANT"], cancellationToken);
+    }
+
+    public Task<EmailModificationResult> MarkSpamAsync(
+        IReadOnlyList<string> emailIds,
+        CancellationToken cancellationToken = default)
+    {
+        return ModifyLabelsAsync(EmailActionTypes.MarkSpam, emailIds, ["SPAM"], ["INBOX"], cancellationToken);
     }
 
     private async Task<EmailModificationResult> ModifyLabelsAsync(

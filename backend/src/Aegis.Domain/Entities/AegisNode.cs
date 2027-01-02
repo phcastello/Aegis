@@ -1,6 +1,8 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Domain.Entities;
 
-public enum NodePlatform { Android, Windows }
+public enum NodePlatform { Android, Windows, Linux }
 
 public sealed class AegisNode : AuditableEntity
 {

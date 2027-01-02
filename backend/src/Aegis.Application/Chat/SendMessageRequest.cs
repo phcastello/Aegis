@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Chat;
 
 public sealed class SendMessageRequest
@@ -5,6 +7,10 @@ public sealed class SendMessageRequest
     public Guid? TurnId { get; init; }
 
     public Guid? ConversationId { get; init; }
+
+    public Guid? ReplyToMessageId { get; init; }
+    // Edit and resend: the user message with this id and everything after it is replaced.
+    public Guid? ReplaceMessageId { get; init; }
 
     public string? Origin { get; init; }
 
@@ -16,6 +22,8 @@ public sealed class SendMessageRequest
     public bool AllowSilentIgnore { get; init; }
 
     public bool VoiceSegments { get; init; }
+    /// <summary>Typed chat with auto-speak: the text written before the first tool is saved and sent at once so it can be spoken.</summary>
+    public bool SpeakAnnouncement { get; init; }
     public bool IncludeWebResearchSources { get; init; }
 
     public Aegis.Application.Voice.VoicePlaybackInterruption? InterruptedPlayback { get; init; }

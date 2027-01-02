@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 const repository = 'https://github.com/phcastello/Aegis';
 export const feed = 'https://raw.githubusercontent.com/phcastello/Aegis/aegis-distribution/latest.json';
 const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-unstable\.[1-9]\d*(?:\.rollback\.[1-9]\d*)?|-rollback\.[1-9]\d*)?$/;

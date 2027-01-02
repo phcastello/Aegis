@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Security.Cryptography;
 using System.Net;
 using System.Net.Http.Json;
@@ -31,6 +33,57 @@ public sealed class WakeDatasetTests : IDisposable
     private sealed class FixedClock : TimeProvider
     {
         public override long GetTimestamp() => 0;
+    }
+
+    [Fact]
+    public async Task CallsRecordedWithMusicAreKeptWithTheirLabelsAndNothingElseIsAcceptedWithThem()
+    {
+        var store = Store();
+        var music = Sample() with { Origin = "music_aec", Block = 2, Distance = 3, MusicKind = "singing", Level = -38.5, WithCall = true };
+        await store.SaveAsync(node, id, music, default);
+        Assert.Single((await store.ReviewAsync(null, null, 0, default)).Samples, row => row.Origin == "music_aec");
+
+        foreach (var wrong in new[] {
+            music with { Block = 4 }, music with { Distance = 0 }, music with { MusicKind = "song-title" },
+            music with { Level = double.NaN }, music with { WithCall = null }, Sample() with { Block = 1 } })
+            await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
+    }
+
+    private static WakeSample Long(int samples, WakeSample template)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new BinaryWriter(buffer))
+        {
+            writer.Write("RIFF"u8); writer.Write(36 + samples * 2); writer.Write("WAVEfmt "u8);
+            writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(16000); writer.Write(32000);
+            writer.Write((short)2); writer.Write((short)16); writer.Write("data"u8); writer.Write(samples * 2); writer.Write(new byte[samples * 2]);
+        }
+        var wav = buffer.ToArray();
+        return template with { Wav = wav, Sha256 = Convert.ToHexString(SHA256.HashData(wav)) };
+    }
+
+    [Fact]
+    public async Task GuidedCallsArriveLabelledAsTheirOwnOriginAndOldSamplesStillWork()
+    {
+        var store = Store();
+        var guided = Sample() with { Origin = "guided_call", Disposition = "candidate", CommandDisposition = null, Situation = "shower", Speaker = "woman", WithCall = true };
+        guided = Long(64000, guided); // the whole 4 s window, twice what any other origin may send.
+        await store.SaveAsync(node, id, guided, default);
+        var other = Guid.NewGuid();
+        await store.SaveAsync(node, other, Long(44000, guided) with { Situation = "far", Speaker = "me", WithCall = false }, default);
+        await store.SaveAsync(node, Guid.NewGuid(), Sample(), default); // an old wake sample is untouched
+        var rows = (await store.ReviewAsync(null, null, 0, default)).Samples.Where(row => row.Origin == "guided_call").ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal(("shower", "woman", "correct"), (rows.Single(r => r.EventId == id).Situation, rows.Single(r => r.EventId == id).Speaker, rows.Single(r => r.EventId == id).HumanLabel));
+        Assert.Equal("false_positive", rows.Single(r => r.EventId == other).HumanLabel);
+        Assert.Empty((await store.ReviewAsync(null, "unreviewed", 0, default)).Samples.Where(row => row.Origin == "guided_call"));
+
+        foreach (var wrong in new[] {
+            guided with { Situation = null }, guided with { Situation = "beach" }, guided with { Speaker = "child" }, guided with { Speaker = null },
+            guided with { WithCall = null }, guided with { Block = 1 }, guided with { MusicKind = "calm" },
+            Long(64001, guided), Long(44000, Sample()) with { Origin = "wake_word" }, Sample() with { Situation = "far" },
+            Sample() with { Origin = "music_aec", Block = 1, Distance = 1, MusicKind = "calm", Level = -30, WithCall = true, Situation = "far" } })
+            await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
     }
 
     [Fact]
@@ -117,6 +170,40 @@ public sealed class WakeDatasetTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(path, sample with { Disposition = "candidate" })).StatusCode);
         await registry.SetEnabledAsync(null, paired.Node.Id, false);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, sample)).StatusCode);
+    }
+
+    [Fact]
+    public async Task TheDetectorBundleIsServedOnlyToAPairedNodeAndTheDatasetIgnoresItsFolder()
+    {
+        var (app, client, registry) = await NodeApiTests.Host(directory);
+        await using var host = app;
+        const string path = "/api/nodes/wake-model";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
+        var paired = await NodeApiTests.Pair(registry);
+        client.DefaultRequestHeaders.Add("Authorization", "AegisNode " + paired.Secret);
+        var missing = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Contains("wake_model_missing", await missing.Content.ReadAsStringAsync());
+
+        var fake = new byte[] { 1, 2, 3, 4, 5 };
+        Directory.CreateDirectory(Path.Combine(directory, "model"));
+        await File.WriteAllBytesAsync(Path.Combine(directory, "model", "aegis-open-v2.zip"), fake);
+        var ok = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal("application/zip", ok.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(fake.Length, ok.Content.Headers.ContentLength);
+        Assert.Contains("no-store", ok.Headers.CacheControl?.ToString());
+        Assert.Equal(fake, await ok.Content.ReadAsByteArrayAsync());
+
+        await File.WriteAllBytesAsync(Path.Combine(directory, "model", "aegis-open-v2.zip"), new byte[WakeDatasetStore.MaximumModel + 1]);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path)).StatusCode);
+
+        // The model folder is not a node folder: quota, listing and review never see it.
+        var store = Store(quota: 1000);
+        Assert.Empty((await store.ReviewAsync(null, null, 0, default)).Samples);
+        Assert.Empty((await store.ReviewAsync(null, null, 0, default)).Nodes);
+        await store.SaveAsync(node, id, Sample(), default);
+        Assert.Single((await store.ReviewAsync(null, null, 0, default)).Samples);
     }
 
     [Fact]

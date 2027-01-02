@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-open-gmail-thread"
+description = "Enables the node_open_gmail_thread command without any pre-configured scope."
+commands.allow = ["node_open_gmail_thread"]
+
+[[permission]]
+identifier = "deny-node-open-gmail-thread"
+description = "Denies the node_open_gmail_thread command without any pre-configured scope."
+commands.deny = ["node_open_gmail_thread"]

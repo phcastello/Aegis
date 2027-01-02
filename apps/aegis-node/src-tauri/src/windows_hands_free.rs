@@ -1,13 +1,19 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! One opt-in listener per desktop installation. The worker owns the microphone,
 //! detector, output, and private backend requests even when the chat is hidden.
 use crate::{
+    desktop_volume_hold::{HoldEvent, VolumeHold},
+    desktop_word_check::{loud, CheckEvent, WordCheck},
+    desktop_word_gate::{Action, CheckEnd, WordGate},
+    desktop_wake_report::{claim_skip_outcome, WakeAttempt, WakeHistory},
     windows_barge_in_signal::{BargeInSignal, RenderReference},
     windows_voice_audio::{self, Input, Output, PlaybackControl},
     windows_voice_backend::{
-        AcceptedInterruption, Backend, InterruptionContext, InterruptionDecision,
+        AcceptedInterruption, Backend, Interruption, InterruptionContext, InterruptionDecision,
         ResearchSpeechStatus, Result, TurnInspection, TurnReport, VoiceTurnRequest,
     },
-    windows_voice_signal::{Background, Capture, Endpoint, Waveform},
+    windows_voice_signal::{Background, Capture, Endpoint, Waveform, BLOCK},
     windows_wake_dataset::{Clip, PreRoll, Queue},
     windows_wakeword,
 };
@@ -44,30 +50,13 @@ struct Settings {
     enabled: bool,
     diagnostic: bool,
 }
-/// Eligibility is pinned by detection time, not by network or capture latency.
-#[derive(Clone, Copy)]
-struct RecentConversation {
-    scope: [u8; 32],
-    conversation: Uuid,
-    completed: Instant,
-}
-impl RecentConversation {
-    fn at(self, scope: [u8; 32], detected: Instant) -> Option<Uuid> {
-        (self.scope == scope
-            && detected
-                .checked_duration_since(self.completed)
-                .is_some_and(|age| age < Duration::from_secs(10)))
-        .then_some(self.conversation)
-    }
-}
-
 struct State {
     settings: Settings,
     status: &'static str,
     generation: u64,
     lease: Option<Uuid>,
     importing: bool,
-    recent: Option<RecentConversation>,
+    downloading: bool,
     research: Vec<PendingResearch>,
     worker: Option<CancellationToken>,
     exiting: bool,
@@ -98,6 +87,7 @@ impl State {
 struct Shared {
     app: AppHandle,
     dir: PathBuf,
+    wake_history: WakeHistory,
     wake_queue: Arc<Queue>,
     state: Mutex<State>,
     changed: Condvar,
@@ -114,6 +104,7 @@ fn message(status: &str) -> &'static str {
         "capturing" => "Escutando o pedido.",
         "processing" => "Preparando a resposta.",
         "speaking" => "Reproduzindo a resposta.",
+        "volume_held" => "Volume zerado. Aumente para me ouvir.",
         "continuation" => "Aguardando sua continuação.",
         "manual_audio" => "Áudio em uso pelo chat.",
         "pairing_required" => "Pareie e habilite este computador para usar a escuta.",
@@ -261,6 +252,19 @@ impl Shared {
         );
         generation
     }
+    /// Tells the panel why the answer stopped (same words as the phone); it closes by itself.
+    fn reason(&self, code: &'static str) {
+        let _ = self.app.emit("aegis-windows-voice-reason", json!({"reason": code}));
+    }
+    /// Only a reason and times, never text (rule: the checked text is not kept).
+    fn word_check_ended(&self, ended: Option<CheckEnd>) {
+        if let Some(end) = ended {
+            let _ = self.app.emit(
+                "aegis-windows-voice-word-check",
+                json!({"reason": end.reason, "firstTextMs": end.first_text_ms, "pauseMs": end.pause_ms}),
+            );
+        }
+    }
     fn waveform_visible(&self) -> bool {
         // Use the existing window's native handle without a synchronous round trip
         // to the UI thread. No signal work or IPC while it is hidden/minimized.
@@ -287,14 +291,39 @@ impl Shared {
             );
         }
     }
+    /// Brings the detector from the paired server. An installed valid model is never touched on failure.
+    fn fetch_model(&self) -> Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.importing {
+                return Err("audio_busy");
+            }
+            state.importing = true;
+            state.downloading = true;
+        }
+        let result = crate::windows_voice_backend::download_wake_model(&self.app)
+            .and_then(|bytes| windows_wakeword::install(&self.dir, &bytes));
+        let mut state = self.state.lock().unwrap();
+        state.importing = false;
+        state.downloading = false;
+        result
+    }
     fn view(&self) -> Value {
         let installed = windows_wakeword::installed(&self.dir);
+        let source = if installed {
+            "installed"
+        } else if crate::windows_voice_backend::paired(&self.app) {
+            "server"
+        } else {
+            "unpaired"
+        };
         let wake_sync = self.wake_queue.state();
         let state = self.state.lock().unwrap();
         json!({"enabled":state.settings.enabled,"diagnostic":state.settings.diagnostic,
             "assistantSelected":true,"permissionGranted":!matches!(state.status,"microphone_unavailable"|"microphone_disconnected"|"device_unavailable"),
-            "captureConfirmed":matches!(state.status,"listening"|"capturing"|"processing"|"speaking"|"continuation"),
+            "captureConfirmed":matches!(state.status,"listening"|"capturing"|"processing"|"speaking"|"volume_held"|"continuation"),
             "modelReady":installed,"modelName":installed.then_some("Aegis Open v2"),
+            "modelSource":source,"modelDownloading":state.downloading,
             "status":state.status,"message":message(state.status),"generation":state.generation,
             "wakeSync":wake_sync})
     }
@@ -319,6 +348,7 @@ impl WindowsHandsFree {
             app: app.clone(),
             wake_queue: Queue::start(&dir, app.clone())?,
             dir,
+            wake_history: WakeHistory::default(),
             state: Mutex::new(State {
                 settings,
                 status: if settings.enabled {
@@ -329,7 +359,7 @@ impl WindowsHandsFree {
                 generation: 0,
                 lease: None,
                 importing: false,
-                recent: None,
+                downloading: false,
                 research: Vec::new(),
                 worker: None,
                 exiting: false,
@@ -347,7 +377,16 @@ impl WindowsHandsFree {
     pub fn set_window_handle(&self, handle: isize) {
         self.0.window_handle.store(handle, Ordering::Release);
     }
+    pub(crate) fn export_wake_report(&self) -> Value {
+        self.0
+            .wake_history
+            .export("windows", &self.0.app.package_info().version.to_string())
+    }
+    pub(crate) fn wake_queue(&self) -> Arc<Queue> {
+        self.0.wake_queue.clone()
+    }
     pub fn shutdown(&self) {
+        crate::desktop_call_record::shutdown();
         self.0.wake_queue.stop();
         let mut s = self.0.state.lock().unwrap();
         s.exiting = true;
@@ -383,6 +422,9 @@ impl WindowsHandsFree {
                 core.wake_queue.configure(pairing)?;
             }
             "configure" => {
+                if enabled == Some(true) && !windows_wakeword::installed(&core.dir) {
+                    core.fetch_model()?;
+                }
                 let mut state = core.state.lock().unwrap();
                 if state.importing {
                     return Err("audio_busy");
@@ -395,7 +437,6 @@ impl WindowsHandsFree {
                     return Err("invalid_request");
                 }
                 persist(&core.dir, settings)?;
-                state.recent = None;
                 state.clear_research();
                 state.settings = settings;
                 if let Some(worker) = &state.worker {
@@ -567,13 +608,22 @@ fn cycle(
     let mut mic = Input::open()?;
     let mut history = Background::default();
     shared.publish("listening");
-    let confidence = loop {
+    let (confidence, read_started, read_returned, detector_started, observed) = loop {
         ring.before_read(shared.wake_queue.epoch(), || mic.pending());
+        let read_started = Instant::now();
         let samples = mic.read(cancel)?;
+        let read_returned = Instant::now();
         history.push(&samples);
         ring.push(shared.wake_queue.epoch(), &samples);
+        let detector_started = Instant::now();
         if let Some(score) = detector.accept(&samples)? {
-            break score;
+            break (
+                score,
+                read_started,
+                read_returned,
+                detector_started,
+                Instant::now(),
+            );
         }
         if let Some(result) = shared.next_research() {
             let backend = Backend::open(&shared.app, http, cancel)?;
@@ -588,7 +638,6 @@ fn cycle(
                         &backend,
                         cancel,
                         result.session,
-                        Some(result.conversation),
                         levels,
                         Some(replacement),
                         None,
@@ -599,12 +648,27 @@ fn cycle(
         }
     };
     let detected = Instant::now() - Duration::from_millis(20 * mic.pending() as u64);
+    let mut wake = (!diagnostic).then(|| {
+        let mut wake = WakeAttempt::new(
+            detected,
+            observed,
+            read_started,
+            read_returned,
+            detector_started,
+            BLOCK,
+        );
+        wake.mark("backend_open_started", Instant::now());
+        wake
+    });
     let session = Uuid::new_v4();
     let backend = if !diagnostic || shared.wake_queue.epoch() % 2 == 1 {
         Some(Backend::open(&shared.app, http, cancel))
     } else {
         None
     };
+    if let Some(wake) = &mut wake {
+        wake.mark("backend_open_finished", Instant::now());
+    }
     let sample = backend
         .as_ref()
         .and_then(|value| value.as_ref().ok())
@@ -621,16 +685,38 @@ fn cycle(
         shared.publish("diagnostic_wake");
         return Ok(());
     }
-    let backend = backend.ok_or("backend_unavailable")??;
+    let mut wake = wake.expect("only automatic activations are measured");
+    let backend = match backend
+        .ok_or("backend_unavailable")
+        .and_then(|backend| backend)
+    {
+        Ok(backend) => backend,
+        Err(error) => {
+            shared.wake_history.record(
+                wake,
+                claim_skip_outcome(Some(error), cancel.is_cancelled()),
+                None,
+            );
+            return Err(error);
+        }
+    };
     // The read-only manager request is asynchronous. Start it during the
     // election, not after it; only the winning node may inspect/pause media.
     let lookup_started = Instant::now();
     let lookup = MediaManager::RequestAsync().ok();
+    wake.mark("claim_started", Instant::now());
     let grant = backend.claim(session, detected, confidence, history.snr());
+    wake.mark("claim_finished", Instant::now());
+    wake.coordinator = grant.ok().and_then(|claim| claim.coordinator);
     if let Some(sample) = &sample {
         sample.record_election(grant);
     }
     if !grant.is_ok_and(|claim| claim.granted) || cancel.is_cancelled() {
+        shared.wake_history.record(
+            wake,
+            claim_skip_outcome(grant.err(), cancel.is_cancelled()),
+            None,
+        );
         if let Some(operation) = lookup {
             let _ = operation.Cancel();
         }
@@ -652,6 +738,7 @@ fn cycle(
         };
     }
     let granted_at = Instant::now();
+    wake.mark("activation_authorized", granted_at);
     drop(detector);
     // A completed lookup returns immediately, even when the remaining timeout
     // is zero. An unfinished lookup must not add another full wait to the cue.
@@ -668,29 +755,30 @@ fn cycle(
         }
     });
     if cancel.is_cancelled() {
+        shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
+    wake.mark("media_pause_started", Instant::now());
     let _paused = PausedMedia::new(manager);
+    wake.mark("media_pause_finished", Instant::now());
     if cancel.is_cancelled() {
+        shared.wake_history.record(wake, "cancelled", None);
         return Err("cancelled");
     }
-    let scope = backend.scope_key();
-    let destination = shared
-        .state
-        .lock()
-        .unwrap()
-        .recent
-        .and_then(|recent| recent.at(scope, detected));
     // A granted session can navigate the existing webview, never activate or
-    // surface its window. Emit the intended destination before the voice state.
+    // surface its window. A new wakeword starts a new conversation when accepted.
     let _ = shared.app.emit_to(
         "main",
         "aegis-windows-voice-conversation",
-        json!({"conversationId": destination}),
+        json!({"conversationId": null}),
     );
     shared.publish("capturing");
+    wake.mark("capture_state_published", Instant::now());
     let cue_started = Instant::now();
-    windows_voice_audio::cue(cancel)?;
+    wake.mark("cue_enqueued", cue_started);
+    let cue = windows_voice_audio::cue(cancel, |stage, at| wake.mark(stage, at));
+    shared.wake_history.record_cue(wake, cue);
+    cue?;
     // Local diagnostics only: monotonic durations, no recording, words, device
     // identity or backend credentials. Playback time includes driver startup.
     eprintln!(
@@ -706,7 +794,6 @@ fn cycle(
         &backend,
         cancel,
         session,
-        destination,
         CaptureLevels::from(&history),
         None,
         sample,
@@ -733,13 +820,15 @@ fn converse(
     backend: &Backend,
     cancel: &CancellationToken,
     session: Uuid,
-    mut destination: Option<Uuid>,
     levels: CaptureLevels,
     first_replacement: Option<AcceptedInterruption>,
     mut wake_sample: Option<Clip>,
 ) -> Result<()> {
+    // The first destination can only come from a confirmed interruption of spoken research.
+    let mut destination = first_replacement
+        .as_ref()
+        .and_then(|reply| reply.context.conversation);
     let announced = Mutex::new(destination);
-    let scope = backend.scope_key();
     let mut generation = shared.publish("capturing");
     let mut first = true;
     let mut replacement = first_replacement;
@@ -780,6 +869,7 @@ fn converse(
             sample.add_command(&samples);
         }
         tail = None;
+        let was_replacement = replacement.is_some();
         shared.publish("processing");
         let monitored = monitor_turn(
             shared,
@@ -822,21 +912,25 @@ fn converse(
             replacement = Some(candidate);
             continue;
         }
+        if was_replacement {
+            // The old answer was replaced and the new request gave nothing to hear: say so on the panel.
+            match &report.result {
+                Ok(reply) if reply.ignored => shared.reason("replacement_empty"),
+                Err(error) if *error != "cancelled" => {
+                    shared.reason(if report.accepted { "answer_failed" } else { "replacement_empty" })
+                }
+                _ => {}
+            }
+        }
         let reply = report.result?;
         if reply.ignored {
             return Ok(());
         }
-        let conversation = destination.ok_or("backend_response")?;
-        {
-            let mut state = shared.state.lock().unwrap();
-            if cancel.is_cancelled() {
-                return Err("cancelled");
-            }
-            state.recent = Some(RecentConversation {
-                scope,
-                conversation,
-                completed: Instant::now(),
-            });
+        if destination.is_none() {
+            return Err("backend_response");
+        }
+        if cancel.is_cancelled() {
+            return Err("cancelled");
         }
         replacement = None;
         if !reply.continuation {
@@ -860,7 +954,7 @@ fn play_research(
     let mut signal =
         BargeInSignal::new(levels.noise).prefer_near_speech(levels.sustained_speech_floor);
     let audio = PlaybackControl::default();
-    let (spoken, replacement) = thread::scope(|scope| {
+    thread::scope(|scope| {
         let worker = backend.fork(&playback);
         let worker_audio = &audio;
         let worker_reference = &reference;
@@ -894,6 +988,7 @@ fn play_research(
                 predecessor: None,
                 research_job: Some(result.job),
             },
+            String::new,
             || playback.cancel(),
         );
         if !matches!(replacement, Ok(None)) {
@@ -902,19 +997,11 @@ fn play_research(
         let outcome = work.join().map_err(|_| "backend_response")?;
         let replacement = replacement?;
         if replacement.is_some() || audio.stopped().is_cancelled() {
-            Ok((false, replacement))
+            Ok(replacement)
         } else {
-            outcome.map(|()| (true, None))
+            outcome.map(|()| None)
         }
-    })?;
-    if spoken {
-        shared.state.lock().unwrap().recent = Some(RecentConversation {
-            scope: result.scope,
-            conversation: result.conversation,
-            completed: Instant::now(),
-        });
-    }
-    Ok(replacement)
+    })
 }
 
 struct MonitoredTurn {
@@ -962,7 +1049,7 @@ fn monitor_turn(
                     legacy_interruption: None,
                     replacement,
                     inspection,
-                    playback: worker_audio,
+                    playback_stop: worker_audio.stopped(),
                 },
                 |conversation| {
                     let _guard = phase.lock().unwrap();
@@ -1024,6 +1111,7 @@ fn monitor_turn(
             &audio,
             || work.is_finished(),
             || inspection.interruption(audio.played_frames()),
+            || inspection.spoken_text(audio.played_frames()),
             || {},
         );
         if !matches!(replacement, Ok(None)) {
@@ -1058,18 +1146,37 @@ fn listen_for_interruption(
     audio: &PlaybackControl,
     work_finished: impl Fn() -> bool,
     context: impl Fn() -> InterruptionContext + Sync,
+    spoken: impl Fn() -> String,
     stop_playback: impl Fn(),
 ) -> Result<Option<AcceptedInterruption>> {
     let mut capture = None::<(Endpoint, Waveform, u64)>;
+    let mut volume = VolumeHold::default();
+    // Only a word pauses her: a sound opens a short transcription check instead.
+    let mut gate = WordGate::default();
+    let clock = Instant::now();
+    let mut check = None::<(WordCheck, Vec<i16>)>;
+    let _unduck = Unduck(audio);
     loop {
-        if capture.is_none() && work_finished() {
+        // A word being checked as her speech ends is awaited: the check closes by itself within seconds.
+        if capture.is_none() && check.is_none() && work_finished() {
             return Ok(None);
         }
         let mut block = mic.read(cancel)?;
         if audio.stopped().is_cancelled() {
             // Stop ended the spoken interaction. Let its authorized text
             // reach history before another, independent wake.
+            check = None;
             continue;
+        }
+        if audio.has_output() && volume.due(Instant::now()) {
+            // His voice being captured is never cut under him: the give-up waits for the capture to end.
+            if poll_volume(&mut volume, capture.is_some() || check.is_some(), audio, shared, capture.is_none())? {
+                end_reading(shared, backend, audio, &stop_playback, &context);
+                // No capture can be open here, so the loop ends once the work is finished.
+                capture = None;
+                check = None;
+                continue;
+            }
         }
         if let Some((endpoint, waveform, generation)) = capture.as_mut() {
             signal.clean_tail(&mut block, reference, mic.pending());
@@ -1079,7 +1186,30 @@ fn listen_for_interruption(
                 Capture::Empty => InterruptionDecision::Resume,
                 Capture::Complete(samples) => {
                     shared.publish("processing");
-                    adjudicate_interruption(mic, backend, cancel, session, samples, &context)?
+                    adjudicate_interruption(
+                        mic,
+                        backend,
+                        cancel,
+                        session,
+                        samples,
+                        &context,
+                        || {
+                            audio.resume()?;
+                            shared.publish(resting_status(audio));
+                            Ok(())
+                        },
+                        // The output can be zeroed while the decision is pending; the hold applies to it too.
+                        |resumed| {
+                            if !audio.has_output() || !volume.due(Instant::now()) {
+                                return Ok(false);
+                            }
+                            let gave_up = poll_volume(&mut volume, false, audio, shared, resumed)?;
+                            if gave_up {
+                                end_reading(shared, backend, audio, &stop_playback, &context);
+                            }
+                            Ok(gave_up)
+                        },
+                    )?
                 }
             };
             match decision {
@@ -1087,28 +1217,144 @@ fn listen_for_interruption(
                 InterruptionDecision::Stop => {
                     audio.stop();
                     stop_playback();
+                    // A give-up on zero volume already said its own reason.
+                    if !volume.gave_up() {
+                        shared.reason("stopped");
+                    }
                 }
                 InterruptionDecision::Replace(candidate) => return Ok(Some(candidate)),
             }
             signal.rearm();
             capture = None;
-            shared.publish(if audio.has_output() {
-                "speaking"
-            } else {
-                "processing"
-            });
+            shared.publish(resting_status(audio));
+        } else if let Some((word, heard)) = check.as_mut() {
+            signal.clean_tail(&mut block, reference, mic.pending());
+            heard.extend_from_slice(&block);
+            let now = clock.elapsed().as_millis() as u64;
+            if word.push(&block, loud(&block, levels.noise)) {
+                gate.on_commit(now);
+            }
+            let mut step = gate.tick(now);
+            while let Some(event) = word.poll() {
+                let next = match event {
+                    CheckEvent::Ready => {
+                        gate.on_ready(now);
+                        continue;
+                    }
+                    // The detector latched only on the canceller's evidence that the sound is his.
+                    CheckEvent::Text(text) => gate.on_transcript(now, &text, &spoken(), true),
+                    CheckEvent::Unavailable => gate.on_unavailable(now),
+                };
+                if next.action != Action::None {
+                    step = next;
+                    break;
+                }
+            }
+            match step.action {
+                Action::Pause => {
+                    audio.duck(false);
+                    audio.pause()?;
+                    let generation = shared.publish("capturing");
+                    let heard = check.take().map(|(_, heard)| heard).unwrap_or_default();
+                    capture = Some((
+                        Endpoint::interrupted(levels.noise, heard)
+                            .prefer_near_speech(levels.sustained_speech_floor),
+                        Waveform::default(),
+                        generation,
+                    ));
+                }
+                Action::Close => {
+                    audio.duck(false);
+                    check = None;
+                    signal.rearm();
+                }
+                _ => {}
+            }
+            shared.word_check_ended(step.ended);
         } else if let Some(prefix) = signal.push(&block, reference, mic.pending()) {
-            audio.pause()?;
-            let generation = shared.publish("capturing");
-            capture = Some((
-                Endpoint::interrupted(levels.noise, prefix)
-                    .prefer_near_speech(levels.sustained_speech_floor),
-                Waveform::default(),
-                generation,
-            ));
+            let step = gate.on_sound(clock.elapsed().as_millis() as u64);
+            match step.action {
+                Action::Open => {
+                    // Before her first sound there is nothing to lower; a check never touches the device volume.
+                    audio.duck(audio.has_output() && !audio.is_paused());
+                    check = Some((backend.word_check(&prefix), prefix));
+                }
+                Action::Pause => {
+                    audio.pause()?;
+                    let generation = shared.publish("capturing");
+                    capture = Some((
+                        Endpoint::interrupted(levels.noise, prefix)
+                            .prefer_near_speech(levels.sustained_speech_floor),
+                        Waveform::default(),
+                        generation,
+                    ));
+                }
+                _ => signal.rearm(),
+            }
+            shared.word_check_ended(step.ended);
         }
     }
 }
+
+/// Her own gain comes back whenever the listener ends, however it ends.
+struct Unduck<'a>(&'a PlaybackControl);
+impl Drop for Unduck<'_> {
+    fn drop(&mut self) {
+        self.0.duck(false);
+    }
+}
+
+/// Reads the output volume once. True when the hold gave up: the reading must end.
+fn poll_volume(
+    volume: &mut VolumeHold,
+    capturing: bool,
+    audio: &PlaybackControl,
+    shared: &Shared,
+    publish: bool,
+) -> Result<bool> {
+    let now = Instant::now();
+    match volume.sample_while(capturing, windows_voice_audio::output_is_zero(), now) {
+        Some(held @ (HoldEvent::Held | HoldEvent::Released)) => {
+            audio.hold_volume(held == HoldEvent::Held)?;
+            if publish {
+                shared.publish(resting_status(audio));
+            }
+            Ok(false)
+        }
+        Some(HoldEvent::GaveUp) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+/// The volume stayed at zero: the answer stays in the chat, is recorded there as not heard, and the panel says why.
+fn end_reading(
+    shared: &Shared,
+    backend: &Backend,
+    audio: &PlaybackControl,
+    stop_playback: &impl Fn(),
+    context: &impl Fn() -> InterruptionContext,
+) {
+    audio.stop();
+    stop_playback();
+    if let Some(Interruption::Playback(position)) = context().predecessor {
+        backend.record_unheard_later(position);
+    }
+    shared.reason("no_volume");
+    shared.publish("processing");
+}
+
+fn resting_status(audio: &PlaybackControl) -> &'static str {
+    if audio.volume_held() {
+        "volume_held"
+    } else if audio.has_output() {
+        "speaking"
+    } else {
+        "processing"
+    }
+}
+
+/// She resumes this long after he stops speaking; a late stop or replace still counts.
+const DECISION_BUDGET: Duration = Duration::from_secs(4);
 
 fn adjudicate_interruption(
     mic: &mut Input,
@@ -1117,7 +1363,11 @@ fn adjudicate_interruption(
     session: Uuid,
     samples: Vec<i16>,
     context: &(impl Fn() -> InterruptionContext + Sync),
+    resume: impl Fn() -> Result<()>,
+    mut poll_volume: impl FnMut(bool) -> Result<bool>,
 ) -> Result<InterruptionDecision> {
+    let started = Instant::now();
+    let mut resumed = false;
     thread::scope(|scope| {
         let candidate = cancel.child_token();
         let probe = backend.fork(&candidate);
@@ -1154,6 +1404,25 @@ fn adjudicate_interruption(
             if let Err(error) = mic.read(cancel) {
                 candidate.cancel();
                 return Err(error);
+            }
+            if !resumed && started.elapsed() >= DECISION_BUDGET {
+                resumed = true;
+                if let Err(error) = resume() {
+                    candidate.cancel();
+                    return Err(error);
+                }
+            }
+            match poll_volume(resumed) {
+                Ok(false) => {}
+                Ok(true) => {
+                    // The reading ended on zero volume: nothing is left to decide.
+                    candidate.cancel();
+                    return Ok(InterruptionDecision::Stop);
+                }
+                Err(error) => {
+                    candidate.cancel();
+                    return Err(error);
+                }
             }
         }
         let result = work.join().map_err(|_| "backend_response")?;
@@ -1252,28 +1521,5 @@ mod continuity_tests {
         assert_eq!(ready.unwrap(), 42);
         let stalled = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>()).await;
         assert!(stalled.is_err());
-    }
-    #[test]
-    fn recent_destination_uses_detection_time_and_identity() {
-        let completed = Instant::now();
-        let conversation = Uuid::new_v4();
-        let recent = RecentConversation {
-            scope: [1; 32],
-            conversation,
-            completed,
-        };
-        assert_eq!(
-            recent.at([1; 32], completed + Duration::from_millis(9999)),
-            Some(conversation)
-        );
-        assert_eq!(
-            recent.at([1; 32], completed + Duration::from_secs(10)),
-            None
-        );
-        assert_eq!(recent.at([2; 32], completed), None);
-        assert_eq!(
-            recent.at([1; 32], completed - Duration::from_millis(1)),
-            None
-        );
     }
 }

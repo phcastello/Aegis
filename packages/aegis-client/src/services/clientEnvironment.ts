@@ -1,4 +1,6 @@
-export interface SharedAttachment { handle: string; fileName: string; contentType: string; sizeBytes: number; previewUrl?: string }
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
+export interface SharedAttachment { handle: string; fileName: string; contentType: string; sizeBytes: number; previewUrl?: string; width?: number; height?: number }
 
 export interface ClientEnvironment {
   apiBaseUrl: string;
@@ -6,6 +8,10 @@ export interface ClientEnvironment {
   voiceMeterProfile?: 'desktop' | 'mobile';
   dismissKeyboard?: () => Promise<void>;
   takeSharedAttachments?: () => Promise<{ files: SharedAttachment[]; texts?: string[]; error?: string }>;
+  // Android photo picker; the chosen files are then read with takeSharedAttachments.
+  pickSharedMedia?: () => Promise<void>;
+  // Native camera; the photo arrives through takeSharedAttachments, like the Android photo picker.
+  takePhoto?: () => Promise<void>;
   uploadSharedChunk?: (handle: string, uploadId: string, index: number, chunkSize: number, signal: AbortSignal) => Promise<number>;
   releaseSharedAttachment?: (handle: string) => Promise<void>;
   // Native hosts can distinguish Activity/window visibility from WebView input

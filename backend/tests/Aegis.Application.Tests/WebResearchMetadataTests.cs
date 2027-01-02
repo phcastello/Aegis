@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Models;
 using System.Text.Json;
 using Xunit;
@@ -83,6 +85,34 @@ public sealed class WebResearchMetadataTests
     }
 
     [Fact]
+    public void MapsCitationsOfALaterRoundAfterTextFromAnEarlierRound()
+    {
+        using var response = JsonDocument.Parse("""
+            [
+              {"type":"message","phase":"final_answer","content":[
+                {"type":"output_text","text":"Antes.","annotations":[]}
+              ]},
+              {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                {"type":"url","url":"https://example.org/r2"}
+              ]}},
+              {"type":"message","phase":"final_answer","content":[
+                {"type":"output_text","text":"Achado confirmado.","annotations":[
+                  {"type":"url_citation","url":"https://example.org/r2","title":"Fonte","start_index":0,"end_index":8}
+                ]}
+              ]}
+            ]
+            """);
+        var json = WebResearchMetadata.Merge(null, response.RootElement.EnumerateArray(),
+            "Antes.\n\nAchado confirmado.", true);
+
+        var evidence = Assert.IsType<WebResearchEvidence>(WebResearchMetadata.Read(json));
+        var citation = Assert.Single(evidence.Citations);
+        Assert.Equal(8, citation.StartIndex);
+        Assert.Equal(16, citation.EndIndex);
+        Assert.Equal("https://example.org/r2", citation.Url);
+    }
+
+    [Fact]
     public void RejectsUnsafeLinksAndInvalidAnnotationRanges()
     {
         using var response = JsonDocument.Parse("""
@@ -153,5 +183,21 @@ public sealed class WebResearchMetadataTests
         var evidence = Assert.IsType<WebResearchEvidence>(WebResearchMetadata.Read(metadata, "Fato."));
         Assert.Single(evidence.Sources);
         Assert.Empty(evidence.Citations);
+    }
+
+    [Fact]
+    public void PageReadByTheToolIsListedAsOpenedSource()
+    {
+        var read = JsonSerializer.SerializeToElement(new
+        {
+            type = "web_search_call", status = "completed", action = new { type = "open_page", url = "https://example.org/preco" }
+        });
+
+        var json = WebResearchMetadata.Merge(null, [read], "Resposta", false);
+
+        var evidence = Assert.IsType<WebResearchEvidence>(WebResearchMetadata.Read(json, "Resposta"));
+        var source = Assert.Single(evidence.Sources);
+        Assert.Equal("https://example.org/preco", source.Url);
+        Assert.Equal("opened", source.Kind);
     }
 }

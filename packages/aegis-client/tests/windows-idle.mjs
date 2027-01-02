@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Real Windows/WebView2 idle measurement against the disposable loopback Node API.
 // Never point this executable at a production backend. Instrumentation is injected
 // by CDP in this test process; none of these hooks are compiled into the app.

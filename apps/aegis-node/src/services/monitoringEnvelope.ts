@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type { Circle, Place } from './domains.js';
 
 // Uniform padding around every member of the real union, matching the backend.
@@ -14,6 +16,11 @@ export function placeAreaLabel(circles: Circle[]): string {
   if (!circles.length) return 'Área herdada';
   if (circles.length === 1) return `${Math.round(circles[0]!.radiusMeters)} m`;
   return `${circles.length} círculos · ${circles.map(circle => `${Math.round(circle.radiusMeters)} m`).join(' + ')}`;
+}
+// True only when there is something for the owner to approve: proximity is on (or its area changed) and the approval is missing.
+export function proximityNeedsApproval(place: Place): boolean {
+  const envelope = place.monitoringEnvelope;
+  return !!envelope && (!!envelope.approvalRequired || (envelope.enabled && !envelope.approvedAt));
 }
 export function proximityLabel(place: Place): string {
   const envelope = place.monitoringEnvelope;

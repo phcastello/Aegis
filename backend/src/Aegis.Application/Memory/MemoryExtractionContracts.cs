@@ -1,14 +1,24 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Domain.Entities;
 
 namespace Aegis.Application.Memory;
 
 public sealed class MemoryAutomaticOptions
 {
+    public const int MaxClaims = 50;
+    // Room for MaxClaims: measured about 280 output tokens per claim and 230 tokens per second. A shorter answer is cut and lost whole.
+    public const int ClaimOutputTokens = 20000;
+    public const int ClaimTimeoutSeconds = 110;
     public bool Enabled { get; set; } = true;
+    /// <summary>AEGIS_MEMORY_CLAIMS_ENABLED: holds speech whose direction was unavailable until a positive sign.</summary>
+    public bool ClaimsEnabled { get; set; }
     public string Model { get; set; } = "gpt-6-luna";
     public string ReasoningEffort { get; set; } = "low";
     public string BaseUrl { get; set; } = "https://api.openai.com";
     public string ApiKey { get; set; } = "";
+    /// <summary>AEGIS_OWNER_NAME: the owner's name as data for the claim extractor and the owner entity. Empty when unset.</summary>
+    public string OwnerName { get; set; } = "";
     public int TimeoutSeconds { get; set; } = 30;
     public int MaxOutputTokens { get; set; } = 2000;
     public int PollSeconds { get; set; } = 5;
@@ -17,7 +27,7 @@ public sealed class MemoryAutomaticOptions
 public sealed record MemoryRecentMessage(string Role, string Content, Guid? MessageId = null);
 public sealed record MemoryExtractionSource(Guid ConversationId, Guid UserMessageId, string Target,
     DateTimeOffset ObservedAt, IReadOnlyList<MemoryRecentMessage> Recent,
-    Guid? JobId = null, Guid? LeaseId = null);
+    Guid? JobId = null, Guid? LeaseId = null, IReadOnlyList<MemoryRecentMessage>? Later = null);
 public sealed record MemoryExtractionMemory(string Ref, MemoryRecord Record, string Source = "semantic");
 public sealed record MemoryExtractionRelation(string Ref, MemoryRelation Relation, string SubjectName, string ObjectName);
 public sealed record MemoryExtractionInput(string Target, IReadOnlyList<MemoryRecentMessage> Recent,
@@ -35,7 +45,14 @@ public sealed record MemoryExtractionRelationAction(string Action, string? Exist
     DateTimeOffset? ValidFrom, DateTimeOffset? ValidUntil, DateTimeOffset? CloseAt);
 public sealed record MemoryExtractionSummary(int Candidates, int Created, int Reinforced, int Corrected,
     int Transitioned, int GraphMutations, int Skipped,
-    IReadOnlyDictionary<string, int>? SkipReasons = null);
+    IReadOnlyDictionary<string, int>? SkipReasons = null, MemoryExtractionTrace? Trace = null);
+
+// Enough to explain a wrong link later, with ids only: never texts, prompts or answers.
+public sealed record MemoryExtractionTrace(string? Model, IReadOnlyList<Guid> OfferedEntities, IReadOnlyList<Guid> OfferedClaims,
+    int SecondReadings, IReadOnlyList<MemoryExtractionTraceClaim> Claims);
+public sealed record MemoryExtractionTraceClaim(Guid? ClaimId, string Outcome, IReadOnlyList<MemoryExtractionTraceLink> People, bool SentenceChanged);
+// First and Second: the entity each reading chose. Verdict: clear, ambiguous, none, failed, or null when no second reading was needed.
+public sealed record MemoryExtractionTraceLink(Guid? First, string FirstIdentity, string? Verdict, Guid? Second, Guid? EntityId, string Link);
 
 public interface IMemoryExtractionClient
 {

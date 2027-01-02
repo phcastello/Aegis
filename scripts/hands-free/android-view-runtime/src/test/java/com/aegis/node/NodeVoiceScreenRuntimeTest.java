@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 package com.aegis.node;
 
 import static org.junit.Assert.*;
@@ -86,7 +88,7 @@ public class NodeVoiceScreenRuntimeTest {
         if (session != null) call(session, "onHide");
     }
 
-    private void state(String state) throws Exception { call(session, "refresh", state, ""); }
+    private void state(String state) throws Exception { call(session, "refresh", state); }
     private boolean keepScreenOn() {
         return (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0;
     }

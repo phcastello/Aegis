@@ -1,6 +1,9 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Net;
 using System.Net.Http.Headers;
 using System.Buffers.Binary;
+using System.Text.Json;
 using Aegis.Api.Controllers;
 using Aegis.Application.Chat;
 using Aegis.Application.Turns;
@@ -217,6 +220,7 @@ public sealed class VoiceTranscriptionTests
         Assert.Collection(result.Segments,
             first => Assert.Equal(new VideoTranscriptSegment(42.25, 42.75, "Hello world.", false), first),
             second => Assert.Equal(new VideoTranscriptSegment(44, 44.5, "Go!", false), second));
+        Assert.Equal("false", handler.Fields["no_verbatim"]);
         Assert.Equal("word", handler.Fields["timestamps_granularity"]);
         Assert.False(handler.Fields.ContainsKey("language_code"));
         Assert.False(handler.Fields.ContainsKey("keyterms"));
@@ -224,9 +228,34 @@ public sealed class VoiceTranscriptionTests
         var dictated = await service.TranscribeAsync(ValidRequest());
         Assert.Equal("Hello world. Go!", dictated.Text);
         Assert.Null(dictated.TimedSegments);
+        Assert.Equal("true", handler.Fields["no_verbatim"]);
         Assert.Equal("none", handler.Fields["timestamps_granularity"]);
         Assert.Equal("por", handler.Fields["language_code"]);
         Assert.Equal("Aegis", handler.Fields["keyterms"]);
+    }
+
+    [Fact]
+    public async Task OpenAiVoiceFallbackRequestsCleanSpeechAndKeepsCorrectionsIntact()
+    {
+        const string correction = "Me acorda às sete. Não, às oito.";
+        using var handler = new RecordingHandler("""{"text":"Me acorda às sete. Não, às oito."}""");
+        var settings = new SttOptions();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.openai.com/") };
+        var fallback = new OpenAiTranscriptionClient(http, Options.Create(new OpenAiSttOptions { ApiKey = "key" }),
+            Options.Create(settings));
+        var primary = FakeProvider.Failure("elevenlabs", TranscriptionFailureKind.Technical, 503);
+        var service = new SpeechTranscriptionService([primary, fallback], settings, NullLogger<SpeechTranscriptionService>.Instance);
+
+        var result = await service.TranscribeAsync(ValidRequest());
+
+        Assert.Equal(correction, result.Text);
+        Assert.Equal("pt", handler.Fields["language"]);
+        var prompt = handler.Fields["prompt"];
+        Assert.Contains("gaguejos", prompt);
+        Assert.Contains("autocorreções", prompt);
+        Assert.Contains("negações", prompt);
+        Assert.Contains("horários", prompt);
+        Assert.DoesNotContain("Preserve hesitações", prompt);
     }
 
     [Fact]
@@ -368,6 +397,38 @@ public sealed class VoiceTranscriptionTests
         Assert.IsType<OkObjectResult>(response.Result);
         Assert.NotNull(primary.AudioReference);
         Assert.All(primary.AudioReference!, value => Assert.Equal((byte)0, value));
+    }
+
+    [Fact]
+    public async Task EndpointReportsThePrimaryRouteWithoutChangingTheBody()
+    {
+        var requestId = Guid.NewGuid();
+        var controller = CreateController(CreateService(FakeProvider.Success("elevenlabs", "scribe_v2", "texto"), null), 100);
+
+        var response = await controller.Transcribe(FormFile([1, 2], "audio/webm", "clip.webm"), requestId.ToString(), 1000, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Equal("primary", controller.HttpContext.Response.Headers[VoiceController.SttRouteHeader].ToString());
+        Assert.Equal(
+            $"{{\"transcriptionRequestId\":\"{requestId}\",\"text\":\"texto\"}}",
+            JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    }
+
+    [Fact]
+    public async Task EndpointReportsTheFallbackRouteWithoutChangingTheBody()
+    {
+        var requestId = Guid.NewGuid();
+        var primary = FakeProvider.Failure("elevenlabs", TranscriptionFailureKind.Technical, 503);
+        var fallback = FakeProvider.Success("openai", "gpt-4o-transcribe", "texto fallback");
+        var controller = CreateController(CreateService(primary, fallback), 100);
+
+        var response = await controller.Transcribe(FormFile([1, 2], "audio/webm", "clip.webm"), requestId.ToString(), 1000, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Equal("fallback", controller.HttpContext.Response.Headers[VoiceController.SttRouteHeader].ToString());
+        Assert.Equal(
+            $"{{\"transcriptionRequestId\":\"{requestId}\",\"text\":\"texto fallback\"}}",
+            JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 
     private static SpeechTranscriptionService CreateService(

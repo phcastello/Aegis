@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 
 namespace Aegis.Application.Models;
@@ -17,4 +19,5 @@ public sealed record ModelStreamChunk(
     IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
     string? DelegatedResearchBrief = null,
     bool DelegatePython = false,
-    bool DelegateVideo = false);
+    bool DelegateVideo = false, bool DelegateDeeper = false,
+    bool Refused = false);

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Infrastructure.Models;
 
 public sealed class OpenAIOptions
@@ -18,6 +20,6 @@ public sealed class OpenAIOptions
 
     public string ServiceTier { get; set; } = "auto";
 
-    public int MaxOutputTokens { get; set; } = 4000;
+    public int MaxOutputTokens { get; set; } = 15000;
 
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Additional finalist check: one stream after 30 s public speech, no file resets."""
 import argparse
 import csv

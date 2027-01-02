@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -5,12 +7,12 @@ import { test } from 'node:test';
 const source = path => readFileSync(new URL(`../src-tauri/${path}`, import.meta.url), 'utf8');
 const androidSource = name => source(`gen/android/app/src/main/java/com/aegis/node/${name}.kt`);
 
-test('hands-free selected capability keeps the closed app command on Android and Windows main only', () => {
+test('hands-free selected capability scopes the closed app command to the local main window', () => {
   const config = JSON.parse(source('tauri.conf.json'));
   const capability = JSON.parse(source('capabilities/hands-free.json'));
   assert.equal(capability.identifier, 'android-hands-free');
   assert.ok(config.app.security.capabilities.includes(capability.identifier), 'A discovered capability is insufficient when selection is explicit.');
-  assert.deepEqual(capability.platforms, ['android', 'windows']);
+  assert.deepEqual(capability.platforms, ['android', 'linux', 'windows']);
   assert.deepEqual(capability.windows, ['main']);
   assert.deepEqual(capability.permissions, ['allow-node-hands-free']);
   assert.equal(capability.remote, undefined);
@@ -51,7 +53,7 @@ test('activation collection controls retain their closed Rust JNI Activity and R
   const bridge = source('src/hands_free.rs');
   const signature = bridge.match(/pub async fn node_hands_free\(([\s\S]*?)\)\s*->\s*Result/)[1];
   const names = [...signature.matchAll(/^\s*(\w+)\s*:/gm)].map(match => match[1]);
-  assert.deepEqual(names, ['app', 'operation', 'enabled', 'diagnostic', 'battery_mode', 'collection_enabled', 'collection_limit_mi_b', 'lease_id', 'audio_kind', 'turn_id', 'assistant_message_id', 'speech_request_id']);
+  assert.deepEqual(names, ['app', 'operation', 'enabled', 'diagnostic', 'battery_mode', 'collection_enabled', 'collection_limit_mi_b', 'lease_id', 'audio_kind', 'turn_id', 'assistant_message_id', 'speech_request_id', 'music_answer', 'call_arg']);
   assert.match(signature, /collection_enabled:\s*Option<bool>/);
   assert.match(signature, /collection_limit_mi_b:\s*Option<u32>/);
   const configure = bridge.slice(bridge.indexOf('"collectionConfigure" =>'), bridge.indexOf('"collectionDelete" =>'));
@@ -66,6 +68,17 @@ test('activation collection controls retain their closed Rust JNI Activity and R
     assert.match(activity, new RegExp(`fun ${method}\\(payload:String\\):String=NodeHandsFree\\.${target}\\(this(?:,payload)?\\)`));
     assert.ok(r8.includes(`public java.lang.String ${method}(java.lang.String);`), `${method} must survive JNI reflection after R8`);
   }
+});
+
+test('assistant reselection opens Android default-app settings even when the assistant role is already held', () => {
+  const plugin = androidSource('NodeNotificationsPlugin');
+  const selection = runtimeSection(plugin, '@Command fun selectHandsFreeAssistant', '@Command fun importHandsFreeModel');
+  assert.match(selection, /Intent\(Settings\.ACTION_MANAGE_DEFAULT_APPS_SETTINGS\)/);
+  assert.match(selection, /Build\.VERSION\.SDK_INT >= 29 && !NodeHandsFree\.selected\(activity\)/);
+  assert.match(selection, /roles\.isRoleAvailable\(assistant\) && !roles\.isRoleHeld\(assistant\)/);
+  assert.match(selection, /roles\.createRequestRoleIntent\(assistant\) else defaultApps/);
+  assert.match(selection, /catch \(_: ActivityNotFoundException\)[\s\S]*?Intent\(Settings\.ACTION_SETTINGS\)/);
+  assert.match(selection, /handsFreeAssistantCallback[\s\S]*?NodeHandsFree\.runtime\(activity\)\.recoverFromSystem\(\)/);
 });
 
 test('export asks Android SAF for a ZIP and returns state without exposing private recording paths', () => {
@@ -137,7 +150,7 @@ test('exclusive media focus starts only at an accepted conversation and survives
   const acquisition = capture.indexOf('sessionMediaFocus.acquire(session)');
   assert.ok(acquisition > capture.indexOf('if(diagnostic)'));
   assert.ok(acquisition > capture.indexOf('if(batteryStudy)'));
-  assert.ok(acquisition < capture.indexOf('cueCompletion=beep()'));
+  assert.ok(acquisition < capture.indexOf('cueCompletion=beep('));
   assert.match(capture.slice(acquisition - 32, acquisition), /!continuation/);
   assert.equal(capture.match(/sessionMediaFocus\.acquire\(/g)?.length, 1);
   const run = runtime.slice(runtime.indexOf('private fun run(generation:'), runtime.indexOf('private fun capture('));
@@ -393,4 +406,28 @@ test('automatic battery operations use two preserved JNI methods and validation 
     assert.ok(activity.includes(`fun ${method}(payload:String):String=NodeHandsFree.${target}(this${payload})`));
     assert.ok(r8.includes(`public java.lang.String ${method}(java.lang.String);`));
   }
+});
+
+test('vault reuses the decrypted record only after the keystore key and the same ciphertext are checked', () => {
+  const session = androidSource('NodeNativeSession');
+  const vault = session.slice(session.indexOf('private fun vault('), session.indexOf('private fun authority('));
+  const order = ['getString(ENTRY', 'Base64.decode', 'store.getKey(VAULT, null)', 'vaultMemo.get(encrypted)', 'cipher.init(', 'cipher.doFinal(', 'vaultMemo.put(encrypted'];
+  let last = -1;
+  for (const token of order) {
+    const at = vault.indexOf(token);
+    assert.ok(at > last, `${token} must follow the previous vault step`);
+    last = at;
+  }
+  assert.equal(vault.split('vaultMemo.clear()').length - 1, 2);
+  assert.ok(vault.lastIndexOf('vaultMemo.clear()') < vault.indexOf('vaultMemo.get('), 'both clears precede the memo lookup');
+});
+
+test('hands-free capture keeps owning the early election until the pending verification exists', () => {
+  const src = androidSource('NodeHandsFree');
+  const construct = src.indexOf('pendingVerification=HandsFreePendingWakeVerification(');
+  const arg = src.indexOf('election=election', construct);
+  const clear = src.indexOf('wakeElection=null', arg);
+  assert.ok(construct > 0 && arg > construct && clear > arg, 'wakeElection must be cleared only after the constructor that receives election=election.');
+  assert.ok(!/val election=wakeElection;wakeElection=null/.test(src));
+  assert.match(src, /finally\s*\{[\s\S]*?wakeElection\?\.close\(\);wakeElection=null/);
 });

@@ -51,6 +51,9 @@ internal class HandsFreeBargeInOnset(
     private val mechanicalNoiseGate = HandsFreeMechanicalNoiseGate()
     var mechanicalVetoFrames = 0
         private set
+    /** Frames between the first voice-like frame and the moment the onset was confirmed. */
+    var lastOnsetFrames = 0
+        private set
     private val independentClassifier = HandsFreeSpeechClassifier { frame ->
         val voiced = classifier.isSpeech(frame)
         independent && voiced
@@ -81,6 +84,7 @@ internal class HandsFreeBargeInOnset(
         addObservation(active)
         if (!active || Integer.bitCount(history) < requiredObservations) return null
         val onsetFrames = Int.SIZE_BITS - Integer.numberOfLeadingZeros(history)
+        lastOnsetFrames = onsetFrames
         val onset = received - onsetFrames * HandsFreeVad.FRAME_SAMPLES
         val retainedStart=received-ring.size
         val begin=maxOf(retainedStart,(onset-preSamples).coerceAtLeast(0))
@@ -187,6 +191,13 @@ internal data class HandsFreeBargeInCaptureSummary(
     val mechanicalVetoFrames: Int
 )
 
+/** 3 s of playback at 24 kHz: how long her own return (a research result) cannot be interrupted. */
+internal const val HANDSFREE_OWN_RETURN_PROTECTED_FRAMES=72000L
+
+/** Her own return (a research result) has no microphone open while its audio is prepared: no undecided capture can hold it back.
+ * Only the on-screen stop and, once she plays, the protected seconds and then the normal interruption apply. */
+internal fun opensProcessingCapture(researchJobId:String?)=researchJobId==null
+
 /** One microphone, owned only for the current response and its accepted new utterance.
  * close() requests stop without joining; awaitClosed() proves stop/release completed.
  */
@@ -212,6 +223,10 @@ internal class HandsFreeBargeInCapture internal constructor(
     private val keepForOnset: () -> Boolean = { false },
     private val outputMuteChanged: (Boolean) -> Unit = {},
     private val clearOnsetVotes: () -> Boolean = { false },
+    /** While the output is held by zero volume nothing plays, so there is no echo and the microphone is judged like before playback. */
+    private val outputHeld: () -> Boolean = { false },
+    /** A sound to ignore (the phone's own vibration): the listener keeps listening instead of ending. */
+    private val speechVeto: () -> Boolean = { false },
     private val commandNoiseFloor: () -> Double = { 8.0 },
     private val afterInterruption: (ShortArray) -> Unit = {},
     private val closeProcessor: () -> Unit = {},
@@ -219,7 +234,16 @@ internal class HandsFreeBargeInCapture internal constructor(
     // Before the response starts, there is no assistant PCM to align or cancel.
     // The ordinary VAD and calibrated level gate still have to qualify speech.
     private val beforePlayback: Boolean = false,
-    private val sustainedSpeechFloor: Double? = null
+    private val sustainedSpeechFloor: Double? = null,
+    private val turnMarkLimit: Int = 36,
+    /** When set, a voice-like sound does not pause her until a real word is heard; null keeps the old immediate pause. */
+    private val wordCheck: HandsFreeWordCheck? = null,
+    /** Per interruption, no text: the reason she stopped, ms from his first sound to the stop, ms of audio kept from before the check that decided. */
+    private val onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+    /** Long speech: judges the audio so far near 15 s. Null keeps the 20 s limit. */
+    private val longHost: HandsFreeLongSpeechHost? = null,
+    /** Playback frames at the start of her own return (a research result) in which no voice counts: she cannot be held back then. */
+    private val protectedFrames: Long = 0
 ):AutoCloseable {
     constructor(
         audio:AudioRecord,
@@ -236,7 +260,14 @@ internal class HandsFreeBargeInCapture internal constructor(
         releaseAudio: () -> Unit = { audio.release() },
         onInputFailure: () -> Unit = {},
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
-        sustainedSpeechFloor: Double? = null
+        sustainedSpeechFloor: Double? = null,
+        turnMarkLimit: Int = 36,
+        outputHeld: () -> Boolean = { false },
+        speechVeto: () -> Boolean = { false },
+        wordCheck: HandsFreeWordCheck? = null,
+        onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+        longHost: HandsFreeLongSpeechHost? = null,
+        protectedFrames: Long = 0
     ):this(AndroidInput(audio, inputUsable, releaseAudio, onMediaFilterClosed),processor::inspect,playedFrames,mediaVolume,processor::reset,stillCurrent,onSpeech,{
             val native=NativeHandsFreeSpeechClassifier()
             object:HandsFreeBargeInClassifier {
@@ -253,9 +284,11 @@ internal class HandsFreeBargeInCapture internal constructor(
         keepForOnset = { processor.keepForOnset },
         outputMuteChanged = processor::setOutputMuted,
         clearOnsetVotes = { processor.clearOnsetVotes },
+        outputHeld = outputHeld, speechVeto = speechVeto,
         commandNoiseFloor = processor::commandNoiseFloor,
         afterInterruption = processor::afterInterruption, closeProcessor = processor::close,
-        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor)
+        onInputFailure = onInputFailure, sustainedSpeechFloor = sustainedSpeechFloor, turnMarkLimit = turnMarkLimit,
+        wordCheck = wordCheck, onStop = onStop, longHost = longHost, protectedFrames = protectedFrames)
 
     constructor(
         audio:AudioRecord,
@@ -267,7 +300,12 @@ internal class HandsFreeBargeInCapture internal constructor(
         onCaptureSummary: (HandsFreeBargeInCaptureSummary) -> Unit = {},
         inputUsable: () -> Boolean = { true },
         onMediaFilterClosed: (Long, Long) -> Unit = { _, _ -> },
-        sustainedSpeechFloor: Double? = null
+        sustainedSpeechFloor: Double? = null,
+        turnMarkLimit: Int = 36,
+        speechVeto: () -> Boolean = { false },
+        wordCheck: HandsFreeWordCheck? = null,
+        onStop: (String, Long, Long) -> Unit = { _, _, _ -> },
+        longHost: HandsFreeLongSpeechHost? = null
     ):this(AndroidInput(audio,inputUsable,{audio.release()},onMediaFilterClosed),
         {_,_,_->HandsFreeBargeInEvidence.INDEPENDENT},{null},{0},{},
         stillCurrent,onSpeech,{
@@ -278,7 +316,7 @@ internal class HandsFreeBargeInCapture internal constructor(
                 override fun close()=native.close()
             }
         },onProbeResult=onProbeResult,onAvailabilityChanged=onAvailabilityChanged,voicePathReady={true},onCommandFrame=onCommandFrame,
-        onCaptureSummary=onCaptureSummary,beforePlayback=true,sustainedSpeechFloor=sustainedSpeechFloor)
+        onCaptureSummary=onCaptureSummary,beforePlayback=true,speechVeto=speechVeto,sustainedSpeechFloor=sustainedSpeechFloor,turnMarkLimit=turnMarkLimit,wordCheck=wordCheck,onStop=onStop,longHost=longHost)
     private val lifecycle=AtomicInteger(0) // new, started, closing, released
     private val stopping=AtomicBoolean(false)
     private val accepted=AtomicBoolean(false)
@@ -322,11 +360,31 @@ internal class HandsFreeBargeInCapture internal constructor(
         try { onAvailabilityChanged() } catch (_: Exception) { }
     }
 
+    /** Clock time of the last frame that carried voice; the pause uses it to tell noise from speech. */
+    @Volatile var lastActiveAt:Long?=null
+        private set
+    fun isComplete()=completed.count==0L
+    /** True while a sound is checked for a word; the owner waits for it before closing the microphone. */
+    @Volatile var checkRunning=false
+        private set
+    /** Set when the answer ended during a check: a word then still counts as the next command. */
+    @Volatile var closeAfterCheck=false
+        private set
+    fun closeWhenIdle() { closeAfterCheck=true; if(!checkRunning)close() }
+    /** Waits (bounded) for a running check to resolve; a word then has already asked the owner to pause. */
+    fun awaitCheckEnd(timeoutMs:Long) {
+        val until=System.nanoTime()+timeoutMs*1_000_000
+        while(checkRunning && System.nanoTime()<until) try{Thread.sleep(20)}catch(_:InterruptedException){Thread.currentThread().interrupt();return}
+    }
+
+    /** The capture's own limit plus a margin; 120 s for a speech that is for her. */
+    val commandWaitMs:Long get()=if(longHost!=null)HandsFreeLongSpeech.ABSOLUTE_SAMPLES/16+2000L else COMMAND_WAIT_MS
+
     fun awaitCommand():BargeInCommand? {
         // Root calls only after its approved interruption. A decision callback can
         // still be returning while cancellation has already unblocked the old job.
         if(decisionAt==null && !accepted.get()){close();return null}
-        val remaining=(decisionAt?.let{COMMAND_WAIT_MS-(clock()-it).coerceAtLeast(0)}?:COMMAND_WAIT_MS).coerceIn(0,COMMAND_WAIT_MS)
+        val remaining=(decisionAt?.let{commandWaitMs-(clock()-it).coerceAtLeast(0)}?:commandWaitMs).coerceIn(0,commandWaitMs)
         val done=try{completed.await(remaining,TimeUnit.MILLISECONDS)}
             catch(_:InterruptedException){Thread.currentThread().interrupt();false}
         if(!done){discardResult();close();return null}
@@ -354,14 +412,17 @@ internal class HandsFreeBargeInCapture internal constructor(
         },"AegisBargeInStop").apply{isDaemon=true;start()}
     }
     private fun current():Boolean=!stopping.get() && try{stillCurrent()}catch(_:Exception){false}
-    private fun reportDetection(reason: String, floorRms: Double, prefix: ShortArray) {
+    private fun reportDetection(reason: String, floorRms: Double, prefix: ShortArray) =
+        reportDetection(reason, floorRms, prefixPeak(prefix))
+
+    private fun prefixPeak(prefix: ShortArray): Double {
         val frameSamples = HandsFreeVad.FRAME_SAMPLES
         val start = (prefix.size - HandsFreeVad.ONSET_SAMPLES).coerceAtLeast(0)
         var peakRms = 0.0
         for (offset in start until prefix.size step frameSamples) {
             peakRms = maxOf(peakRms, HandsFreeBargeInLevelGate.rms(prefix, offset, frameSamples))
         }
-        reportDetection(reason, floorRms, peakRms)
+        return peakRms
     }
 
     private fun reportDetection(reason: String, floorRms: Double, peakRms: Double) {
@@ -374,9 +435,9 @@ internal class HandsFreeBargeInCapture internal constructor(
         var onset:HandsFreeBargeInOnset?=null
         var command:ShortArray?=null
         var state:HandsFreeCommandCapture?=null
+        var longSpeech:HandsFreeLongSpeech?=null;var longNotice=false
         var candidate:BargeInCommand?=null
         var trace:HandsFreeTurnLatency?=null
-        var lastActiveAt:Long?=null
         var lastHead:Long?=null
         var headRepeated = false
         val referenceTimeline = HandsFreeBargeInReferenceTimeline()
@@ -395,6 +456,22 @@ internal class HandsFreeBargeInCapture internal constructor(
         var independentFrames = 0
         var levelRejectedFrames = 0
         var commandFrames = 0
+        // True while a voice-like sound is checked for a word: she keeps talking, the command audio is kept.
+        var checking = false
+        var checkPeak = 0.0
+        // His sound ended and the last word is awaited while the microphone keeps being read.
+        var settling = false
+        // Voice that began while the last word was awaited: it opens the next check.
+        var heldPrefix: ShortArray? = null
+        // A check that found no word leaves his audio here (bounded) instead of throwing it away, so a later word or
+        // sustained voice still sends the command from his first sound.
+        var kept = false
+        // Voice came while the spacing kept the check closed: the sound is judged once, when it ends.
+        var unjudged = false
+        var firstSoundAt = 0L
+        var recoveredSamples = 0
+        val voiceRun = HandsFreeVoiceRun()
+        val mechanical = HandsFreeMechanicalNoiseGate()
         fun clearAmbiguousRun() {
             ambiguousRun = 0
             ambiguousRunPeak = 0.0
@@ -427,11 +504,50 @@ internal class HandsFreeBargeInCapture internal constructor(
             onset=HandsFreeBargeInOnset(onsetClassifier, learnedEvidence,
                 if (learnedEvidence || beforePlayback) HandsFreeBargeInOnset.DUPLEX_PRE_SAMPLES else HandsFreeBargeInOnset.PRE_SAMPLES,
                 confirmationWindowFrames, confirmationVotes) { vad.reset() }
+            fun dropKept() {
+                state=null;command?.fill(0);command=null;trace=null;lastActiveAt=null
+                kept=false;unjudged=false;recoveredSamples=0;voiceRun.reset();mechanical.reset()
+                vad.reset();onset?.reset();clearAmbiguousRun()
+            }
+            /** Asks the owner to pause her. False when the turn is stale (the capture then ends). */
+            fun accept(reason:String,peak:Double,at:Long):Boolean {
+                val approved=try{onSpeech()}catch(_:Exception){false}
+                checkRunning=false
+                if(!approved) {
+                    outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
+                    reportDetection("stale",levels.floorRms,peak)
+                    return false
+                }
+                accepted.set(true);decisionAt=at;kept=false
+                publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
+                reportDetection("confirmed",levels.floorRms,peak)
+                try{onStop(reason,(at-firstSoundAt).coerceAtLeast(0),recoveredSamples/16L)}catch(_:Exception){}
+                return true
+            }
+            /** Opens a check on the audio kept so far. 0: not opened, 1: checking, 2: paused as before, 3: stale turn. */
+            fun reopen(final:Boolean,at:Long):Int {
+                val check=wordCheck?:return 0
+                val back=if(final)FINAL_JUDGE_SAMPLES else voiceRun.spanMs.toInt()*16+HandsFreeBargeInOnset.DUPLEX_PRE_SAMPLES
+                val slice=checkNotNull(command).copyOfRange((checkNotNull(state).length-back).coerceAtLeast(0),checkNotNull(state).length)
+                val peak=prefixPeak(slice)
+                val start=try{check.begin(slice,true,final)}finally{slice.fill(0)}
+                return when(start) {
+                    HandsFreeCheckStart.CHECKING -> {
+                        checking=true;checkRunning=true;kept=false;unjudged=false;settling=false;checkPeak=peak
+                        if(final){settling=true;onset.reset();check.soundEnded()}
+                        1
+                    }
+                    HandsFreeCheckStart.PAUSE -> if(accept("transcription_unavailable",peak,at))2 else 3
+                    else -> 0
+                }
+            }
             input.start()
             if(!current())return
             readySucceeded=true;ready.countDown()
             var pending=0
             var consumedFrames = 0L
+            var wasHeld = false
+            var shielded = false
             val timing = playbackClock?.let { HandsFreeBargeInTiming(it, input::timestamp, input::discontinuity) }
             while(current()) {
                 val count = try { input.read(frame,pending,frame.size-pending) } catch (_: Exception) { -1 }
@@ -451,7 +567,14 @@ internal class HandsFreeBargeInCapture internal constructor(
                 input.preprocessFrame(frame)
                 val now=clock()
                 if(!accepted.get()) {
-                    if(beforePlayback) {
+                    // Held by zero volume nothing is played: no echo, so the plain voice check is enough.
+                    val held=outputHeld()
+                    if(held!=wasHeld) {
+                        wasHeld=held
+                        resetEvidence();referenceTimeline.reset();onset.reset();clearAmbiguousRun()
+                    }
+                    val withoutReference=beforePlayback || held
+                    if(withoutReference) {
                         // The processing microphone is retired before any TTS
                         // device can play. Independence is not inferred from a
                         // missing playback timestamp during actual speech.
@@ -510,9 +633,20 @@ internal class HandsFreeBargeInCapture internal constructor(
                         clearAmbiguousRun()
                     }
                     }
+                    // While a sound is checked for a word, the frame (now echo-cleaned) goes on to the command audio.
+                    if(!checking&&!kept) {
+                    // Her first seconds of audible speech on her own are not interruptible: nothing heard in them is counted or kept.
+                    // No play head (no device) means nothing to protect: voice then counts, so she can always be interrupted.
+                    if(protectedFrames>0 && !held && (try{playedFrames()}catch(_:Exception){null}?.let{it<protectedFrames}==true)) {
+                        if(!shielded){shielded=true;onset.reset();clearAmbiguousRun()}
+                        // The room level still calibrates, so voice after the 3 s is judged against the room and not against itself.
+                        levels.observe(HandsFreeBargeInLevelGate.rms(frame),vad.isSpeech(frame))
+                        continue
+                    }
+                    shielded=false
                     if (clearOnsetVotes()) onset.clearVotes()
                     if (learnedEvidence && evidence == HandsFreeBargeInEvidence.INDEPENDENT) independentFrames++
-                    val prefix=onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
+                    val prefix=(heldPrefix?.also{heldPrefix=null})?:onset.process(frame,evidence, evidence == HandsFreeBargeInEvidence.INDEPENDENT ||
                         learnedEvidence && keepForOnset())
                     val voiceAvailable = (learnedEvidence || levels.calibrated) && evidence != HandsFreeBargeInEvidence.UNAVAILABLE && voicePathReady()
                     if (voiceAvailable) voiceReadyFrames++
@@ -522,8 +656,8 @@ internal class HandsFreeBargeInCapture internal constructor(
                     try {
                         if(!current()) break
                         // Recheck at handoff so a recent gain change cannot reuse the old profile.
-                        val observedVolume=if(beforePlayback)volume else mediaVolume()
-                        if (!beforePlayback && observedVolume!=volume) {
+                        val observedVolume=if(withoutReference)volume else mediaVolume()
+                        if (!withoutReference && observedVolume!=volume) {
                             volume=observedVolume
                             outputMuteChanged(observedVolume == 0)
                             resetEvidence()
@@ -534,41 +668,112 @@ internal class HandsFreeBargeInCapture internal constructor(
                             publishAvailability(HandsFreeBargeInPanelAvailability.PREPARING)
                             continue
                         }
-                        decisionAt=now
-                        val approved=try{onSpeech()}catch(_:Exception){false}
-                        if(!approved) {
-                            outcome = HandsFreeBargeInCaptureOutcome.INTERRUPTION_REJECTED
-                            reportDetection("stale",levels.floorRms,prefix)
-                            break
+                        if(speechVeto()) {
+                            // Not his voice (the phone's own buzz): ignore it and keep listening.
+                            onset.reset();clearAmbiguousRun()
+                            continue
                         }
-                        accepted.set(true)
-                        publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
-                        reportDetection("confirmed",levels.floorRms,prefix)
+                        decisionAt=now
+                        firstSoundAt=now-onset.lastOnsetFrames*HandsFreeVoiceRun.FRAME_MS
+                        val start=wordCheck?.begin(prefix,evidence==HandsFreeBargeInEvidence.INDEPENDENT,false)?:HandsFreeCheckStart.PAUSE
+                        val peak=prefixPeak(prefix)
+                        if(start==HandsFreeCheckStart.PAUSE) {
+                            if(!accept(if(wordCheck==null)"immediate" else "transcription_unavailable",peak,now))break
+                        }
                         val pcm=ShortArray(320000);command=pcm
                         prefix.copyInto(pcm)
                         vad.reset()
-                        state=HandsFreeCommandCapture(pcm,prefix.size,vad,initialSpeechConfirmed=true,
-                            initialNoiseRms=if(beforePlayback)levels.floorRms else commandNoiseFloor(),
-                            sustainedSpeechFloor=sustainedSpeechFloor)
-                        trace=HandsFreeTurnLatency(clock=clock).also{it.markAt("barge_in_accepted",now)}
-                        state.lastActiveEndSample?.let{lastActiveAt=now-(state.length-it)*1000L/16000}
+                        val created=HandsFreeCommandCapture(pcm,prefix.size,vad,initialSpeechConfirmed=true,
+                            initialNoiseRms=if(withoutReference)levels.floorRms else commandNoiseFloor(),
+                            sustainedSpeechFloor=sustainedSpeechFloor,relativeFloor=0.06)
+                        state=created
+                        longSpeech=longHost?.let{host->HandsFreeLongSpeech.overPieces(host,{from->handsFreeWav(created.pcm,created.length-from,from)})};longNotice=false
+                        trace=HandsFreeTurnLatency(clock=clock,kind="barge_in",markLimit=turnMarkLimit).also{it.markAt("barge_in_accepted",now)}
+                        created.lastActiveEndSample?.let{lastActiveAt=now-(created.length-it)*1000L/16000}
+                        voiceRun.reset();mechanical.reset();recoveredSamples=0;unjudged=false
+                        repeat(onset.lastOnsetFrames){voiceRun.add(true)}
+                        if(start==HandsFreeCheckStart.CHECKING) {
+                            checking=true;checkRunning=true;checkPeak=peak;settling=false
+                        } else if(start==HandsFreeCheckStart.IGNORE) {
+                            // Spaced out after noise: nothing is checked now, but the sound is kept so a person is not lost to the spacing.
+                            kept=true;unjudged=true;recoveredSamples=prefix.size;checkPeak=peak
+                        }
                     } finally {
                         prefix.fill(0)
                     }
                     continue
+                    }
                 }
                 val capture=checkNotNull(state)
-                afterInterruption(frame)
-                commandFrames++
-                try { onCommandFrame(frame) } catch (_: Exception) { }
-                val ended=capture.append(frame,frame.size)
-                capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
-                if(ended || now-checkNotNull(decisionAt)>=20000L) {
+                var ended=false
+                if(checking&&settling) {
+                    // Keep reading while the last word is awaited, so nothing he says in the wait is overwritten.
+                    onset.process(frame,evidence,evidence==HandsFreeBargeInEvidence.INDEPENDENT)?.let{heldPrefix?.fill(0);heldPrefix=it}
+                } else {
+                    // While checking she still plays: the frame is already echo-cleaned by the evidence step above.
+                    if(!checking&&!kept)afterInterruption(frame)
+                    commandFrames++
+                    try { onCommandFrame(frame) } catch (_: Exception) { }
+                    ended=capture.append(frame,frame.size)
+                    capture.lastActiveEndSample?.let{lastActiveAt=now-(capture.length-it)*1000L/16000}
+                    if(checking||kept) {
+                        // His voice only: the speech classifier, the canceller's "not her" and no mechanical hum.
+                        val hum=mechanical.observe(frame)
+                        voiceRun.add(evidence==HandsFreeBargeInEvidence.INDEPENDENT && !hum && capture.lastActiveEndSample==capture.length)
+                    }
+                }
+                if(kept) {
+                    // No check is open: the audio keeps being kept, bounded, and his voice can still open one or stop her.
+                    if(capture.length>=MAX_KEPT_SAMPLES) { dropKept();continue }
+                    // Sustained voice never stops her from here: the check opened below decides, with the echo and "aham" rule.
+                    // His sound is over: one never heard because of the spacing is judged now, once.
+                    val opened=if(ended)(if(unjudged)reopen(true,now) else 0)
+                        else if(voiceRun.runVoiced>=REOPEN_FRAMES) { if(checkNotNull(wordCheck).spaced()){unjudged=true;0} else reopen(false,now) }
+                        else 0
+                    if(opened==3)break
+                    if(opened==0) { if(ended)dropKept();continue }
+                    if(opened==1)continue
+                }
+                if(checking) {
+                    val check=checkNotNull(wordCheck)
+                    if(!settling) {
+                        check.feed(frame,evidence==HandsFreeBargeInEvidence.INDEPENDENT)
+                        if(ended){settling=true;onset.reset();check.soundEnded()}
+                    }
+                    var step=check.poll()
+                    if(step.action==HandsFreeWordGate.Action.NONE && !settling && voiceRun.sustained() && !speechVeto()) step=check.sustained()
+                    if(step.action==HandsFreeWordGate.Action.CLOSE) {
+                        val keep=!settling && step.reason=="no_word" && capture.length<MAX_KEPT_SAMPLES
+                        checking=false;settling=false;checkRunning=false
+                        if(keep) {
+                            // Sound still going on and nothing said that is not a word: keep what he said, a later word needs it.
+                            kept=true;unjudged=false;recoveredSamples=capture.length
+                        } else dropKept()
+                        reportDetection("no_word",levels.floorRms,checkPeak)
+                        if(closeAfterCheck)close()
+                        continue
+                    }
+                    if(step.action==HandsFreeWordGate.Action.PAUSE) {
+                        ended=ended||settling
+                        checking=false;settling=false
+                        heldPrefix?.fill(0);heldPrefix=null
+                        if(!accept(step.reason.ifEmpty{"word"},checkPeak,now))break
+                    } else continue
+                }
+                longSpeech?.let{ls->
+                    val step=ls.step(capture.length,capture.quietSamples,true)
+                    capture.extendLimit(ls.limit)
+                    if(step==HandsFreeLongSpeech.Step.DISCARD){outcome=HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND;break}
+                    if(step==HandsFreeLongSpeech.Step.END)ended=true
+                    if(!longNotice && ls.warning(capture.length)){longNotice=true;try{longHost?.warn()}catch(_:Exception){}}
+                }
+                if(ended || now-checkNotNull(decisionAt)>=capture.limit/16L) {
                     if(capture.hasUsefulAudio) {
                         val timing=checkNotNull(trace)
                         lastActiveAt?.let{timing.markAt("last_vad_active_frame_estimated",it)}
                         timing.markAt("endpoint_completed",now);timing.mark("wav_prepare_started")
-                        val wav=handsFreeWav(checkNotNull(command),capture.transcriptionLength);timing.mark("wav_ready")
+                        // Later speech that was not for her is neither transcribed nor sent.
+                        val wav=handsFreeWav(capture.pcm,minOf(capture.transcriptionLength,longSpeech?.cutAt?:Int.MAX_VALUE));timing.mark("wav_ready")
                         candidate=BargeInCommand(wav,timing)
                     } else {
                         outcome = HandsFreeBargeInCaptureOutcome.EMPTY_COMMAND
@@ -589,10 +794,12 @@ internal class HandsFreeBargeInCapture internal constructor(
             stopping.set(true);ready.countDown()
             publishAvailability(HandsFreeBargeInPanelAvailability.UNAVAILABLE)
             try{classifier?.close()}catch(_:Exception){}
+            try{wordCheck?.close()}catch(_:Exception){}
+            checkRunning=false;heldPrefix?.fill(0)
             if (!accepted.get()) ambiguousDetection?.let { (floorRms, peakRms) ->
                 reportDetection("ambiguous", floorRms, peakRms)
             }
-            onset?.clear();frame.fill(0);command?.fill(0)
+            onset?.clear();frame.fill(0);command?.fill(0);state?.pcm?.fill(0)
             releaseInput()
             synchronized(deliveryLock) {
                 if (!releaseSucceeded.get()) outcome = HandsFreeBargeInCaptureOutcome.RECORDER_RELEASE_FAILED
@@ -675,6 +882,11 @@ internal class HandsFreeBargeInCapture internal constructor(
     companion object {
         const val START_WAIT_MS=750L
         const val COMMAND_WAIT_MS=22000L
+        /** A kept sound is dropped at 10 s. */
+        private const val MAX_KEPT_SAMPLES = 160_000
+        /** A voice stretch of 160 ms opens the next check; the last 7 s are what a final check hears (provider limit 8 s). */
+        private const val REOPEN_FRAMES = 8
+        private const val FINAL_JUDGE_SAMPLES = 112_000
         private const val VOLUME_READ_INTERVAL = 4 // Poll at 80 ms and again at the decision boundary.
     }
 }

@@ -1,13 +1,16 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Aegis.Application.Memory;
+using Aegis.Application.Models;
 using Aegis.Application.Observability;
 
 namespace Aegis.Infrastructure.Memory;
 
 public sealed class OpenAiMemoryEmbeddingClient(HttpClient http, MemorySemanticOptions options, AegisMetrics metrics,
-    MemoryEmbeddingCache? cache = null) : IMemoryEmbeddingClient
+    MemoryEmbeddingCache? cache = null, IModelUsageLedger? ledger = null) : IMemoryEmbeddingClient
 {
     public async Task<float[]> EmbedAsync(string text, CancellationToken ct)
     {
@@ -42,7 +45,10 @@ public sealed class OpenAiMemoryEmbeddingClient(HttpClient http, MemorySemanticO
                 }, response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500);
             using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             if (body.RootElement.TryGetProperty("usage", out var usage) && usage.TryGetProperty("prompt_tokens", out var count) && count.TryGetInt64(out var tokens))
+            {
                 metrics.MemoryEmbeddingInputTokens.Add(tokens);
+                ledger?.Record(new("embedding", "openai", setting.EmbeddingModel, tokens));
+            }
             var data = body.RootElement.GetProperty("data");
             var values = data[0].GetProperty("embedding").EnumerateArray().Select(x => x.GetSingle()).ToArray();
             MemoryVectorValidation.Validate(values, dimensions);

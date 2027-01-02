@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Host visual inspection driven by production Kotlin output; no DSP is reimplemented here.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

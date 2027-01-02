@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Closed domain routes shared by portable tests and native IPC.
 use serde_json::{json, Value};
 fn id(value: Option<String>) -> Result<String, String> {
@@ -45,6 +47,27 @@ fn reminder_list_path(payload: &Value) -> Result<String, String> {
         format!("/reminders?{query}")
     })
 }
+
+fn valid_spoken_claim(payload: &Value) -> bool {
+    let Some(fields) = payload.as_object() else {
+        return false;
+    };
+    if let Some(reuse) = fields.get("useReportedActivity") {
+        return fields.len() == 1 && reuse.as_bool() == Some(true);
+    }
+    let media_playing = match fields.get("mediaPlaying") {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(playing) => playing,
+            None => return false,
+        },
+    };
+    let maximum = if media_playing { 86_400_000 } else { 45_000 };
+    fields.keys().all(|key| matches!(key.as_str(), "idleMilliseconds" | "privateAudio" | "mediaPlaying"))
+        && payload["idleMilliseconds"].as_u64().is_some_and(|idle| idle <= maximum)
+        && payload["privateAudio"].is_boolean()
+}
+
 pub(crate) fn route(
     domain: &str,
     operation: &str,
@@ -55,6 +78,23 @@ pub(crate) fn route(
     match (domain, operation) {
         ("reminders", "list") => return Ok((Method::GET, reminder_list_path(payload)?)),
         ("reminders", "create") => return Ok((Method::POST, "/reminders".into())),
+        ("reminders", "spokenOpportunity")
+            if identifier.is_none()
+                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+        {
+            return Ok((Method::GET, "/reminders/spoken-opportunity".into()));
+        }
+        ("reminders", "spokenStatus")
+            if identifier.is_none()
+                && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
+        {
+            return Ok((Method::GET, "/reminders/spoken-status".into()));
+        }
+        ("reminders", "claimSpoken")
+            if identifier.is_none() && valid_spoken_claim(payload) =>
+        {
+            return Ok((Method::POST, "/reminders/spoken-claim".into()));
+        }
         ("reminders", "update") => {
             return Ok((Method::PATCH, format!("/reminders/{}", id(identifier)?)))
         }
@@ -163,6 +203,48 @@ pub(crate) fn route(
 mod tests {
     use reqwest::Method;
     use super::*;
+    #[test]
+    fn spoken_reminder_claim_uses_only_the_fixed_node_route() {
+        assert_eq!(
+            route("reminders", "spokenOpportunity", None, &mut json!({})).unwrap(),
+            (Method::GET, "/reminders/spoken-opportunity".into())
+        );
+        assert_eq!(
+            route("reminders", "spokenStatus", None, &mut json!({})).unwrap(),
+            (Method::GET, "/reminders/spoken-status".into())
+        );
+        assert_eq!(
+            route("reminders", "claimSpoken", None, &mut json!({"idleMilliseconds":500,"privateAudio":true})).unwrap(),
+            (Method::POST, "/reminders/spoken-claim".into())
+        );
+        for mut payload in [
+            json!({"idleMilliseconds": 1_800_000, "privateAudio": true, "mediaPlaying": true}),
+            json!({"useReportedActivity": true}),
+        ] {
+            assert!(route("reminders", "claimSpoken", None, &mut payload).is_ok());
+        }
+        for mut payload in [
+            json!({}),
+            json!({"idleMilliseconds":-1,"privateAudio":true}),
+            json!({"idleMilliseconds":100_000,"privateAudio":true}),
+            json!({"idleMilliseconds":null,"privateAudio":true}),
+            json!({"idleMilliseconds":1,"privateAudio":"true"}),
+            json!({"idleMilliseconds":1,"privateAudio":true,"nodeId":"other"}),
+            json!({"idleMilliseconds":1_800_000,"privateAudio":true,"mediaPlaying":false}),
+            json!({"idleMilliseconds":1,"privateAudio":true,"mediaPlaying":"true"}),
+            json!({"useReportedActivity":false}),
+            json!({"useReportedActivity":true,"mediaPlaying":true}),
+        ] {
+            assert!(route("reminders", "claimSpoken", None, &mut payload).is_err());
+        }
+        assert!(route(
+            "reminders",
+            "claimSpoken",
+            Some(uuid::Uuid::new_v4().to_string()),
+            &mut json!({"idleMilliseconds":1,"privateAudio":true})
+        )
+        .is_err());
+    }
     #[test]
     fn reminder_pages_preserve_the_legacy_route_and_encode_only_bounded_parameters() {
         assert_eq!(

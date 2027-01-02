@@ -29,7 +29,10 @@
         "node-identity",
         "external-links",
         "windows-updater",
+        "windows-private-jack",
+        "linux-updater",
         "android-updates",
+        "android-gmail-links",
         "android-hands-free",
         "android-share-inbox"
       ],
@@ -39,6 +42,8 @@
   },
   "bundle": {
     "active": true,
+    "copyright": "Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.",
+    "license": "LicenseRef-Proprietary",
     "targets": [
       "nsis"
     ],
@@ -49,7 +54,7 @@
       "icons/icon.ico"
     ],
     "android": {
-      "versionCode": 9000999
+      "versionCode": 10000999
     },
     "createUpdaterArtifacts": true
   },

@@ -1,9 +1,239 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use crate::node_notification::{
     NotificationClock, NotificationCommand, NotificationExecutor, NotificationResult,
     NotificationSink, NotificationStatus,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+
+#[tauri::command]
+pub async fn node_reminder_activity() -> Option<u64> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_activity::idle_age_ms().await
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn node_can_announce_reminder(app: AppHandle) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::native_notifications::android_call(&app, "canAnnounceReminder", "{}".into())
+            .await
+            .is_ok_and(|value| value == "true")
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        desktop_reminder_readiness(&app, false).await.is_some()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReminderReadiness {
+    pub(crate) idle_milliseconds: u64,
+    private_audio: bool,
+    #[serde(default)]
+    pub(crate) media_playing: bool,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) private_sink: Option<u64>,
+}
+
+pub(crate) const PRIVATE_RECENT_INPUT_MS: u64 = 15_000;
+#[cfg(any(windows, target_os = "linux"))]
+const REMINDER_ELECTION_SAMPLE_MS: u64 = 9_000;
+
+#[tauri::command]
+pub async fn node_reminder_readiness(
+    app: AppHandle,
+    private_only: Option<bool>,
+) -> Option<ReminderReadiness> {
+    let private_only = private_only.unwrap_or(false);
+    #[cfg(target_os = "android")]
+    {
+        const MAX_RECENT_INPUT: u64 = 45_000;
+        let result = android_call(&app, "reminderReadiness", "{}".into())
+            .await
+            .ok()?;
+        let readiness = serde_json::from_str::<ReminderReadiness>(&result).ok()?;
+        let maximum = if private_only {
+            PRIVATE_RECENT_INPUT_MS
+        } else {
+            MAX_RECENT_INPUT
+        };
+        (readiness.idle_milliseconds <= maximum && (!private_only || readiness.private_audio))
+            .then_some(readiness)
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        desktop_reminder_readiness(&app, private_only).await
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    {
+        let _ = (app, private_only);
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_readiness(
+    app: &AppHandle,
+    private_only: bool,
+) -> Option<ReminderReadiness> {
+    let window = app.get_webview_window("main")?;
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    desktop_reminder_readiness_in_background(app, private_only).await
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_readiness_in_background(
+    app: &AppHandle,
+    private_only: bool,
+) -> Option<ReminderReadiness> {
+    desktop_reminder_check(app, private_only).await.ok()
+}
+
+/// Same gates as the readiness above, but a refusal names the first failed condition.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) async fn desktop_reminder_check(
+    app: &AppHandle,
+    private_only: bool,
+) -> Result<ReminderReadiness, &'static str> {
+    #[cfg(target_os = "linux")]
+    let _ = app;
+    let idle_milliseconds = crate::desktop_activity::idle_age_ms()
+        .await
+        .ok_or("session_not_active")?;
+    let maximum = if private_only {
+        PRIVATE_RECENT_INPUT_MS
+    } else {
+        crate::desktop_activity::RECENT_INPUT_MS
+    };
+    #[cfg(windows)]
+    let requires_media = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::windows_notifications::reminder_output_requires_media(&app, private_only)
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or("output_unavailable")?
+    };
+    #[cfg(target_os = "linux")]
+    let requires_media = false;
+    // Reuse recent input unless it may age out during the election or the
+    // Windows Shell requires independent media evidence.
+    let media_playing = if requires_media
+        || idle_milliseconds.saturating_add(REMINDER_ELECTION_SAMPLE_MS) > maximum
+    {
+        #[cfg(windows)]
+        let playing = crate::windows_media::playing().await;
+        #[cfg(target_os = "linux")]
+        let playing = crate::linux_media::playing().await;
+        playing
+    } else {
+        false
+    };
+    if (requires_media || idle_milliseconds > maximum) && !media_playing {
+        return Err("no_recent_activity");
+    }
+    #[cfg(windows)]
+    {
+        let (send_focus, receive_focus) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            if !send_focus.is_closed() {
+                let _ = send_focus.send(crate::windows_notifications::focus_allows_announcement());
+            }
+        })
+        .map_err(|_| "output_unavailable")?;
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), receive_focus).await,
+            Ok(Ok(true))
+        ) {
+            return Err("do_not_disturb");
+        }
+        Ok(ReminderReadiness {
+            idle_milliseconds,
+            private_audio: private_only,
+            media_playing,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let private_sink = if private_only {
+            if !crate::linux_notifications::announcements_allowed() {
+                return Err("do_not_disturb");
+            }
+            Some(
+                crate::linux_notifications::private_sink_serial()
+                    .await
+                    .ok_or("private_audio_required")?,
+            )
+        } else {
+            if !crate::linux_notifications::announcements_allowed() {
+                return Err("do_not_disturb");
+            }
+            if !crate::linux_notifications::audible_default_sink().await {
+                return Err("output_muted");
+            }
+            None
+        };
+        Ok(ReminderReadiness {
+            idle_milliseconds,
+            private_audio: private_sink.is_some(),
+            media_playing,
+            private_sink,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn node_play_private_reminder(
+    app: AppHandle,
+    turn_id: uuid::Uuid,
+    assistant_message_id: uuid::Uuid,
+    speech_request_id: uuid::Uuid,
+) -> Result<bool, &'static str> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_private_speech::play(app, turn_id, assistant_message_id, speech_request_id)
+            .await
+            .map(|()| true)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (app, turn_id, assistant_message_id, speech_request_id);
+        Err("unsupported")
+    }
+}
+
+#[tauri::command]
+pub fn node_cancel_private_reminder(speech_request_id: uuid::Uuid) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::desktop_private_speech::cancel(speech_request_id)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = speech_request_id;
+        false
+    }
+}
+
 #[cfg(target_os = "android")]
 pub struct AndroidBridge(pub tauri::plugin::PluginHandle<tauri::Wry>);
 #[cfg(feature = "android-framework-fixture")]
@@ -88,6 +318,11 @@ impl NotificationSink for NativeSink {
                 let _ = clock;
                 crate::windows_notifications::show(&self.0, command)
             }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = clock;
+                crate::linux_notifications::show(&self.0, command).await
+            }
             #[cfg(target_os = "android")]
             {
                 use crate::node_notification::AndroidDiagnosticCode as Code;
@@ -111,7 +346,7 @@ impl NotificationSink for NativeSink {
                     Err(code) => NotificationResult::diagnostic(NotificationStatus::Failed, code),
                 }
             }
-            #[cfg(not(any(windows, target_os = "android")))]
+            #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
             {
                 let _ = (command, clock);
                 NotificationResult::new(NotificationStatus::Unsupported)
@@ -297,7 +532,14 @@ pub async fn node_notification_settings(app: AppHandle) -> NotificationSettings 
     {
         let _ = app;
         NotificationSettings {
-            granted: false,
+            granted: {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::linux_notifications::available().await
+                }
+                #[cfg(not(target_os = "linux"))]
+                false
+            },
             push_configured: false,
             autostart: false,
             pending_actions: 0,
@@ -345,7 +587,7 @@ pub fn node_set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
         Err("Disponível somente no Windows.".into())
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn open(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -353,6 +595,30 @@ pub fn open(app: &AppHandle) {
         let _ = window.set_focus();
     }
 }
+#[cfg(any(windows, target_os = "linux"))]
+static CONVERSATION_OPEN: std::sync::Mutex<
+    Option<crate::node_notification::ConversationNotificationDestination>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn activate_conversation(
+    app: &AppHandle,
+    target: crate::node_notification::ConversationNotificationDestination,
+) {
+    use tauri::Emitter;
+    if let Ok(mut pending) = CONVERSATION_OPEN.lock() {
+        *pending = Some(target);
+    }
+    open(app);
+    let _ = app.emit("aegis-conversation-open", target);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn consume_conversation_open(
+) -> Option<crate::node_notification::ConversationNotificationDestination> {
+    CONVERSATION_OPEN.lock().ok()?.take()
+}
+
 #[cfg(windows)]
 const TRAY_ID: &str = "aegis";
 

@@ -11,7 +11,15 @@ orquestrador e continuam úteis para recuperação controlada.
 
 ## Configuração e acesso
 
+Na instalação do proprietário, o servidor da Aegis é acessível somente pela
+VPN privada. Em Android, Windows e Fedora, o acesso pode passar pelo WireGuard
+no próprio aparelho ou pelo roteador em uma conexão site-to-site. Os aplicativos
+usam a rota de rede do sistema. Valide o acesso e os fluxos do aplicativo com a
+rota privada ativa e preserve a configuração do proxy e do firewall.
+
 Copie `.env.example` para um arquivo local ignorado pelo Git e configure os provedores utilizados. Os valores de senha do exemplo são de desenvolvimento. Antes da operação privada, configure suas credenciais locais e mantenha `POSTGRES_PASSWORD`, `POSTGRES_USER`, `POSTGRES_DB` e `AEGIS_DB_CONNECTION_STRING` coerentes; mantenha também a configuração do Neo4j coerente. A mudança de senha de um banco existente requer seu procedimento administrativo próprio; editar `.env` não troca a senha persistida.
+
+A API só inicia com a chave do provedor de IA escolhido (`OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`, ver [provedores de IA](provedores-ia.md)); sem ela o container sai com "OPENAI_API_KEY is required for this route". Na instalação nova, as migrations da seção seguinte precisam terminar antes de `up aegis-api`.
 
 Todos os binds publicados no host usam loopback por padrão:
 
@@ -20,6 +28,8 @@ Todos os binds publicados no host usam loopback por padrão:
 | `AEGIS_HTTP_BIND_ADDRESS=127.0.0.1` | Gateway estático e API acessíveis pelo próprio host, por exemplo atrás do proxy privado existente. |
 | `AEGIS_HTTP_BIND_ADDRESS=<IP da interface privada>` | Opção explícita para acesso pela interface VPN/LAN escolhida. Configure a política de rede e HTTPS correspondente. |
 | `AEGIS_DATA_BIND_ADDRESS=127.0.0.1` | PostgreSQL, Qdrant e Neo4j permanecem no loopback do host. Os serviços Docker continuam se comunicando pela rede interna. |
+
+**Nunca exponha a API à internet.** O chat, a escolha do modelo e o mapa da memória não pedem login: quem alcança a rede da Aegis lê toda a memória. A VPN privada é a única barreira dessas telas.
 
 Não é necessário publicar os bancos em outras interfaces para que a API Docker os alcance. A mudança dos padrões versionados não comprova a exposição efetiva da instalação atual: firewall, VPN e proxy reais não foram inspecionados nesta tarefa.
 

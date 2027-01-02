@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json.Serialization;
 

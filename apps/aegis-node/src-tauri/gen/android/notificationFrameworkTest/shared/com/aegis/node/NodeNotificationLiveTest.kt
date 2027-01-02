@@ -87,6 +87,8 @@ class NodeNotificationLiveTest {
     try {
       scenario.onActivity { activity -> covering=android.app.Dialog(activity).apply{setContentView(android.widget.TextView(activity).apply{text="Read visibility fixture"});show()} }
       awaitVisibility(false)
+      assertFalse("An activity without window focus never announces a reminder",
+        invoke(webview, "node_can_announce_reminder").getBoolean("value"))
     } finally {
       scenario.onActivity { covering?.dismiss() }
     }
@@ -106,7 +108,7 @@ class NodeNotificationLiveTest {
       while(evaluate(webview,script)!="true" && SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(50)
       val actual=evaluate(webview,script)
       if(actual!="true") {
-        val detail=evaluate(webview,"(()=>{const h=document.querySelector('#reminder-editor-title'),c=document.querySelector('.settings-content'),button=[...document.querySelectorAll('.geofence-rule button')].find(b=>b.textContent.trim()==='Editar regra');const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {formExists:Boolean(document.querySelector('.reminder-editor')),activeId:document.activeElement?.id??null,activeTag:document.activeElement?.tagName??null,heading:rect(h),content:rect(c),editDisabled:button?.disabled??null}})()")
+        val detail=evaluate(webview,"(()=>{const h=document.querySelector('#reminder-editor-title'),c=document.querySelector('.settings-content'),button=[...document.querySelectorAll('.geofence-rule button')].find(b=>(b.getAttribute('aria-label')??b.textContent.trim())==='Editar regra');const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom}};return {formExists:Boolean(document.querySelector('.reminder-editor')),activeId:document.activeElement?.id??null,activeTag:document.activeElement?.tagName??null,heading:rect(h),content:rect(c),editDisabled:button?.disabled??null}})()")
         assertEquals("$message; safeUi=$detail","true",actual)
       }
     }
@@ -143,7 +145,8 @@ class NodeNotificationLiveTest {
     // keyboard for this assertion and restore the prior secure setting below.
     shell("settings put secure show_ime_with_hard_keyboard 1")
     val article="document.getElementById('geofence-$ruleId')"
-    val edit="[...($article?.querySelectorAll('button')??[])].find(button=>button.textContent.trim()==='Editar regra')"
+    // The edit control is an icon button: its name is the aria-label.
+    val edit="[...($article?.querySelectorAll('button')??[])].find(button=>(button.getAttribute('aria-label')??button.textContent.trim())==='Editar regra')"
     // The settings control lives in the normal sidebar, which is absent while
     // mobile history is collapsed. Exercise the actual product entry path.
     if(evaluate(webview,"Boolean(document.querySelector('[aria-label=\"Abrir histórico\"]')?.getClientRects().length)")=="true")tap("document.querySelector('[aria-label=\"Abrir histórico\"]')")
@@ -152,18 +155,22 @@ class NodeNotificationLiveTest {
     awaitUi("Boolean(document.querySelector('.settings-dialog[open]'))","Settings dialog opened")
     evaluate(webview,"[...document.querySelectorAll('.settings-navigation button')].find(button=>button.textContent.trim()==='Lembretes')?.click();null")
     awaitUi("Boolean($article)","Authenticated geographic rule is visible in Android WebView")
+    // The rule's options chevron folds the controls away: open it as the user would.
+    evaluate(webview,"(()=>{const b=$article?.querySelector('button.reminder-toggle[aria-expanded=false]');if(b)b.click();return true})()")
     // Rows render before asynchronous location/diagnostic loading finishes.
     // The user's Edit control is intentionally disabled until that load ends.
     awaitUi("Boolean($edit)&&!($edit).disabled","Edit control is enabled after native diagnostics load",90000)
     // A disposable DOM fixture supplies scroll distance without adding personal
     // records or changing the existing authenticated rule and its revision.
-    evaluate(webview,"(()=>{const row=$article;const spacer=document.createElement('div');spacer.dataset.androidUiFixture='scroll';spacer.style.minHeight=(window.innerHeight*3)+'px';row.before(spacer);($edit).scrollIntoView({block:'center'});return true})()")
+    // Rows sit in a group whose empty cells are hidden by CSS, so the spacer sets its own display.
+    evaluate(webview,"(()=>{const row=$article;const spacer=document.createElement('div');spacer.dataset.androidUiFixture='scroll';spacer.style.minHeight=(window.innerHeight*3)+'px';spacer.style.display='block';row.before(spacer);($edit).scrollIntoView({block:'center'});return true})()")
     awaitUi("document.querySelector('.settings-content').scrollTop>0","Rule starts in a scrolled list")
     val originalScroll=evaluate(webview,"document.querySelector('.settings-content').scrollTop").toDouble()
     tap(edit)
     awaitUi("Boolean(document.querySelector('.reminder-editor'))","Enabled Edit touch opens the editor")
     awaitUi("document.activeElement===document.querySelector('#reminder-editor-title')","Opened editor heading receives focus")
-    awaitUi("(()=>{const heading=document.querySelector('#reminder-editor-title'),content=document.querySelector('.settings-content');if(!heading||!content)return false;const h=heading.getBoundingClientRect(),c=content.getBoundingClientRect();return h.top>=c.top&&h.bottom<=c.bottom})()","Opened editor heading is within the scrolled viewport")
+    // One CSS pixel of slack: scroll positions are rounded to device pixels on a fractional screen density.
+    awaitUi("(()=>{const heading=document.querySelector('#reminder-editor-title'),content=document.querySelector('.settings-content');if(!heading||!content)return false;const h=heading.getBoundingClientRect(),c=content.getBoundingClientRect();return h.top>=c.top-1&&h.bottom<=c.bottom+1})()","Opened editor heading is within the scrolled viewport")
     // The production list uses v-show, so this fixture and its scroll distance
     // must remain connected while the editor is visible.
     awaitUi("document.querySelector('[data-android-ui-fixture=\"scroll\"]')?.isConnected===true","Scrolled list fixture survives editor opening")
@@ -209,7 +216,7 @@ class NodeNotificationLiveTest {
       var candidate: WebView? = null
       scenario.onActivity { activity ->
         // Verify exact fixed method descriptors in the actual installed/minified activity.
-        for (method in listOf("showNodeNotification", "showNodeNotificationLive", "nodePushState", "bindNodePush","settingsOpen","hideKeyboard","readVisibility","nodeActionState","consumeReminderOpen")) {
+        for (method in listOf("showNodeNotification", "showNodeNotificationLive", "nodePushState", "bindNodePush","settingsOpen","hideKeyboard","readVisibility","reminderReadiness","nodeActionState","consumeReminderOpen")) {
           assertEquals(String::class.java, activity.javaClass.getMethod(method, String::class.java).returnType)
         }
         assertEquals(Build.VERSION.SDK_INT < 33, frameworkNotificationPermission(activity))

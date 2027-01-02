@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Domain.Entities;
 
 public sealed class ChatAttachment
@@ -29,8 +31,21 @@ public sealed class ChatAttachment
     public Guid MessageId { get; private set; }
     public ChatMessage Message { get; private set; } = null!;
     public int Position { get; private set; }
+
+    // An edit moves the replaced message's files to its replacement, after the replacement's own files.
+    public void MoveTo(Guid messageId, int positionShift)
+    {
+        MessageId = messageId;
+        Position += positionShift;
+    }
     public string FileName { get; private set; } = "";
     public string ContentType { get; private set; } = "";
     public int SizeBytes { get; private set; }
     public byte[] Data { get; private set; } = [];
+    // Null until known: filled at upload for new images and on the first preview for older ones.
+    public int? Width { get; private set; }
+    public int? Height { get; private set; }
+    public string? SourceUrl { get; private set; }
+    public void SetImageSize(int width, int height) { Width = width; Height = height; }
+    public void SetSourceUrl(string? sourceUrl) => SourceUrl = sourceUrl;
 }

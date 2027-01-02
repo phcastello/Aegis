@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Fixed domain IPC. The WebView cannot choose an origin, route, method, or credential.
 use crate::node_commands::NodeRuntime;
 use crate::node_domain_routes::route;
@@ -24,6 +26,16 @@ pub async fn node_custom_instructions(
     } else {
         runtime.domain_call(reqwest::Method::GET, path, Value::Null).await
     }
+}
+
+#[tauri::command]
+pub async fn node_ai_usage(runtime: tauri::State<'_, NodeRuntime>) -> Result<Value, String> {
+    runtime.domain_call(reqwest::Method::GET, "/settings/ai-usage".to_owned(), Value::Null).await
+}
+
+#[tauri::command]
+pub async fn node_initiative(runtime: tauri::State<'_, NodeRuntime>) -> Result<Value, String> {
+    runtime.domain_call(reqwest::Method::GET, "/settings/initiative".to_owned(), Value::Null).await
 }
 
 #[derive(serde::Deserialize)]
@@ -97,6 +109,31 @@ pub async fn node_reminders(
     id: Option<String>,
     payload: Option<Value>,
 ) -> Result<Value, String> {
+    // The phone keeps its own switch and "Testar agora" natively, so they work without the app on screen.
+    if matches!(operation.as_str(), "spokenPreference" | "spokenTest") {
+        #[cfg(target_os = "android")]
+        {
+            let payload = payload.unwrap_or_else(|| json!({}));
+            let valid = id.is_none()
+                && payload.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || (operation == "spokenPreference"
+                            && fields.len() == 1
+                            && fields.get("enabled").is_some_and(Value::is_boolean))
+                });
+            if !valid {
+                return Err("Dados inválidos.".into());
+            }
+            return app
+                .state::<crate::native_notifications::AndroidBridge>()
+                .0
+                .run_mobile_plugin_async(operation.as_str(), payload)
+                .await
+                .map_err(|_| "Não foi possível acessar os lembretes falados.".into());
+        }
+        #[cfg(not(target_os = "android"))]
+        return Err("Dados inválidos.".into());
+    }
     if operation == "action" {
         let mut body = payload.unwrap_or_else(|| json!({}));
         let identifier = id.clone().ok_or("Identificador necessário.")?;
@@ -152,6 +189,59 @@ pub async fn node_location(
     id: Option<String>,
     payload: Option<Value>,
 ) -> Result<Value, String> {
+    if matches!(
+        operation.as_str(),
+        "homeNetworkStatus" | "saveHomeNetwork" | "clearHomeNetwork" | "removeHomeNetwork" | "setHomeQuietHours"
+    ) {
+        let payload = payload.unwrap_or(Value::Null);
+        let valid_id = payload
+            .get("networkId")
+            .and_then(Value::as_str)
+            .is_some_and(|key| {
+                key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            });
+        let field_count = payload.as_object().map(serde_json::Map::len);
+        let valid = match operation.as_str() {
+            "removeHomeNetwork" => valid_id && field_count == Some(1),
+            "setHomeQuietHours" => {
+                let minutes = |key| {
+                    payload
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .filter(|value| *value < 1440)
+                };
+                matches!(
+                    (minutes("quietStartMinutes"), minutes("quietEndMinutes")),
+                    (Some(start), Some(end)) if start != end && valid_id && field_count == Some(3)
+                )
+            }
+            _ => payload.is_null(),
+        };
+        if id.is_some() || !valid {
+            return Err("Dados de Wi-Fi inválidos.".into());
+        }
+        #[cfg(target_os = "android")]
+        {
+            let method = match operation.as_str() {
+                "saveHomeNetwork" => "saveHomeNetwork",
+                "clearHomeNetwork" => "clearHomeNetwork",
+                "removeHomeNetwork" => "removeHomeNetwork",
+                "setHomeQuietHours" => "setHomeQuietHours",
+                _ => "homeNetworkStatus",
+            };
+            return app
+                .state::<crate::native_notifications::AndroidBridge>()
+                .0
+                .run_mobile_plugin_async(method, payload)
+                .await
+                .map_err(|_| "Não foi possível verificar o Wi-Fi de casa.".into());
+        }
+        #[cfg(not(target_os = "android"))]
+        return Ok(json!({"supported":false}));
+    }
     if matches!(
         operation.as_str(),
         "permissions" | "requestPermission" | "current"
@@ -275,14 +365,26 @@ pub async fn node_consume_reminder_open(app: AppHandle) -> Result<Value, String>
         return serde_json::from_str(&value)
             .map_err(|_| "Não foi possível abrir o lembrete.".into());
     }
-    #[cfg(windows)]
-    return Ok(
-        json!({"reminderId":crate::windows_notifications::consume_open(),"conversationId":crate::windows_notifications::consume_conversation_open()}),
-    );
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Ok(json!({"reminderId":null}))
+        #[cfg(windows)]
+        let reminder_id = crate::windows_notifications::consume_open();
+        #[cfg(not(windows))]
+        let reminder_id = None::<String>;
+        #[cfg(any(windows, target_os = "linux"))]
+        let target = crate::native_notifications::consume_conversation_open();
+        #[cfg(any(windows, target_os = "linux"))]
+        let (conversation_id, message_id) = target
+            .map(|target| (Some(target.conversation_id), target.message_id))
+            .unwrap_or_default();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let (conversation_id, message_id) = (None::<String>, None::<String>);
+        Ok(json!({
+            "reminderId": reminder_id,
+            "conversationId": conversation_id,
+            "messageId": message_id,
+        }))
     }
 }
 
@@ -300,6 +402,46 @@ pub async fn node_read_visibility(app: AppHandle) -> Result<bool, String> {
     {
         let _ = app;
         Err("Consulta disponível somente no Android.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn node_pick_media(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Galeria indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async("pickMedia", ())
+            .await
+            .map_err(|_| "Não foi possível abrir a galeria.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Galeria indisponível.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn node_take_photo(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<crate::native_notifications::AndroidBridge>()
+            .ok_or("Câmera indisponível.")?;
+        return bridge
+            .0
+            .run_mobile_plugin_async("takePhoto", ())
+            .await
+            .map_err(|_| "Não foi possível abrir a câmera.".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Câmera indisponível.".into())
     }
 }
 
@@ -384,4 +526,44 @@ pub async fn node_hide_keyboard(app: AppHandle) -> Result<(), String> {
         .map_err(|_| "Não foi possível fechar o teclado.".to_string())?;
     let _ = app;
     Ok(())
+}
+
+/// Tells the Android status notification which conversation is open and what the server lists as running.
+#[tauri::command]
+pub async fn node_answer_view(
+    app: AppHandle,
+    conversation_id: Option<String>,
+    active: Option<Vec<String>>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let payload = json!({"conversationId": conversation_id, "active": active}).to_string();
+        crate::native_notifications::android_call(&app, "answerView", payload)
+            .await
+            .map_err(|_| "Não foi possível atualizar o aviso de resposta.".to_string())?;
+    }
+    let _ = (&app, conversation_id, active);
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn node_open_gmail_thread(app: AppHandle, thread_id: String) -> bool {
+    if thread_id.is_empty()
+        || thread_id.len() > 128
+        || !thread_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return false;
+    }
+
+    let Some(bridge) = app.try_state::<crate::native_notifications::AndroidBridge>() else {
+        return false;
+    };
+    let result: Result<Value, _> = bridge
+        .0
+        .run_mobile_plugin_async("openGmailThread", json!({ "threadId": thread_id }))
+        .await;
+    result.is_ok_and(|value| value.get("opened").and_then(Value::as_bool) == Some(true))
 }

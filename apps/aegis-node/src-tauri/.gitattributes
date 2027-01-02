@@ -1,0 +1,2 @@
+# The trusted preview synchronizer expects LF in this lockfile.
+Cargo.lock text eol=lf

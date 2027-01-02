@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Isolated browser measurement. This does not measure Windows WebView2, Android,
 // native keepalive/FCM, TLS, RDP, or system-wide traffic. Never uses real Nodes.
 import { chromium } from '../packages/aegis-client/node_modules/playwright-core/index.mjs';
@@ -24,7 +26,7 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ?? '/home/phc/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome', headless: true });
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined, headless: true });
 await mkdir(resolve(output, '..'), { recursive: true });
 const scenarios = [];
 try {

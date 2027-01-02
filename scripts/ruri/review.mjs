@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Development-only review artifacts. The shipped PNG, rather than the recipe's
 // reconstruction, is displayed. Diagnostic pixel counts never approve artwork.
 import { createHash } from 'node:crypto';

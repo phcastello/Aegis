@@ -9,7 +9,15 @@ import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 
-/** Reads the existing Rust keyring vault. Never copies or changes the installation credential. */
+/** Memory-only: the last decrypted vault record, valid only for its exact ciphertext. */
+internal class NodeVaultRecordMemo {
+    @Volatile private var entry:Pair<String,String>?=null
+    fun get(encrypted:String):String? { val last=entry; return if(last!=null && last.first==encrypted)last.second else { entry=null;null } }
+    fun put(encrypted:String,record:String){entry=encrypted to record}
+    fun clear(){entry=null}
+}
+
+/** Reads the existing Rust keyring vault; the last decrypted record is kept in memory only, keyed by its exact ciphertext. The installation credential is never persisted elsewhere or changed. */
 object NodeNativeSession {
   private const val VAULT = "keyring-aegis-node-identity-v1"
   private const val ENTRY = "installation\uFEFF@\uFEFFcom.aegis.node.identity.v1"
@@ -39,17 +47,22 @@ object NodeNativeSession {
     }
   }
   // Native AndroidKeyStore/SharedPreferences only: no JNI callback or Rust mutex.
+  private val vaultMemo=NodeVaultRecordMemo()
   private fun vault(context:Context):JSONObject? {
     val encrypted = context.getSharedPreferences(VAULT, Context.MODE_PRIVATE).getString(ENTRY, null)
-    return if (encrypted == null) null else {
-      val bytes = Base64.decode(encrypted, Base64.DEFAULT)
-      require(bytes.size > 29 && bytes[0].toInt() == 12)
-      val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-      val key = store.getKey(VAULT, null) ?: return null
-      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
-      JSONObject(String(cipher.doFinal(bytes.copyOfRange(13, bytes.size)), Charsets.UTF_8))
-    }
+    if (encrypted == null) { vaultMemo.clear(); return null }
+    val bytes = Base64.decode(encrypted, Base64.DEFAULT)
+    require(bytes.size > 29 && bytes[0].toInt() == 12)
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    val key = store.getKey(VAULT, null)
+    if (key == null) { vaultMemo.clear(); return null }
+    vaultMemo.get(encrypted)?.let { return JSONObject(it) }
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
+    val text = String(cipher.doFinal(bytes.copyOfRange(13, bytes.size)), Charsets.UTF_8)
+    val record = JSONObject(text)
+    vaultMemo.put(encrypted, text)
+    return record
   }
   private fun authority(record:JSONObject?):NativeIdentityAuthority {
     val node=record?.optJSONObject("node")

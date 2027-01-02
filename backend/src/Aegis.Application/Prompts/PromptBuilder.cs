@@ -1,6 +1,9 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using Aegis.Application.Runtime;
 using Aegis.Application.Observability;
+using Aegis.Application.Tools;
 using Aegis.Domain;
 using Aegis.Domain.Entities;
 
@@ -61,10 +64,15 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
             if (role is not null)
             {
                 input.Add(JsonSerializer.SerializeToElement(new { role, content = message.Content }));
+                if (ToolReceipts.Describe(message.MetadataJson) is { } receipt)
+                    input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = receipt }));
+                if (ToolReceipts.DescribeNotes(message.MetadataJson) is { } notes)
+                    input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = notes }));
             }
         }
 
         input.Add(JsonSerializer.SerializeToElement(new { role = "user", content = currentUserMessage }));
+        var stableInputCount = input.Count;
         // The current user message becomes a reusable implicit cache boundary on the next turn.
         // Retrieved memory remains lower-trust user data, never a developer instruction.
         if (!string.IsNullOrWhiteSpace(automaticMemoryContext))
@@ -88,9 +96,11 @@ public sealed class PromptBuilder(IRuntimeContextProvider runtimeContextProvider
                 role = "user", content = "Dados de memória recuperada: [automatic_memory_context_redacted]"
             });
         var settings = ownerInstructions is null ? null : await ownerInstructions.ReadAsync(cancellationToken);
+        var inputBeforeOwner = input.Count;
         OwnerInstructions.Include(input, auditInput, settings?.Text);
+        stableInputCount += input.Count - inputBeforeOwner;
         return new PromptBuildResult(identity, dynamicContext, input, auditContext, auditInput)
-            { InstructionsSnapshot = settings };
+            { InstructionsSnapshot = settings, StableInputCount = stableInputCount };
     }
 
     private static async Task<string> LoadIdentityPromptAsync()

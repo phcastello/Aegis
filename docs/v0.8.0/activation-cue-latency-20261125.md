@@ -57,3 +57,105 @@ O cabeçalho opcional `X-Aegis-Election-Wait-Ms` é registrado somente em uma co
 O cliente reutiliza o pool OkHttp compartilhado de até uma conexão ociosa, mas mantém essa conexão até cinco minutos em vez de 30 segundos. É a duração ociosa padrão do [ConnectionPool em OkHttp 4.12.0](https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/main/kotlin/okhttp3/ConnectionPool.kt), com limite de conexões menor que o padrão. Isso permite a reutilização HTTP/TLS entre chamadas próximas quando o servidor e a rede preservarem a conexão; não cria probes, pings ou uma conexão permanente. O [ExchangeFinder](https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/main/kotlin/okhttp3/internal/connection/ExchangeFinder.kt) valida a saúde das conexões reaproveitadas, inclusive em POST. Uma conexão perdida ainda pode falhar; não alteramos o prazo de candidatura, a configuração sem retry automático nem a política de redirecionamentos. A economia real de uma negociação TLS e qualquer efeito energético precisam ser medidos no aparelho.
 
 Verificação: 49 testes JVM de áudio, janela do verificador, candidatura pendente e eleição passaram, com OkHttp 4.12 em servidor loopback e fronteiras Android de identidade/holder de transporte simuladas; 23 testes de contrato selecionados passaram. Foram testados a idade monotônica no cabeçalho, JSON compatível, concessão com tempo informado, cabeçalho ausente/duplicado/inválido/implausível e a ausência de métricas em decisões inválidas. Ainda não houve nova medição física desta revisão.
+
+## Preparação do sinal e do painel após a concessão
+
+O Android solicita o painel e o sinal antes de serializar o checkpoint de
+métricas. O painel lê o estado de captura em memória, enquanto a configuração
+continua usando o snapshot completo com bateria, modelo e permissões.
+A confirmação da palavra, a concessão do servidor, a preparação da captura e
+a verificação do foco de mídia continuam antes da solicitação do sinal.
+
+O JSON sem áudio inclui `wakeActivations`, com as últimas 24 tentativas
+automáticas registradas no Android e a versão e build de cada tentativa.
+O histórico passa pelos checkpoints locais já existentes e pelo export.
+Cada tentativa registra o resultado e os tempos disponíveis. Tentativas
+rejeitadas, suprimidas, expiradas ou interrompidas também entram no histórico.
+Os valores de `offsetsMs` usam o relógio monotônico do Android, a partir da
+amostra estimada da decisão primária. A leitura do bloco pode começar antes
+desse ponto, gerando um valor negativo. Etapas que não ocorreram ou que o app
+não observou ficam ausentes.
+
+- `candidate_read_started`, `candidate_read_returned` e
+  `primary_candidate_observed` distinguem a espera pela leitura que trouxe o
+  candidato e a observação pelo app. A estimativa usa a posição no bloco
+  alinhada ao retorno da leitura. Aegis reutiliza essa leitura, pois o
+  timestamp de captura do Android exige uma referência estável de posição e
+  relógio e pode faltar em algumas rotas.
+  [Timestamp do AudioRecord](https://developer.android.com/reference/android/media/AudioRecord#getTimestamp(android.media.AudioTimestamp,int))
+- `verification_preparation_started`, `verification_worker_started`,
+  `verification_finished`, `verification_and_claim_finished` e
+  `result_observed` separam a espera pelo áudio adicional, a preparação e
+  execução do verificador, a ida ao servidor e a leitura do resultado pelo
+  capturador. Quando o transporte informa detalhes, o registro inclui tempos
+  do árbitro, autenticação e rede. Parte deles se sobrepõe.
+- `activation_authorized`, os marcos de foco de mídia, de solicitação do
+  painel e do enfileiramento do bip cobrem a preparação após a concessão.
+  O primeiro desenho do painel é observado dentro da View, antes da composição
+  da imagem pelo Android.
+  [Renderização de Views no Android](https://developer.android.com/develop/ui/views/graphics/hardware-accel#model)
+- `cue_worker_started`, `cue_play_returned` e `cue_first_head_observed`
+  distinguem a fila, a preparação do player e o avanço observado na reprodução.
+  A posição reutiliza a checagem de conclusão já existente e pode faltar se
+  o marcador chegar primeiro. O resultado distingue conclusão, cancelamento,
+  falha de preparação, falha de reprodução e tempo limite.
+  [Posição de reprodução do AudioTrack](https://developer.android.com/reference/android/media/AudioTrack#getPlaybackHeadPosition())
+
+Para coletar, use o hands-free normal, com o modo de detecção sem comandos
+desativado. Diga “Aegis” algumas vezes, anote o horário das tentativas lentas
+e se o bip ou painel apareceu primeiro. Em **Configurações → Áudio e voz →
+Hands-free**, use **Exportar relatório de bateria (sem áudio)**. O relatório
+pode ser exportado sem iniciar teste de bateria. Ele contém tempos e estados,
+sem áudio, transcrição ou identificadores do servidor.
+
+O marco primário é uma decisão do detector. O primeiro desenho e a posição
+do player são observações de software. Para medir fisicamente do fim de
+“Aegis” até o bip, use o mesmo microfone externo, um único ouvinte por vez
+e condições de áudio equivalentes entre dispositivos.
+
+## Medição comparável no Windows e no Fedora
+
+Em **Configurações → Áudio e voz → Hands-free**, a ação **Exportar latência
+do hands-free (sem áudio)** salva um JSON local no destino escolhido pelo
+usuário. O desktop conserva as últimas 24 tentativas automáticas detectadas
+enquanto o app estiver aberto. O relatório traz a plataforma, a versão, o
+resultado da candidatura e os marcos em `wakeActivations`. Use o hands-free
+no modo normal para coletar os tempos de todas as etapas.
+O cancelamento do pedido depois do bip fica fora da medição da ativação.
+
+Windows e Fedora leem blocos de 20 ms, com uma inferência do Open v2 a cada
+80 ms. O Android usa um detector primário seguido de confirmação. No
+desktop, o zero de `offsetsMs` é o instante aproximado usado para o prazo da
+candidatura, obtido no bloco que confirmou a palavra e descontando os blocos
+pendentes de leitura. Use `candidate_read_started`,
+`candidate_read_returned`, `detector_started` e
+`primary_candidate_observed` para examinar o trecho local. A posição
+estimada e os modelos são diferentes entre as plataformas. O fim físico da
+palavra exige uma referência externa comum.
+
+Use `claim_finished - claim_started` no desktop e
+`verification_and_claim_finished - verification_finished` no Android para
+comparar o pedido ao coordenador. O desktop inclui os tempos do árbitro e
+da autenticação quando o servidor retorna cabeçalhos válidos. O restante
+da medição via HTTP cobre o caminho até os cabeçalhos de resposta, incluindo
+espera de rede e de processamento no servidor.
+
+`capture_state_published` marca a emissão do estado no desktop.
+`cue_enqueued` marca a solicitação do sinal em todas as plataformas.
+No Windows, `cue_pcm_submitted` registra a aceitação do áudio pelo driver e
+`cue_first_head_observed` aparece se a consulta de posição já observar
+avanço. No Fedora, `cue_pcm_submitted` marca a escrita no pipe do
+`pw-play`, e `cue_finished` marca a conclusão observada do processo.
+Esses marcos descrevem a saída de software. Use um microfone externo para
+comparar o instante em que o bip ficou audível.
+[Posição de reprodução no Windows](https://learn.microsoft.com/en-us/windows/win32/multimedia/retrieving-the-current-playback-position) ·
+[`pw-play` no PipeWire](https://docs.pipewire.org/page_man_pw-cat_1.html)
+
+Faça primeiro uma série de chamadas com cada aparelho ouvindo sozinho, na
+mesma distância e usando o alto-falante do aparelho. Anote o horário das tentativas e
+meça o fim de “Aegis” até o bip com o mesmo microfone externo. Faça outra série
+com ambos ouvindo e exporte dos dois aparelhos antes de fechar o app no
+desktop. As entradas `activation_requested` e `suppressed` mostram quem
+recebeu a concessão e quem também se candidatou. Use o horário para
+correlacionar as tentativas e os intervalos monotônicos locais para calcular
+os tempos.

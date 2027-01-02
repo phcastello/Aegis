@@ -59,6 +59,30 @@ class NodeHandsFreeBackendTest {
   private fun segmentPcmReply()=Reply(bytes=byteArrayOf(1,2,3,4),headers=mapOf(
     "X-Aegis-Audio-Format" to "pcm_s16le","X-Aegis-Sample-Rate" to "24000","X-Aegis-Channels" to "1"))
 
+  @Test fun theLongSpeechCheckUsesTheConversationOfTheWakeBeforeAnyTurnPinsIt() {
+    var sent: Any? = "none"
+    Fixture(transcript="x",respond={request,normal->
+      if(request.path!="/api/voice/direction")normal
+      else { sent=JSONObject(request.text()).opt("conversationId"); Reply.json(JSONObject().put("verdict","for_her")) }
+    }).use { fixture ->
+      fixture.backend().judgeDirection("um texto qualquer",conversation)
+      assertEquals(conversation,sent)
+    }
+  }
+
+  @Test fun blankTextIsTheNoWordsVerdictWithoutAskingTheServerAndTextCarriesItsWordCount() {
+    var asked = 0
+    Fixture(transcript="x",respond={request,normal->
+      if(request.path!="/api/voice/direction")normal
+      else { asked++; Reply.json(JSONObject().put("verdict","directed")) }
+    }).use { fixture ->
+      val blank = fixture.backend().judgeDirection(" \n ",conversation)
+      assertEquals(HandsFreeLongSpeech.Verdict.NO_WORDS,blank.verdict);assertEquals(0,blank.words);assertEquals(0,asked)
+      val said = fixture.backend().judgeDirection("quero saber mais",conversation)
+      assertEquals(HandsFreeLongSpeech.Verdict.FOR_HER,said.verdict);assertEquals(3,said.words);assertEquals(1,asked)
+    }
+  }
+
   @Test fun provisionalBackgroundAndEmptySpeechNeverCreateAnotherChat() {
     val previous = HandsFreeGenerationInterruption(UUID.randomUUID().toString(),"Consulta anterior")
     val context = VoiceInterruptionContext(session,conversation,previous,null,null)
@@ -118,6 +142,46 @@ class NodeHandsFreeBackendTest {
       assertTrue(next.playedAudio)
       assertEquals(1,requests.get())
       assertEquals(1,fixture.requests.count{it.path=="/api/voice/transcriptions"})
+    }
+  }
+
+  private fun failingReply(request:Request,storedText:Boolean):Reply {
+    val turn=JSONObject(request.text()).getString("turnId")
+    val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
+    val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
+      .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.").toString()+"\n"
+    val error=JSONObject().put("type","error").put("turnId",turn).toString()+"\n"
+    return Reply(bytes=(accepted+(if(storedText)first else "")+error).toByteArray())
+  }
+
+  @Test fun aFailureTellsWhetherTheNewAnswerHadBeenStoredSoTheOldOneIsNotReadOverIt() {
+    for(stored in listOf(false,true)) {
+      Fixture(respond={request,normal->
+        when(request.path) {
+          "/api/chat/messages/stream" -> failingReply(request,stored)
+          "/api/voice/speech/segments" -> segmentPcmReply()
+          else -> normal
+        }
+      }).use { fixture ->
+        val backend=fixture.backend()
+        assertFalse(backend.answerBegan)
+        assertThrows(Exception::class.java){backend.execute(wav(),session,conversation,RecordingSink(),null,incremental=true)}
+        assertEquals("stored=$stored",stored,backend.answerBegan)
+      }
+    }
+  }
+
+  @Test fun unheardPositionIsSentToTheConversationItBelongsToEvenWhenTheNextTurnStartsAnother() {
+    val position=HandsFreePlaybackInterruption(conversation,UUID.randomUUID().toString(),message,UUID.randomUUID().toString(),0,0L,null)
+    Fixture(respond={request,normal->
+      if(request.path=="/api/voice/unheard")Reply(bytes=ByteArray(0)) else normal
+    }).use { fixture ->
+      fixture.backend().recordUnheard(position)
+      val sent=fixture.requests.single{it.path=="/api/voice/unheard"}
+      val body=JSONObject(sent.text())
+      assertEquals(conversation,body.getString("conversationId"))
+      assertEquals(position.assistantMessageId,body.getJSONObject("playback").getString("assistantMessageId"))
+      assertEquals(0,body.getJSONObject("playback").getInt("sequence"))
     }
   }
 
@@ -503,6 +567,41 @@ class NodeHandsFreeBackendTest {
         assertEquals(listOf(conversation),destinations)
         assertEquals(1,fixture.requests.count{it.path=="/api/voice/speech/segments"})
       }
+    }
+  }
+
+  @Test fun latencyDetailHeaderIsSentOnlyForPreviewChatStream() {
+    for (preview in listOf(true, false)) {
+      Fixture(respond={request,normal->when(request.path) {
+        "/api/chat/messages/stream"->segmentedReply(request)
+        "/api/voice/speech/segments"->segmentPcmReply()
+        else->normal
+      }}).use{fixture->
+        fixture.backend(preview=preview).execute(wav(),session,null,RecordingSink(),null,incremental=true)
+        assertEquals(if (preview) "1" else "", fixture.requests.single{it.path=="/api/chat/messages/stream"}.latencyDetail)
+        assertTrue(fixture.requests.filter{it.path!="/api/chat/messages/stream"}.all{it.latencyDetail.isEmpty()})
+      }
+    }
+  }
+
+  @Test fun malformedLatencyInDoneNeverFailsTheStreamedTurn() {
+    Fixture(respond={request,normal->when(request.path) {
+      "/api/chat/messages/stream"->{
+        val turn=JSONObject(request.text()).getString("turnId")
+        val accepted=JSONObject().put("type","conversation").put("turnId",turn).put("conversationId",conversation).toString()+"\n"
+        val first=JSONObject().put("type","final_segment").put("turnId",turn).put("conversationId",conversation)
+          .put("assistantMessageId",message).put("segmentId",UUID.randomUUID().toString()).put("sequence",0).put("content","Oi.")
+        val done=JSONObject().put("type","done").put("turnId",turn).put("conversationId",conversation)
+          .put("assistantMessageId",message).put("voiceContinuation","continue")
+          .put("latency",JSONObject().put("stages",JSONArray().put(JSONObject().put("stage","Chat.enter").put("endMs",4).put("totalMs",0).put("n",0))))
+        Reply(bytes=(accepted+first.toString()+"\n"+done.toString()+"\n").toByteArray())
+      }
+      "/api/voice/speech/segments"->segmentPcmReply()
+      else->normal
+    }}).use{fixture->
+      val turn=fixture.backend().execute(wav(),session,null,RecordingSink(),null,incremental=true)
+      assertEquals(conversation,turn.conversationId)
+      assertEquals(1,fixture.requests.count{it.path=="/api/voice/speech/segments"})
     }
   }
 
@@ -1371,7 +1470,52 @@ class NodeHandsFreeBackendTest {
     }
   }
 
-  private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String) {
+  @Test fun batchTurnReportsItsRouteProviderHeaderAndFirstConnectionOfEachStage() {
+    val trace = HandsFreeTurnLatency()
+    Fixture(respond = { request, normal -> when (request.path) {
+      "/api/voice/transcriptions" -> normal.copy(headers = normal.headers + ("X-Aegis-Stt-Route" to "fallback"))
+      "/api/chat/messages/stream" -> segmentedReply(request)
+      "/api/voice/speech/segments" -> segmentPcmReply()
+      else -> normal
+    } }).use { fixture ->
+      fixture.backend().execute(wav(), session, null, RecordingSink(), trace, incremental = true)
+      val report = trace.report("played", true)
+      assertEquals("batch_direct", report.getString("sttRoute"))
+      assertEquals("other", report.getString("sttRouteReason"))
+      assertEquals("fallback", report.getString("sttProviderRoute"))
+      for (stage in listOf("stt", "chat", "tts")) {
+        assertFalse(report.getBoolean("${stage}ConnectionReused"))
+        assertEquals("http/1.1", report.getString("${stage}Protocol"))
+      }
+    }
+  }
+
+  @Test fun playedSingleSegmentTurnReadsTheSessionVaultThisManyTimesBeforeFirstUsefulPcm() {
+    val reads = AtomicInteger(0)
+    val readsAtFirstPcm = AtomicInteger(-1)
+    // Samples of 256 are above the useful-frame threshold, so the first chunk is the first useful delivery.
+    val speech = Reply(bytes = ByteArray(2000) { if (it % 2 == 0) 0 else 1 }, headers = mapOf(
+      "X-Aegis-Audio-Format" to "pcm_s16le", "X-Aegis-Sample-Rate" to "24000", "X-Aegis-Channels" to "1"))
+    Fixture(respond = { request, normal -> when (request.path) {
+      "/api/chat/messages/stream" -> segmentedReply(request)
+      "/api/voice/speech/segments" -> speech
+      else -> normal
+    } }).use { fixture ->
+      val sink = object : HandsFreePcmSink {
+        override fun write(data: ByteArray, offset: Int, count: Int) { readsAtFirstPcm.compareAndSet(-1, reads.get()) }
+        override fun finish() = Unit
+        override fun abort() = Unit
+        override fun close() = Unit
+      }
+      val turn = NodeHandsFreeBackend({ reads.incrementAndGet(); fixture.identity })
+        .execute(wav(), session, null, sink, null, incremental = true)
+      assertTrue(turn.playedAudio)
+      println("VAULT_READS_BEFORE_FIRST_USEFUL_PCM=${readsAtFirstPcm.get()} TOTAL_READS_IN_TURN=${reads.get()}")
+      assertTrue(readsAtFirstPcm.get() > 0)
+    }
+  }
+
+  private data class Request(val method: String, val path: String, val bytes: ByteArray, val contentType: String, val authorization: String,val turnCorrelation:String,val latencyDetail:String="") {
     fun text() = String(bytes, Charsets.UTF_8)
   }
   private data class Reply(val status: Int = 200, val bytes: ByteArray = byteArrayOf(), val headers: Map<String, String> = emptyMap(),
@@ -1429,7 +1573,7 @@ class NodeHandsFreeBackendTest {
           val body = ByteArray(length)
           var offset = 0
           while (offset < length) { val count = input.read(body, offset, length - offset); check(count > 0); offset += count }
-          val request = Request(start[0], start[1], body, headers["content-type"] ?: "", headers["authorization"] ?: "",headers["x-aegis-turn-id"]?:"")
+          val request = Request(start[0], start[1], body, headers["content-type"] ?: "", headers["authorization"] ?: "",headers["x-aegis-turn-id"]?:"",headers["x-aegis-latency-detail"]?:"")
           requests.add(request)
           val reply = respond(request, normal(request))
           val responseHeaders = buildString {
@@ -1451,8 +1595,9 @@ class NodeHandsFreeBackendTest {
     }
     fun backend(ttsDeadlineMilliseconds:Long=300000,onChanged:(NodeNativeSession.Session,String)->Unit=NodeConversationChanges::changed,onStage: (String, Long) -> Unit = { _, _ -> },
                 onVoiceSearchProgress:(NodeNativeSession.Session,JSONObject)->Unit={ _,_-> },
-                onResearchDelegated:(NodeNativeSession.Session,String,String,String)->Unit={ _,_,_,_-> }) =
-      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged,onVoiceSearchProgress,onResearchDelegated)
+                onResearchDelegated:(NodeNativeSession.Session,String,String,String)->Unit={ _,_,_,_-> },
+                preview:Boolean=false) =
+      NodeHandsFreeBackend({ identity }, onStage,ttsDeadlineMilliseconds,onChanged,onVoiceSearchProgress,onResearchDelegated,preview)
     private fun normal(request: Request): Reply {
       if (request.method == "DELETE") return Reply.json(JSONObject())
       return when (request.path) {

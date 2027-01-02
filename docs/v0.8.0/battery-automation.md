@@ -11,8 +11,9 @@ só retorna após a última etapa ou cancelamento explícito.
 
 Um PendingIntent privado por etapa usa ELAPSED_REALTIME_WAKEUP.
 setExactAndAllowWhileIdle é usado quando a autorização já existe;
-setAndAllowWhileIdle é a alternativa. Não se adiciona USE_EXACT_ALARM nem
-altera a otimização de bateria. A previsão é aproximada e atrasos ficam no JSON.
+setAndAllowWhileIdle é a alternativa. Desde a v0.10.0 a autorização existe por
+causa dos lembretes falados, não desta automação. Ela não altera a otimização
+de bateria. A previsão é aproximada e atrasos ficam no JSON.
 Cada prazo parte do início efetivo da própria janela, sem comprimir B/C.
 
 O receiver não exportado valida uma URI canônica com sequência, etapa, corrida

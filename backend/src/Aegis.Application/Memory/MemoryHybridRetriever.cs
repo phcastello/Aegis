@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text;
 using Aegis.Application.Observability;
 using Aegis.Domain.Entities;
@@ -111,7 +113,8 @@ public sealed class MemoryHybridRetriever(IMemoryStore store, MemorySemanticSear
     }
 
     private static bool IsPersonalHub(MemoryEntity entity) => IsPersonalHub(entity.CanonicalName);
-    private static bool IsPersonalHub(string name) => name.Equals("Pedro", StringComparison.OrdinalIgnoreCase);
+    public const string PersonalHubName = "Pedro";
+    internal static bool IsPersonalHub(string name) => name.Equals(PersonalHubName, StringComparison.OrdinalIgnoreCase);
     private static bool IsBroadPersonalQuery(string query) =>
         query.Contains("sobre mim", StringComparison.OrdinalIgnoreCase) ||
         query.Contains("sobre Pedro", StringComparison.OrdinalIgnoreCase) ||

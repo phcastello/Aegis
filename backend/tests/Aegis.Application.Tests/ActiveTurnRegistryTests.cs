@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Observability;
 using Aegis.Application.Turns;
 using Xunit;
@@ -122,6 +124,30 @@ public sealed class ActiveTurnRegistryTests
 
         Assert.Equal(TurnStatus.Completed, turn.Status);
         Assert.False(registry.IsActive(turn.TurnId));
+    }
+
+    [Fact]
+    public void ASpokenAnnouncementKeepsTheTextCompletedTurnPastTheShortGrace()
+    {
+        using var registry = CreateRegistry();
+        var conversationId = Guid.NewGuid();
+        var spoken = registry.Register(Guid.NewGuid(), conversationId);
+        var messageId = Guid.NewGuid();
+        Assert.True(registry.TryTransition(spoken.TurnId, TurnStatus.Created, TurnStatus.GeneratingText));
+        Assert.True(registry.TrySetAnnouncement(spoken.TurnId, messageId, "Vou pesquisar."));
+        Assert.True(registry.TrySetTextCompleted(spoken.TurnId, Guid.NewGuid()));
+        registry.MarkAnnouncementSpoken(conversationId, messageId);
+        spoken.TextCompletedAt = DateTimeOffset.UtcNow.AddSeconds(-60);
+
+        var silent = registry.Register(Guid.NewGuid(), Guid.NewGuid());
+        Assert.True(registry.TryTransition(silent.TurnId, TurnStatus.Created, TurnStatus.GeneratingText));
+        Assert.True(registry.TrySetTextCompleted(silent.TurnId, Guid.NewGuid()));
+        silent.TextCompletedAt = DateTimeOffset.UtcNow.AddSeconds(-60);
+
+        registry.Register(Guid.NewGuid(), Guid.NewGuid()); // registering runs the cleanup
+
+        Assert.Equal(TurnStatus.TextCompleted, spoken.Status);
+        Assert.Equal(TurnStatus.Completed, silent.Status);
     }
 
     [Fact]
@@ -253,7 +279,7 @@ public sealed class ActiveTurnRegistryTests
         var existing = registry.Register(id, conversation);
         using var cancellation = new CancellationTokenSource();
         var receipt = new VoiceGenerationReceipt(session, conversation, Guid.NewGuid(), "unrelated", null);
-        Assert.Throws<InvalidOperationException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
         Assert.Throws<ArgumentException>(() => registry.BeginVoiceGenerationHandoff(id, session, conversation));
         Assert.False(existing.Cancellation.IsCancellationRequested);
         Assert.True(registry.IsCurrent(conversation, id));
@@ -288,8 +314,8 @@ public sealed class ActiveTurnRegistryTests
         var receipt = new VoiceGenerationReceipt(session, conversation, Guid.NewGuid(), "late", null);
         using (registry.TrackPendingTurn(id, conversation, cancellation, receipt))
             Assert.True(cancellation.IsCancellationRequested);
-        Assert.Throws<InvalidOperationException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
-        Assert.Throws<InvalidOperationException>(() => registry.Register(id, conversation));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.TrackPendingTurn(id, conversation, cancellation, receipt));
+        Assert.Throws<TurnAlreadyUsedException>(() => registry.Register(id, conversation));
     }
 
     [Fact]

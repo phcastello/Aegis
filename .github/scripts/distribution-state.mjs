@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Trusted control plane. Git commits keep reservations durable and pointer changes atomic.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

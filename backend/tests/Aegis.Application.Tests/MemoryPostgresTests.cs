@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using Aegis.Application.Memory;
 using Aegis.Application.Observability;
@@ -256,6 +258,41 @@ public sealed class MemoryPostgresTests
     }
 
     [PostgresFact]
+    public Task ForgetWithClaimsSuppressesEarlierHeldSpeechInAnyConversation() => ForgetSuppressesHeldSpeechAsync(claims: true);
+
+    [PostgresFact]
+    public Task ForgetWithoutClaimsLeavesEarlierHeldSpeechUntouched() => ForgetSuppressesHeldSpeechAsync(claims: false);
+
+    private static async Task ForgetSuppressesHeldSpeechAsync(bool claims)
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var earlier = new Conversation();
+            var earlierMessage = earlier.AddMessage("user", "Speech held before the forget.");
+            var current = new Conversation();
+            var message = current.AddMessage("user", "Lembra que Pedro usa RX 6700 XT.");
+            db.Conversations.AddRange(earlier, current);
+            await db.SaveChangesAsync();
+            var clock = new FixedClock(); using var metrics = new AegisMetrics();
+            var service = new MemoryService(new MemoryStore(db), clock, metrics, automatic: new() { ClaimsEnabled = claims });
+            var record = (await service.RememberAsync("Pedro usa RX 6700 XT.", null, null,
+                new ToolExecutionContext(current.Id, message.Id, message.Content), default)).Record;
+            db.MemoryExtractionJobs.Add(new MemoryExtractionJob(earlier.Id, earlierMessage.Id, clock.GetUtcNow(), held: true));
+            await db.SaveChangesAsync();
+
+            await service.ForgetAsync(record.Id, new ToolExecutionContext(current.Id, Guid.Empty, ""), default);
+
+            var status = (await db.MemoryExtractionJobs.AsNoTracking().SingleAsync()).Status;
+            Assert.Equal(claims ? MemoryExtractionStatus.Suppressed : MemoryExtractionStatus.Held, status);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
+    [PostgresFact]
     public async Task CanonicalWritesAndTextFallbackSurviveQdrantOutage()
     {
         var schema = "memory_" + Guid.NewGuid().ToString("N");
@@ -381,6 +418,66 @@ public sealed class MemoryPostgresTests
             }
             Assert.False(await processor.ProcessNextAsync(default));
             Assert.Equal(MemoryStatus.Active, (await db.MemoryRecords.AsNoTracking().SingleAsync(x => x.Id == terminal.Id)).Status);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
+    // Six hundred newer records share one common word; the only older record matches both query words and must still be found.
+    [PostgresFact]
+    public async Task OlderRecordMatchingBothWordsSurvivesManyNewerRecordsWithOneCommonWord()
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var now = new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero);
+            db.MemoryRecords.Add(new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now.AddDays(-10)));
+            for (var i = 1; i <= 600; i++)
+                db.MemoryRecords.Add(new MemoryRecord($"Relatório número {i} do projeto da equipe.", null, null, now.AddSeconds(i)));
+            await db.SaveChangesAsync();
+            var found = await new MemoryStore(db).SearchAsync("Farol projeto", 10, now, default);
+            var record = Assert.Single(found);
+            Assert.Equal("Farol concluído no projeto da equipe.", record.Content);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
+    }
+
+    // Six hundred rows beyond the cap: the statement that was told most recently wins a tie, an import today with an old
+    // source date does not look recent, and ended, tentative and forgotten rows are kept or dropped as their state says.
+    [PostgresFact]
+    public async Task ImportedHistoryRanksByStatementDateAndKeepsStateRules()
+    {
+        var schema = "memory_" + Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(schema);
+        await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+        try
+        {
+            await db.Database.MigrateAsync();
+            var now = new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero);
+            var told = new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now.AddDays(-200));
+            told.ConfirmedByOwner(now.AddDays(-1));
+            var imported = new MemoryRecord("Farol concluído no projeto da equipe.", null, null, now);
+            imported.ConfirmedByOwner(now.AddDays(-400));
+            var ended = new MemoryRecord("Farol encerrado no projeto antigo.", null, now.AddDays(-5), now.AddDays(-300));
+            var tentative = new MemoryRecord("Farol incerto no projeto da equipe.", null, null, now.AddDays(-100),
+                new MemoryClaimAttributes(MemoryMode.Actual, MemoryCertainty.Tentative, MemoryBasis.Stated, null, null, null, null, MemoryTimePrecision.Unknown));
+            var forgotten = new MemoryRecord("Farol esquecido no projeto da equipe.", null, null, now.AddDays(-50));
+            forgotten.Forget(now);
+            db.MemoryRecords.AddRange(told, imported, ended, tentative, forgotten);
+            for (var i = 1; i <= 600; i++)
+                db.MemoryRecords.Add(new MemoryRecord($"Relatório número {i} do projeto da equipe.", null, null, now.AddSeconds(i)));
+            await db.SaveChangesAsync();
+
+            var store = new MemoryStore(db);
+            var top = Assert.Single(await store.SearchAsync("Farol projeto", 1, now, default));
+            Assert.Equal(told.Id, top.Id);
+            var all = (await store.SearchAsync("Farol projeto", 50, now, default)).Select(x => x.Id).ToHashSet();
+            Assert.Contains(tentative.Id, all);
+            Assert.DoesNotContain(ended.Id, all);
+            Assert.DoesNotContain(forgotten.Id, all);
+            Assert.Contains(ended.Id, (await store.SearchHistoricalAsync("Farol projeto", 50, default)).Select(x => x.Id));
         }
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA \"" + schema + "\" CASCADE"); }
     }

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Local pixel retouches of the owner's approved PixelLab/Pixelorama export.
 // No model, pose generation, body transforms or dependency on earlier wave art.
 import assert from 'node:assert/strict';

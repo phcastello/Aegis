@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Domain;
 
 namespace Aegis.Domain.Entities;
@@ -133,9 +135,12 @@ public sealed class PendingCalendarAction : AuditableEntity
         Touch();
     }
 
-    public void RecordPossibleExternalEffects()
+    public void RecordPossibleExternalEffects(string? updatedPayload = null)
     {
-        if (MayHaveAppliedChanges) return;
+        if (updatedPayload is not null)
+            PayloadJson = updatedPayload;
+        else if (MayHaveAppliedChanges)
+            return;
         MayHaveAppliedChanges = true;
         Touch();
     }

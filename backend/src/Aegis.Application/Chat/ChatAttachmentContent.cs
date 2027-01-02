@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text;
 using System.Text.Json;
 using Aegis.Application.Common;
@@ -21,25 +23,50 @@ public sealed partial class ChatAttachmentContent
     private int remainingText = MaxTextCharacters;
     private int remainingMedia = 24 * 1024 * 1024;
     private bool moreItems;
+    private bool hasKept;
+    private bool offersFileReader;
     private IAegisDbContext? db;
 
     public IReadOnlyList<ChatAttachment> Files { get; private init; } = [];
-    public bool OffersReader { get; private set; }
+    public bool OffersReader => offersFileReader || historicalImages.Count > 0;
     public bool OffersVideoReader { get; private set; }
 
     public static async Task<ChatAttachmentContent> PrepareAsync(IAegisDbContext db, Guid messageId,
         IReadOnlyList<ChatAttachmentRequest>? inline, IReadOnlyList<Guid>? uploadIds, CancellationToken ct,
-        IReadOnlyList<string>? links = null)
+        IReadOnlyList<string>? links = null, IReadOnlyList<ChatAttachment>? kept = null)
     {
         var fileCount = (uploadIds?.Count ?? 0) + (inline?.Count ?? 0);
         if ((long)fileCount + (links?.Count ?? 0) > ChatUploadLimits.MaxFiles)
             throw new ArgumentException($"Envie no máximo {ChatUploadLimits.MaxFiles} anexos por mensagem.");
         var linkAttachments = links?.Select((link, index) => ChatLinkAttachment.Create(messageId, fileCount + index, link)).ToArray();
-        if (uploadIds is not { Count: > 0 }) return await PrepareInlineAsync(messageId, inline, ct, linkAttachments);
+        if (uploadIds is not { Count: > 0 })
+            return await (await PrepareInlineAsync(messageId, inline, ct, linkAttachments)).WithKeptAsync(db, kept, ct);
         if (inline is { Count: > 0 }) throw new ArgumentException("Envie arquivos carregados ou anexos em linha em uma mensagem.");
         var files = await db.ResolveChatUploadsAsync(messageId, uploadIds, ct);
+        foreach (var file in files.Where(file => AttachmentImagePreview.IsRaster(file.ContentType)))
+            ChatImageTooLargeException.ThrowIfTooLarge(file.FileName, file.Width, file.Height);
         if (linkAttachments is not null) files.AddRange(linkAttachments);
-        return await FromStoredAsync(db, files, ct);
+        return await (await FromStoredAsync(db, files, ct)).WithKeptAsync(db, kept, ct);
+    }
+
+    // An edit keeps the replaced message's files: the model reads them after the replacement's own files.
+    public async Task<ChatAttachmentContent> WithKeptAsync(IAegisDbContext database, IReadOnlyList<ChatAttachment>? kept,
+        CancellationToken ct)
+    {
+        if (kept is not { Count: > 0 }) return this;
+        hasKept = true;
+        for (int i = 0; i < kept.Count; i++)
+        {
+            var file = kept[i];
+            if (file.ContentType == ChatLinkAttachment.ContentType && file.Upload is null)
+            {
+                AddLink(file);
+                continue;
+            }
+            await using var stream = await database.OpenAttachmentContentAsync(file, ct);
+            await AddFileAsync(Files.Count + i, [], file.FileName, stream, file.SizeBytes, null, ct, file.Width, file.Height);
+        }
+        return this;
     }
 
     public static ChatAttachmentContent Prepare(Guid messageId, IReadOnlyList<ChatAttachmentRequest>? uploads) =>
@@ -68,6 +95,7 @@ public sealed partial class ChatAttachmentContent
             catch (FormatException) { throw new ArgumentException($"Conteúdo inválido em {name}."); }
             if (data.Length == 0 || data.Length > remaining) throw new ArgumentException("Tamanho inválido para envio em linha.");
             remaining -= data.Length;
+            if (ImageSize.Parse(data) is { } imageSize) ChatImageTooLargeException.ThrowIfTooLarge(name, imageSize.Width, imageSize.Height);
             using var stream = new MemoryStream(data, false);
             var type = await content.AddFileAsync(files.Count, [], name, stream, data.Length, null, ct);
             files.Add(new ChatAttachment(messageId, files.Count, name, type, data));
@@ -93,7 +121,7 @@ public sealed partial class ChatAttachmentContent
                 continue;
             }
             await using var stream = await db.OpenAttachmentContentAsync(file, ct);
-            var type = await content.AddFileAsync(i, [], file.FileName, stream, file.SizeBytes, null, ct);
+            var type = await content.AddFileAsync(i, [], file.FileName, stream, file.SizeBytes, null, ct, file.Width, file.Height);
             if (file.Upload is not null) file.SetContentType(type);
         }
         return content;
@@ -107,13 +135,20 @@ public sealed partial class ChatAttachmentContent
 
     public PromptBuildResult Apply(PromptBuildResult prompt, string question)
     {
-        if (Files.Count == 0) return prompt;
+        if (Files.Count == 0 && !hasKept && historicalImages.Count == 0) return prompt;
         var input = prompt.InputItems.ToList();
-        var position = input.FindLastIndex(item => item.TryGetProperty("role", out var role) && role.GetString() == "user" &&
-            item.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == question);
-        if (position < 0) input.Add(UserInput(question));
-        else input[position] = UserInput(question);
-        var guidance = JsonSerializer.SerializeToElement(new { role = "developer", content = Guidance });
+        if (Files.Count > 0 || hasKept)
+        {
+            var position = input.FindLastIndex(item => item.TryGetProperty("role", out var role) && role.GetString() == "user" &&
+                item.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == question);
+            if (position < 0) input.Add(UserInput(question));
+            else input[position] = UserInput(question);
+        }
+        var guidance = JsonSerializer.SerializeToElement(new
+        {
+            role = "developer",
+            content = historicalImages.Count == 0 ? Guidance : Guidance + " " + HistoricalImageGuidance
+        });
         input.Add(guidance);
         if (OffersVideoReader)
             input.Add(JsonSerializer.SerializeToElement(new { role = "developer", content = AttachmentVideoTool.Guidance }));
@@ -144,13 +179,23 @@ public sealed partial class ChatAttachmentContent
     }
 
     public static async Task<ChatAttachmentContent> ForFollowUpAsync(IAegisDbContext db, Guid conversationId,
-        IEnumerable<ChatMessage> history, string question, CancellationToken ct)
+        IEnumerable<ChatMessage> history, string question, CancellationToken ct, ChatAttachmentContent? current = null)
     {
-        if (!history.Any()) return new();
+        if (!history.Any()) return current ?? new();
         var index = await db.GetAttachmentIndexAsync(conversationId, ct);
-        if (index.Count == 0) return new();
+        if (index.Count == 0) return current ?? new();
         var turns = history.Where(m => m.Role == ChatRoles.User || m.Role == ChatRoles.Assistant && index.Contains(m.Id))
             .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).ToArray();
+        var content = current is not null && (current.Files.Count > 0 || current.hasKept) ? current : await SelectPreviewAsync(db, index, turns, question, ct);
+        content.historicalImages = turns.SelectMany(turn => index[turn.Id].Where(file => IsHistoricalImageType(file.ContentType))
+            .Select(file => new HistoricalImage(turn.Id, file, turn.CreatedAt))).ToArray();
+        content.db ??= db;
+        return content;
+    }
+
+    private static async Task<ChatAttachmentContent> SelectPreviewAsync(IAegisDbContext db,
+        ILookup<Guid, ChatAttachmentResponse> index, IReadOnlyList<ChatMessage> turns, string question, CancellationToken ct)
+    {
         var mentioned = turns.FirstOrDefault(m => index[m.Id].Any(file => question.Contains(file.FileName, StringComparison.OrdinalIgnoreCase)));
         var videoQuestion = new[] { "vídeo", "video", "gravação" }.Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
         var recentVideo = videoQuestion
@@ -161,10 +206,15 @@ public sealed partial class ChatAttachmentContent
         var recentLink = linkQuestion
             ? turns.FirstOrDefault(m => index[m.Id].Any(file => file.LinkUrl is not null))
             : null;
+        var imageQuestion = new[] { "foto", "imagem", "captura de tela", "print" }
+            .Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
+        var recentImage = imageQuestion
+            ? turns.FirstOrDefault(m => index[m.Id].Any(file => IsHistoricalImageType(file.ContentType)))
+            : null;
         var attachmentQuestion = new[] { "anexo", "arquivo", "foto", "imagem", "documento", "pdf", "zip", "planilha", "link", "url" }
             .Any(word => question.Contains(word, StringComparison.OrdinalIgnoreCase));
         // Preserve immediate follow-ups ("e o horário?") without resending private media indefinitely.
-        var relevant = mentioned ?? recentVideo ?? recentLink ??
+        var relevant = mentioned ?? recentVideo ?? recentLink ?? recentImage ??
             (attachmentQuestion ? turns : turns.Take(2)).FirstOrDefault(m => index.Contains(m.Id));
         if (relevant is null) return new();
         var files = await db.GetMessageAttachmentsAsync(relevant.Id, ct);
@@ -203,7 +253,7 @@ public sealed partial class ChatAttachmentContent
     }
 
     private async Task<string> AddFileAsync(int fileIndex, int[] path, string name, Stream stream, long size,
-        Func<Stream>? reopen, CancellationToken ct)
+        Func<Stream>? reopen, CancellationToken ct, int? width = null, int? height = null)
     {
         ct.ThrowIfCancellationRequested();
         var item = new Item(items.Count + 1, fileIndex, path, name, size);
@@ -220,6 +270,13 @@ public sealed partial class ChatAttachmentContent
         await stream.ReadExactlyAsync(sample, ct);
         var type = Identify(name, sample);
         item.Type = type;
+        // Stored over-limit pictures stay out of the request, so one of them cannot fail every later message.
+        if (item.IsImage && ChatUploadLimits.ExceedsImageSide(width, height))
+        {
+            item.Unavailable = ImageUnavailable;
+            MarkPartial(item, item.Unavailable);
+            return type;
+        }
         if (IsVideoType(type))
         {
             if (path.Length == 0)
@@ -312,6 +369,12 @@ public sealed partial class ChatAttachmentContent
             var bytes = new byte[(int)size];
             await data.ReadExactlyAsync(bytes, ct);
             if (data.ReadByte() != -1) throw new InvalidDataException();
+            if (item.IsImage && ImageSize.Parse(bytes) is { } header && ChatUploadLimits.ExceedsImageSide(header.Width, header.Height))
+            {
+                item.Unavailable = ImageUnavailable;
+                MarkPartial(item, item.Unavailable);
+                return type;
+            }
             remainingMedia -= (int)size;
             var uri = $"data:{type};base64,{Convert.ToBase64String(bytes)}";
             if (item.IsOffice)
@@ -336,12 +399,13 @@ public sealed partial class ChatAttachmentContent
         return type;
     }
 
+    private const string ImageUnavailable = "A imagem existe, mas não pôde ser aberta: passa de 8000 px em um dos lados.";
     private int archiveMediaPreviews;
     private static bool Show(Item item) => item.Path.Length == 0 || item.Id <= 110;
 
     private void MarkPartial(Item item, string message)
     {
-        OffersReader = true;
+        offersFileReader = true;
         if (Show(item)) Text($"Arquivo #{item.Id} ({item.Name}, {item.Size} bytes): {message}");
         else if (!moreItems)
         {

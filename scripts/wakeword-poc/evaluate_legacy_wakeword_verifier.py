@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Apply the frozen verifier to previously recorded Strong legacy events.
 
 No additional detector selection, model change or private audio upload occurs.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Chat;
 using Aegis.Application.Common;
 using Aegis.Application.Llm;
@@ -13,7 +15,7 @@ namespace Aegis.Api.Controllers;
 
 [ApiController]
 [Route("api/chat")]
-public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger) : ControllerBase
+public sealed class ChatController(IChatService chatService, IVoiceService voiceService, ILogger<ChatController> logger, IDetachedChatTurns? detachedTurns = null, IAnswerWork? answerWork = null) : ControllerBase
 {
     private const string FriendlyFailureMessage = "Tive um problema para responder agora. Tenta de novo em alguns segundos.";
 
@@ -37,6 +39,18 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         {
             var response = await chatService.SendMessageAsync(request, cancellationToken);
             return response is null ? NoContent() : Ok(response);
+        }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplaceMessageId))
+        {
+            return BadRequest(new { code = "invalid_message_edit", error = ChatMessageEdit.InvalidText });
+        }
+        catch (TurnAlreadyUsedException)
+        {
+            return Conflict(new { code = "turn_already_used", error = TurnAlreadyUsedException.TurnAlreadyUsedText });
+        }
+        catch (ChatImageTooLargeException exception)
+        {
+            return BadRequest(new { code = ChatUploadLimits.ImageTooLargeCode, error = exception.Message });
         }
         catch (ArgumentException exception)
         {
@@ -90,16 +104,23 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
 
         // Establish profiling in the consumer, outside the async iterator. Its
         // execution context then flows into every MoveNext, including after yield.
-        using var profile = TurnLatencyProfile.Begin(turnId, logger);
+        var latencyDetail = Request.Headers["X-Aegis-Latency-Detail"] == "1";
+        using var profile = TurnLatencyProfile.Begin(turnId, logger, capture: latencyDetail);
         Response.ContentType = "application/x-ndjson";
         Response.Headers.CacheControl = "no-cache";
         Response.Headers.Append("X-Accel-Buffering", "no");
 
         try
         {
-            await foreach (var streamEvent in chatService.StreamMessageAsync(request, cancellationToken))
+            // Typed turns outlive this connection; hands-free turns keep their direct stream.
+            var events = request.IsHandsFree || detachedTurns is null
+                ? chatService.StreamMessageAsync(request, cancellationToken).TrackAnswerWork(answerWork, turnId, Aegis.Application.Tools.ResearchTimeLimit.SafetyBound, AnswerWorkEnd.Spoken, cancellationToken)
+                : RelayDetachedAsync(detachedTurns, request, cancellationToken);
+            await foreach (var streamEvent in events)
             {
-                await WriteStreamEventAsync(streamEvent, cancellationToken);
+                await WriteStreamEventAsync(
+                    latencyDetail && streamEvent.Type == "done" ? streamEvent with { Latency = TurnLatencyProfile.Snapshot() } : streamEvent,
+                    cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -109,6 +130,14 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         catch (ConversationNotFoundException exception)
         {
             await WriteStreamErrorAsync(exception.Message, "conversation_not_found", StatusCodes.Status404NotFound, cancellationToken);
+        }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplaceMessageId) && !Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(ChatMessageEdit.InvalidText, "invalid_message_edit", StatusCodes.Status400BadRequest, cancellationToken);
+        }
+        catch (ArgumentException exception) when (exception.ParamName == nameof(SendMessageRequest.ReplyToMessageId) && !Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(exception.Message, "invalid_message_reply", StatusCodes.Status400BadRequest, cancellationToken);
         }
         catch (ArgumentException exception) when (
             (request.InterruptedGeneration is not null || request.InterruptionReceipt.HasValue || request.ResearchJobId.HasValue) &&
@@ -124,9 +153,17 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             logger.LogWarning(exception, "Chat stream model request failed.");
             await WriteStreamErrorAsync(exception.Message, "model_unavailable", StatusCodes.Status502BadGateway, cancellationToken);
         }
+        catch (ChatImageTooLargeException exception) when (!Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(exception.Message, ChatUploadLimits.ImageTooLargeCode, StatusCodes.Status400BadRequest, cancellationToken);
+        }
         catch (ArgumentException exception) when (request.HasAttachments && !Response.HasStarted)
         {
             await WriteStreamErrorAsync(exception.Message, "invalid_attachment", StatusCodes.Status400BadRequest, cancellationToken);
+        }
+        catch (TurnAlreadyUsedException) when (!Response.HasStarted)
+        {
+            await WriteStreamErrorAsync(TurnAlreadyUsedException.TurnAlreadyUsedText, "turn_already_used", StatusCodes.Status409Conflict, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -134,6 +171,10 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             await WriteStreamErrorAsync(FriendlyFailureMessage, "chat_failed", StatusCodes.Status500InternalServerError, cancellationToken);
         }
     }
+
+    /// <summary>The server's own list of answers being produced; a phone reconciles its status notification with it.</summary>
+    [HttpGet("answer-work")]
+    public IActionResult AnswerWork() => Ok((answerWork?.Active() ?? []).Select(w => new { id = w.Id, conversationId = w.ConversationId, phase = w.Phase }));
 
     [HttpDelete("turns/{turnId:guid}")]
     public async Task<ActionResult<CancelTurnResult>> CancelTurn(
@@ -163,7 +204,16 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             return NotFound(new { error = $"Conversation '{conversationId}' was not found." });
         }
 
-        return Ok(conversation);
+        return Ok(detachedTurns is null ? conversation : conversation with { RunningTurnIds = detachedTurns.RunningTurnIds(conversationId) });
+    }
+
+    [HttpGet("conversations/primary")]
+    public async Task<IActionResult> GetPrimaryConversation([FromServices] IPrimaryConversation primary,
+        CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var conversationId = await primary.GetOrCreateAsync(cancellationToken);
+        return Ok(new { conversationId });
     }
 
     [HttpGet("messages/{assistantMessageId:guid}/memory-activity")]
@@ -176,12 +226,36 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
 
     [HttpGet("messages/{messageId:guid}/attachments/{attachmentId:guid}")]
     public async Task<IActionResult> GetAttachment(Guid messageId, Guid attachmentId,
-        [FromServices] IAegisDbContext database, CancellationToken cancellationToken, [FromQuery] bool inline = false)
+        [FromServices] IAegisDbContext database, CancellationToken cancellationToken, [FromQuery] bool inline = false,
+        [FromQuery] bool preview = false)
     {
         var file = await database.GetAttachmentAsync(messageId, attachmentId, cancellationToken);
         if (file is null) return NotFound();
-        Response.Headers.CacheControl = "private, no-store";
         Response.Headers.XContentTypeOptions = "nosniff";
+        if (preview)
+        {
+            if (!AttachmentImagePreview.IsRaster(file.ContentType)) return StatusCode(StatusCodes.Status415UnsupportedMediaType);
+            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            if (AttachmentImagePreview.Cached(file.Id) is { } made) return File(made, AttachmentImagePreview.PreviewContentType);
+            await using var source = await database.OpenAttachmentContentAsync(file, cancellationToken);
+            if (file.Width is null)
+            {
+                // Older images get their size the first time a preview is asked for.
+                if (await ImageSize.ReadAsync(source, file.SizeBytes, cancellationToken) is var (width, height))
+                    await database.SetAttachmentImageSizeAsync(file.Id, width, height, cancellationToken);
+                source.Position = 0;
+            }
+            var bytes = await AttachmentImagePreview.CreateAsync(source, file.SizeBytes, cancellationToken);
+            if (bytes is null) { Response.Headers.CacheControl = "private, no-store"; return NotFound(); }
+            AttachmentImagePreview.Remember(file.Id, bytes);
+            return File(bytes, AttachmentImagePreview.PreviewContentType);
+        }
+        if (inline && AttachmentImagePreview.IsRaster(file.ContentType))
+        {
+            Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return File(await database.OpenAttachmentContentAsync(file, cancellationToken), file.ContentType);
+        }
+        Response.Headers.CacheControl = "private, no-store";
         var stream = await database.OpenAttachmentContentAsync(file, cancellationToken);
         if (inline)
         {
@@ -258,6 +332,8 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         Guid conversationId,
         CancellationToken cancellationToken)
     {
+        // A running answer must not be saved into a conversation that is being deleted.
+        if (detachedTurns is not null) await detachedTurns.CancelConversationAsync(conversationId, cancellationToken);
         var deleted = await chatService.DeleteConversationAsync(conversationId, cancellationToken);
         if (!deleted)
         {
@@ -265,6 +341,29 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
         }
 
         return NoContent();
+    }
+
+    private static async IAsyncEnumerable<ChatStreamEvent> RelayDetachedAsync(
+        IDetachedChatTurns detachedTurns,
+        SendMessageRequest request,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var turn = detachedTurns.Start(request);
+        // Leaving this loop (a dropped connection) leaves the turn running on the server.
+        var read = false;
+        try
+        {
+            await foreach (var streamEvent in turn.Events.ReadAllAsync(cancellationToken))
+            {
+                yield return streamEvent;
+            }
+            read = true;
+        }
+        finally
+        {
+            if (!read) turn.Leave();
+        }
+        await turn.Completion;
     }
 
     private async Task WriteStreamEventAsync(object streamEvent, CancellationToken cancellationToken)

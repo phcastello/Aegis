@@ -43,7 +43,8 @@ Texto final vazio encerra sem conversa, evitando interpretar silêncio como aç�
 
 Contrato atual ElevenLabs `/v1/speech-to-text/realtime`, modelo
 `scribe_v2_realtime`, `audio_format=pcm_16000`, `commit_strategy=manual`,
-`no_verbatim=false`, `language_code=pt`. Não há revisão ou reformulação por LLM.
+`no_verbatim=true`, `language_code=pt`. A [limpeza da fala](../provedores-ia.md#transcrição-de-voz)
+passou a ser feita pelo próprio Scribe após os testes originais da v0.8.0.
 A sessão deve confirmar 16 kHz, modelo correto e commit manual. A conta real
 confirma manual por `config.vad_commit_strategy=false`; também se aceita a
 representação explícita `config.commit_strategy="manual"`. VAD remoto habilitado

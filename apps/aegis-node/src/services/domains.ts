@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { invoke } from '@tauri-apps/api/core';
 export interface RecurrenceRule { frequency: 'daily' | 'weekly' | 'monthly'; interval: number; localTime: string; startDate: string; weekdays?: number[]; monthDay?: number; lastDay?: boolean; untilDate?: string; count?: number }
 export type DeliveryPolicy = 'allEligible' | 'bestAvailable';
@@ -24,9 +26,9 @@ export interface MapConfig { tileUrl: string | null; attribution: string; geocod
 export interface SearchResult { name: string; latitude: number; longitude: number }
 type Operation<T extends string> = <R>(operation: T, payload?: object, id?: string) => Promise<R>;
 function domain<T extends string>(command: string): Operation<T> { return (operation, payload, id) => invoke(command, { operation, ...(id ? { id } : {}), ...(payload ? { payload } : {}) }); }
-export const remindersApi = domain<'list' | 'create' | 'update' | 'cancel' | 'action' | 'seriesCreate' | 'seriesUpdate' | 'seriesPause' | 'seriesResume' | 'seriesSkip' | 'seriesCancel'>('node_reminders');
+export const remindersApi = domain<'list' | 'create' | 'update' | 'cancel' | 'action' | 'spokenOpportunity' | 'spokenStatus' | 'claimSpoken' | 'spokenPreference' | 'spokenTest' | 'seriesCreate' | 'seriesUpdate' | 'seriesPause' | 'seriesResume' | 'seriesSkip' | 'seriesCancel'>('node_reminders');
 export const placesApi = domain<'list' | 'create' | 'update' | 'remove' | 'search' | 'config'>('node_places');
-export const locationApi = domain<'settings' | 'current' | 'permissions' | 'requestPermission' | 'configureNode' | 'selectSource'>('node_location');
+export const locationApi = domain<'settings' | 'current' | 'permissions' | 'requestPermission' | 'configureNode' | 'selectSource' | 'homeNetworkStatus' | 'saveHomeNetwork' | 'removeHomeNetwork' | 'clearHomeNetwork' | 'setHomeQuietHours'>('node_location');
 export const geofencesApi = domain<'list' | 'create' | 'update' | 'pause' | 'resume' | 'cancel' | 'sync' | 'diagnostics' | 'verifyPresence'>('node_geofences');
 export function dateLabel(value?: string | null): string { if (!value) return 'Ainda não definido'; const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Data indisponível' : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
 export function localInput(value: string) { const date = new Date(value); if (Number.isNaN(date.getTime())) return ''; return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}T${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`; }

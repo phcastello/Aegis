@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Api.Nodes.Transport;
 public sealed class NodeTransportOptions
 {

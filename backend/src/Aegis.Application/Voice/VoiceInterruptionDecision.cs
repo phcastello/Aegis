@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Chat;
 using Aegis.Application.Common;
 using Aegis.Application.Models;
@@ -71,7 +73,7 @@ public sealed class VoiceInterruptionReceipts(TimeProvider clock)
 }
 
 public sealed class VoiceInterruptionDecisionService(IAegisModelClient model, IActiveTurnRegistry turns,
-    IAegisDbContext db, VoiceInterruptionReceipts receipts)
+    IAegisDbContext db, VoiceInterruptionReceipts receipts, Memory.MemoryService? memory = null)
 {
     public const string ToolName = "classify_voice_interruption";
     private const string Guidance =
@@ -114,6 +116,9 @@ public sealed class VoiceInterruptionDecisionService(IAegisModelClient model, IA
             throw new ConversationNotFoundException(request.ConversationId.Value);
 
         var history = conversation?.Messages.OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToArray() ?? [];
+        // Memory section 8: a forgotten message reaches no model, the classifier included.
+        var excluded = memory is null || history.Length == 0 ? new HashSet<Guid>()
+            : await memory.FindContextExcludedAsync(history.Select(m => m.Id).ToArray(), ct);
         string? playback = null;
         if (request.InterruptedPlayback is { } cursor)
         {
@@ -121,15 +126,15 @@ public sealed class VoiceInterruptionDecisionService(IAegisModelClient model, IA
             VoicePlaybackContext.Attach(provisional, cursor, history);
             if (provisional.MetadataJson is null)
                 throw new ArgumentException("A posição de reprodução não corresponde à resposta.");
-            playback = VoicePlaybackContext.Describe(history, provisional);
+            playback = VoicePlaybackContext.Describe(history.Where(message => !excluded.Contains(message.Id)).ToArray(), provisional);
         }
 
-        var previousUser = prior?.Ignored == true ? null :
+        var previousUser = prior?.Ignored == true || (prior is not null && excluded.Contains(prior.UserMessageId)) ? null :
             prior?.Content ?? request.InterruptedGeneration?.PreviousContent ??
-            history.LastOrDefault(message => message.Role == ChatRoles.User)?.Content;
+            history.LastOrDefault(message => message.Role == ChatRoles.User && !excluded.Contains(message.Id))?.Content;
         var previousAssistant = researchAnswer ?? (request.InterruptedPlayback is { } position
-            ? history.FirstOrDefault(message => message.Id == position.AssistantMessageId)?.Content
-            : history.LastOrDefault(message => message.Role == ChatRoles.Assistant)?.Content);
+            ? history.FirstOrDefault(message => message.Id == position.AssistantMessageId && !excluded.Contains(message.Id))?.Content
+            : history.LastOrDefault(message => message.Role == ChatRoles.Assistant && !excluded.Contains(message.Id))?.Content);
         var input = JsonSerializer.Serialize(new
         {
             falaAtual = request.Content,
@@ -144,7 +149,7 @@ public sealed class VoiceInterruptionDecisionService(IAegisModelClient model, IA
             JsonSerializer.SerializeToElement(new { role = "user", content = input })
         };
         var completion = await model.RespondWithToolsAsync(new ModelToolRequest(
-            new ModelRequest(Guidance, input), [Definition], MaxIterations: 1, InputItems: messages), ct);
+            new ModelRequest(Guidance, input, Voice: true) { Use = "voice_judge" }, [Definition], MaxIterations: 1, InputItems: messages), ct);
         if (completion.ToolCalls.Count != 1 || completion.ToolCalls[0] is not { Name: ToolName } call ||
             call.Arguments.ValueKind != JsonValueKind.Object || !call.Arguments.TryGetProperty("disposition", out var value) ||
             value.ValueKind != JsonValueKind.String)

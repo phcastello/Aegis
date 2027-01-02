@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import type {
   ChatAttachment,
   ChatStreamHandlers,
@@ -16,6 +18,7 @@ import type {
   TranscriptionStatus
 } from '../types/chat';
 
+import type { ChatModelSaveResult, ChatModelSettings } from './chatModelSettings';
 import { clientEnvironment } from './clientEnvironment';
 import { parseWebResearchSourceCounts } from './streamTextPresentation';
 
@@ -90,7 +93,7 @@ export async function sendMessageStream(
       message = response.statusText || message;
     }
 
-    throw new Error(message);
+    throw new AegisApiError(message, response.status);
   }
 
   const reader = response.body.getReader();
@@ -106,6 +109,7 @@ export async function sendMessageStream(
     const event = JSON.parse(line) as {
       type?: string;
       conversationId?: string;
+      userMessageId?: string;
       turnId?: string;
       content?: string;
       messageId?: string;
@@ -124,7 +128,7 @@ export async function sendMessageStream(
     switch (event.type) {
       case 'conversation':
         if (event.turnId && event.conversationId) {
-          handlers.onConversation(event.turnId, event.conversationId);
+          handlers.onConversation(event.turnId, event.conversationId, event.userMessageId);
         }
         break;
       case 'token':
@@ -148,6 +152,9 @@ export async function sendMessageStream(
         if (event.turnId && sources.length) handlers.onWebResearchSources?.(event.turnId, sources);
         break;
       }
+      case 'announcement':
+        if (event.turnId && event.assistantMessageId) handlers.onAnnouncement?.(event.turnId, event.assistantMessageId);
+        break;
       case 'done':
         if (event.turnId && event.conversationId && (event.assistantMessageId || event.messageId)) {
           receivedDone = true;
@@ -195,8 +202,8 @@ export async function sendMessageStream(
   }
 }
 
-export async function cancelTurn(turnId: string): Promise<void> {
-  await requestJson<void>(`/api/chat/turns/${encodeURIComponent(turnId)}`, { method: 'DELETE' });
+export async function cancelTurn(turnId: string, signal?: AbortSignal): Promise<void> {
+  await requestJson<void>(`/api/chat/turns/${encodeURIComponent(turnId)}`, { method: 'DELETE', signal });
 }
 
 export async function getHealth(signal?: AbortSignal): Promise<boolean | null> {
@@ -303,6 +310,12 @@ export async function getConversation(conversationId: string): Promise<Conversat
   return requestJson<Conversation>(`/api/chat/conversations/${conversationId}`, { cache: 'no-store' });
 }
 
+export async function getPrimaryConversation(signal: AbortSignal): Promise<string | null> {
+  const target = await requestJson<{ conversationId?: string }>('/api/chat/conversations/primary', { cache: 'no-store', signal });
+  const id = target?.conversationId;
+  return typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+}
+
 export function getMemoryActivity(assistantMessageId: string, signal?: AbortSignal): Promise<MemoryActivitySnapshot> {
   return requestJson<MemoryActivitySnapshot>(`/api/chat/messages/${encodeURIComponent(assistantMessageId)}/memory-activity`, {
     cache: 'no-store', signal
@@ -351,3 +364,11 @@ export function getProactiveMessages(id: string, after: number, signal?: AbortSi
   return requestJson(`/api/chat/conversations/${encodeURIComponent(id)}/proactive-messages?after=${after}`, { signal });
 }
 export function markProactiveRead(id: string, sequence: number): Promise<void> { return requestJson(`/api/chat/conversations/${encodeURIComponent(id)}/proactive-read`, { method: 'POST', body: JSON.stringify({ sequence }) }); }
+
+export function getChatModelSettings(signal?: AbortSignal): Promise<ChatModelSettings> {
+  return requestJson<ChatModelSettings>('/api/chat/model-settings', { cache: 'no-store', signal });
+}
+
+export function saveChatModelSettings(input: { model: string; reasoningEffort: string; revision: string }): Promise<ChatModelSaveResult> {
+  return requestJson<ChatModelSaveResult>('/api/chat/model-settings', { method: 'PUT', body: JSON.stringify(input) });
+}

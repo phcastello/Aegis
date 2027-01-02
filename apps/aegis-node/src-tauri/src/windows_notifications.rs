@@ -1,8 +1,11 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Real Windows toast actions use a registered URI activation and a native durable outbox.
-//! URIs contain an opaque local ActionId only. Credentials and interaction tokens stay native.
+//! Reminder-action URIs contain only an opaque local ActionId. Credentials and interaction tokens stay native.
 use crate::node_notification::{
-    AndroidDiagnosticCode as Diagnostic, NotificationCommand, NotificationResult,
-    NotificationStatus, ReminderNotificationInput, ReminderWithdrawInput,
+    AndroidDiagnosticCode as Diagnostic, ConversationNotificationDestination,
+    ConversationNotificationInput, NotificationCommand, NotificationResult, NotificationStatus,
+    ReminderNotificationInput, ReminderWithdrawInput,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
@@ -14,12 +17,15 @@ use windows::{
     Foundation::{DateTime, IReference, PropertyValue},
     Win32::System::Com::CoIncrementMTAUsage,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+    Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_ACCEPTS_NOTIFICATIONS,
+        QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    },
     UI::Notifications::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
 };
 static PRESENTATION_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static CONVERSATION_OPEN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 static OPEN: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
 static WAKE: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
 static IDENTITY_BOOTSTRAPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -27,6 +33,7 @@ const TOAST_ACTIVATOR_CLSID: &str = "{D8B06B09-79F3-42D2-9B58-542E8694CE97}";
 const PENDING_ACTION_TAG: &str = "reminder-actions-pending";
 const SYSTEM_TOAST_GROUP: &str = "aegis-system";
 const PENDING_FEEDBACK_KEY: &str = "pendingFeedbackActionId";
+const CONVERSATION_URI: &str = "aegis-reminder://conversation/";
 // windows-core caches agile activation factories for the process lifetime. Keep
 // their MTA alive when the last temporary worker's balanced RoUninitialize runs.
 // The process owns this one cookie, as windows-core's automatic MTA fallback does;
@@ -479,12 +486,13 @@ pub fn show(app: &AppHandle, command: &NotificationCommand) -> NotificationResul
                 group(input.reminder_id),
             )
         } else if command.capability == "conversation.notify" {
-            let input: crate::node_notification::ConversationNotificationInput =
+            let input: ConversationNotificationInput =
                 serde_json::from_value(command.input.clone()).map_err(|_| ())?;
+            let launch = conversation_launch(input.destination());
             (
                 input.title,
                 input.body,
-                format!("aegis-reminder://conversation/{}", input.conversation_id),
+                launch,
                 String::new(),
                 command.command_id.simple().to_string(),
                 "conversation".into(),
@@ -590,27 +598,37 @@ fn withdraw_locked(app: &AppHandle, id: uuid::Uuid, generation: u64) -> Result<(
     }
     Ok(())
 }
-pub fn consume_conversation_open() -> Option<String> {
-    CONVERSATION_OPEN
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .ok()?
-        .take()
+fn conversation_launch(target: ConversationNotificationDestination) -> String {
+    match target.message_id {
+        Some(message_id) => format!("{CONVERSATION_URI}{}/{message_id}", target.conversation_id),
+        None => format!("{CONVERSATION_URI}{}", target.conversation_id),
+    }
 }
+
+fn parse_conversation_launch(uri: &str) -> Option<ConversationNotificationDestination> {
+    fn parse_id(raw: &str) -> Option<uuid::Uuid> {
+        let id = uuid::Uuid::parse_str(raw).ok()?;
+        (!id.is_nil() && id.to_string() == raw).then_some(id)
+    }
+
+    let raw = uri.strip_prefix(CONVERSATION_URI)?;
+    let (conversation_id, message_id) = match raw.split_once('/') {
+        Some((conversation_id, message_id)) => {
+            (parse_id(conversation_id)?, Some(parse_id(message_id)?))
+        }
+        None => (parse_id(raw)?, None),
+    };
+    Some(ConversationNotificationDestination {
+        conversation_id,
+        message_id,
+    })
+}
+
 pub fn activate(app: &AppHandle, args: &[String]) -> bool {
-    if let Some(uri) = args
-        .iter()
-        .find(|v| v.starts_with("aegis-reminder://conversation/"))
-    {
-        let raw = uri.trim_start_matches("aegis-reminder://conversation/");
-        if let Ok(id) = uuid::Uuid::parse_str(raw) {
-            if !id.is_nil() && id.to_string() == raw && bind_scope(app).ok().flatten().is_some() {
-                *CONVERSATION_OPEN
-                    .get_or_init(|| std::sync::Mutex::new(None))
-                    .lock()
-                    .unwrap() = Some(raw.to_owned());
-                crate::native_notifications::open(app);
-                let _ = app.emit("aegis-conversation-open", json!({"conversationId":raw}));
+    if let Some(uri) = args.iter().find(|v| v.starts_with(CONVERSATION_URI)) {
+        if let Some(target) = parse_conversation_launch(uri) {
+            if bind_scope(app).ok().flatten().is_some() {
+                crate::native_notifications::activate_conversation(app, target);
                 return true;
             }
         }
@@ -914,6 +932,79 @@ pub fn granted(app: &AppHandle) -> bool {
     .is_some_and(|s| s == NotificationSetting::Enabled)
 }
 
+pub fn focus_allows_announcement() -> bool {
+    use windows::{Foundation::Metadata::ApiInformation, UI::Shell::FocusSessionManager};
+
+    let Ok(_apartment) = Apartment::enter() else {
+        return false;
+    };
+    let active =
+        ApiInformation::IsTypePresent(&HSTRING::from("Windows.UI.Shell.FocusSessionManager"))
+            .and_then(|present| {
+                if present {
+                    FocusSessionManager::IsSupported()
+                } else {
+                    Ok(false)
+                }
+            })
+            .and_then(|supported| {
+                if supported {
+                    FocusSessionManager::GetDefault()?.IsFocusActive()
+                } else {
+                    Ok(false)
+                }
+            });
+    active.is_ok_and(|active| !active)
+}
+
+fn shell_requires_playing_media(state: QUERY_USER_NOTIFICATION_STATE) -> Option<bool> {
+    match state {
+        QUNS_ACCEPTS_NOTIFICATIONS => Some(false),
+        // The Shell can mark full-screen viewing as busy. An independent
+        // playing-media sample is required before treating that as activity.
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN => Some(true),
+        _ => None,
+    }
+}
+
+pub fn reminder_output_requires_media(app: &AppHandle, private_only: bool) -> Option<bool> {
+    use windows::Win32::{
+        Media::Audio::{
+            eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        },
+        System::Com::{CoCreateInstance, CLSCTX_ALL},
+    };
+
+    let requires_media =
+        shell_requires_playing_media(unsafe { SHQueryUserNotificationState() }.ok()?)?;
+    let _apartment = Apartment::enter().ok()?;
+    let setting = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
+        app.config().identifier.as_str(),
+    ))
+    .and_then(|notifier| notifier.Setting());
+    if !setting.is_ok_and(|state| state == NotificationSetting::Enabled) {
+        return None;
+    }
+    let device = unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
+    };
+    let device = device.ok()?;
+    if private_only && !crate::desktop_private_speech::private_windows_device(&device) {
+        return None;
+    }
+    let volume = unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) };
+    volume
+        .is_ok_and(|endpoint| unsafe {
+            endpoint.GetMute().is_ok_and(|muted| !muted.as_bool())
+                && endpoint
+                    .GetMasterVolumeLevelScalar()
+                    .is_ok_and(|level| level > 0.0)
+        })
+        .then_some(requires_media)
+}
+
 pub fn enqueue_ui(
     app: &AppHandle,
     id: &str,
@@ -1004,6 +1095,56 @@ pub fn request_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_windows_shell_requires_current_media_for_spoken_reminders() {
+        use windows::Win32::UI::Shell::{
+            QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+        };
+
+        assert_eq!(
+            shell_requires_playing_media(QUNS_ACCEPTS_NOTIFICATIONS),
+            Some(false)
+        );
+        assert_eq!(shell_requires_playing_media(QUNS_BUSY), Some(true));
+        assert_eq!(
+            shell_requires_playing_media(QUNS_RUNNING_D3D_FULL_SCREEN),
+            Some(true)
+        );
+        for state in [QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME] {
+            assert_eq!(shell_requires_playing_media(state), None);
+        }
+    }
+
+    #[test]
+    fn toast_activation_preserves_the_exact_message_and_accepts_legacy_uris() {
+        let conversation_id = uuid::Uuid::new_v4();
+        let message_id = uuid::Uuid::new_v4();
+        for message_id in [Some(message_id), None] {
+            let target = ConversationNotificationDestination {
+                conversation_id,
+                message_id,
+            };
+            assert_eq!(
+                parse_conversation_launch(&conversation_launch(target)),
+                Some(target)
+            );
+        }
+        assert_eq!(
+            parse_conversation_launch(&format!("aegis-reminder://conversation/{conversation_id}")),
+            Some(ConversationNotificationDestination {
+                conversation_id,
+                message_id: None,
+            })
+        );
+        for invalid in [
+            format!("{CONVERSATION_URI}{conversation_id}/"),
+            format!("{CONVERSATION_URI}{conversation_id}/{}", uuid::Uuid::nil()),
+            format!("{CONVERSATION_URI}{conversation_id}/{message_id}/extra"),
+        ] {
+            assert_eq!(parse_conversation_launch(&invalid), None);
+        }
+    }
 
     #[test]
     fn fresh_unpacked_identity_has_real_notification_setting_and_no_registration_card() {

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {safeAndroidCrashTypes,safeAndroidCrashSummaries} from './android-safe-crash.mjs';

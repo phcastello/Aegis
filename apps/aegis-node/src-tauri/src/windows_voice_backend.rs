@@ -1,7 +1,9 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
+#[cfg(windows)]
+use crate::windows_voice_audio::Output;
 use crate::{
-    node_commands::NodeRuntime,
-    windows_voice_audio::{Output, PlaybackControl},
-    windows_voice_signal::wav,
+    desktop_wake_report::CoordinatorTiming, node_commands::NodeRuntime, windows_voice_signal::wav,
 };
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -9,8 +11,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     sync::{
-        atomic::{AtomicU8, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering},
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -21,6 +23,8 @@ use uuid::Uuid;
 
 pub(crate) struct Backend {
     current_credential: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    // Nanoseconds the latest credential read waited for the identity lock.
+    credential_lock_wait: Arc<AtomicU64>,
     origin: String,
     credential: String,
     client: Client,
@@ -33,11 +37,29 @@ pub(crate) struct TurnReply {
     pub continuation: bool,
 }
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
+const WAKE_MODEL_LIMIT: usize = 4 * 1024 * 1024;
+
+/// True when this device has a node credential, so the server can hand over the detector.
+pub(crate) fn paired(app: &AppHandle) -> bool {
+    tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential()).is_some()
+}
+
+/// Fetches the detector bundle over the node connection; nothing is kept on failure.
+pub(crate) fn download_wake_model(app: &AppHandle) -> Result<Vec<u8>> {
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "backend_unavailable")?;
+    Backend::open(app, &client, &CancellationToken::new())?.wake_model()
+}
+/// Upper bound of one turn's transcription request; the only definition of this budget.
+const TURN_TRANSCRIPTION_SECONDS: u64 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WakeClaim {
     pub granted: bool,
     pub episode_id: Option<Uuid>,
+    pub coordinator: Option<CoordinatorTiming>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -89,7 +111,7 @@ pub(crate) struct VoiceTurnRequest<'a> {
     pub legacy_interruption: Option<&'a Interruption>,
     pub replacement: Option<&'a AcceptedInterruption>,
     pub inspection: &'a TurnInspection,
-    pub playback: &'a PlaybackControl,
+    pub playback_stop: &'a CancellationToken,
 }
 
 pub(crate) struct TurnReport {
@@ -101,6 +123,125 @@ pub(crate) struct TurnReport {
     pub chat_started: bool,
     pub playback: Option<PlaybackInterruption>,
     pub research_job: Option<Uuid>,
+}
+
+/// Telemetry-only observer of one turn. The chat reader, speech downloader and
+/// caller threads all call it, so it must be `Sync`. It receives stage names and
+/// instants only: never text, audio or headers.
+pub(crate) type TurnObserver<'a> = &'a (dyn Fn(&'static str, Instant) + Sync);
+
+/// Transcription provider from the X-Aegis-Stt-Route header. Telemetry only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SttRoute {
+    Primary,
+    Fallback,
+    Unknown,
+}
+
+/// First-occurrence facts of one turn. They are filled only when an observer is attached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TurnFacts {
+    /// Index of the first audible sample across the turn's played PCM stream.
+    pub first_useful_frame: Option<u64>,
+    pub first_final_sequence: Option<usize>,
+    pub stt_route: SttRoute,
+}
+
+fn parse_stt_route(value: Option<&str>) -> SttRoute {
+    match value {
+        Some("primary") => SttRoute::Primary,
+        Some("fallback") => SttRoute::Fallback,
+        _ => SttRoute::Unknown,
+    }
+}
+
+/// Telemetry only: marks the first sample with magnitude >= 64 (the Android
+/// useful-PCM threshold). It is not a playback decision.
+fn first_audible_sample(samples: &[i16]) -> Option<usize> {
+    samples
+        .iter()
+        .position(|sample| sample.unsigned_abs() >= 64)
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    SttRequestStarted,
+    SttResponseReceived,
+    ChatRequestStarted,
+    ChatHeadersReceived,
+    FirstFinalSegmentReceived,
+    TtsRequestStarted,
+    TtsFirstByte,
+    TtsFirstPcmAvailable,
+    TtsFirstUsefulPcmAvailable,
+    OutputOpenStarted,
+    OutputOpened,
+    FirstPcmWritten,
+    FirstUsefulPcmWritten,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SttRequestStarted => "stt_request_started",
+            Self::SttResponseReceived => "stt_response_received",
+            Self::ChatRequestStarted => "chat_request_started",
+            Self::ChatHeadersReceived => "chat_headers_received",
+            Self::FirstFinalSegmentReceived => "first_final_segment_received",
+            Self::TtsRequestStarted => "tts_request_started",
+            Self::TtsFirstByte => "tts_first_byte",
+            Self::TtsFirstPcmAvailable => "tts_first_pcm_available",
+            Self::TtsFirstUsefulPcmAvailable => "tts_first_useful_pcm_available",
+            Self::OutputOpenStarted => "output_open_started",
+            Self::OutputOpened => "output_opened",
+            Self::FirstPcmWritten => "first_pcm_written",
+            Self::FirstUsefulPcmWritten => "first_useful_pcm_written",
+        }
+    }
+    fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+}
+
+/// Stage marks and facts of one turn. Without an observer every method returns at once.
+struct TurnMarks<'a> {
+    observer: Option<TurnObserver<'a>>,
+    seen: AtomicU32,
+    first_useful_frame: OnceLock<u64>,
+    first_final_sequence: OnceLock<usize>,
+}
+
+impl<'a> TurnMarks<'a> {
+    fn new(observer: Option<TurnObserver<'a>>) -> Self {
+        Self {
+            observer,
+            seen: AtomicU32::new(0),
+            first_useful_frame: OnceLock::new(),
+            first_final_sequence: OnceLock::new(),
+        }
+    }
+    /// Reports a stage once per turn. Returns true only for that first report.
+    fn mark(&self, stage: Stage, at: Instant) -> bool {
+        let Some(observer) = self.observer else {
+            return false;
+        };
+        if self.seen.fetch_or(stage.bit(), Ordering::AcqRel) & stage.bit() != 0 {
+            return false;
+        }
+        observer(stage.name(), at);
+        true
+    }
+    /// True while an observer is attached and the stage has not been reported yet.
+    fn pending(&self, stage: Stage) -> bool {
+        self.observer.is_some() && self.seen.load(Ordering::Acquire) & stage.bit() == 0
+    }
+    fn facts(&self, stt_route: SttRoute) -> TurnFacts {
+        TurnFacts {
+            first_useful_frame: self.first_useful_frame.get().copied(),
+            first_final_sequence: self.first_final_sequence.get().copied(),
+            stt_route,
+        }
+    }
 }
 
 pub(crate) enum ResearchSpeechStatus {
@@ -255,6 +396,7 @@ pub(crate) trait TurnAudio {
     fn played_frames(&self) -> Option<u64>;
 }
 
+#[cfg(windows)]
 impl TurnAudio for Output {
     fn write(&mut self, samples: &[i16], cancel: &CancellationToken) -> Result<()> {
         Output::write(self, samples, cancel)
@@ -276,6 +418,9 @@ struct Segment {
     assistant: Uuid,
     id: Uuid,
     sequence: usize,
+    /// Her words for this segment, kept only to tell her own echo from his voice.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    content: String,
 }
 
 #[derive(Default)]
@@ -290,6 +435,19 @@ impl PlaybackProgress {
         if let Some((_, _, length)) = self.segments.last_mut() {
             *length = Some(frames);
         }
+    }
+    /// Text of the segment being played and the one before it, for the echo check.
+    /// shortcut: the next segment is not known until it starts; upgrade if an echo across a boundary leaks.
+    #[cfg(any(windows, test))]
+    fn spoken(&self, cursor: Option<u64>) -> String {
+        let at = cursor
+            .and_then(|c| self.segments.iter().rposition(|(_, start, _)| c >= *start))
+            .unwrap_or(self.segments.len().saturating_sub(1));
+        let from = at.saturating_sub(1);
+        self.segments
+            .get(from..=at)
+            .map(|pair| pair.iter().map(|(s, _, _)| s.content.as_str()).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
     }
     fn at(&self, turn_id: Uuid, cursor: u64) -> Option<PlaybackInterruption> {
         if cursor > MAX_PLAYBACK_FRAMES {
@@ -339,6 +497,11 @@ impl TurnInspection {
             transcript: Mutex::new(None),
             playback: Mutex::new(PlaybackProgress::default()),
         }
+    }
+
+    #[cfg(windows)]
+    pub fn spoken_text(&self, played_frames: Option<u64>) -> String {
+        self.playback.lock().unwrap().spoken(played_frames)
     }
 
     pub fn interruption(&self, played_frames: Option<u64>) -> InterruptionContext {
@@ -414,12 +577,18 @@ impl Backend {
             .map_err(|_| "backend_unavailable")?
             .base_url();
         let app = app.clone();
+        let credential_lock_wait = Arc::new(AtomicU64::new(0));
+        let lock_wait = credential_lock_wait.clone();
         let current_credential = Arc::new(move || {
-            tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential())
+            let (credential, wait) =
+                tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential_timed());
+            lock_wait.store(wait.as_nanos() as u64, Ordering::Relaxed);
+            credential
         });
         let credential = current_credential().ok_or("pairing_required")?;
         Ok(Self {
             current_credential,
+            credential_lock_wait,
             origin,
             credential,
             client: client.clone(),
@@ -428,9 +597,14 @@ impl Backend {
             speech: None,
         })
     }
+    /// Starts a short realtime transcription for a sound that may be a word.
+    pub fn word_check(&self, preroll: &[i16]) -> crate::desktop_word_check::WordCheck {
+        crate::desktop_word_check::WordCheck::open(&self.origin, &self.credential, preroll)
+    }
     pub fn fork(&self, cancel: &CancellationToken) -> Self {
         Self {
             current_credential: self.current_credential.clone(),
+            credential_lock_wait: self.credential_lock_wait.clone(),
             origin: self.origin.clone(),
             credential: self.credential.clone(),
             client: self.client.clone(),
@@ -446,6 +620,11 @@ impl Backend {
         hash.update([0]);
         hash.update(self.credential.as_bytes());
         hash.finalize().into()
+    }
+    pub(crate) fn matches_credential(&self, expected: &[u8; 32]) -> bool {
+        use sha2::{Digest, Sha256};
+        let actual: [u8; 32] = Sha256::digest(self.credential.as_bytes()).into();
+        &actual == expected
     }
     fn current(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
@@ -482,6 +661,31 @@ impl Backend {
             | StatusCode::PAYLOAD_TOO_LARGE => Err("sample_rejected"),
             _ => Err("backend_unavailable"),
         }
+    }
+    /// Downloads the private wake detector bundle from the paired server. The caller verifies the pinned digest.
+    pub fn wake_model(&self) -> Result<Vec<u8>> {
+        self.current()?;
+        let request = self
+            .client
+            .get(format!("{}/api/nodes/wake-model", self.origin))
+            .header("Authorization", format!("AegisNode {}", self.credential))
+            .header("Cache-Control", "no-store")
+            .timeout(Duration::from_secs(60));
+        let mut response = self.send_response(request)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return Err("wake_model_missing"),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err("pairing_required"),
+            _ => return Err("backend_unavailable"),
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.next(&mut response)? {
+            if bytes.len() + chunk.len() > WAKE_MODEL_LIMIT {
+                return Err("model_invalid");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
     fn send(&self, request: RequestBuilder) -> Result<Response> {
         self.current()?;
@@ -577,13 +781,19 @@ impl Backend {
         )?;
         let mut open = Some(open);
         let mut output: Option<A> = None;
-        self.read_pcm(response, None, None, |frames| {
-            let device = match output.as_mut() {
-                Some(device) => device,
-                None => output.insert(open.take().ok_or("backend_response")?()?),
-            };
-            device.write(frames, &self.cancel)
-        })?;
+        self.read_pcm(
+            response,
+            None,
+            None,
+            |frames| {
+                let device = match output.as_mut() {
+                    Some(device) => device,
+                    None => output.insert(open.take().ok_or("backend_response")?()?),
+                };
+                device.write(frames, &self.cancel)
+            },
+            || {},
+        )?;
         output.ok_or("backend_response")?.finish(&self.cancel)
     }
     pub fn claim(
@@ -593,11 +803,27 @@ impl Backend {
         confidence: f32,
         snr: Option<f64>,
     ) -> Result<WakeClaim> {
+        self.claim_marked(id, detected, confidence, snr, &mut |_, _| {})
+    }
+    pub(crate) fn claim_marked(
+        &self,
+        id: Uuid,
+        detected: Instant,
+        confidence: f32,
+        snr: Option<f64>,
+        mark: &mut dyn FnMut(&'static str, Instant),
+    ) -> Result<WakeClaim> {
         let mut payload = json!({"activationId":id,"confidence":confidence});
         if let Some(value) = snr {
             payload["snrDb"] = json!(value);
         }
+        let before = Instant::now();
         self.current()?;
+        mark(
+            "claim_identity_lock_acquired",
+            before + Duration::from_nanos(self.credential_lock_wait.load(Ordering::Relaxed)),
+        );
+        mark("claim_identity_checked", Instant::now());
         let budget = Duration::from_secs(2)
             .checked_sub(detected.elapsed())
             .ok_or("election_timeout")?;
@@ -605,17 +831,33 @@ impl Backend {
             .post("/api/nodes/me/voice-activations/claim", 2)
             .timeout(budget)
             .json(&payload);
-        let response = self
-            .send_checked(request)
-            .and_then(|r| self.json_response(r));
+        let sent_at = Instant::now();
+        mark("claim_request_started", sent_at);
+        let response = self.send_checked(request).and_then(|response| {
+            let headers_at = Instant::now();
+            mark("claim_headers_received", headers_at);
+            let coordinator = CoordinatorTiming::from_headers(
+                response.headers(),
+                headers_at.duration_since(sent_at),
+            );
+            let body = self.json_response(response)?;
+            mark("claim_body_read", Instant::now());
+            Ok((body, coordinator))
+        });
         if response.is_err() || self.cancel.is_cancelled() {
             self.cleanup(format!("/api/nodes/me/voice-activations/{id}"));
         }
-        let response = response?;
+        let (response, coordinator) = response?;
         if detected.elapsed() > Duration::from_secs(2) {
             return Err("election_timeout");
         }
+        let before = Instant::now();
         self.current()?;
+        mark(
+            "claim_identity_recheck_lock_acquired",
+            before + Duration::from_nanos(self.credential_lock_wait.load(Ordering::Relaxed)),
+        );
+        mark("claim_identity_rechecked", Instant::now());
         if parse_uuid(&response["activationId"])? != id {
             return Err("backend_response");
         }
@@ -628,6 +870,7 @@ impl Backend {
             granted,
             // Older servers and unconfirmed episodes may omit the ID.
             episode_id: parse_uuid(&response["episodeId"]).ok(),
+            coordinator,
         })
     }
     fn cleanup(&self, path: String) {
@@ -640,19 +883,25 @@ impl Backend {
             let _ = request.send().await;
         });
     }
-    pub fn transcribe(&self, samples: &[i16]) -> Result<String> {
-        self.transcribe_with_timeout(samples, 90)
-    }
+    // Only the Windows hands-free worker calls this; Linux builds would warn it is dead.
+    #[cfg(all(feature = "native-runtime", windows))]
     pub fn transcribe_candidate(&self, samples: &[i16]) -> Result<String> {
-        self.transcribe_with_timeout(samples, 12)
+        self.transcribe_routed(samples, 12, &TurnMarks::new(None))
+            .map(|(text, _)| text)
     }
-    fn transcribe_with_timeout(&self, samples: &[i16], seconds: u64) -> Result<String> {
+    fn transcribe_routed(
+        &self,
+        samples: &[i16],
+        seconds: u64,
+        marks: &TurnMarks<'_>,
+    ) -> Result<(String, SttRoute)> {
         let id = Uuid::new_v4();
         let boundary = format!("aegis-{}", Uuid::new_v4());
         let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"transcriptionRequestId\"\r\n\r\n{id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"clientDurationMilliseconds\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n",samples.len()/16).into_bytes();
         body.extend(wav(samples));
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let result = self.json(
+        marks.mark(Stage::SttRequestStarted, Instant::now());
+        let response = self.send(
             self.post("/api/voice/transcriptions", seconds)
                 .header(
                     "Content-Type",
@@ -660,6 +909,14 @@ impl Backend {
                 )
                 .body(body),
         )?;
+        let route = parse_stt_route(
+            response
+                .headers()
+                .get("X-Aegis-Stt-Route")
+                .and_then(|value| value.to_str().ok()),
+        );
+        let result = self.json_response(response)?;
+        marks.mark(Stage::SttResponseReceived, Instant::now());
         if parse_uuid(&result["transcriptionRequestId"])? != id {
             return Err("backend_response");
         }
@@ -667,12 +924,12 @@ impl Backend {
         let end = text
             .find(|c: char| !c.is_alphanumeric())
             .unwrap_or(text.len());
-        Ok(if text[..end].eq_ignore_ascii_case("aegis") {
+        let text = if text[..end].eq_ignore_ascii_case("aegis") {
             text[end..].trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         } else {
             text
-        }
-        .to_owned())
+        };
+        Ok((text.to_owned(), route))
     }
 
     pub fn classify_interruption(
@@ -707,6 +964,26 @@ impl Backend {
         }
     }
 
+    /// Tells the conversation the answer was never heard past `position` (the volume stayed at zero), so
+    /// any later turn of that conversation lets the model know. The server stores the answer once its stream
+    /// ends, so a miss is retried a few times, off the caller's thread. Best effort.
+    pub fn record_unheard_later(&self, position: PlaybackInterruption) {
+        let probe = self.fork(&CancellationToken::new());
+        let payload = json!({"conversationId": position.conversation, "playback": position});
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if probe.record_unheard(&payload).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+    }
+
+    pub(crate) fn record_unheard(&self, payload: &Value) -> Result<()> {
+        self.send(self.post("/api/voice/unheard", 8).json(payload)).map(|_| ())
+    }
+
     #[cfg(test)]
     /// One cancellable backend worker per automatic turn. The microphone owner
     /// keeps reading while this worker performs STT, generation and playback.
@@ -728,7 +1005,7 @@ impl Backend {
                 legacy_interruption: interruption,
                 replacement: None,
                 inspection: &TurnInspection::new(destination),
-                playback: &PlaybackControl::default(),
+                playback_stop: &CancellationToken::new(),
             },
             on_conversation,
             on_stream,
@@ -736,6 +1013,8 @@ impl Backend {
         )
     }
 
+    // Linux answers through run_controlled_turn_marked; this unmarked form is Windows and test only.
+    #[cfg(any(windows, test))]
     pub fn run_controlled_turn<A: TurnAudio>(
         &mut self,
         request: VoiceTurnRequest<'_>,
@@ -743,6 +1022,20 @@ impl Backend {
         on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
         open: impl FnOnce() -> Result<A>,
     ) -> TurnReport {
+        self.run_controlled_turn_marked(request, on_conversation, on_stream, open, None)
+            .0
+    }
+
+    /// `observer` None is the no-op observer: no stage is reported and no PCM is scanned.
+    pub(crate) fn run_controlled_turn_marked<A: TurnAudio>(
+        &mut self,
+        request: VoiceTurnRequest<'_>,
+        on_conversation: impl Fn(Uuid) + Send,
+        on_stream: impl Fn(VoiceChatStreamEvent) + Sync,
+        open: impl FnOnce() -> Result<A>,
+        observer: Option<TurnObserver<'_>>,
+    ) -> (TurnReport, TurnFacts) {
+        let marks = TurnMarks::new(observer);
         let VoiceTurnRequest {
             session,
             destination,
@@ -750,7 +1043,7 @@ impl Backend {
             legacy_interruption,
             replacement,
             inspection,
-            playback: audio,
+            playback_stop: audio,
         } = request;
         let turn_id = inspection.id;
         let mut report = TurnReport {
@@ -763,9 +1056,9 @@ impl Backend {
             playback: None,
             research_job: None,
         };
-        let text = match replacement
-            .map(|candidate| Ok(candidate.content.clone()))
-            .unwrap_or_else(|| self.transcribe(samples))
+        let (text, stt_route) = match replacement
+            .map(|candidate| Ok((candidate.content.clone(), SttRoute::Unknown)))
+            .unwrap_or_else(|| self.transcribe_routed(samples, TURN_TRANSCRIPTION_SECONDS, &marks))
         {
             Ok(text) => text,
             Err(error) => {
@@ -780,7 +1073,7 @@ impl Backend {
                     None,
                     None,
                 ));
-                return report;
+                return (report, marks.facts(SttRoute::Unknown));
             }
         };
         if text.is_empty()
@@ -793,7 +1086,7 @@ impl Backend {
                 continuation: false,
             });
             on_stream(VoiceChatStreamEvent::new("ignored", turn_id, None, None));
-            return report;
+            return (report, marks.facts(stt_route));
         }
         report.transcript = Some(text.clone());
         *inspection.transcript.lock().unwrap() = Some(text.clone());
@@ -847,6 +1140,7 @@ impl Backend {
                 }
             }
         });
+        let marks = &marks;
         report.result = thread::scope(|scope| {
             let on_stream = &on_stream;
             let read = scope.spawn(move || {
@@ -858,15 +1152,18 @@ impl Backend {
                     send,
                     on_conversation,
                     on_stream,
+                    marks,
                 );
                 if result.is_err() {
                     reader.cancel.cancel();
                 }
                 result
             });
-            let schedule =
-                scope.spawn(move || scheduler.schedule_speech(turn_id, receive, unit_send, audio));
-            let result = self.consume_segments(&mut units, playback, &mut output, open, audio);
+            let schedule = scope.spawn(move || {
+                scheduler.schedule_speech(turn_id, receive, unit_send, audio, marks)
+            });
+            let result =
+                self.consume_segments(&mut units, playback, &mut output, open, audio, marks);
             if result.is_err() {
                 self.cancel.cancel();
             }
@@ -923,7 +1220,7 @@ impl Backend {
             self.turn = None;
             self.speech = None;
         }
-        report
+        (report, marks.facts(stt_route))
     }
 
     fn complete_turn(&self, id: Uuid) {
@@ -944,8 +1241,11 @@ impl Backend {
         send: tokio::sync::mpsc::Sender<ChatEvent>,
         on_conversation: impl Fn(Uuid),
         on_stream: &impl Fn(VoiceChatStreamEvent),
+        marks: &TurnMarks<'_>,
     ) -> Result<()> {
+        marks.mark(Stage::ChatRequestStarted, Instant::now());
         let mut response = self.send(self.post("/api/chat/messages/stream", 180).json(&payload))?;
+        marks.mark(Stage::ChatHeadersReceived, Instant::now());
         let mut pending = Vec::new();
         let mut total = 0usize;
         let mut sequence = 0usize;
@@ -1044,6 +1344,7 @@ impl Backend {
                                 assistant: message,
                                 id,
                                 sequence,
+                                content: content.to_owned(),
                             })
                         };
                         // A malformed segment or terminal must not navigate the
@@ -1073,6 +1374,9 @@ impl Backend {
                             terminal = Some(validated);
                         } else {
                             if let ChatEvent::Segment(segment) = &validated {
+                                if marks.mark(Stage::FirstFinalSegmentReceived, Instant::now()) {
+                                    let _ = marks.first_final_sequence.set(segment.sequence);
+                                }
                                 // Only text belonging to a validated committed
                                 // segment is visible. Never expose speculative
                                 // tokens or unaccepted false activations.
@@ -1139,7 +1443,8 @@ impl Backend {
         turn: Uuid,
         mut receive: tokio::sync::mpsc::Receiver<ChatEvent>,
         send: tokio::sync::mpsc::Sender<SpeechEvent>,
-        audio: &PlaybackControl,
+        audio: &CancellationToken,
+        marks: &TurnMarks<'_>,
     ) -> Result<()> {
         let slots = Arc::new(tokio::sync::Semaphore::new(2));
         let failure = Arc::new(Mutex::new(None));
@@ -1160,14 +1465,14 @@ impl Backend {
                             );
                         }
                         ChatEvent::Segment(segment) => {
-                            if audio.stopped().is_cancelled() {
+                            if audio.is_cancelled() {
                                 continue;
                             }
                             if let Some(ready) = previous_ready.take() {
                                 let started = tauri::async_runtime::block_on(async {
                                     tokio::select! { biased;
                                         _=self.cancel.cancelled()=>Err("cancelled"),
-                                        _=audio.stopped().cancelled()=>Ok(false),
+                                        _=audio.cancelled()=>Ok(false),
                                         value=ready=>value.map(|()|true).map_err(|_|"backend_response")
                                     }
                                 })?;
@@ -1178,7 +1483,7 @@ impl Backend {
                             let slot = tauri::async_runtime::block_on(async {
                                 tokio::select! { biased;
                                     _=self.cancel.cancelled()=>Err("cancelled"),
-                                    _=audio.stopped().cancelled()=>Ok(None),
+                                    _=audio.cancelled()=>Ok(None),
                                     value=slots.clone().acquire_owned()=>value.map(Some).map_err(|_|"backend_response")
                                 }
                             })?;
@@ -1195,9 +1500,18 @@ impl Backend {
                             scope.spawn(move || {
                                 let mut started = Some(started);
                                 let result = downloader
-                                    .segment_pcm(turn, &speech_segment, |frames| {
+                                    .segment_pcm(turn, &speech_segment, marks, |frames| {
                                         if let Some(signal) = started.take() {
                                             let _ = signal.send(());
+                                        }
+                                        marks.mark(Stage::TtsFirstPcmAvailable, Instant::now());
+                                        if marks.pending(Stage::TtsFirstUsefulPcmAvailable)
+                                            && first_audible_sample(frames).is_some()
+                                        {
+                                            marks.mark(
+                                                Stage::TtsFirstUsefulPcmAvailable,
+                                                Instant::now(),
+                                            );
                                         }
                                         send_event(
                                             &pcm_send,
@@ -1209,7 +1523,7 @@ impl Backend {
                                         send_event(&pcm_send, AudioChunk::Complete(frames), &cancel)
                                     });
                                 if let Err(error) = result {
-                                    if audio.stopped().is_cancelled() && !cancel.is_cancelled() {
+                                    if audio.is_cancelled() && !cancel.is_cancelled() {
                                         // End the local mailbox without issuing the
                                         // legacy speech DELETE (it also ends text).
                                         downloader.speech = None;
@@ -1255,7 +1569,8 @@ impl Backend {
         playback: &Mutex<PlaybackProgress>,
         output: &mut Option<A>,
         open: impl FnOnce() -> Result<A>,
-        audio: &PlaybackControl,
+        audio: &CancellationToken,
+        marks: &TurnMarks<'_>,
     ) -> Result<TurnReply> {
         let cancel = self.cancel.clone();
         let mut open = Some(open);
@@ -1271,7 +1586,7 @@ impl Backend {
                     })
                 }
                 SpeechEvent::Done(continuation) => {
-                    if !audio.stopped().is_cancelled() {
+                    if !audio.is_cancelled() {
                         match output.as_mut().ok_or("backend_response")?.finish(&cancel) {
                             Ok(()) | Err("playback_stopped") => {}
                             Err(error) => return Err(error),
@@ -1280,7 +1595,7 @@ impl Backend {
                     self.current()?;
                     return Ok(TurnReply {
                         ignored: false,
-                        continuation: continuation && !audio.stopped().is_cancelled(),
+                        continuation: continuation && !audio.is_cancelled(),
                     });
                 }
                 SpeechEvent::Unit(mut unit) => {
@@ -1289,7 +1604,7 @@ impl Backend {
                     loop {
                         match receive_while_playing(&mut unit.receive, &cancel, audio, output)? {
                             AudioChunk::Pcm(pcm) => {
-                                if audio.stopped().is_cancelled() {
+                                if audio.is_cancelled() {
                                     continue;
                                 }
                                 if last_identity.elapsed() >= Duration::from_secs(1) {
@@ -1306,14 +1621,35 @@ impl Backend {
                                     if cancel.is_cancelled() {
                                         return Err("cancelled");
                                     }
+                                    marks.mark(Stage::OutputOpenStarted, Instant::now());
                                     match open.take().ok_or("backend_response")?() {
-                                        Ok(device) => *output = Some(device),
+                                        Ok(device) => {
+                                            *output = Some(device);
+                                            marks.mark(Stage::OutputOpened, Instant::now());
+                                        }
                                         Err("playback_stopped") => continue,
                                         Err(error) => return Err(error),
                                     }
                                 }
+                                // Scan only until the first audible sample of the turn.
+                                let useful = marks
+                                    .pending(Stage::FirstUsefulPcmWritten)
+                                    .then(|| first_audible_sample(&pcm))
+                                    .flatten();
                                 match output.as_mut().unwrap().write(&pcm, &cancel) {
-                                    Ok(()) => submitted = next,
+                                    Ok(()) => {
+                                        marks.mark(Stage::FirstPcmWritten, Instant::now());
+                                        if let Some(index) = useful {
+                                            if marks
+                                                .mark(Stage::FirstUsefulPcmWritten, Instant::now())
+                                            {
+                                                let _ = marks
+                                                    .first_useful_frame
+                                                    .set(submitted + index as u64);
+                                            }
+                                        }
+                                        submitted = next
+                                    }
                                     Err("playback_stopped") => {
                                         output.take();
                                     }
@@ -1321,7 +1657,7 @@ impl Backend {
                                 }
                             }
                             AudioChunk::Complete(frames) => {
-                                if !audio.stopped().is_cancelled() && frames != submitted - start {
+                                if !audio.is_cancelled() && frames != submitted - start {
                                     return Err("backend_response");
                                 }
                                 playback.lock().unwrap().length(frames);
@@ -1339,17 +1675,44 @@ impl Backend {
         &mut self,
         turn: Uuid,
         segment: &Segment,
+        marks: &TurnMarks<'_>,
         deliver: impl FnMut(&[i16]) -> Result<()>,
     ) -> Result<u64> {
         let id = Uuid::new_v4();
         self.speech = Some(id);
+        marks.mark(Stage::TtsRequestStarted, Instant::now());
         let response = self.send(self.post("/api/voice/speech/segments", 300).json(&json!({
             "turnId":turn,"speechRequestId":id,"assistantMessageId":segment.assistant,
             "conversationId":segment.conversation,"segmentId":segment.id,"sequence":segment.sequence,
         })))?;
-        let frames = self.read_pcm(response, Some(id), Some(MAX_PLAYBACK_FRAMES), deliver)?;
+        let frames = self.read_pcm(
+            response,
+            Some(id),
+            Some(MAX_PLAYBACK_FRAMES),
+            deliver,
+            || {
+                marks.mark(Stage::TtsFirstByte, Instant::now());
+            },
+        )?;
         self.speech = None;
         Ok(frames)
+    }
+
+    pub(crate) fn saved_message_pcm(
+        &mut self,
+        turn: Uuid,
+        assistant: Uuid,
+        speech: Uuid,
+        max_frames: u64,
+        deliver: impl FnMut(&[i16]) -> Result<()>,
+    ) -> Result<()> {
+        self.speech = Some(speech);
+        let response = self.send(self.post("/api/voice/speech", 40).json(&json!({
+            "turnId": turn, "speechRequestId": speech, "assistantMessageId": assistant
+        })))?;
+        self.read_pcm(response, Some(speech), Some(max_frames), deliver, || {})?;
+        self.speech = None;
+        Ok(())
     }
 
     fn read_pcm(
@@ -1358,6 +1721,7 @@ impl Backend {
         expected_id: Option<Uuid>,
         max_frames: Option<u64>,
         mut deliver: impl FnMut(&[i16]) -> Result<()>,
+        mut on_first_byte: impl FnMut(),
     ) -> Result<u64> {
         for (key, value) in [
             ("X-Aegis-Audio-Format", "pcm_s16le"),
@@ -1382,7 +1746,11 @@ impl Backend {
         let mut odd = None;
         let mut total = 0u64;
         let mut last_identity = Instant::now();
+        let mut first_chunk = true;
         while let Some(mut chunk) = self.next(&mut response)? {
+            if std::mem::take(&mut first_chunk) {
+                on_first_byte();
+            }
             total = total
                 .checked_add(chunk.len() as u64)
                 .ok_or("backend_response")?;
@@ -1445,14 +1813,14 @@ fn receive_event<T>(
 fn receive_while_playing<T, A>(
     receive: &mut tokio::sync::mpsc::Receiver<T>,
     cancel: &CancellationToken,
-    audio: &PlaybackControl,
+    audio: &CancellationToken,
     output: &mut Option<A>,
 ) -> Result<T> {
     if output.is_some() {
         let event = tauri::async_runtime::block_on(async {
             tokio::select! { biased;
                 _=cancel.cancelled()=>Err("cancelled"),
-                _=audio.stopped().cancelled()=>Ok(None),
+                _=audio.cancelled()=>Ok(None),
                 value=receive.recv()=>value.map(Some).ok_or("backend_response"),
             }
         })?;

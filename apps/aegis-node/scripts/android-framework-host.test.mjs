@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -128,4 +130,17 @@ test('root bootstrap shares one sixty-second budget with late readiness and comm
     assert.fail('Unexpected operation');
   },{timeoutMs:60000,now:()=>clock,sleep:async ms=>{clock+=ms;}}),{message:'adb_failed operation=root_bootstrap reason=timeout'});
   assert.equal(clock,60000);assert.equal(roots,1);
+});
+
+test('a reminder notification leaves the shade only through its buttons, and a refused button still clears it', () => {
+  const actions = readFileSync(new URL('../src-tauri/gen/android/app/src/main/java/com/aegis/node/NodeReminderActions.kt', import.meta.url), 'utf8');
+  const buttons = actions.slice(actions.indexOf('fun addButtons'), actions.indexOf('fun enqueue'));
+  assert.match(buttons, /builder\.setOngoing\(true\)\.setAutoCancel\(false\)/);
+  // Android 14+ allows the swipe: it posts the reminder again, silently, only while it still waits for an answer.
+  assert.match(buttons, /SDK_INT>=34\) builder\.setDeleteIntent/);
+  const restore = actions.slice(actions.indexOf('fun restore'), actions.indexOf('fun enqueue'));
+  assert.match(restore, /if\(!waiting \|\| withdrawn\)return/);
+  assert.match(restore, /setSilent\(true\)/);
+  const receiver = actions.slice(actions.indexOf('class NodeReminderActionReceiver'));
+  assert.match(receiver, /if\(!NodeReminderActions\.enqueue\(context,intent\)\) NotificationManagerCompat\.from\(context\)\s*\.cancel\("reminder:/);
 });

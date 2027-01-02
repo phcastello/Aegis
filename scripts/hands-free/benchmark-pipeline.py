@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Bounded, opt-in end-to-end voice measurements on disposable infrastructure.
 
 Requires benchmark-latency.py prepare/start and a private JSON corpus (never

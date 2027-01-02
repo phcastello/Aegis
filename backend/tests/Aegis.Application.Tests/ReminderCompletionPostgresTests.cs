@@ -1,9 +1,12 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Reminders;
 using Aegis.Application.Nodes;
 using Aegis.Application.Observability;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Nodes;
 using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
 using Aegis.Infrastructure.Reminders;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
@@ -263,6 +266,57 @@ public sealed class ReminderCompletionPostgresTests
         }
         Task<NodeLiveNotificationResult> INodeLiveNotifications.SendAsync(Guid nodeId, NodeNotificationCommand command, CancellationToken ct) => Task.FromResult(new NodeLiveNotificationResult(Send(nodeId, command)));
         Task<string> INodePushNotifications.SendAsync(Guid nodeId, NodeNotificationCommand command, CancellationToken ct) => Task.FromResult(Send(nodeId, command));
+    }
+
+    [ReminderPostgresTests.PostgresFact]
+    public async Task TwoNodesCannotClaimConcurrentSpokenRemindersAcrossDatabaseSessions()
+    {
+        var schema = "spoken_" + Guid.NewGuid().ToString("N");
+        await using var setup = Db(schema);
+        var clock = new ReminderTests.TestClock();
+        var now = clock.GetUtcNow();
+        var android = Guid.NewGuid();
+        var desktop = Guid.NewGuid();
+        try
+        {
+            await setup.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\"");
+            await setup.Database.MigrateAsync();
+            setup.Nodes.AddRange(new AegisNode(android, "Synthetic Android", NodePlatform.Android, "0.10.0", 1, now),
+                new AegisNode(desktop, "Synthetic Fedora", NodePlatform.Linux, "0.10.0", 1, now));
+            var source = new NodeLocationProfile(android); source.Select(true);
+            setup.Set<NodeLocationProfile>().Add(source);
+            foreach (var id in new[] { android, desktop })
+                setup.NodeCapabilities.AddRange(new NodeCapabilitySnapshot(id, "audio.input", 1), new NodeCapabilitySnapshot(id, "audio.output", 1));
+
+            var firstDue = new Reminder("Aviso da primeira tarefa", now.AddSeconds(1), "UTC", null, now);
+            var secondDue = new Reminder("Aviso da segunda tarefa", now.AddSeconds(2), "UTC", null, now);
+            firstDue.BeginTrigger(now.AddSeconds(1));
+            secondDue.BeginTrigger(now.AddSeconds(2));
+            setup.Reminders.AddRange(firstDue, secondDue);
+            await setup.SaveChangesAsync();
+            clock.Advance(TimeSpan.FromSeconds(3));
+            var context = new ReminderDeliveryContext(clock);
+            var seeded = new SpokenReminderClaims(setup, new ReminderInterventionStore(setup, clock), clock, context);
+            await seeded.ObserveHomeAsync(android, new(firstDue.Id, 1, "home", false), default);
+            Assert.Null(await seeded.ClaimAsync(desktop, new(1_800_000, true, true), default));
+            clock.Advance(TimeSpan.FromSeconds(6));
+
+            await using var first = Db(schema);
+            await using var second = Db(schema);
+            var outcomes = await Task.WhenAll(new SpokenReminderClaims(first, new ReminderInterventionStore(first, clock), clock, context).ClaimAsync(android, new(5_000, true), default),
+                new SpokenReminderClaims(second, new ReminderInterventionStore(second, clock), clock, context).ClaimAsync(desktop, null, default));
+            Assert.Null(outcomes[0]);
+            var winner = Assert.IsType<SpokenReminderClaim>(outcomes[1]);
+            Assert.Equal(firstDue.Id, winner.ReminderId);
+
+            await using var restarted = Db(schema);
+            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, context).ClaimAsync(desktop, null, default));
+            var restartedWithoutHome = new ReminderDeliveryContext(clock);
+            Assert.Null(await new SpokenReminderClaims(restarted, new ReminderInterventionStore(restarted, clock), clock, restartedWithoutHome).ClaimAsync(desktop, null, default));
+            Assert.Equal(winner.MessageId, (await restarted.ChatMessages.SingleAsync()).Id);
+            Assert.Empty(await restarted.Set<ReminderRecipient>().ToArrayAsync());
+        }
+        finally { await setup.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
     }
 
     [ReminderPostgresTests.PostgresFact]

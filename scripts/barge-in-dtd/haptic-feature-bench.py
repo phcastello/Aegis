@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Offline study of a narrow mechanical-vibration feature veto.
 
 This is NOT the production AGD4/libfvad classifier. It deliberately grants a

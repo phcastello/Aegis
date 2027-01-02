@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 using System.Text.Json;
 
@@ -17,4 +19,6 @@ public sealed record ModelToolResponse(
     bool Ignored = false,
     string? DelegatedResearchBrief = null,
     bool DelegatePython = false,
-    bool DelegateVideo = false);
+    bool DelegateVideo = false, bool DelegateDeeper = false,
+    // The research limit cut this response: only finished searches are kept, and the loop runs one more round without research.
+    bool ResearchStopped = false);

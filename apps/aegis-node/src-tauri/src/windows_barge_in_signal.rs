@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Full-duplex speech monitoring. The speaker reference follows the device's
 //! playback head, not the HTTP TTS stream or the desktop's visualization.
 //! The portable WebRTC AEC3 / RNN VAD path runs only during an active turn.

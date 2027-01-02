@@ -1,5 +1,8 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Windows multimedia's shared PCM devices perform conversion to the requested
 //! sample rate. Buffers stay pinned until the driver returns their headers.
+use crate::desktop_word_gate::{ramp_gain, DUCK_GAIN};
 use crate::windows_barge_in_signal::RenderReference;
 use crate::windows_voice_signal::{PlaybackSpectrum, BLOCK, SPECTRUM_BANDS, SPEECH_RATE};
 use std::{
@@ -135,6 +138,42 @@ impl RouteWatch {
         self.checked = Instant::now();
         Self::id(&self.devices).is_some_and(|id| id != self.identity)
     }
+}
+
+/// Output device and this app's own mixer session; muted counts as zero. None when unreadable.
+/// shortcut: reads the multimedia endpoint, while waveOut follows the default mapper, check on a device.
+pub(crate) fn output_is_zero() -> Option<bool> {
+    use crate::desktop_volume_hold::{any_zero, zero_from_level};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    let device = unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?
+    };
+    let endpoint = unsafe {
+        device
+            .Activate::<Endpoints::IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+            .map(|volume| {
+                zero_from_level(
+                    volume.GetMute().ok().map(|muted| muted.as_bool()),
+                    volume.GetMasterVolumeLevelScalar().ok(),
+                )
+            })
+    };
+    let session = unsafe {
+        device
+            .Activate::<IAudioSessionManager>(CLSCTX_ALL, None)
+            .and_then(|manager| manager.GetSimpleAudioVolume(None, 0))
+            .ok()
+            .map(|volume| {
+                zero_from_level(
+                    volume.GetMute().ok().map(|muted| muted.as_bool()),
+                    volume.GetMasterVolume().ok(),
+                )
+            })
+    };
+    any_zero(&[endpoint.flatten(), session.flatten()])
 }
 
 pub(crate) struct Input {
@@ -334,47 +373,78 @@ struct PlaybackState {
     // Access to the owner's handle ends under this lock before waveOutClose.
     handle: Option<usize>,
     submitted: u64,
+    // Paused while either reason below holds; the device is paused once.
     paused_at: Option<Instant>,
     paused_duration: Duration,
+    interrupted: bool,
+    volume_held: bool,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct PlaybackControl {
     state: Arc<(Mutex<PlaybackState>, Condvar)>,
     stopped: CancellationToken,
+    /// Her own gain is lowered while a sound is being checked; the device volume is never touched.
+    ducked: Arc<AtomicBool>,
 }
 
 impl PlaybackControl {
-    pub fn pause(&self) -> Result<(), &'static str> {
-        let mut state = self.state.0.lock().unwrap();
-        if self.stopped.is_cancelled() || state.paused_at.is_some() {
-            return Ok(());
-        }
-        if let Some(raw) = state.handle {
-            if unsafe { waveOutPause(HWAVEOUT(raw as *mut _)) } != 0 {
-                return Err("audio_error");
-            }
-        }
-        state.paused_at = Some(Instant::now());
-        Ok(())
-    }
-
-    pub fn resume(&self) -> Result<(), &'static str> {
+    fn set_reasons(
+        &self,
+        interrupted: Option<bool>,
+        volume_held: Option<bool>,
+    ) -> Result<(), &'static str> {
         let mut state = self.state.0.lock().unwrap();
         if self.stopped.is_cancelled() {
             return Ok(());
         }
-        if let Some(paused_at) = state.paused_at {
-            if let Some(raw) = state.handle {
-                if unsafe { waveOutRestart(HWAVEOUT(raw as *mut _)) } != 0 {
-                    return Err("audio_error");
+        let interrupted = interrupted.unwrap_or(state.interrupted);
+        let volume_held = volume_held.unwrap_or(state.volume_held);
+        match (state.paused_at, interrupted || volume_held) {
+            (None, true) => {
+                if let Some(raw) = state.handle {
+                    if unsafe { waveOutPause(HWAVEOUT(raw as *mut _)) } != 0 {
+                        return Err("audio_error");
+                    }
                 }
+                state.paused_at = Some(Instant::now());
             }
-            state.paused_duration += paused_at.elapsed();
-            state.paused_at = None;
-            self.state.1.notify_all();
+            (Some(paused_at), false) => {
+                if let Some(raw) = state.handle {
+                    if unsafe { waveOutRestart(HWAVEOUT(raw as *mut _)) } != 0 {
+                        return Err("audio_error");
+                    }
+                }
+                state.paused_duration += paused_at.elapsed();
+                state.paused_at = None;
+                self.state.1.notify_all();
+            }
+            _ => {}
         }
+        state.interrupted = interrupted;
+        state.volume_held = volume_held;
         Ok(())
+    }
+
+    pub fn pause(&self) -> Result<(), &'static str> {
+        self.set_reasons(Some(true), None)
+    }
+
+    pub fn resume(&self) -> Result<(), &'static str> {
+        self.set_reasons(Some(false), None)
+    }
+
+    /// Second pause reason: an interruption resume must not restart a muted output.
+    pub fn hold_volume(&self, held: bool) -> Result<(), &'static str> {
+        self.set_reasons(None, Some(held))
+    }
+
+    pub fn duck(&self, ducked: bool) {
+        self.ducked.store(ducked, Ordering::Release);
+    }
+
+    pub fn volume_held(&self) -> bool {
+        self.state.0.lock().unwrap().volume_held
     }
 
     pub fn stop(&self) {
@@ -440,6 +510,7 @@ pub(crate) struct Output {
     control: PlaybackControl,
     spectrum: Option<SpectrumObservation>,
     reference: Option<(RenderReference, u64)>,
+    gain: f32,
 }
 impl Output {
     pub fn open() -> Result<Self, &'static str> {
@@ -475,6 +546,7 @@ impl Output {
             control,
             spectrum: None,
             reference: None,
+            gain: 1.0,
         };
         {
             let mut state = output.control.state.0.lock().unwrap();
@@ -576,7 +648,14 @@ impl Output {
             if cancel.is_cancelled() {
                 return Err("cancelled");
             }
-            let buf = Buffer::new(chunk.to_vec().into_boxed_slice());
+            let mut chunk = chunk.to_vec();
+            let target = if self.control.ducked.load(Ordering::Acquire) {
+                DUCK_GAIN
+            } else {
+                1.0
+            };
+            self.gain = ramp_gain(&mut chunk, self.gain, target);
+            let buf = Buffer::new(chunk.clone().into_boxed_slice());
             if unsafe { waveOutPrepareHeader(self.handle, buf.header.get(), HEADER) } != 0 {
                 return Err("audio_error");
             }
@@ -598,10 +677,10 @@ impl Output {
                 state.submitted += chunk.len() as u64;
             }
             if let Some((reference, epoch)) = &self.reference {
-                reference.submit(*epoch, chunk);
+                reference.submit(*epoch, &chunk);
             }
             if let Some(observer) = &self.spectrum {
-                observer.submit(chunk);
+                observer.submit(&chunk);
             }
         }
         Ok(())
@@ -635,8 +714,12 @@ impl Drop for Output {
     }
 }
 
-pub fn cue(cancel: &CancellationToken) -> Result<(), &'static str> {
+pub fn cue(
+    cancel: &CancellationToken,
+    mut mark: impl FnMut(&'static str, Instant),
+) -> Result<(), &'static str> {
     let mut output = Output::open()?;
+    mark("cue_output_opened", Instant::now());
     let samples: Vec<i16> = (0..720)
         .map(|i| {
             let phase = i as f32 / 720.;
@@ -646,7 +729,15 @@ pub fn cue(cancel: &CancellationToken) -> Result<(), &'static str> {
         })
         .collect();
     output.write(&samples, cancel)?;
-    output.finish(cancel)
+    mark("cue_pcm_submitted", Instant::now());
+    // The device may still report zero at submission. A missing or zero
+    // cursor leaves the observation absent rather than waiting for it.
+    if output.played_frames().is_some_and(|frames| frames > 0) {
+        mark("cue_first_head_observed", Instant::now());
+    }
+    output.finish(cancel)?;
+    mark("cue_finished", Instant::now());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -684,6 +775,22 @@ mod tests {
             );
             worker.join().unwrap();
         });
+    }
+
+    #[test]
+    fn interruption_resume_does_not_restart_a_muted_output() {
+        let playback = PlaybackControl::default();
+        playback.pause().unwrap();
+        playback.hold_volume(true).unwrap();
+        playback.resume().unwrap();
+        assert!(playback.is_paused() && playback.volume_held());
+        playback.hold_volume(false).unwrap();
+        assert!(!playback.is_paused());
+        // A hold with no interruption pauses and releases on its own.
+        playback.hold_volume(true).unwrap();
+        assert!(playback.is_paused());
+        playback.hold_volume(false).unwrap();
+        assert!(!playback.is_paused() && !playback.volume_held());
     }
 
     #[test]

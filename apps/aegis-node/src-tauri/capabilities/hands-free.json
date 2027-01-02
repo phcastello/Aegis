@@ -1,7 +1,7 @@
 {
   "identifier": "android-hands-free",
-  "description": "Local Android and Windows hands-free controls.",
+  "description": "Local Android, Linux and Windows hands-free controls.",
   "windows": ["main"],
-  "platforms": ["android", "windows"],
+  "platforms": ["android", "linux", "windows"],
   "permissions": ["allow-node-hands-free"]
 }

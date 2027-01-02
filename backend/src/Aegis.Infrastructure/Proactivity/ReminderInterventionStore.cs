@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -18,13 +20,13 @@ public sealed class ReminderInterventionStore(AegisDbContext db, TimeProvider cl
     private DbSet<ReminderIntervention> Jobs => db.Set<ReminderIntervention>();
     private DbSet<SharedReminderIncident> Incidents => db.Set<SharedReminderIncident>();
     // Same lock order as PlaceService. No transaction/lock spans model or transport I/O.
-    public async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken ct) {
+    public async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken ct, bool clearTrackedEntities = true) {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
         if (db.Database.IsNpgsql()) {
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7070003)", ct);
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(7070011)", ct);
         }
-        db.ChangeTracker.Clear();
+        if (clearTrackedEntities) db.ChangeTracker.Clear();
         var result = await action(); await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return result;
@@ -186,13 +188,15 @@ public sealed class ReminderInterventionStore(AegisDbContext db, TimeProvider cl
         if (conversation is null) { incident.State = "source_unavailable"; incident.LastError = "source_conversation_unavailable"; return null; }
         var rule = affected.Where(r => r.SourceConversationId == conversation.Id).OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).FirstOrDefault()
             ?? affected.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).First();
-        var context = await db.ChatMessages.AsNoTracking().Where(m => m.ConversationId == conversation.Id).OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).Take(12).ToArrayAsync(ct);
+        // A message that repeats forgotten content never reaches the model.
+        var context = await db.ChatMessages.AsNoTracking().Where(m => m.ConversationId == conversation.Id && !db.MemoryContextExclusions.Any(x => x.MessageId == m.Id)).OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).Take(12).ToArrayAsync(ct);
         var source = await db.ChatMessages.AsNoTracking().Where(m => m.ConversationId == conversation.Id && m.Role == "user" && m.CreatedAt <= rule.CreatedAt).OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).FirstOrDefaultAsync(ct)
             ?? context.FirstOrDefault(m => m.Role == "user");
         if (source is null) { incident.State = "source_unavailable"; incident.LastError = "source_request_unavailable"; return null; }
         incident.State = "generating"; incident.GenerationAttempts++; incident.LeaseToken = Guid.NewGuid(); incident.LeaseUntil = now.AddMinutes(2);
         incident.NextAttemptAt = incident.LeaseUntil.Value + ReminderReliabilityPolicy.ModelRetryDelay(incident.GenerationAttempts);
-        var relevant = context.Where(m => m.Id != source.Id).Take(11).Append(source).OrderBy(m => m.CreatedAt).ToArray();
+        var relevant = context.Where(m => m.Id != source.Id).Take(11)
+            .Concat(await db.MemoryContextExclusions.AnyAsync(x => x.MessageId == source.Id, ct) ? [] : new[] { source }).OrderBy(m => m.CreatedAt).ToArray();
         var job = jobs.Single(j => j.RuleId == rule.Id && j.ActivationEpoch == rule.ActivationEpoch);
         return new(incident.Id, rule.Id, incident.LeaseToken.Value, conversation.Id, source.Id, rule.ActivationEpoch, incident.ProblemSignature,
             rule.Text, rule.SyncStatus, rule.ErrorCode, incident.Diagnosis, incident.RequiredAction, job.RecoveryResultsJson, relevant,

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Api;
 using Aegis.Api.Nodes;
 using Aegis.Application;
@@ -28,7 +30,8 @@ builder.Services.AddCors(options =>
                 "https://localhost:3000",
                 "http://localhost:1420",
                 "https://localhost:1420",
-                "https://tauri.localhost")
+                "https://tauri.localhost",
+                "tauri://localhost")
             .WithOrigins(ClientCors.AdditionalOrigins(builder.Configuration["AEGIS_CORS_ORIGINS"]))
             .WithExposedHeaders("X-Aegis-Audio-Format", "X-Aegis-Sample-Rate", "X-Aegis-Channels");
     });

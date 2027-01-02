@@ -117,6 +117,30 @@ internal class NodeWakeDataset private constructor(private val context: Context)
         }
     }
 
+    /** Stores a clip for review, as `.keep` plus a small `.info`. It is not sent and not scheduled until [releaseKept]. False when it could not be stored. */
+    @Synchronized fun keep(clip: WakeDatasetClip, info: KeptCall): Boolean {
+        if (clip.epoch != epoch) { clip.clear(); return false }
+        return try {
+            val payload = clip.payload().toString().toByteArray(Charsets.UTF_8)
+            val directory = File(root, clip.epoch)
+            check(directory.isDirectory || directory.mkdirs())
+            if (directory.listFiles().orEmpty().sumOf { it.length() } + payload.size > QUOTA) { skip(); false }
+            else { writeKept(directory, info, payload); true }
+        } catch (_: Exception) { state("rejected"); false } finally { clip.clear() }
+    }
+
+    private fun keptDirectory() = epoch?.let { File(root, it) }
+    @Synchronized fun kept(): List<KeptCall> = keptCalls(keptDirectory())
+    @Synchronized fun keptAudio(id: String): String? = keptDirectory()?.let { keptWav(it, id) }
+    @Synchronized fun discardKept(ids: Collection<String>?) { keptDirectory()?.let { removeKept(it, ids) } }
+    /** Queues every reviewed clip for the normal upload. Returns how many. */
+    @Synchronized fun releaseKept(): Int {
+        val token = epoch ?: return 0
+        val ids = promoteKept(File(root, token))
+        if (ids.isNotEmpty()) { state("waiting"); ids.forEach { schedule(token, it) } }
+        return ids.size
+    }
+
     fun finishCommand(token: String, id: String, disposition: String) {
         try { writer.execute {
             synchronized(this) {
@@ -166,6 +190,11 @@ internal class NodeWakeDataset private constructor(private val context: Context)
                         state("sent")
                         return ListenableWorker.Result.success()
                     }
+                    // A server without the guided recordings answers 400 to the new origin: keep the clip until it is updated.
+                    if (response.code == 400 && file.length() < 1_000_000 && file.readText().contains("\"origin\":\"guided_call\"")) {
+                        state("server_old")
+                        return ListenableWorker.Result.retry()
+                    }
                     if (response.code in listOf(400, 409, 413, 422)) {
                         val rejected = file.resolveSibling(id + ".rejected")
                         if (!file.renameTo(rejected) && file.exists()) return ListenableWorker.Result.retry()
@@ -187,6 +216,56 @@ internal fun wakeDatasetQueueFiles(directory: File?): WakeDatasetQueueFiles {
     val files = directory?.listFiles().orEmpty().filter { it.isFile && it.extension in setOf("json", "hold", "rejected") }
     val rejected = files.count { it.extension == "rejected" }
     return WakeDatasetQueueFiles(files.size - rejected, rejected, files.sumOf { it.length() })
+}
+
+/** What the owner sees of a kept clip. Never audio. */
+internal data class KeptCall(val id: String, val situation: String, val speaker: String, val withCall: Boolean, val at: Long, val level: Double, val block: String = "")
+
+private fun writeFile(target: File, data: ByteArray) {
+    val tmp = File(target.parentFile, target.name + ".tmp")
+    try {
+        FileOutputStream(tmp).use { it.write(data); it.fd.sync() }
+        check(tmp.renameTo(target))
+    } finally { tmp.delete() }
+}
+
+/** The `.keep` goes first: a clip without its `.info` is still found by [promoteKept], an `.info` alone is ignored. */
+internal fun writeKept(directory: File, info: KeptCall, payload: ByteArray) {
+    writeFile(File(directory, info.id + ".keep"), payload)
+    val json = JSONObject().put("id", info.id).put("situation", info.situation).put("speaker", info.speaker)
+        .put("withCall", info.withCall).put("at", info.at).put("level", info.level).put("block", info.block)
+    writeFile(File(directory, info.id + ".info"), json.toString().toByteArray())
+}
+
+internal fun keptCalls(directory: File?): List<KeptCall> = directory?.listFiles().orEmpty()
+    .filter { it.extension == "info" && File(it.parent, it.nameWithoutExtension + ".keep").isFile }
+    .mapNotNull { runCatching { JSONObject(it.readText()).let { j -> KeptCall(j.getString("id"), j.getString("situation"),
+        j.getString("speaker"), j.getBoolean("withCall"), j.getLong("at"), j.getDouble("level"), j.optString("block")) } }.getOrNull() }
+    .sortedBy { it.at }
+
+/** The WAV of one kept clip as base64, for the player in the review screen. */
+internal fun keptWav(directory: File, id: String): String? {
+    val file = File(directory, id + ".keep")
+    if (!Regex("[0-9a-f-]{36}").matches(id) || !file.isFile) return null
+    return JSONObject(file.readText()).optString("wav").ifEmpty { null }
+}
+
+/** Null means every kept clip. */
+internal fun removeKept(directory: File, ids: Collection<String>?) {
+    for (file in directory.listFiles().orEmpty()) {
+        if (file.extension != "keep" && file.extension != "info") continue
+        if (ids == null || file.nameWithoutExtension in ids) file.delete()
+    }
+}
+
+/** Turns every `.keep` into a `.json` ready for upload and drops the `.info`. */
+internal fun promoteKept(directory: File): List<String> {
+    val ids = mutableListOf<String>()
+    for (file in directory.listFiles().orEmpty().filter { it.extension == "keep" }) {
+        val ready = File(directory, file.nameWithoutExtension + ".json")
+        if (file.renameTo(ready)) { ids.add(file.nameWithoutExtension); File(directory, file.nameWithoutExtension + ".info").delete() }
+    }
+    return ids
 }
 
 /** Called before writes on startup. A completed row wins over an older, held copy. */
@@ -263,7 +342,7 @@ internal class WakeDatasetClip(val epoch: String, val decision: Long, private va
     fun payload(): JSONObject {
         val result = JSONObject().put("schemaVersion", 1).put("disposition", disposition).put("commandDisposition", commandDisposition)
         for (key in listOf("activatedAt", "groupId", "origin", "appVersion", "build", "modelVersion", "modelSha256",
-            "instantaneousScore", "decisionScore", "verifierScore"))
+            "instantaneousScore", "decisionScore", "verifierScore", "block", "distance", "musicKind", "level", "withCall", "situation", "speaker"))
             if (!metadata.isNull(key)) result.put(key, metadata.get(key))
         fun audio(name: String, digest: String, pcm: ShortArray, samples: Int) {
             val wav = handsFreeWav(pcm, samples)

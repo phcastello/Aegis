@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Exercise the actual Vue Markdown renderer with visible Chromium scrollbars.
 // A vertical transform on inline-block fragments used to create a transient
 // one-pixel overflow, a local scrollbar and a second Markdown reflow.
@@ -174,16 +176,23 @@ try {
   await touch.goto(`http://127.0.0.1:${vite.httpServer.address().port}/markdown-stream-fixture`);
   await touch.waitForFunction(() => typeof window.updateMarkdown === 'function');
   await touch.evaluate(({ content, research }) => window.updateMarkdown(content, research), sourcedMessage);
-  const touchDetails = touch.getByRole('button', { name: 'Prévia da fonte Reuters' });
-  await touchDetails.tap();
-  const touchPreview = touch.getByRole('tooltip');
-  await touchPreview.waitFor();
-  assert.equal(await touchDetails.getAttribute('aria-expanded'), 'true');
-  const mobilePlacement = await touchPreview.evaluate(element => ({ right: element.getBoundingClientRect().right, width: innerWidth }));
-  assert.ok(mobilePlacement.right <= mobilePlacement.width - 8, 'The preview fits within the viewport');
-  await touchDetails.tap();
-  await touchPreview.waitFor({ state: 'hidden' });
-  assert.equal(await touchDetails.getAttribute('aria-expanded'), 'false');
+  // The sources sit together on a line under the paragraph, one chip per site and nothing beside it.
+  const sourced = 'É o golpe novo da terceira fase. A bola fecha um combo de dois clones. Pule e apare os dois no ar.';
+  await touch.evaluate(({ sourced }) => window.updateMarkdown(`${sourced}\n\nSegundo parágrafo.`, { sources: [], citations: [
+    { url: 'https://reuters.com/first', startIndex: 0, endIndex: 32 }, { url: 'https://bbc.com/second', startIndex: 33, endIndex: 69 },
+    { url: 'https://reuters.com/other', startIndex: 70, endIndex: sourced.length }] }), { sourced });
+  const cluster = touch.locator('.web-citation-cluster');
+  await cluster.waitFor();
+  assert.deepEqual(await cluster.locator('.web-citation__label').allTextContents(), ['Reuters', 'BBC']);
+  assert.equal(await touch.locator('.markdown-message button').count(), 0, 'no information button beside a source');
+  const place = await cluster.evaluate(element => {
+    const range = document.createRange(); range.setStart(element.parentElement, 0); range.setEndBefore(element);
+    const text = range.getBoundingClientRect(), box = element.getBoundingClientRect();
+    return { below: box.top >= text.bottom - 1, right: box.right, width: innerWidth };
+  });
+  assert.ok(place.below, 'the sources come after the text, on their own line');
+  assert.ok(place.right <= place.width, 'the sources fit the screen');
+  if (process.env.AEGIS_CITATION_SHOT) await touch.screenshot({ path: process.env.AEGIS_CITATION_SHOT });
   await touch.close();
 
   assert.equal(await page.getByText('Fontes citadas', { exact: true }).count(), 0,
@@ -197,7 +206,7 @@ try {
     });
   });
   assert.equal(await citations.count(), 1);
-  assert.match(await page.locator('.markdown-message').textContent(), /A informação\. Reuters \(parentético normal\)/);
+  assert.match(await page.locator('.markdown-message').textContent(), /A informação\. \(parentético normal\)Reuters/);
   assert.doesNotMatch(await page.locator('.markdown-message').textContent(), /Referência/);
 
   await page.evaluate(() => {

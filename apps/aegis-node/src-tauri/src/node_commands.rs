@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 use crate::node_identity::{HttpApi, Identity, IdentityStatus, NodeView, PairingCode};
 use crate::node_vault::OsVault;
 type NativeIdentity = Identity<OsVault, HttpApi>;
@@ -31,6 +33,8 @@ pub struct NodeRuntime {
     pub transport: NodeTransportManager,
     config: Option<TransportConfig>,
     pub cancel: tokio_util::sync::CancellationToken,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) spoken_reminders: Arc<crate::desktop_spoken_reminders::DesktopSpokenReminders>,
     foreground: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "android")]
     lifecycle_target: std::sync::atomic::AtomicBool,
@@ -44,21 +48,19 @@ impl NodeRuntime {
             let origin = crate::config::configured_endpoint()?.base_url();
             let vault = OsVault::initialize()?;
             let api = HttpApi::new(origin.clone())?;
-            let platform = if cfg!(target_os = "android") {
-                "android"
-            } else if cfg!(windows) {
-                "windows"
-            } else {
-                "unsupported"
-            };
             Ok(Identity::new(
                 vault,
                 api,
                 origin,
-                platform.into(),
+                crate::platform::current().as_str().into(),
                 env!("CARGO_PKG_VERSION").into(),
             ))
         })();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        #[cfg(any(windows, target_os = "linux"))]
+        let spoken_reminders = Arc::new(
+            crate::desktop_spoken_reminders::DesktopSpokenReminders::initialize(&app),
+        );
         let mut config = crate::config::configured_endpoint()
             .ok()
             .and_then(|endpoint| {
@@ -71,7 +73,24 @@ impl NodeRuntime {
             });
         if let Some(config) = config.as_mut() {
             config.notifications = Some(crate::native_notifications::executor(&app));
-            #[cfg(windows)]
+            #[cfg(target_os = "android")]
+            {
+                use tauri::Emitter;
+                let app = app.clone();
+                config.reminder_opportunity = Some(Arc::new(move |_| {
+                    let _ = app.emit("aegis-reminder-opportunity", ());
+                }));
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let app = app.clone();
+                let spoken_reminders = Arc::clone(&spoken_reminders);
+                let cancel = cancel.clone();
+                config.reminder_opportunity = Some(Arc::new(move |credential| {
+                    spoken_reminders.opportunity(app.clone(), credential, &cancel);
+                }));
+            }
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri::Emitter;
                 let app = app.clone();
@@ -84,7 +103,9 @@ impl NodeRuntime {
             identity: Arc::new(tokio::sync::Mutex::new(identity)),
             transport: NodeTransportManager::default(),
             config,
-            cancel: tokio_util::sync::CancellationToken::new(),
+            cancel,
+            #[cfg(any(windows, target_os = "linux"))]
+            spoken_reminders,
             foreground: std::sync::atomic::AtomicBool::new(true),
             #[cfg(target_os = "android")]
             lifecycle_target: std::sync::atomic::AtomicBool::new(true),
@@ -92,6 +113,22 @@ impl NodeRuntime {
             #[cfg(target_os = "android")]
             app,
         }
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn scoped_reminder_call(
+        &self,
+        binding: [u8; 32],
+        method: reqwest::Method,
+        path: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.identity
+            .lock()
+            .await
+            .as_ref()
+            .map_err(Clone::clone)?
+            .scoped_reminder_call(binding, method, path, payload)
+            .await
     }
     pub(crate) async fn domain_call(
         &self,
@@ -149,13 +186,21 @@ impl NodeRuntime {
     }
     /// A native voice session pins an enabled, paired identity and rechecks it
     /// before delivering each authenticated request or streaming audio.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn voice_credential(&self) -> Option<String> {
+        self.voice_credential_timed().await.0
+    }
+    /// Also reports how long the identity lock was awaited, for wake diagnostics.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn voice_credential_timed(&self) -> (Option<String>, std::time::Duration) {
+        let waited = std::time::Instant::now();
         let guard = self.identity.lock().await;
-        let identity = guard.as_ref().ok()?;
-        let node = identity.cached_node().ok()??;
-        if !node.enabled || node.revoked_at.is_some() { return None; }
-        identity.transport_credential().ok().flatten()
+        let wait = waited.elapsed();
+        let credential = guard
+            .as_ref()
+            .ok()
+            .and_then(|identity| identity.voice_credential().ok().flatten());
+        (credential, wait)
     }
     pub fn shutdown(&self) {
         self.cancel.cancel();

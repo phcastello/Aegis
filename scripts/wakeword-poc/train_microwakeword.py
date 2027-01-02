@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Train official microWakeWord MixConv locally, never on the held-out recordings.
 
 Requires the isolated microWakeWord checkout and TensorFlow CPU environment.

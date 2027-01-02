@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { computed, ref } from 'vue';
 import { diagnosticServices, type BackendStatus, type DiagnosticServices, type RuntimeInfo } from '../services/runtime.js';
 
@@ -11,6 +13,7 @@ export function useDiagnostics(services: DiagnosticServices = diagnosticServices
     switch (runtime.value?.platform) {
       case 'android': return 'Android';
       case 'windows': return 'Windows';
+      case 'linux': return 'Linux';
       case 'unsupported': return 'Unsupported';
       default: return 'Unknown';
     }

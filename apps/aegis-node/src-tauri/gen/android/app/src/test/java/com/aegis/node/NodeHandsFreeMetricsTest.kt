@@ -1,5 +1,6 @@
 package com.aegis.node
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -7,6 +8,60 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class NodeHandsFreeMetricsTest {
+    @Test fun wakeTimelineKeepsBuildAndLateFeedbackTogetherWhenIdentityCatalogIsFull() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        repeat(64) { metrics.identity("test","old-$it",true,true,true) }
+        metrics.identity("current","10000011",true,true,true)
+        assertEquals("unknown_overflow",metrics.identityToken())
+        val trace=HandsFreeWakeLatency(900L,3200,2400,wall)
+        trace.mark("candidate_read_started",750L)
+        trace.mark("candidate_read_returned",950L)
+        trace.mark("cue_enqueued",1100L)
+        metrics.retainWakeActivation(trace,"activation_requested")
+        trace.mark("panel_first_draw",1150L)
+        trace.mark("panel_first_draw",1190L)
+        trace.cueFinished("completed",1100L,1160L,1180L,1200L)
+        val activation=JSONObject(metrics.export()).getJSONArray("wakeActivations").getJSONObject(0)
+        assertEquals("current",activation.getString("appVersion"))
+        assertEquals("10000011",activation.getString("build"))
+        assertEquals(2400,activation.getInt("candidateOffsetSamples"))
+        assertEquals("activation_requested",activation.getString("outcome"))
+        assertEquals("completed",activation.getString("cueResult"))
+        val offsets=activation.getJSONObject("offsetsMs")
+        assertEquals(-150L,offsets.getLong("candidate_read_started"))
+        assertEquals(250L,offsets.getLong("panel_first_draw"))
+        assertEquals(200L,offsets.getLong("cue_worker_started"))
+        assertEquals(280L,offsets.getLong("cue_first_head_observed"))
+        assertFalse(offsets.has("verification_finished"))
+        assertFalse(activation.has("coordinator"))
+    }
+
+    @Test fun wakeTimelineIsBoundedAndRestoredWithoutReattributingPriorBuilds() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var saved=""
+        val original=HandsFreeMetrics(null,{saved=it},{1200L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        original.identity("test","1",true,true,true)
+        repeat(50) { index ->
+            original.retainWakeActivation(HandsFreeWakeLatency(900L,3200,index,wall),"suppressed")
+        }
+        val before=JSONObject(original.export()).getJSONArray("wakeActivations")
+        assertEquals(24,before.length())
+        assertEquals(26,before.getJSONObject(0).getInt("candidateOffsetSamples"))
+        val restarted=HandsFreeMetrics(saved,{},{1201L},{wall},{ZoneId.of("America/Sao_Paulo")})
+        restarted.identity("test","2",true,true,true)
+        restarted.retainWakeActivation(HandsFreeWakeLatency(1201L,3200,2500,wall),"timed_out")
+        val after=JSONObject(restarted.export()).getJSONArray("wakeActivations")
+        assertEquals(24,after.length())
+        assertEquals(27,after.getJSONObject(0).getInt("candidateOffsetSamples"))
+        assertEquals("1",after.getJSONObject(22).getString("build"))
+        val newest=after.getJSONObject(23)
+        assertEquals("2",newest.getString("build"))
+        assertEquals("timed_out",newest.getString("outcome"))
+        assertFalse(newest.has("cueResult"))
+        assertEquals(0,newest.getJSONObject("offsetsMs").length())
+    }
+
     @Test fun prefetchCannotReplaceTheFirstSpeechCorrelationAndDetailedIdsRemainBounded() {
         val trace=HandsFreeTurnLatency()
         trace.speech("first");trace.speech("second")
@@ -15,6 +70,17 @@ class NodeHandsFreeMetricsTest {
         repeat(200){trace.speech("segment-$it")}
         assertEquals(128,trace.report("played").getJSONArray("speechRequestIds").length())
         assertFalse(trace.report("played",includeMilestones=false).has("speechRequestIds"))
+    }
+
+    @Test fun turnKindIsAClosedTokenAndAnUnkindedTraceReportsUnknown() {
+        assertEquals(setOf("after_cue","continuation","assistant_activation","barge_in"),HandsFreeTurnKind.kinds)
+        assertEquals("unknown",HandsFreeTurnLatency().report("played").getString("turnKind"))
+        assertEquals("unknown",HandsFreeTurnLatency(kind="wake_word").report("played").getString("turnKind"))
+        assertEquals("continuation",HandsFreeTurnLatency(kind="continuation").report("played").getString("turnKind"))
+        assertEquals("continuation",HandsFreeTurnKind.activation(continuation=true,assistantActivation=false))
+        assertEquals("assistant_activation",HandsFreeTurnKind.activation(continuation=false,assistantActivation=true))
+        assertEquals("after_cue",HandsFreeTurnKind.activation(continuation=false,assistantActivation=false))
+        assertEquals("played",HandsFreeTurnLatency(kind="after_cue").report("played").getString("outcome"))
     }
 
     private val zone=ZoneId.of("America/Sao_Paulo")
@@ -53,6 +119,75 @@ class NodeHandsFreeMetricsTest {
         trace.mark("tts_first_useful_pcm_available")
         assertFalse(trace.durations().containsKey("vad_frame_to_first_useful_pcm_delivered_estimate"))
         assertTrue(trace.report("cancelled").isNull("firstUsefulPcmFrame"))
+    }
+    @Test fun playbackHandoverSplitsAndSurvivesTheTurnPointCap() {
+        val trace=HandsFreeTurnLatency(clock={0L})
+        repeat(30){trace.markAt("filler_$it",it.toLong())}
+        trace.markAt("playback_prepare_started",100);trace.markAt("playback_processing_retired",110)
+        trace.markAt("playback_mode_ready",150);trace.markAt("playback_route_ready",170)
+        trace.markAt("playback_device_ready",180);trace.markAt("player_play_called",200)
+        val d=trace.durations()
+        assertEquals(100L,d["playback_handover"]);assertEquals(10L,d["playback_processing_retire"])
+        assertEquals(40L,d["playback_mode_switch"]);assertEquals(20L,d["playback_route_open"])
+        assertEquals(10L,d["playback_device_open"]);assertEquals(20L,d["playback_ready_to_play"])
+    }
+    @Test fun playbackDurationsNeedBothEndsAndForwardOrder() {
+        val missing=HandsFreeTurnLatency(clock={0L})
+        missing.markAt("playback_prepare_started",100);missing.markAt("playback_processing_retired",110)
+        assertEquals(10L,missing.durations()["playback_processing_retire"])
+        assertFalse(missing.durations().containsKey("playback_handover"))
+        val reversed=HandsFreeTurnLatency(clock={0L})
+        reversed.markAt("playback_processing_retired",100);reversed.markAt("playback_mode_ready",90)
+        assertFalse(reversed.durations().containsKey("playback_mode_switch"))
+    }
+    @Test fun beepStagesAreExportedInTheWakeTimeline() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val trace=HandsFreeWakeLatency(900L,3200,2400,wall)
+        trace.mark("cue_enqueued",1000L);trace.mark("cue_track_built",1010L);trace.mark("cue_pcm_written",1020L)
+        trace.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(trace,"activation_requested")
+        val offsets=JSONObject(metrics.export()).getJSONArray("wakeActivations").getJSONObject(0).getJSONObject("offsetsMs")
+        assertEquals(100L,offsets.getLong("cue_enqueued"));assertEquals(110L,offsets.getLong("cue_track_built"))
+        assertEquals(120L,offsets.getLong("cue_pcm_written"));assertEquals(140L,offsets.getLong("cue_first_head_observed"))
+    }
+    @Test fun cueFirstFramePresentationIsAnOptionalEstimateRelativeToThePlayInstant() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val present=HandsFreeWakeLatency(900L,3200,2400,wall)
+        present.cueFinished("completed",1005L,1030L,1040L,1100L,1055L)
+        metrics.retainWakeActivation(present,"activation_requested")
+        val absent=HandsFreeWakeLatency(900L,3200,2400,wall)
+        absent.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(absent,"activation_requested")
+        val activations=JSONObject(metrics.export()).getJSONArray("wakeActivations")
+        assertEquals(155L,activations.getJSONObject(0).getJSONObject("offsetsMs").getLong("cue_first_frame_presented_estimate"))
+        assertFalse(activations.getJSONObject(1).getJSONObject("offsetsMs").has("cue_first_frame_presented_estimate"))
+        assertFalse(activations.getJSONObject(1).has("capture"))
+    }
+    @Test fun captureAgeArithmeticKeepsNegativeValuesUnclamped() {
+        assertEquals(480L,HandsFreeCaptureAge.framesAheadOfRead(16480L,16000L))
+        assertEquals(-320L,HandsFreeCaptureAge.framesAheadOfRead(15680L,16000L))
+        // Timestamp 50 ms old at now; 12 ms passed between read return and now, so 38 ms at the read return.
+        assertEquals(38L,HandsFreeCaptureAge.ageAtReadReturnMs(1_050_000_000L,1_000_000_000L,5012L,5000L))
+        // A timestamp newer than the read is impossible and must stay negative.
+        assertEquals(-7L,HandsFreeCaptureAge.ageAtReadReturnMs(1_000_000_000L,1_007_000_000L,5000L,5000L))
+    }
+    @Test fun captureObjectIsReportedOnlyWhenRecordedAndKeepsItsValues() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1200L},{wall},{zone})
+        val recorded=HandsFreeWakeLatency(900L,3200,2400,wall)
+        recorded.capture(-320L,-7L)
+        recorded.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(recorded,"activation_requested")
+        val plain=HandsFreeWakeLatency(900L,3200,2400,wall)
+        plain.cueFinished("completed",1005L,1030L,1040L,1100L)
+        metrics.retainWakeActivation(plain,"activation_requested")
+        val activations=JSONObject(metrics.export()).getJSONArray("wakeActivations")
+        val capture=activations.getJSONObject(0).getJSONObject("capture")
+        assertEquals(-7L,capture.getLong("timestampAgeAtReadReturnMs"))
+        assertEquals(-320L,capture.getLong("framesAheadOfRead"))
+        assertFalse(activations.getJSONObject(1).has("capture"))
     }
     @Test fun detailedTurnProfilingIsDisabledByDefaultButUsefulDurationRemains() {
         val trace=HandsFreeTurnLatency(clock={1000L})
@@ -361,5 +496,140 @@ class NodeHandsFreeMetricsTest {
         assertEquals(120,before.getLong("tts_first_audioMs"));assertEquals(1,before.getLong("tts_first_audioCount"))
         assertEquals(2400,before.getLong("tts_totalMs"));assertEquals(1,before.getLong("commands_transcribed"))
         assertFalse(by.optJSONObject(summary.getString("currentIdentityId"))?.has("tts_totalMs")==true)
+    }
+
+    private fun stageAt(index:Int)=JSONObject().put("stage","${"abcdefghijklmnopqrstuvwxyz"[index/26]}${"abcdefghijklmnopqrstuvwxyz"[index%26]}")
+        .put("endMs",1).put("totalMs",0).put("n",1)
+    @Test fun serverStagesAreKeptWholeOnlyWhenEveryRuleHolds() {
+        val valid=JSONArray("""[{"stage":"chat.enter","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":310,"totalMs":120,"n":2,"count":2}]""")
+        assertEquals(valid.toString(),HandsFreeTurnLatency.validServerStages(valid)?.toString())
+        assertNotNull(HandsFreeTurnLatency.validServerStages(JSONArray("""[{"stage":"a","endMs":600000,"totalMs":0,"n":1000000,"count":0}]""")))
+        assertNotNull(HandsFreeTurnLatency.validServerStages(JSONArray()))
+        val invalid=listOf(
+            """[{"stage":"Chat.enter","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"1tool","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool2","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"${"b".repeat(49)}","endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":7,"endMs":4,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":-1,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":600001,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":"4","totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":null,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":4.5,"totalMs":0,"n":1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":-1,"n":1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":0}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1000001}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1,"count":-1}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1,"count":"2"}]""",
+            """[{"stage":"tool","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":5,"totalMs":0,"n":1}]""",
+            """[4]"""
+        )
+        for(json in invalid) assertNull(json,HandsFreeTurnLatency.validServerStages(JSONArray(json)))
+        assertNull(HandsFreeTurnLatency.validServerStages(null))
+    }
+    @Test fun serverStagesRejectAnOversizedListAsAWhole() {
+        val sixtyFour=JSONArray();repeat(64){sixtyFour.put(stageAt(it))}
+        assertEquals(64,HandsFreeTurnLatency.validServerStages(sixtyFour)?.length())
+        sixtyFour.put(stageAt(64))
+        assertNull(HandsFreeTurnLatency.validServerStages(sixtyFour))
+    }
+    @Test fun turnRecordExportsServerStagesOnlyWhenPresent() {
+        val trace=HandsFreeTurnLatency(clock={0L})
+        assertFalse(trace.report("played").has("serverStages"))
+        trace.serverStages(JSONArray("""[{"stage":"chat.enter","endMs":4,"totalMs":0,"n":1},{"stage":"tool","endMs":310,"totalMs":120,"n":2,"count":2}]"""))
+        val record=trace.report("played")
+        assertEquals(2,record.getJSONArray("serverStages").length())
+        assertEquals(310,record.getJSONArray("serverStages").getJSONObject(1).getInt("endMs"))
+        println("SERVER_STAGES_TURN_RECORD=${record}")
+        trace.serverStages(JSONArray("""[{"stage":"tool","endMs":4,"totalMs":0,"n":0}]"""))
+        assertFalse(trace.report("played").has("serverStages"))
+    }
+
+    @Test fun deferredProcessingAndSpeakingCheckpointsKeepTheLastSaveAndSaveFewer() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        fun run(persistNow:Boolean):Pair<Int,String> {
+            var saves=0;var last=""
+            val metrics=HandsFreeMetrics(null,{saves++;last=it},{1000L},{wall},{zone})
+            metrics.identity("test","1",true,true,true)
+            repeat(2) {
+                metrics.state("capturing")
+                metrics.state("processing",persistNow)
+                metrics.state("speaking",persistNow)
+                metrics.turnLatency(HandsFreeTurnLatency(clock={0L}),"played",metrics.identityToken())
+                metrics.state("idle")
+            }
+            // Each process has a random id, also copied into identity events; compare everything else.
+            return saves to last.replace(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"ID")
+        }
+        val (eager,eagerLast)=run(true)
+        val (deferred,deferredLast)=run(false)
+        assertEquals(eagerLast,deferredLast)
+        assertEquals(4,eager-deferred)
+    }
+
+    @Test fun previewRingKeepsTurnRecordsThroughALongSession() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1000L},{wall},{zone},preview=true)
+        repeat(400){turn->
+            metrics.event("turn_latency",JSONObject().put("turn",turn))
+            repeat(3){metrics.event("state",JSONObject().put("value","s${turn}_$it"))}
+        }
+        val events=JSONObject(metrics.export()).getJSONArray("events")
+        assertEquals(256,events.length())
+        val names=(0 until events.length()).map{events.getJSONObject(it).getString("name")}
+        assertTrue(names.count{it=="turn_latency"}>=128)
+        assertEquals(399,events.getJSONObject(names.lastIndexOf("turn_latency")).getJSONObject("details").getInt("turn"))
+        assertEquals("s399_2",events.getJSONObject(names.lastIndexOf("state")).getJSONObject("details").getString("value"))
+    }
+
+    @Test fun nonPreviewRingEvictsFirstInFirstOutForAMixedSequence() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        val metrics=HandsFreeMetrics(null,{},{1000L},{wall},{zone})
+        repeat(300){seq->
+            metrics.event(if(seq%3==0)"turn_latency" else "state",JSONObject().put("seq",seq))
+        }
+        val events=JSONObject(metrics.export()).getJSONArray("events")
+        assertEquals(128,events.length())
+        assertEquals((172 until 300).toList(),(0 until events.length()).map{events.getJSONObject(it).getJSONObject("details").getInt("seq")})
+    }
+
+    @Test fun deferredStateEventAppearsInTheNextCheckpoint() {
+        val wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var saves=0;var last=""
+        val metrics=HandsFreeMetrics(null,{saves++;last=it},{1000L},{wall},{zone})
+        metrics.state("processing",persistNow=false)
+        assertEquals(0,saves)
+        metrics.state("idle")
+        assertEquals(1,saves)
+        val events=JSONObject(last).getJSONArray("events")
+        assertTrue((0 until events.length()).any{events.getJSONObject(it).getString("name")=="state" &&
+            events.getJSONObject(it).getJSONObject("details").getString("value")=="processing"})
+    }
+
+    @Test fun checkpointTimingForDeferredProcessingAndSpeakingStates() {
+        var wall=ZonedDateTime.parse("2026-11-01T12:00:00-03:00").toInstant().toEpochMilli()
+        var sink=0
+        val metrics=HandsFreeMetrics(null,{sink+=it.length},{1000L},{wall},{zone},preview=true)
+        metrics.identity("test","1",true,true,true)
+        val identity=metrics.identityToken()
+        repeat(64){metrics.retainWakeActivation(HandsFreeWakeLatency(900L,3200,it,wall,diagnostics=true),"suppressed")}
+        repeat(256){metrics.event("synthetic_$it")}
+        repeat(14){day->
+            wall+=86400000L
+            repeat(10){metrics.add("synthetic_counter_$it",day.toLong()+1)}
+            metrics.timing("stt",5,identity)
+        }
+        fun pair(persistNow:Boolean){metrics.state("processing",persistNow);metrics.state("speaking",persistNow)}
+        fun timed(persistNow:Boolean,pairs:Int):DoubleArray {
+            return DoubleArray(pairs){val t=System.nanoTime();pair(persistNow);(System.nanoTime()-t)/1000.0}
+        }
+        fun percentile(values:DoubleArray,p:Int):Double {val sorted=values.sorted();return sorted[(sorted.size*p+99)/100-1]}
+        timed(true,30);val persisted=timed(true,200)
+        timed(false,30);val deferred=timed(false,200)
+        assertEquals(200,persisted.size);assertEquals(200,deferred.size);assertTrue(sink>0)
+        println("CHECKPOINT_TIMING persistedMedianUs=%.1f persistedP95Us=%.1f deferredMedianUs=%.1f deferredP95Us=%.1f"
+            .format(percentile(persisted,50),percentile(persisted,95),percentile(deferred,50),percentile(deferred,95)))
     }
 }

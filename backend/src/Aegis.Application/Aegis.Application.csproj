@@ -3,6 +3,9 @@
   <ItemGroup>
     <ProjectReference Include="..\Aegis.Domain\Aegis.Domain.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Aegis.Application.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.*" />

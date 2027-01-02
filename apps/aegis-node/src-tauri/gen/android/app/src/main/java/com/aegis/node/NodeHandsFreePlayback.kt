@@ -37,7 +37,7 @@ internal class HandsFreePlayback(
 ) {
     constructor(createDevice: (() -> Unit) -> HandsFreePcmDevice) : this({ _, _, onFocusLoss -> createDevice(onFocusLoss) })
     constructor(createDevice: (Boolean, () -> Unit) -> HandsFreePcmDevice) : this({ nativeCapture, _, onFocusLoss -> createDevice(nativeCapture, onFocusLoss) })
-    constructor(context: Context) : this({ nativeCapture, borrowedFocus, onFocusLoss -> openDevice(context, nativeCapture, borrowedFocus, onFocusLoss) })
+    constructor(context: Context, attributes: AudioAttributes = handsFreeSpeechMediaAttributes()) : this({ nativeCapture, borrowedFocus, onFocusLoss -> openDevice(context, nativeCapture, borrowedFocus, onFocusLoss, attributes) })
     private val generation = AtomicInteger()
     private val active = AtomicReference<HandsFreePcmSink?>()
     fun cancel() { generation.incrementAndGet(); active.getAndSet(null)?.abort() }
@@ -52,7 +52,9 @@ internal class HandsFreePlayback(
         onPlaybackReady: (HandsFreePlaybackClock) -> Unit = {},
         sessionFocus: (() -> Boolean)? = null,
         spectrumSession: String? = null,
-        maximumFrames: Long = 24000L * 180
+        maximumFrames: Long = 24000L * 180,
+        onPlaybackStage: (String) -> Unit = {},
+        beforeFirstSound: () -> Unit = {}
     ): HandsFreePcmSink {
         val token = generation.incrementAndGet()
         lateinit var stream: HandsFreeStreamingPcmSink
@@ -75,7 +77,7 @@ internal class HandsFreePlayback(
                     if (nativeCapture) onCommunicationFailed()
                     throw java.util.concurrent.CancellationException()
                 }
-                if (!nativeCapture) createDevice(false, borrowedFocus, focusLost)
+                val device = if (!nativeCapture) createDevice(false, borrowedFocus, focusLost)
                 else try {
                     createDevice(true, borrowedFocus, focusLost)
                 } catch (_: Exception) {
@@ -83,6 +85,8 @@ internal class HandsFreePlayback(
                     if (generation.get() != token || !stillCurrent()) throw java.util.concurrent.CancellationException()
                     createDevice(false, borrowedFocus, focusLost)
                 }
+                onPlaybackStage("playback_device_ready")
+                device
             },
             stillCurrent = { generation.get() == token && stillCurrent() },
             onClosed = { active.compareAndSet(stream, null) },
@@ -91,7 +95,9 @@ internal class HandsFreePlayback(
             onPlaybackReady = onPlaybackReady,
             boostSpeechVolume = echo != null,
             spectrumSession = spectrumSession,
-            maximumFrames = maximumFrames
+            maximumFrames = maximumFrames,
+            onPlaybackStage = onPlaybackStage,
+            beforeFirstSound = beforeFirstSound
         )
         active.getAndSet(stream)?.abort()
         if (generation.get() != token) { stream.abort(); active.compareAndSet(stream, null) }
@@ -102,9 +108,8 @@ internal class HandsFreePlayback(
     private const val START_BUFFER_FRAMES = 24_000 * 160 / 1_000
 
     private fun openDevice(context: Context, nativeCapture: Boolean, borrowedFocus: Boolean,
-                           onFocusLoss: () -> Unit): HandsFreePcmDevice {
+                           onFocusLoss: () -> Unit, attributes: AudioAttributes): HandsFreePcmDevice {
         val manager = context.getSystemService(AudioManager::class.java)
-        val attributes = handsFreeSpeechMediaAttributes()
         if (nativeCapture) {
             // The media route must still be compatible with the microphone's native AEC.
             check(manager.mode == AudioManager.MODE_IN_COMMUNICATION &&

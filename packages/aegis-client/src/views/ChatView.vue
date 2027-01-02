@@ -1,5 +1,7 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
 import { observeGoogleConnection } from '../services/googleConnection';
 import AegisMark from '../components/AegisMark.vue';
 import RuriMascot from '../components/RuriMascot.vue';
@@ -13,17 +15,22 @@ import { mergeResearchSites, topResearchSites } from '../services/researchSites'
 import { cancelResearchJob, isResearchPending, listResearchJobs, type ResearchJob } from '../services/backgroundResearch';
 import ConversationSidebar from '../components/ConversationSidebar.vue';
 import ConversationInfo from '../components/ConversationInfo.vue';
+import ChatModelPicker from '../components/ChatModelPicker.vue';
 import ConversationMenu from '../components/ConversationMenu.vue';
 import RecordingComposer from '../components/RecordingComposer.vue';
 import RenameConversationDialog from '../components/RenameConversationDialog.vue';
 import { clientEnvironment } from '../services/clientEnvironment';
-import { attachmentSize, checkAttachmentLimits, draftLink, pickedFile, releaseAttachment, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
+import { creditNoticeText } from '../services/chatModelSettings';
+import { composerProfile, enterSends, type ComposerProfile } from '../services/composerEnter';
+import { draftSaver, loadDraft } from '../services/draftStore';
+import { attachmentSize, chatAttachmentUrl, checkAttachmentLimits, draftLink, isImageType, measureImage, oversizedImage, pickedFile, releaseAttachment, sentPreviewUrl, sharedAttachmentFile, uploadAttachment, type DraftAttachment } from '../services/chatAttachments';
 import { resolveVideoCitation, type VideoCitation } from '../services/chatVideo';
 import { initialConversationId } from '../services/conversationSession';
 import { ConversationSyncQueue, mergeConversationMessages } from '../services/conversationSync';
 import { NativeVoiceSegments, parseNativeVoiceStreamEvent, StreamTextReveal, STREAM_FRAME_MS, type NativeVoiceToolStatus } from '../services/streamTextPresentation';
 import { dismissKeyboard, hasNavigationLayer, navigationLayer } from '../services/navigation';
 import { isMessageEndVisible } from '../services/proactiveVisibility';
+import { spokenReminderAction, type NativeSpokenReminder, type SpokenReminder, type SpokenReminderAction, type SpokenReminderAdapter, type SpokenReminderReadiness } from '../services/spokenReminders';
 import FeedbackDialog from '../components/FeedbackDialog.vue';
 import {
   AegisApiError,
@@ -31,7 +38,9 @@ import {
   cancelTurn,
   completeTurnWithoutSpeech,
   getConversation,
+  getPrimaryConversation,
   getProactiveActivity, getProactiveMessages, markProactiveRead,
+  getChatModelSettings,
   getConversations,
   getEmailStatus,
   getHealth,
@@ -54,10 +63,15 @@ import type {
   SubmitMessageFeedbackRequest
 } from '../types/chat';
 
-const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean }>();
+const props = defineProps<{ appVersion?: string; conversationPushActive?: boolean; nativeVoiceActive?: boolean; usePrimaryConversation?: boolean; spokenReminders?: SpokenReminderAdapter }>();
 const emit = defineEmits<{ activityChanged: [active: boolean] }>();
 
 const STORAGE_KEY = 'aegis.currentConversationId';
+// The app shell (phone status notification) learns which conversation is open from this event, not from polling.
+function rememberConversation(id: string | null): void {
+  if (id) localStorage.setItem(STORAGE_KEY, id); else localStorage.removeItem(STORAGE_KEY);
+  window.dispatchEvent(new Event('aegis-current-conversation'));
+}
 
 // These contexts belong to this chat view. A running turn keeps its own context
 // even when the reader selects another conversation (including an unsaved one).
@@ -65,6 +79,7 @@ type ConversationContext = {
   id: string | null;
   messages: LocalChatMessage[];
   draft: string;
+  replyToMessageId: string | null;
   files: DraftAttachment[];
   title: string | null;
   createdAt: string | null;
@@ -77,13 +92,18 @@ type ConversationContext = {
   scrollTop: number | null;
   toolMessage: string | null;
   toolState: 'started' | 'completed' | 'failed' | null;
+  // Turns the server still runs for this conversation after this client left their stream.
+  runningTurnIds: string[];
   researchActive: boolean;
   researchSites: Map<string, number>;
-  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null } | null;
+  retry: { turnId: string; content: string; files: DraftAttachment[]; conversationId: string | null; replyToMessageId: string | null; replaceMessageId: string | null } | null;
+  // What waits while the edit uses the bar: the draft (stash), its files and reply target, plus what a stopped or failed send gave back.
+  // It returns to the bar on cancel or send.
+  editing: { messageId: string; stash: string; files: DraftAttachment[]; replyToMessageId: string | null } | null;
 };
-function createConversationContext(id: string | null = null): ConversationContext {
-  return reactive({ id, messages: [], draft: '', files: [], title: null, createdAt: null, error: null,
-    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, toolMessage: null, toolState: null,
+function createConversationContext(id: string | null = null, draft = loadDraft(id)): ConversationContext {
+  return reactive({ id, messages: [], draft, replyToMessageId: null, files: [], title: null, createdAt: null, error: null,
+    loaded: false, remoteUpdatedAt: null, remoteMessageCount: null, revision: 0, following: true, scrollTop: null, retry: null, editing: null, toolMessage: null, toolState: null, runningTurnIds: [],
     researchActive: false, researchSites: new Map<string, number>() });
 }
 const contexts = new Map<string, ConversationContext>();
@@ -93,6 +113,11 @@ const initialId = initialConversationId(localStorage, clientEnvironment().proces
 const selected = ref(initialId ? createConversationContext(initialId) : newConversation);
 const unsentConversations = ref<ConversationContext[]>([]);
 const hasDraft = (owner: ConversationContext): boolean => Boolean(owner.draft.trim() || owner.files.length);
+function setNoticeReference(owner: ConversationContext, messageId: string | null): void {
+  if (hasDraft(owner) || transcription.isBusy.value) return;
+  const notice = owner.messages.find(message => message.serverId === messageId && message.conversationId === owner.id);
+  owner.replyToMessageId = notice?.isProactive && notice.role === 'assistant' ? messageId : null;
+}
 const unsentConversation = computed(() => unsentConversations.value.find(owner => owner !== selected.value && hasDraft(owner)) ?? null);
 if (initialId) contexts.set(initialId, selected.value);
 const messages = computed(() => selected.value.messages);
@@ -102,9 +127,41 @@ function openVideo(citation: VideoCitation): void {
   const file = resolveVideo(citation);
   if (file) videoTarget.value = { citation, fileName: file.fileName };
 }
-watch(selected, () => { videoTarget.value = null; });
+watch(selected, (_current, previous) => {
+  videoTarget.value = null;
+  if (!hasDraft(previous)) previous.replyToMessageId = null;
+});
 const conversationId = computed(() => selected.value.id);
-const draft = computed({ get: () => selected.value.draft, set: value => { selected.value.draft = value; } });
+const primaryConversationId = ref<string | null>(null);
+const isPrimaryConversation = computed(() => primaryConversationId.value !== null && primaryConversationId.value === conversationId.value);
+const noticeMessageDates = computed(() => {
+  if (!isPrimaryConversation.value) return [];
+  const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
+  const timeFormat = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let previousDay: string | null = null;
+  // Keep the existing timeline order and the message elements used as scroll and notification anchors.
+  return messages.value.map(message => {
+    const instant = new Date(message.createdAt);
+    if (!Number.isFinite(instant.getTime())) return null;
+    const localDay = [instant.getFullYear(), instant.getMonth() + 1, instant.getDate()]
+      .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-');
+    const day = localDay !== previousDay ? { dateTime: localDay, label: dayFormat.format(instant) } : null;
+    previousDay = localDay;
+    return { day, time: { dateTime: instant.toISOString(), label: timeFormat.format(instant) } };
+  });
+});
+const draft = computed({
+  get: () => sentEdit.value?.draft ?? selected.value.draft,
+  set: value => {
+    const owner = selected.value;
+    const hadDraft = hasDraft(owner);
+    owner.draft = value;
+    if (hadDraft && !hasDraft(owner)) owner.replyToMessageId = null;
+  }
+});
+// During an edit the bar holds the edited message, so the draft to keep is the one set aside.
+const drafts = draftSaver();
+watch(() => [selected.value.id, selected.value.editing?.stash ?? selected.value.draft] as const, ([id, text]) => drafts.change(id, text));
 const isLoading = computed(() => selectedHasActiveTurn.value);
 const isRestoring = ref(false);
 const errorMessage = computed({ get: () => selected.value.error, set: value => { selected.value.error = value; } });
@@ -129,6 +186,7 @@ const messagesContainer = ref<HTMLElement | null>(null);
 const messagesContent = ref<HTMLElement | null>(null);
 const composerInput = ref<HTMLTextAreaElement | null>(null);
 const isComposerScrollable = ref(false);
+const isComposerStacked = ref(!window.matchMedia('(pointer: coarse)').matches);
 const feedbackTarget = ref<{ message: LocalChatMessage; rating: FeedbackRating } | null>(null);
 const feedbackStatusByMessageId = ref<Record<string, string>>({});
 const feedbackErrorMessage = ref<string | null>(null);
@@ -140,6 +198,7 @@ const sidebarGesture = useSidebarGesture(sidebarGestureSurface, isSidebarOpen, s
 const activeConversationTitle = computed({ get: () => selected.value.title, set: value => { selected.value.title = value; } });
 const activeConversationCreatedAt = computed({ get: () => selected.value.createdAt, set: value => { selected.value.createdAt = value; } });
 const conversations = ref<ConversationSummary[]>([]);
+const primaryConversationUnread = computed(() => conversations.value.find(row => row.id === primaryConversationId.value)?.hasUnreadProactive ?? false);
 const nextHistoryCursor = ref<string | null>(null);
 const hasMoreHistory = ref(false);
 const isLoadingHistory = ref(false);
@@ -167,10 +226,19 @@ const MAX_CONCURRENT_TURNS = 3;
 type ActiveTurn = {
   id: string; owner: ConversationContext; user: LocalChatMessage; assistant: LocalChatMessage;
   controller: AbortController; accepted: boolean; uploading: boolean; status: 'thinking' | 'responding';
+  // Of an edit or resend: the message it replaces and what was on screen before it.
+  replaced: { id: string; before: LocalChatMessage[] } | null;
 };
 const activeTurns = shallowReactive(new Map<string, ActiveTurn>());
 const selectedTurn = computed(() => [...activeTurns.values()].find(turn => turn.owner === selected.value));
-const selectedHasActiveTurn = computed(() => !!selectedTurn.value);
+const selectedBackgroundRunning = computed(() => !selectedTurn.value && selected.value.runningTurnIds.length > 0);
+const selectedHasActiveTurn = computed(() => !!selectedTurn.value || selectedBackgroundRunning.value);
+// An edit already sent, waiting for the running answer to stop. The bar shows it locked; what arrives meanwhile goes to the owner, for the next message.
+const stoppingForEdit = shallowReactive(new Map<ConversationContext, { draft: string; files: DraftAttachment[]; replyToMessageId: string | null }>());
+const sentEdit = computed(() => stoppingForEdit.get(selected.value) ?? null);
+const composerFiles = computed(() => sentEdit.value?.files ?? selected.value.files);
+let editSentAt = 0;
+const EDIT_STOP_TIMEOUT_MS = 8000;
 const hasActiveTurn = computed(() => activeTurns.size > 0);
 const turnStatus = computed(() => selectedTurn.value?.status ?? 'idle');
 const generatingConversationIds = computed(() => [...activeTurns.values()].flatMap(turn => turn.owner.id ? [turn.owner.id] : []));
@@ -181,7 +249,19 @@ const voice = useAegisVoice();
 const transcription = useAegisTranscription(insertTranscriptIntoDraft);
 // Never hide the controls of a recording the user explicitly began.
 const nativeComposerActive = computed(() => Boolean(props.nativeVoiceActive && !transcription.isBusy.value));
-let capture: { owner: ConversationContext; text: string; start: number; end: number } | null = null;
+let capture: { owner: ConversationContext; text: string; start: number; end: number; replyToMessageId: string | null; spokenReminder?: boolean } | null = null;
+let spokenReply: { notice: SpokenReminder; adapter: SpokenReminderAdapter; until: number; retry?: { content: string; id: string } } | null = null;
+let spokenRetry: ReturnType<typeof setTimeout> | undefined;
+let spokenOpportunityUntil = 0;
+let spokenOpportunityRevision = 0;
+let spokenActivity: { sample: SpokenReminderReadiness | null; sampledAt: number; reported: boolean } | null = null;
+let spokenPollBusy = false;
+let spokenPlaybackMessageId: string | null = null;
+let pendingNativeSpokenReminder: NativeSpokenReminder | null = null;
+let nativeSpokenReminderLoading = false;
+const SPOKEN_REPLY_WINDOW_MS = 45_000;
+const savingSpokenAction = ref(false);
+const spokenActionFeedback = ref<{ conversationId: string; text: string } | null>(null);
 let streamScrollFrame: number | null = null;
 let layoutObserver: ResizeObserver | null = null;
 let conversationLoad = 0;
@@ -298,7 +378,9 @@ function proactiveForeground(): void { void syncProactiveMessages(); void markVi
 watch(() => [conversationId.value, messages.value.length, isSidebarOpen.value, isRestoring.value], async () => { await nextTick(); observeProactiveMessages(); proactiveVisibilityChanged(); });
 
 const deletingSelectedConversation = computed(() => isDeletingConversation.value && deleteTarget.value?.id === conversationId.value);
-const canSend = computed(() => hasDraft(selected.value) && !selectedHasActiveTurn.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && emailConnectionState.value !== 'pending');
+const canSend = computed(() => hasDraft(selected.value) && (!selectedHasActiveTurn.value || !!selected.value.editing) && !sentEdit.value && !isRestoring.value && !deletingSelectedConversation.value && !transcription.isBusy.value && !savingSpokenAction.value && emailConnectionState.value !== 'pending');
+// While an answer runs, the round button sends a pending edit (which stops the answer) and otherwise stops.
+const stopMode = computed(() => selectedHasActiveTurn.value && !(selected.value.editing && hasDraft(selected.value)));
 const showErrorMessage = computed(() => !!errorMessage.value && ![
   emailConnectionState.value === 'failed' ? emailConnectionMessage.value : null,
   transcription.errorMessage.value,
@@ -308,8 +390,10 @@ const showErrorMessage = computed(() => !!errorMessage.value && ![
 watch(() => hasActiveTurn.value || transcription.isBusy.value || voice.isBusy.value, active => emit('activityChanged', active));
 const canStartRecording = computed(() =>
   !selectedHasActiveTurn.value &&
+  !sentEdit.value &&
   !isRestoring.value &&
   !deletingSelectedConversation.value &&
+  !savingSpokenAction.value &&
   transcription.available.value &&
   (transcription.state.value === 'idle' || transcription.state.value === 'error'));
 const conversationLabel = computed(() => {
@@ -503,15 +587,18 @@ function handleMessagesScroll(): void {
   const container = messagesContainer.value;
   if (!container) return;
   const top = container.scrollTop;
-  const nearEnd = container.scrollHeight - top - container.clientHeight <= 48;
+  // The end is the one last painted: text can grow between the reader's scroll and this event.
+  const paintedHeight = measuredScrollOwner === selected.value ? Math.min(container.scrollHeight, lastScrollHeight) : container.scrollHeight;
+  const nearEnd = paintedHeight - top - container.clientHeight <= 48;
   const ownScroll = programmaticScrollTop !== null && Math.abs(top - programmaticScrollTop) <= 1;
   const recentInput = manualScroll && performance.now() <= manualScrollUntil;
   // Scrollbar dragging and assistive navigation can scroll without DOM input
   // events. Stable geometry distinguishes them from reflow/keyboard resizing.
   const stableGeometry = measuredScrollOwner === selected.value && container.scrollHeight === lastScrollHeight && container.clientHeight === lastViewportHeight;
   const movingUp = top < lastScrollTop - 1;
-  const upwardDuringGrowth = measuredScrollOwner === selected.value && top < lastScrollTop - 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
-  const userScroll = recentInput || stableGeometry || upwardDuringGrowth;
+  // A growing tail moves scrollTop neither way, so a jump during growth is the user's, up or back to the end.
+  const jumpDuringGrowth = measuredScrollOwner === selected.value && Math.abs(top - lastScrollTop) > 48 && container.clientHeight === lastViewportHeight && container.scrollHeight >= lastScrollHeight;
+  const userScroll = recentInput || stableGeometry || jumpDuringGrowth;
   if (!ownScroll && userScroll && movingUp) selected.value.following = false;
   if (nearEnd && !ownScroll && userScroll && !movingUp && (recentInput ? manualDirection >= 0 : top > lastScrollTop + 1)) selected.value.following = true;
   measuredScrollOwner = selected.value;
@@ -539,6 +626,25 @@ function restoreReadingPosition(owner: ConversationContext): void {
   });
 }
 
+function focusNotificationMessage(messageId: string): boolean {
+  const container = messagesContainer.value;
+  const target = container?.querySelector<HTMLElement>(`[data-chat-message-id="${CSS.escape(messageId)}"]`);
+  if (!container || !target) return false;
+  const owner = selected.value;
+  owner.following = false;
+  manualScroll = false;
+  container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
+  owner.scrollTop = container.scrollTop;
+  programmaticScrollTop = container.scrollTop;
+  measuredScrollOwner = owner;
+  lastScrollTop = container.scrollTop;
+  lastScrollHeight = container.scrollHeight;
+  lastViewportHeight = container.clientHeight;
+  target.focus({ preventScroll: true });
+  setNoticeReference(owner, messageId);
+  return true;
+}
+
 function handleMessagesLayout(): void {
   if (selected.value.following) { scrollToLatestDuringStream(); return; }
   const container = messagesContainer.value;
@@ -549,16 +655,84 @@ function handleMessagesLayout(): void {
   lastScrollTop = container.scrollTop;
 }
 
+// One row at rest. While writing, choosing a model or holding a draft, the text goes on top and the buttons below it.
+// A computer has no on-screen keyboard to wait for, so it always shows the two rows.
+const composerTouch = window.matchMedia('(pointer: coarse)').matches;
+const isWriting = ref(false);
+const isPickingModel = ref(false);
+let composerMotion: Animation[] = [];
+// A textarea cuts a long placeholder without an ellipsis, so the longest one that fits is used (narrow screens, large system text).
+const COMPOSER_HINTS = ['Escreva para a Aegis', 'Falar com a Aegis', 'Mensagem', ''];
+const composerHint = ref(COMPOSER_HINTS[0]);
+
+function fitComposerHint(input: HTMLTextAreaElement): void {
+  const pen = document.createElement('canvas').getContext('2d');
+  if (!pen || !input.clientWidth) return;
+  const style = getComputedStyle(input);
+  pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1;
+  composerHint.value = COMPOSER_HINTS.find(hint => pen.measureText(hint).width <= room) ?? '';
+}
+
 function resizeComposer(): void {
   nextTick(() => {
     const input = composerInput.value;
-    if (!input) {
+    const field = input?.parentElement;
+    if (!input || !field) {
       return;
     }
 
+    // Measured before anything changes, so an animation in progress continues from where it is.
+    const before = field.getBoundingClientRect();
+    const textBefore = input.getBoundingClientRect();
+    const wasStacked = field.classList.contains('composer-field--stacked');
+    composerMotion.forEach(motion => motion.cancel());
+    composerMotion = [];
+
+    const stacked = !composerTouch || isWriting.value || isPickingModel.value || !!draft.value;
+    field.classList.toggle('composer-field--stacked', stacked);
+    isComposerStacked.value = stacked;
+    fitComposerHint(input);
     input.style.height = 'auto';
     isComposerScrollable.value = input.scrollHeight > COMPOSER_MAX_HEIGHT;
     input.style.height = `${Math.min(input.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
+
+    const after = field.getBoundingClientRect();
+    if (!before.height || Math.abs(before.height - after.height) < 1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // The bottom edge stays still and the buttons with it: only the top edge moves, and the text goes along.
+    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+    composerMotion.push(field.animate([{ height: `${before.height}px` }, { height: `${after.height}px` }], timing));
+    if (wasStacked === stacked) return;
+    const text = input.getBoundingClientRect();
+    composerMotion.push(input.animate([
+      { transform: `translate(${textBefore.left - text.left}px, ${(textBefore.top - before.bottom) - (text.top - after.bottom)}px)` },
+      { transform: 'none' },
+    ], timing));
+    const picker = field.querySelector('.chat-model-picker');
+    if (stacked && picker) composerMotion.push(picker.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+  });
+}
+
+function setPickingModel(active: boolean): void {
+  isPickingModel.value = active;
+  if (!active) isWriting.value = document.activeElement === composerInput.value;
+  resizeComposer();
+}
+
+// Moving to another button of the bar keeps the rows until its click is done; the button must not leave from under the finger.
+function leaveComposer(event: FocusEvent): void {
+  if ((event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) return;
+  isWriting.value = false;
+  resizeComposer();
+}
+
+function settleComposer(): void {
+  if (!composerTouch) return;
+  void nextTick(() => {
+    const writing = document.activeElement === composerInput.value;
+    if (writing === isWriting.value) return;
+    isWriting.value = writing;
+    resizeComposer();
   });
 }
 
@@ -596,8 +770,9 @@ function insertTranscriptIntoDraft(transcript: string, intent: TranscriptionInte
   const rightSeparator = after && !/^\s/u.test(after) ? ' ' : '';
   const insertion = `${leftSeparator}${text}${rightSeparator}`;
   draft.value = `${before}${insertion}${after}`;
+  session.owner.replyToMessageId = session.replyToMessageId;
 
-  if (intent === 'send') {
+  if (intent === 'send' && (!session.spokenReminder || currentSpokenAction(session.owner))) {
     // The same submit path owns acceptance, idempotency and recoverable drafts.
     void handleSubmit();
     return;
@@ -619,7 +794,18 @@ function syncViewportHeight(): void {
   const height = viewport?.height ?? window.innerHeight;
 
   document.documentElement.style.setProperty('--app-viewport-height', `${height}px`);
+
+  // Android's back gesture hides the keyboard and leaves the text focused. Without a keyboard the bar rests.
+  if (tallest.width && tallest.width !== window.innerWidth) resizeComposer();
+  if (tallest.width !== window.innerWidth) tallest = { width: window.innerWidth, height };
+  if (!composerTouch) return;
+  tallest.height = Math.max(tallest.height, height);
+  const shown = tallest.height - height > 120;
+  if (keyboardShown && !shown && document.activeElement === composerInput.value) composerInput.value?.blur();
+  keyboardShown = shown;
 }
+let tallest = { width: 0, height: 0 };
+let keyboardShown = false;
 
 async function confirmEmailConnection(): Promise<void> {
   emailConnectionAbortController?.abort();
@@ -659,16 +845,29 @@ function createLocalMessageId(): string {
   return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function stageFiles(owner: ConversationContext, files: DraftAttachment[]): void {
-  if (!files.length) return;
+function stageFiles(owner: ConversationContext, chosen: DraftAttachment[]): void {
+  if (!chosen.length) return;
+  // A picture the model cannot take stays out; the others chosen with it go in.
+  const refused = chosen.map(oversizedImage).filter(Boolean).join(' ');
+  const files = chosen.filter(file => !oversizedImage(file) || (releaseAttachment(file, true), false));
   try {
     checkAttachmentLimits([...owner.files, ...files]);
     owner.files.push(...files);
-    owner.error = null;
+    for (const file of files) if (file.kind === 'file') measureImage(file, () => refuseOversized(owner, file));
+    owner.error = refused || null;
   } catch (error) {
     files.forEach(file => releaseAttachment(file, true));
     owner.error = error instanceof Error ? error.message : 'Não foi possível anexar os arquivos.';
   }
+}
+
+// A file picked in the page is measured only after it is staged.
+function refuseOversized(owner: ConversationContext, file: DraftAttachment): void {
+  const refused = oversizedImage(file);
+  if (!refused || !owner.files.some(item => item.localId === file.localId)) return;
+  owner.files = owner.files.filter(item => item.localId !== file.localId);
+  releaseAttachment(file, true);
+  owner.error = refused;
 }
 
 function pasteFiles(event: ClipboardEvent): void {
@@ -697,10 +896,11 @@ async function receiveSharedFiles(): Promise<void> {
   try {
     while (shareRequested && !disposed) {
       shareRequested = false;
-      const owner = selected.value;
       try {
         const result = await take();
         if (!result) return;
+        // Chosen after the wait: the conversation may have been replaced while the files were read.
+        const owner = selected.value;
         if (disposed) { result.files.forEach(file => releaseAttachment(sharedAttachmentFile(file))); return; }
         const attachments: DraftAttachment[] = result.files.map(sharedAttachmentFile);
         const sharedText: string[] = [];
@@ -722,32 +922,63 @@ async function receiveSharedFiles(): Promise<void> {
           resizeComposer();
           window.dispatchEvent(new Event('aegis-show-shared-draft'));
         }
-      } catch { if (!disposed) owner.error = 'Não foi possível ler o compartilhamento. Tente compartilhar novamente.'; }
+      } catch { if (!disposed) selected.value.error = 'Não foi possível ler o compartilhamento. Tente compartilhar novamente.'; }
     }
   } finally { receivingShare = false; }
 }
 
-function createLocalUserMessage(content: string, files: DraftAttachment[]): LocalChatMessage {
+// The Android photo picker returns the chosen files through the same intake as shared files; cancelling adds nothing.
+async function pickGalleryMedia(): Promise<void> {
+  const owner = selected.value;
+  const pick = clientEnvironment().pickSharedMedia;
+  if (!pick) return;
+  try { await pick(); } catch { owner.error = 'Não foi possível abrir a galeria.'; return; }
+  void receiveSharedFiles();
+}
+
+// The camera call ends when the camera returns, like the gallery's: the page then takes the photo itself.
+// If the event or the promise is lost (page paused or reloaded), becoming visible or loading asks again.
+let cameraOpened = false;
+async function takeNativePhoto(): Promise<void> {
+  const owner = selected.value;
+  const take = clientEnvironment().takePhoto;
+  if (!take) return;
+  cameraOpened = true;
+  try { await take(); } catch { cameraOpened = false; owner.error = 'Não foi possível abrir a câmera.'; return; }
+  cameraOpened = false;
+  void receiveSharedFiles();
+}
+function receiveAfterCamera(): void {
+  if (cameraOpened && document.visibilityState === 'visible') { cameraOpened = false; void receiveSharedFiles(); }
+}
+
+function createLocalUserMessage(content: string, files: DraftAttachment[], conversation: string | null): LocalChatMessage {
   // Transport stores chunked files first and links after them. Match that history order
   // when reconciling the provisional message, even if the draft interleaved both kinds.
   const attachments = [...files.filter(file => file.kind === 'file'), ...files.filter(file => file.kind === 'link')];
   return reactive({
     id: createLocalMessageId(),
-    conversationId: conversationId.value ?? 'pending',
+    conversationId: conversation ?? 'pending',
     role: 'user',
     content,
-    attachments: attachments.map(file => ({ id: createLocalMessageId(), fileName: file.name, contentType: file.type,
-      sizeBytes: file.size, linkUrl: file.kind === 'link' ? file.url : undefined })),
+    attachments: attachments.map(file => {
+      const picked = file.kind === 'file' && isImageType(file.type) ? file : undefined;
+      // shortcut: the blob URL lives until reload; revoke it when the turn completes if sent images pile up.
+      const localPreviewUrl = picked ? sentPreviewUrl(picked) : undefined;
+      return { id: createLocalMessageId(), fileName: file.name, contentType: file.type, sizeBytes: file.size,
+        linkUrl: file.kind === 'link' ? file.url : undefined, isImage: !!picked, localPreviewUrl,
+        width: picked?.width ?? null, height: picked?.height ?? null };
+    }),
     createdAt: new Date().toISOString(),
     model: null,
     pending: true
   });
 }
 
-function createLocalAssistantMessage(): LocalChatMessage {
+function createLocalAssistantMessage(conversation: string | null): LocalChatMessage {
   return reactive({
     id: createLocalMessageId(),
-    conversationId: conversationId.value ?? 'pending',
+    conversationId: conversation ?? 'pending',
     role: 'assistant',
     content: '',
     createdAt: new Date().toISOString(),
@@ -870,6 +1101,8 @@ function acceptNativeVoiceStream(payload: unknown): void {
     if (!contexts.has(conversation)) contexts.set(conversation, owner);
     turn = { owner, protocol: new NativeVoiceSegments(event.turnId, conversation), generationDone: false, researchSites: new Map() };
     nativeVoiceTurns.set(event.turnId, turn);
+    if (event.type === 'conversation' && conversation !== conversationId.value)
+      navigateNativeVoiceConversation(conversation);
     conversationChanged(conversation, false);
   }
   if (!turn) {
@@ -953,8 +1186,44 @@ function resumeMemoryActivityPolling(): void {
   if (latest) startMemoryActivityPolling(latest);
 }
 
+let primaryAbort: AbortController | null = null;
+let primaryLookup: Promise<string | null> | null = null;
+function resolvePrimaryConversation(): Promise<string | null> {
+  if (disposed || primaryConversationId.value || !props.usePrimaryConversation)
+    return Promise.resolve(primaryConversationId.value);
+  if (primaryLookup) return primaryLookup;
+  const controller = primaryAbort = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  primaryLookup = getPrimaryConversation(controller.signal)
+    .then(id => { if (!disposed && id) primaryConversationId.value = id; return id; })
+    .catch(() => null)
+    .finally(() => { clearTimeout(timeout); primaryLookup = null; primaryAbort = null; });
+  return primaryLookup;
+}
+
 async function restoreConversation(): Promise<void> {
-  if (conversationId.value) await openConversation(conversationId.value, true);
+  if (conversationId.value) {
+    void resolvePrimaryConversation();
+    await openConversation(conversationId.value, true);
+    return;
+  }
+  if (!props.usePrimaryConversation) return;
+  const owner = selected.value;
+  const revision = conversationLoad;
+  isRestoring.value = true;
+  try {
+    const id = await resolvePrimaryConversation();
+    if (id && !disposed && revision === conversationLoad && !explicitDestination && !hasDraft(owner))
+      await openConversation(id, true);
+  } finally {
+    if (!disposed && revision === conversationLoad) isRestoring.value = false;
+  }
+}
+
+function recoverPrimaryConversation(removedId: string): void {
+  if (primaryConversationId.value !== removedId) return;
+  primaryConversationId.value = null;
+  void resolvePrimaryConversation();
 }
 
 let summaryRevision = 0;
@@ -980,12 +1249,17 @@ function applyRemoteConversationDeletion(id: string): void {
   summaryRevisions.set(id, ++summaryRevision);
   const owner = contexts.get(id);
   contexts.delete(id);
+  drafts.forget(id);
   conversations.value = conversations.value.filter(row => row.id !== id);
   let recovery: ConversationContext | undefined;
-  if (owner && hasDraft(owner)) {
-    recovery = createConversationContext();
-    recovery.draft = owner.draft;
-    recovery.files = owner.files;
+  // The edit being sent, the bar and the draft set aside: none of the text or files is lost.
+  const parts = owner ? [stoppingForEdit.get(owner), owner, owner.editing && { draft: owner.editing.stash, files: owner.editing.files }].filter(part => !!part) : [];
+  const text = parts.map(part => part.draft).filter(Boolean).join('\n');
+  const files = parts.flatMap(part => part.files);
+  if (text.trim() || files.length) {
+    recovery = createConversationContext(null, '');
+    recovery.draft = text;
+    recovery.files = files;
     unsentConversations.value = [...unsentConversations.value.filter(context => context !== owner), recovery];
   }
   if (conversationId.value === id) {
@@ -999,6 +1273,7 @@ function applyRemoteConversationDeletion(id: string): void {
   if (infoTarget.value?.id === id) infoTarget.value = null;
   if (renameTarget.value?.id === id) renameTarget.value = null;
   if (deleteTarget.value?.id === id) deleteTarget.value = null;
+  recoverPrimaryConversation(id);
 }
 
 // Invalidation never navigates to an unrelated chat or replaces a live turn.
@@ -1025,6 +1300,7 @@ const conversationSync = new ConversationSyncQueue<{ snapshot: Conversation | nu
     owner.messages = mergeConversationMessages(owner.messages, snapshot.messages);
     owner.remoteUpdatedAt = snapshot.updatedAt;
     owner.remoteMessageCount = snapshot.messages.length;
+    setBackgroundRunning(owner, snapshot.runningTurnIds ?? []);
     owner.loaded = true;
     if (owner === selected.value) { resumeMemoryActivityPolling(); void nextTick(observeProactiveMessages); }
   }
@@ -1032,16 +1308,40 @@ const conversationSync = new ConversationSyncQueue<{ snapshot: Conversation | nu
 }, id => disposed || [...activeTurns.values()].some(turn => turn.owner.id === id), schedulePushRecovery);
 let conversationSyncTimer: ReturnType<typeof setTimeout> | undefined;
 const conversationRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// Re-reads a conversation while the server still runs one of its answers; the answer then appears in the sync.
+const backgroundPolls = new Map<string, ReturnType<typeof setTimeout>>();
+const BACKGROUND_POLL_MS = 2500;
+function setBackgroundRunning(owner: ConversationContext, ids: string[]): void {
+  owner.runningTurnIds = ids;
+  if (ids.length && owner.id && !backgroundPolls.has(owner.id)) {
+    const id = owner.id;
+    backgroundPolls.set(id, setTimeout(() => { backgroundPolls.delete(id); conversationChanged(id, false); }, BACKGROUND_POLL_MS));
+  }
+}
 function flushConversationChanges(): void { void conversationSync.flush(); }
 function resetConversationChanges(): void {
   clearNativeVoiceStreams();
   conversationSync.reset(); clearTimeout(conversationSyncTimer); clearTimeout(pushRecoveryTimer); pushRecoveryTimer = undefined;
   for (const timer of conversationRetryTimers.values()) clearTimeout(timer);
   conversationRetryTimers.clear();
+  for (const timer of backgroundPolls.values()) clearTimeout(timer);
+  backgroundPolls.clear();
 }
+const creditNotice = ref('');
+let creditNoticeRead = 0;
+// Read on opening, on return to the app and after each answer. A failed read keeps the line as it was.
+async function refreshCreditNotice(): Promise<void> {
+  const read = ++creditNoticeRead;
+  try {
+    const text = creditNoticeText(await getChatModelSettings());
+    if (read === creditNoticeRead) creditNotice.value = text;
+  } catch { /* The next answer reads it again. */ }
+}
+
 function conversationChanged(id: string, awaitTitle = true, refreshAfterTurn = false): void {
   if (deletedConversations.has(id)) return;
   if (refreshAfterTurn || conversationId.value === id || researchByConversation.has(id)) void refreshResearchJobs(id, refreshAfterTurn);
+  if (refreshAfterTurn) void refreshCreditNotice();
   conversationSync.invalidate(id);
   clearTimeout(conversationSyncTimer);
   conversationSyncTimer = setTimeout(flushConversationChanges, 120);
@@ -1184,7 +1484,11 @@ function scheduleConversationHeadSync(immediate = false): void {
   }, immediate ? 0 : foreground ? 15000 : 5000);
 }
 
-function conversationHeadForeground(): void { scheduleConversationHeadSync(true); schedulePushRecovery(); }
+function conversationHeadForeground(): void {
+  scheduleConversationHeadSync(true);
+  schedulePushRecovery();
+  if (document.visibilityState === 'visible') void refreshCreditNotice();
+}
 watch(() => props.conversationPushActive, active => {
   if (active) {
     for (const timer of historyRefreshTimers.values()) clearTimeout(timer);
@@ -1261,12 +1565,20 @@ function setSidebarOpen(open: boolean): void {
   });
 }
 
+// The map is loaded when first opened, so the chat bundle does not grow with it.
+const MemoryMapView = defineAsyncComponent(() => import('../components/MemoryMapView.vue'));
+const isMemoryMapOpen = ref(false);
+function openMemoryMap(): void {
+  closeSidebarDrawer();
+  isMemoryMapOpen.value = true;
+}
+
 function closeSidebarDrawer(): void {
   if (sidebarDrawerQuery.matches) isSidebarOpen.value = false;
 }
 
-async function openConversation(targetConversationId: string, restoring = false): Promise<void> {
-  if (!restoring && targetConversationId === conversationId.value && !isRestoring.value) {
+async function openConversation(targetConversationId: string, restoring = false, refresh = false): Promise<void> {
+  if (!restoring && !refresh && targetConversationId === conversationId.value && !isRestoring.value) {
     closeSidebarDrawer();
     return;
   }
@@ -1279,7 +1591,7 @@ async function openConversation(targetConversationId: string, restoring = false)
   const owner = contexts.get(targetConversationId) ?? createConversationContext(targetConversationId);
   contexts.set(targetConversationId, owner);
   selected.value = owner;
-  localStorage.setItem(STORAGE_KEY, targetConversationId);
+  rememberConversation(targetConversationId);
   feedbackTarget.value = null;
   feedbackErrorMessage.value = null;
   feedbackStatusByMessageId.value = {};
@@ -1306,6 +1618,7 @@ async function openConversation(targetConversationId: string, restoring = false)
     owner.messages = mergeConversationMessages(owner.messages, conversation.messages);
     owner.remoteUpdatedAt = conversation.updatedAt;
     owner.remoteMessageCount = conversation.messages.length;
+    setBackgroundRunning(owner, conversation.runningTurnIds ?? []);
     owner.loaded = true;
     resumeMemoryActivityPolling();
   } catch {
@@ -1314,8 +1627,7 @@ async function openConversation(targetConversationId: string, restoring = false)
     if (!owner.loaded) {
       selected.value = previous !== owner ? previous : newConversation;
       selected.value.error = owner.error;
-      if (selected.value.id) localStorage.setItem(STORAGE_KEY, selected.value.id);
-      else localStorage.removeItem(STORAGE_KEY);
+      rememberConversation(selected.value.id ?? null);
       isRestoring.value = false;
       resizeComposer();
       restoreReadingPosition(selected.value);
@@ -1340,53 +1652,199 @@ function associateTurnConversation(turn: ActiveTurn, id: string, titleSource?: s
   turn.accepted = true;
   owner.retry?.files.forEach(file => releaseAttachment(file));
   owner.retry = null;
-  if (owner === selected.value) localStorage.setItem(STORAGE_KEY, id);
+  if (owner === selected.value) rememberConversation(id);
   const previous = conversations.value.find(c => c.id === id);
   mergeConversationSummary({ ...previous, titleSource: titleSource ?? previous?.titleSource, id, title: owner.title ?? previous?.title, createdAt: owner.createdAt,
     updatedAt: new Date().toISOString(), messageCount: Math.max(owner.messages.length, previous?.messageCount ?? 0),
     lastMessagePreview: turn.user.content });
 }
 
-async function handleSubmit(): Promise<void> {
+// After a failure whose outcome is unknown, ask the server what it holds: was this prompt stored, or is the edited message gone?
+async function readSavedOutcome(conversationId: string, content: string, before: LocalChatMessage[], replaceId: string | null): Promise<'saved' | 'gone' | 'unknown'> {
+  const conversation = await getConversation(conversationId).catch(() => null);
+  if (!conversation) return 'unknown';
+  const known = new Set(before.map(message => message.serverId ?? message.id));
+  const last = conversation.messages.filter(message => message.role === 'user').at(-1);
+  if (last && !known.has(last.id) && last.content.trim() === content) return 'saved';
+  return replaceId && !conversation.messages.some(message => message.id === replaceId) ? 'gone' : 'unknown';
+}
+
+// Own prompts the server knows. Editing is also possible while an answer runs (sending stops it); resending needs an idle conversation.
+function canEditMessage(message: LocalChatMessage): boolean {
+  const id = message.serverId ?? message.id;
+  return message.role === 'user' && !message.isProactive && !message.pending && !id.startsWith('local-') &&
+    !props.nativeVoiceActive;
+}
+
+// Resend is offered only when no answer follows the prompt (none, or an empty one).
+function hasNoAnswer(message: LocalChatMessage): boolean {
+  const later = messages.value.slice(messages.value.indexOf(message) + 1).filter(item => !item.isProactive);
+  return later.length === 0 || (later.length === 1 && later[0]!.role === 'assistant' && !later[0]!.content.trim());
+}
+
+const editNotice = computed(() => {
+  const owner = selected.value;
+  if (!owner.editing) return '';
+  const index = owner.messages.findIndex(message => (message.serverId ?? message.id) === owner.editing!.messageId);
+  if (index < 0) return 'Editando mensagem.';
+  const leaves = owner.messages.slice(index + 1).some(message => !message.isProactive);
+  const files = owner.messages[index]!.attachments?.length ? ' Os anexos continuam nesta mensagem.' : '';
+  return `Editando mensagem.${selectedHasActiveTurn.value ? ' Enviar interrompe a resposta.' : ''}${leaves ? ' As mensagens seguintes saem da conversa.' : ''}${files}`;
+});
+
+function startEdit(message: LocalChatMessage): void {
+  const owner = selected.value;
+  if (sentEdit.value || !canEditMessage(message)) return;
+  cancelEdit();
+  openEdit(owner, message.serverId ?? message.id, message.content, [], null);
+  resizeComposer();
+  void nextTick(() => composerInput.value?.focus());
+}
+
+// The edit takes the bar; the draft, its files and its reply target wait aside.
+function openEdit(owner: ConversationContext, messageId: string, content: string, files: DraftAttachment[], replyToMessageId: string | null): void {
+  owner.editing = { messageId, stash: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  owner.draft = content;
+  owner.files = files.slice();
+  owner.replyToMessageId = replyToMessageId;
+}
+
+function cancelEdit(): void {
+  const owner = selected.value;
+  if (!owner.editing || sentEdit.value) return;
+  owner.draft = owner.editing.stash;
+  owner.files.push(...owner.editing.files);
+  owner.replyToMessageId ??= owner.editing.replyToMessageId;
+  owner.editing = null;
+  resizeComposer();
+}
+
+function resendMessage(message: LocalChatMessage): void {
+  if (selectedHasActiveTurn.value || sentEdit.value || !canEditMessage(message)) return;
+  const owner = selected.value;
+  const keep = owner.draft;
+  owner.draft = message.content;
+  // handleSubmit reads the draft synchronously, so the typed text can return at once.
+  void handleSubmit(message.serverId ?? message.id);
+  owner.draft = keep;
+}
+
+// What comes back from another send while an edit is open waits with the draft; it never enters the edit.
+function setAside(editing: NonNullable<ConversationContext['editing']>, content: string, files: DraftAttachment[], replyToMessageId: string | null): void {
+  editing.stash = [content, editing.stash].filter(Boolean).join('\n');
+  editing.files = [...files, ...editing.files];
+  editing.replyToMessageId ??= replyToMessageId;
+}
+
+// Stops the running turn of the owner so its edit can go out, even if another conversation is opened meanwhile. What the stop gives
+// back (a turn still uploading) and what arrives during it are set aside with the draft, never mixed with the edit.
+async function stopForEdit(owner: ConversationContext): Promise<boolean> {
+  const turn = selectedTurn.value;
+  const editing = owner.editing;
+  if (!turn || !editing) return true;
+  const mine = { draft: owner.draft, files: owner.files, replyToMessageId: owner.replyToMessageId };
+  stoppingForEdit.set(owner, mine);
+  owner.draft = '';
+  owner.files = [];
+  owner.replyToMessageId = null;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), EDIT_STOP_TIMEOUT_MS);
+  const stopped = await stopActiveTurn('user_stop', turn, controller.signal);
+  window.clearTimeout(timeout);
+  editing.stash = [editing.stash, owner.draft].filter(Boolean).join('\n');
+  editing.files.push(...owner.files);
+  editing.replyToMessageId ??= owner.replyToMessageId;
+  Object.assign(owner, mine);
+  stoppingForEdit.delete(owner);
+  // The text stays in the composer as an edit; sending again goes on without a second stop.
+  if (!stopped) owner.error = 'Não foi possível parar a resposta. Tente enviar de novo.';
+  const deleting = isDeletingConversation.value && deleteTarget.value?.id === owner.id;
+  return stopped && !deleting && !deletedConversations.has(owner.id!);
+}
+
+async function handleSubmit(resendId?: string): Promise<void> {
   if (!canSend.value) return;
   const owner = selected.value;
-  try { checkAttachmentLimits(owner.files); }
+  if (!resendId && selectedHasActiveTurn.value && owner.editing) {
+    if (!await stopForEdit(owner)) return;
+    if (selected.value === owner) editSentAt = Date.now();
+  }
+  const editing = resendId ? null : owner.editing;
+  const replaceMessageId = resendId ?? editing?.messageId ?? null;
+  const reminderAction = currentSpokenAction(owner);
+  if (reminderAction && spokenReply) {
+    await submitSpokenAction(owner, spokenReply, reminderAction);
+    return;
+  }
+  try { checkAttachmentLimits(resendId ? [] : owner.files); }
   catch (error) { owner.error = (error as Error).message; return; }
   if (activeTurns.size >= MAX_CONCURRENT_TURNS) {
     owner.error = 'Já há três conversas respondendo. Aguarde uma terminar para enviar.';
     return;
   }
-  stopPlayback();
+  const visible = selected.value === owner;
+  if (visible) stopPlayback();
   owner.revision++;
   const content = owner.draft.trim();
-  const files = owner.files.slice();
+  // Resend sends only what belongs to the failed message: the files stay with it on the server, and the composer's files and reply target are not its own.
+  const replyToMessageId = resendId ? null : owner.replyToMessageId;
+  const files = resendId ? [] : owner.files.slice();
+  const messagesBeforeEdit = owner.messages;
+  if (replaceMessageId) {
+    // Hide the replaced prompt and what follows it; proactive notices stay.
+    const index = owner.messages.findIndex(message => (message.serverId ?? message.id) === replaceMessageId);
+    if (index >= 0) owner.messages = owner.messages.filter((message, i) => i < index || message.isProactive);
+  }
+  if (editing) owner.editing = null;
   unsentConversations.value = unsentConversations.value.filter(context => context !== owner);
-  cancelMemoryActivityPolling();
-  cancelRecording();
-  const retry = owner.retry?.content === content && owner.retry.files.length === files.length &&
+  if (visible) {
+    cancelMemoryActivityPolling();
+    cancelRecording();
+  }
+  const retry = owner.retry?.content === content && owner.retry.replyToMessageId === replyToMessageId &&
+    owner.retry.replaceMessageId === replaceMessageId &&
+    owner.retry.files.length === files.length &&
     files.every((file, index) => file === owner.retry!.files[index]) ? owner.retry : null;
   const turnId = retry?.turnId ?? crypto.randomUUID();
   const requestConversationId = retry ? retry.conversationId : owner.id;
-  const localMessage = createLocalUserMessage(content, files);
-  const assistantMessage = createLocalAssistantMessage();
+  const localMessage = createLocalUserMessage(content, files, owner.id);
+  // The server moves the files of a replaced message to the new one, after the new files; show them at once.
+  const keptFiles = replaceMessageId ? messagesBeforeEdit.find(message => (message.serverId ?? message.id) === replaceMessageId)?.attachments : undefined;
+  if (keptFiles?.length) {
+    // The kept pictures keep showing the preview already known from the replaced message until the server answers.
+    const oldId = replaceMessageId!;
+    const known = keptFiles.map(file => file.isImage && !file.localPreviewUrl && !file.linkUrl && !oldId.startsWith('local-') && !file.id.startsWith('local-')
+      ? { ...file, localPreviewUrl: chatAttachmentUrl(oldId, file.id, '?preview=true') } : file);
+    localMessage.attachments = [...(localMessage.attachments ?? []), ...known];
+  }
+  const assistantMessage = createLocalAssistantMessage(owner.id);
   const controller = new AbortController();
   const turn: ActiveTurn = reactive({ id: turnId, owner, user: localMessage, assistant: assistantMessage, controller,
-    accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking' });
+    accepted: false, uploading: files.some(file => file.kind === 'file'), status: 'thinking',
+    replaced: replaceMessageId ? { id: replaceMessageId, before: messagesBeforeEdit } : null });
   activeTurns.set(turnId, turn);
   // Consume the submitted draft, including the unsaved-conversation slot.
-  if (newConversation === owner) newConversation = createConversationContext();
-  owner.draft = '';
-  owner.files = [];
-  owner.retry = { turnId, content, files, conversationId: requestConversationId };
+  if (newConversation === owner) newConversation = createConversationContext(null, '');
+  owner.draft = editing?.stash ?? '';
+  // Sent: a restart right now must not bring it back as a draft.
+  if (!owner.draft) drafts.forget(owner.id);
+  if (!resendId) {
+    owner.replyToMessageId = editing?.replyToMessageId ?? null;
+    owner.files = editing?.files ?? [];
+  }
+  owner.retry = { turnId, content, files, conversationId: requestConversationId, replyToMessageId, replaceMessageId };
   resizeComposer();
   owner.error = null;
-  clearToolStatus();
+  clearToolStatus(owner);
   if (emailConnectionState.value === 'connected') emailConnectionMessage.value = null;
   owner.messages.push(localMessage, assistantMessage);
   owner.following = true;
-  scrollToLatest();
+  if (visible) scrollToLatest();
   const presentation = createPresentation(owner, assistantMessage);
   const owns = (): boolean => activeTurns.get(turnId) === turn && !controller.signal.aborted;
+  // The text written before the first tool is spoken at once; the end of the turn then speaks only what came after it.
+  let streamedText = '';
+  const announced: { text: string; played: Promise<boolean> | null; stops: number } = { text: '', played: null, stops: 0 };
 
   try {
     const attachmentUploadIds: string[] = [];
@@ -1404,16 +1862,28 @@ async function handleSubmit(): Promise<void> {
     turn.uploading = false;
     clearToolStatus(owner);
     await sendMessageStream({ turnId, conversationId: requestConversationId, content,
+      replyToMessageId: replyToMessageId ?? undefined,
+      replaceMessageId: replaceMessageId ?? undefined,
       attachmentUploadIds: attachmentUploadIds.length ? attachmentUploadIds : undefined,
-      attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined }, {
-      onConversation: (eventTurnId, id) => {
+      attachmentLinks: attachmentLinks.length ? attachmentLinks : undefined,
+      speakAnnouncement: voice.autoSpeak.value || undefined }, {
+      onConversation: (eventTurnId, id, userMessageId) => {
         if (!owns() || eventTurnId !== turnId) return;
+        if (userMessageId) localMessage.serverId = userMessageId;
         associateTurnConversation(turn, id);
       },
       onToken: (eventTurnId, token) => {
         if (!owns() || eventTurnId !== turnId) return;
         turn.status = 'responding';
+        streamedText += token;
         appendPresentation(presentation, token);
+      },
+      onAnnouncement: (eventTurnId, announcementMessageId) => {
+        if (!owns() || eventTurnId !== turnId || announced.played) return;
+        if (!voice.autoSpeak.value || selected.value !== owner || document.visibilityState !== 'visible' || activeSpeechPlaybackId) return;
+        announced.text = streamedText;
+        announced.stops = explicitSpeechStops;
+        announced.played = playSpeech(crypto.randomUUID(), announcementMessageId);
       },
       onToolStatus: (eventTurnId, status) => {
         if (!owns() || eventTurnId !== turnId) return;
@@ -1438,6 +1908,7 @@ async function handleSubmit(): Promise<void> {
         activeTurns.delete(turnId);
         if (files.length) conversationChanged(id, false);
         void refreshResearchJobs(id, true);
+        void refreshCreditNotice();
         if (owner.toolState === 'completed' || owner.toolState === 'failed') {
           showToolStatus(owner.toolMessage ?? '', owner.toolState, owner, owner.researchActive);
         } else if (owner.researchActive && owner.researchSites.size) {
@@ -1449,13 +1920,57 @@ async function handleSubmit(): Promise<void> {
           startMemoryActivityPolling(assistantMessage);
         }
         // Background completions remain silent and never reclaim navigation/focus.
-        if (voice.autoSpeak.value && selected.value === owner && document.visibilityState === 'visible' && !activeSpeechPlaybackId) void playSpeech(turnId, messageId);
+        const speakNow = (): boolean => voice.autoSpeak.value && selected.value === owner && document.visibilityState === 'visible' && !activeSpeechPlaybackId;
+        if (announced.played) {
+          // Never over other audio still playing. Silent after an explicit stop, auto-speak off, a hidden app or another conversation.
+          const rest = streamedText.slice(announced.text.length).trim();
+          void announced.played.then(async played => {
+            if (played) {
+              if (rest && speakNow()) await playSpeech(turnId, messageId);
+              else await completeTurnWithoutSpeech(turnId);
+            } else if (explicitSpeechStops === announced.stops && speakNow()) {
+              // The announcement failed or was replaced by audio that has ended: nothing is skipped unheard, so the whole answer is read.
+              await completeTurnWithoutSpeech(turnId);
+              await playSpeech(crypto.randomUUID(), messageId);
+            } else await completeTurnWithoutSpeech(turnId);
+          }).catch(() => undefined);
+        } else if (speakNow()) void playSpeech(turnId, messageId);
         else void completeTurnWithoutSpeech(turnId).catch(() => undefined);
       },
       onError: message => { if (owns()) owner.error = message; }
     }, controller.signal);
   } catch (error) {
+    // The client left after the server accepted the turn (connection lost, app suspended, view left): the answer keeps running there.
+    const clientLeft = error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError');
+    if (turn.accepted && clientLeft && activeTurns.get(turnId) === turn) {
+      settlePresentation(presentation, true);
+      activeTurns.delete(turnId);
+      clearToolStatus(owner);
+      localMessage.pending = false;
+      owner.messages = owner.messages.filter(message => message !== assistantMessage);
+      if (owner.id) conversationChanged(owner.id);
+      return;
+    }
     if (!owns()) return;
+    // Only a transport failure leaves the outcome unknown; any server answer ends this turn ID.
+    if (!(error instanceof TypeError)) owner.retry = null;
+    const conversationId = owner.id;
+    // A 5xx, a 409, a refused edit or a lost connection can all happen after the server stored the prompt.
+    const maybeStored = !turn.accepted && !!conversationId && (error instanceof TypeError ||
+      (error instanceof AegisApiError && (error.status === 409 || error.status >= 500 || (!!replaceMessageId && error.status === 400))));
+    let outcome: 'saved' | 'gone' | 'unknown' = 'unknown';
+    if (maybeStored) outcome = await readSavedOutcome(conversationId!, content, messagesBeforeEdit, replaceMessageId);
+    // A newer edit went out during that read and took this message off the screen: only the text and files come back.
+    const superseded = !owner.messages.includes(localMessage);
+    if (outcome === 'saved') {
+      // The earlier attempt was saved: show the saved prompt instead of sending it twice.
+      if (!superseded) owner.retry = null;
+      owner.error = null;
+      owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      conversationChanged(conversationId!);
+      refreshHistoryAfterResponse(conversationId!);
+      return;
+    }
     // Confirm transport failures with the health endpoint; model/tool errors and
     // failed operations do not establish that the server is unavailable.
     if (error instanceof TypeError) void checkServerHealth(true);
@@ -1464,11 +1979,25 @@ async function handleSubmit(): Promise<void> {
       : error instanceof Error ? error.message : 'Não foi possível enviar a mensagem.';
     settlePresentation(presentation, true);
     if (!turn.accepted) {
-      // No acceptance acknowledgement: retain the prompt for a manual retry,
-      // with the same turn ID. Never automatically resend a possibly accepted turn.
-      owner.draft = owner.draft ? `${content}\n${owner.draft}` : content;
-      owner.files = [...files, ...owner.files];
-      owner.messages = owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      // No acceptance acknowledgement: retain the prompt for a manual retry.
+      // A transport failure keeps the turn ID; never automatically resend a possibly accepted turn.
+      if (owner.editing) {
+        // Another edit was opened while this was going out. A refused resend is still on screen and needs no copy.
+        if (!resendId || outcome === 'gone') setAside(owner.editing, content, files, replyToMessageId);
+      } else if (replaceMessageId && outcome !== 'gone' && !superseded) {
+        // A refused edit or resend keeps replacing: its text goes to the composer as an edit of the same message, so sending cannot duplicate it.
+        openEdit(owner, replaceMessageId, content, files, replyToMessageId);
+      } else {
+        owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+        owner.files = [...files, ...owner.files];
+        owner.replyToMessageId ??= replyToMessageId;
+      }
+      if (!superseded) owner.messages = replaceMessageId && outcome !== 'gone' ? messagesBeforeEdit : owner.messages.filter(message => message !== localMessage && message !== assistantMessage);
+      if (outcome === 'gone') {
+        // The edited message no longer exists (another device changed it): keep the text as a normal draft.
+        if (!superseded) owner.retry = null;
+        conversationChanged(conversationId!);
+      }
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
       if (selected.value === owner) resizeComposer();
     } else {
@@ -1485,8 +2014,18 @@ async function handleSubmit(): Promise<void> {
   }
 }
 
-async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): Promise<void> {
-  if (!turn) return;
+// Turns left running on the server: a stop cancels them there, at once.
+async function stopBackgroundTurns(owner: ConversationContext, signal?: AbortSignal): Promise<boolean> {
+  const ids = owner.runningTurnIds.slice();
+  if (!ids.length) return true;
+  setBackgroundRunning(owner, []);
+  const results = await Promise.allSettled(ids.map(id => cancelTurn(id, signal)));
+  if (owner.id) conversationChanged(owner.id);
+  return results.every(result => result.status === 'fulfilled');
+}
+// False only when the server could not be told to cancel.
+async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value, signal?: AbortSignal): Promise<boolean> {
+  if (!turn) return stopBackgroundTurns(selected.value, signal);
   // Invalidate only this turn before abort/cancel crosses an async boundary.
   activeTurns.delete(turn.id);
   clearToolStatus(turn.owner);
@@ -1495,19 +2034,24 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   const presentation = textPresentations.get(turn.assistant);
   if (presentation) settlePresentation(presentation, true);
   if (turn.uploading && turn.owner.retry) {
-    const { files, content } = turn.owner.retry;
+    const { files, content, replyToMessageId } = turn.owner.retry;
     const owner = turn.owner;
-    owner.messages = owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
+    owner.messages = turn.replaced?.before ?? owner.messages.filter(message => message !== turn.user && message !== turn.assistant);
     if (reason === 'user_stop') {
-      owner.files = [...files, ...owner.files];
-      owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+      if (owner.editing) setAside(owner.editing, content, files, replyToMessageId);
+      else if (turn.replaced) openEdit(owner, turn.replaced.id, content, files, replyToMessageId);
+      else {
+        owner.files = [...files, ...owner.files];
+        owner.draft = [content, owner.draft].filter(Boolean).join('\n');
+        owner.replyToMessageId ??= replyToMessageId;
+      }
       owner.error = null;
       if (!owner.id && !unsentConversations.value.includes(owner)) unsentConversations.value.push(owner);
     } else {
       files.forEach(file => releaseAttachment(file, true));
       owner.retry = null;
     }
-    return;
+    return true;
   }
   turn.owner.retry?.files.forEach(file => releaseAttachment(file));
   turn.assistant.pending = false;
@@ -1516,27 +2060,30 @@ async function stopActiveTurn(reason = 'user_stop', turn = selectedTurn.value): 
   turn.user.pending = false;
   turn.owner.retry = null;
   if (reason === 'user_stop') turn.owner.error = null;
-  await cancelTurn(turn.id).catch(() => undefined);
+  return cancelTurn(turn.id, signal).then(() => true, () => false);
 }
 
-function stopPlayback(): void {
+// Counts the stops the owner asked for, so a replaced or failed announcement is told from a stopped one.
+let explicitSpeechStops = 0;
+function stopPlayback(explicit = true): void {
+  if (explicit) explicitSpeechStops++;
   activeSpeechPlaybackId = null;
   activeSpeechOwner = null;
   activeSpeechMessageId.value = null;
   void voice.stop();
 }
 
-async function playSpeech(turnId: string, assistantMessageId: string): Promise<void> {
+async function playSpeech(turnId: string, assistantMessageId: string): Promise<boolean> {
   const playbackId = crypto.randomUUID();
   activeSpeechPlaybackId = playbackId;
   activeSpeechOwner = selected.value;
   activeSpeechMessageId.value = assistantMessageId;
-  await voice.speak(turnId, assistantMessageId, true);
-  if (activeSpeechPlaybackId === playbackId) {
-    activeSpeechPlaybackId = null;
-    activeSpeechOwner = null;
-    activeSpeechMessageId.value = null;
-  }
+  const played = await voice.speak(turnId, assistantMessageId, true);
+  if (activeSpeechPlaybackId !== playbackId) return false;
+  activeSpeechPlaybackId = null;
+  activeSpeechOwner = null;
+  activeSpeechMessageId.value = null;
+  return played;
 }
 
 async function checkServerHealth(force = false): Promise<void> {
@@ -1556,36 +2103,269 @@ async function checkServerHealth(force = false): Promise<void> {
   }
 }
 function serverForeground(): void { void checkServerHealth(); }
-function serverNetworkChanged(): void { void checkServerHealth(true); }
-
-function replayMessage(message: LocalChatMessage): void {
-  if (!message.serverId) return;
-  void (async () => {
-    stopPlayback();
-    const turnId = crypto.randomUUID();
-    await playSpeech(turnId, message.serverId!);
-  })();
+function serverNetworkChanged(): void {
+  void checkServerHealth(true);
+  if (navigator.onLine) void resolvePrimaryConversation();
 }
 
+async function replayMessage(message: LocalChatMessage): Promise<void> {
+  const messageId = message.serverId;
+  if (!messageId) return;
+  const owner = selected.value;
+  if (owner.replyToMessageId !== messageId) setNoticeReference(owner, null);
+  stopPlayback(false);
+  const played = await playSpeech(crypto.randomUUID(), messageId);
+  if (played && !disposed && selected.value === owner) setNoticeReference(owner, messageId);
+}
+
+function currentSpokenAction(owner: ConversationContext): SpokenReminderAction | null {
+  const reply = spokenReply;
+  if (!reply || props.spokenReminders !== reply.adapter ||
+      (Date.now() >= reply.until && reply.retry?.content !== owner.draft) ||
+      owner.files.length || owner.id !== reply.notice.conversationId ||
+      owner.replyToMessageId !== reply.notice.messageId) return null;
+  return spokenReminderAction(owner.draft);
+}
+
+async function submitSpokenAction(owner: ConversationContext, reply: NonNullable<typeof spokenReply>, action: SpokenReminderAction): Promise<void> {
+  const content = owner.draft;
+  const id = reply.retry?.content === content ? reply.retry.id : crypto.randomUUID();
+  reply.retry = { content, id };
+  savingSpokenAction.value = true;
+  owner.error = null;
+  try {
+    const result = await reply.adapter.apply(reply.notice, action, id);
+    if (owner.draft === content && owner.replyToMessageId === reply.notice.messageId) {
+      owner.draft = '';
+      owner.replyToMessageId = null;
+      if (selected.value === owner) resizeComposer();
+    }
+    if (spokenReply === reply) spokenReply = null;
+    const text = result.pending ? 'A resposta foi salva neste dispositivo e aguarda confirmação.'
+      : !result.applied ? 'O lembrete mudou. Confira o estado atual em Lembretes.'
+      : action.action === 'acknowledge' ? 'Lembrete reconhecido.'
+      : `Lembrete adiado por ${action.snoozeMinutes} ${action.snoozeMinutes === 1 ? 'minuto' : 'minutos'}.`;
+    spokenActionFeedback.value = { conversationId: reply.notice.conversationId, text };
+  } catch {
+    owner.error = 'Não foi possível registrar sua resposta ao lembrete. Tente enviar novamente.';
+  } finally {
+    savingSpokenAction.value = false;
+  }
+}
+
+function canStartSpokenReminder(adapter: SpokenReminderAdapter): boolean {
+  return props.spokenReminders === adapter && !disposed && navigator.onLine && document.visibilityState === 'visible' &&
+    !isRestoring.value && !hasNavigationLayer() && !document.querySelector('dialog[open]') &&
+    !hasDraft(selected.value) && !hasActiveTurn.value && !props.nativeVoiceActive && !nativeVoiceTurns.size &&
+    !transcription.isBusy.value && !savingSpokenAction.value && !voice.isBusy.value &&
+    activeSpeechPlaybackId === null && voice.voiceAvailable.value;
+}
+
+async function mobileSpokenReadiness(adapter: SpokenReminderAdapter) {
+  const readiness = await adapter.readiness(false);
+  return readiness && Number.isSafeInteger(readiness.idleMilliseconds) &&
+    readiness.idleMilliseconds >= 0 && readiness.idleMilliseconds <= 45_000 &&
+    typeof readiness.mediaPlaying === 'boolean' && typeof readiness.privateAudio === 'boolean' ? readiness : null;
+}
+
+async function armSpokenReply(owner: ConversationContext, notice: SpokenReminder,
+    adapter: SpokenReminderAdapter, until: number, captureNow: boolean): Promise<void> {
+  if (Date.now() >= until) return;
+  setNoticeReference(owner, notice.messageId);
+  if (owner.replyToMessageId !== notice.messageId) return;
+  spokenReply = { notice, adapter, until };
+  if (!captureNow) return;
+  const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => null);
+  if (permission?.state !== 'granted' || !transcription.available.value) return;
+  const staysAvailable = adapter.nativeDelivery ? document.hasFocus() : Boolean(await mobileSpokenReadiness(adapter));
+  if (!staysAvailable || selected.value !== owner || owner.replyToMessageId !== notice.messageId ||
+      !canStartSpokenReminder(adapter) || Date.now() >= until) return;
+  capture = { owner, text: owner.draft, start: 0, end: 0, replyToMessageId: notice.messageId, spokenReminder: true };
+  await transcription.start(true);
+}
+
+function canAttachNativeSpokenReminder(adapter: SpokenReminderAdapter): boolean {
+  return adapter.nativeDelivery === true && props.spokenReminders === adapter && !disposed && document.hasFocus() &&
+    document.visibilityState === 'visible' && !isRestoring.value && !hasNavigationLayer() && !document.querySelector('dialog[open]') &&
+    !hasDraft(selected.value) && !hasActiveTurn.value && !props.nativeVoiceActive && !transcription.isBusy.value && !savingSpokenAction.value;
+}
+
+async function attachNativeSpokenReminder(captureNow = false): Promise<void> {
+  const notice = pendingNativeSpokenReminder;
+  const adapter = props.spokenReminders;
+  if (!notice || nativeSpokenReminderLoading) return;
+  const until = notice.spokenAt + SPOKEN_REPLY_WINDOW_MS;
+  if (Date.now() >= until) { pendingNativeSpokenReminder = null; return; }
+  if (!adapter || !canAttachNativeSpokenReminder(adapter) || (!captureNow && conversationId.value !== notice.conversationId)) return;
+
+  nativeSpokenReminderLoading = true;
+  try {
+    const hasNotice = (owner: ConversationContext) => owner.messages.some(message =>
+      message.serverId === notice.messageId && message.isProactive && message.role === 'assistant');
+    const known = hasNotice(selected.value);
+    await openConversation(notice.conversationId, false, !known);
+    if (pendingNativeSpokenReminder !== notice || conversationId.value !== notice.conversationId ||
+        !canAttachNativeSpokenReminder(adapter) || !hasNotice(selected.value)) return;
+    pendingNativeSpokenReminder = null;
+    await armSpokenReply(selected.value, notice, adapter, until, captureNow);
+  } finally {
+    nativeSpokenReminderLoading = false;
+  }
+}
+
+function acceptNativeSpokenReminder(notice: NativeSpokenReminder): void {
+  if (!notice || !Number.isSafeInteger(notice.spokenAt) || notice.spokenAt > Date.now() + 5_000 ||
+      Date.now() - notice.spokenAt >= SPOKEN_REPLY_WINDOW_MS) return;
+  if (pendingNativeSpokenReminder && pendingNativeSpokenReminder.spokenAt >= notice.spokenAt) return;
+  pendingNativeSpokenReminder = notice;
+  // A hidden or unfocused window keeps the reply available for deliberate opening.
+  const canReplyImmediately = notice.focusedAtCompletion && Date.now() - notice.spokenAt <= 2_000;
+  void attachNativeSpokenReminder(canReplyImmediately);
+}
+
+function attachNativeSpokenReminderOnFocus(): void {
+  void attachNativeSpokenReminder();
+}
+watch(() => [props.spokenReminders, conversationId.value, isRestoring.value], attachNativeSpokenReminderOnFocus);
+
+function endSpokenOpportunity(): void {
+  spokenOpportunityUntil = 0;
+  spokenActivity = null;
+}
+
+function retrySpokenReminder(): void {
+  clearTimeout(spokenRetry);
+  if (props.spokenReminders && !props.spokenReminders.nativeDelivery && !disposed &&
+      document.visibilityState === 'visible' && performance.now() < spokenOpportunityUntil)
+    spokenRetry = setTimeout(() => void pollSpokenReminder(), 1800);
+}
+
+async function pollSpokenReminder(): Promise<void> {
+  const adapter = props.spokenReminders;
+  if (!adapter || adapter.nativeDelivery || spokenPollBusy) return;
+  if (!canStartSpokenReminder(adapter)) { retrySpokenReminder(); return; }
+  spokenPollBusy = true;
+  let playbackLimit: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const revision = spokenOpportunityRevision;
+    const opportunity = await adapter.opportunity();
+    if (!opportunity || opportunity.requiresPrivateAudio !== false) {
+      if (revision === spokenOpportunityRevision) endSpokenOpportunity();
+      return;
+    }
+    if (spokenOpportunityUntil <= performance.now()) spokenOpportunityUntil = performance.now() + 12_000;
+    if (!canStartSpokenReminder(adapter)) return;
+    if (!spokenActivity) {
+      const sample = await mobileSpokenReadiness(adapter);
+      if (!canStartSpokenReminder(adapter)) return;
+      spokenActivity = { sample, sampledAt: performance.now(), reported: false };
+    }
+    const activity = spokenActivity;
+    if (!activity.sample || performance.now() - activity.sampledAt >= 9_000) {
+      spokenActivity = null;
+      if (revision === spokenOpportunityRevision) endSpokenOpportunity();
+      return;
+    }
+    const previous = selected.value;
+    const speechDeadline = performance.now() + 40_000;
+    const notice = await adapter.claim(activity.reported ? undefined : activity.sample);
+    activity.reported = true;
+    if (!notice) return;
+    endSpokenOpportunity();
+    if (notice.requiresPrivateAudio !== false || selected.value !== previous || !canStartSpokenReminder(adapter)) return;
+    const alreadyLoaded = previous.messages.some(message => message.serverId === notice.messageId && message.isProactive);
+    await openConversation(notice.conversationId, false, !alreadyLoaded);
+    const owner = selected.value;
+    if (owner.id !== notice.conversationId || !canStartSpokenReminder(adapter) ||
+        !owner.messages.some(message => message.serverId === notice.messageId && message.isProactive)) return;
+    if (!await mobileSpokenReadiness(adapter)) return;
+    if (selected.value !== owner || !canStartSpokenReminder(adapter)) return;
+    const remaining = speechDeadline - performance.now();
+    if (remaining < 5_000) return;
+    spokenActionFeedback.value = null;
+    spokenPlaybackMessageId = notice.messageId;
+    playbackLimit = setTimeout(stopSpokenReminder, remaining);
+    const played = await playSpeech(crypto.randomUUID(), notice.messageId);
+    clearTimeout(playbackLimit);
+    if (!played || selected.value !== owner || !canStartSpokenReminder(adapter)) return;
+    await armSpokenReply(owner, notice, adapter, Date.now() + SPOKEN_REPLY_WINDOW_MS, true);
+  } catch {
+    // The existing visual notification covers an unavailable claim, audio or microphone.
+  } finally {
+    clearTimeout(playbackLimit);
+    spokenPlaybackMessageId = null;
+    spokenPollBusy = false;
+    retrySpokenReminder();
+  }
+}
+
+function reminderOpportunityReceived(): void {
+  if (!props.spokenReminders || props.spokenReminders.nativeDelivery || disposed) return;
+  spokenOpportunityRevision++;
+  spokenOpportunityUntil = performance.now() + 12_000;
+  void pollSpokenReminder();
+}
+
+function stopSpokenReminder(): void {
+  if (spokenPlaybackMessageId && activeSpeechMessageId.value === spokenPlaybackMessageId) stopPlayback();
+  if (capture?.spokenReminder) cancelRecording();
+}
+function spokenReminderVisibility(): void {
+  if (document.visibilityState === 'hidden') {
+    clearTimeout(spokenRetry);
+    endSpokenOpportunity();
+    stopSpokenReminder();
+  } else {
+    void pollSpokenReminder();
+    attachNativeSpokenReminderOnFocus();
+  }
+}
+function spokenReminderNativeVisibility(): void {
+  const foreground = clientEnvironment().isForeground;
+  if (!foreground || (!spokenPlaybackMessageId && !capture?.spokenReminder)) return;
+  void foreground().then(visible => { if (!visible) stopSpokenReminder(); }, stopSpokenReminder);
+}
+function spokenReminderBlur(): void {
+  if (clientEnvironment().voiceMeterProfile !== 'mobile' && capture?.spokenReminder) cancelRecording();
+}
+function configureSpokenReminders(): void {
+  clearTimeout(spokenRetry);
+  endSpokenOpportunity();
+  if (!props.spokenReminders) { stopSpokenReminder(); return; }
+  void pollSpokenReminder();
+}
+watch(() => props.spokenReminders, configureSpokenReminders);
+watch(() => props.nativeVoiceActive, active => { if (active) stopSpokenReminder(); });
+
 function handleKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && selected.value.editing) {
+    event.preventDefault();
+    cancelEdit();
+    return;
+  }
   if (event.key === 'Escape' && transcription.isBusy.value) {
     event.preventDefault();
     cancelRecording();
     return;
   }
 
-  if (event.key === 'Enter' && !event.shiftKey && canSend.value) {
+  if (event.key === 'Enter' && enterSends(composerProfileNow(), event.shiftKey) && canSend.value) {
     event.preventDefault();
     void handleSubmit();
   }
 }
 
+function composerProfileNow(): ComposerProfile {
+  return composerProfile(clientEnvironment().voiceMeterProfile, window.matchMedia('(pointer: coarse)').matches);
+}
+
 async function toggleRecording(): Promise<void> {
   if (!canStartRecording.value) return;
   stopPlayback();
+  const owner = selected.value;
   const input = composerInput.value;
-  capture = { owner: selected.value, text: draft.value,
-    start: input?.selectionStart ?? draft.value.length, end: input?.selectionEnd ?? draft.value.length };
+  capture = { owner, text: owner.draft, replyToMessageId: owner.replyToMessageId,
+    start: input?.selectionStart ?? owner.draft.length, end: input?.selectionEnd ?? owner.draft.length };
   void dismissKeyboard();
   await transcription.start();
 }
@@ -1596,7 +2376,7 @@ function startNewConversation(explicit = true): void {
   stopPlayback();
   ++conversationLoad;
   isRestoring.value = false;
-  localStorage.removeItem(STORAGE_KEY);
+  rememberConversation(null);
   selected.value = newConversation;
   selected.value.error = null;
   feedbackTarget.value = null;
@@ -1669,11 +2449,13 @@ async function confirmDeleteConversation(): Promise<void> {
     pendingResearchReads.get(targetId)?.controller.abort();
     contexts.get(targetId)?.files.forEach(file => releaseAttachment(file, true));
     contexts.delete(targetId);
+    drafts.forget(targetId);
     conversations.value = conversations.value.filter((conversation) => conversation.id !== targetId);
-  if (conversationId.value === targetId) {
+    if (conversationId.value === targetId) {
       startNewConversation(false);
     }
 
+    recoverPrimaryConversation(targetId);
     deleteTarget.value = null;
     await loadConversationHistory(true);
   } catch {
@@ -1724,32 +2506,70 @@ async function handleFeedbackSubmit(request: SubmitMessageFeedbackRequest): Prom
   }
 }
 
-let explicitDestination: string | null = null;
-function navigateToConversation(id: string): void {
-  if (isRestoring.value) { explicitDestination = id; return; }
-  void openConversation(id);
+type ConversationDestination = { id: string; messageId?: string };
+let explicitDestination: ConversationDestination | null = null;
+let destinationRevision = 0;
+let pendingMessageFocus: { id: string; messageId: string; load: number } | null = null;
+async function openDestination({ id, messageId }: ConversationDestination): Promise<void> {
+  const revision = destinationRevision;
+  const missing = !!messageId && !contexts.get(id)?.messages.some(message => (message.serverId ?? message.id) === messageId);
+  const opening = openConversation(id, false, missing);
+  const load = conversationLoad;
+  await opening;
+  if (!messageId || disposed || revision !== destinationRevision || conversationLoad !== load || conversationId.value !== id) return;
+  await nextTick();
+  if (disposed || revision !== destinationRevision || conversationLoad !== load) return;
+  if (!focusNotificationMessage(messageId) && selectedHasActiveTurn.value) {
+    pendingMessageFocus = { id, messageId, load };
+    conversationChanged(id);
+  }
+}
+function navigateToConversation(id: string, messageId?: string): void {
+  const destination = { id, messageId };
+  if (messageId) stopPlayback();
+  if (conversationId.value === id) setNoticeReference(selected.value, null);
+  destinationRevision++;
+  pendingMessageFocus = null;
+  if (isRestoring.value) { explicitDestination = destination; return; }
+  void openDestination(destination);
 }
 // The native hands-free session selects its own chat without foregrounding the
 // window or focusing the keyboard. Drafts belong to their original contexts.
-function navigateNativeVoiceConversation(id: string | null): void {
-  if (transcription.isBusy.value) return;
-  if (id) {
-    if (conversationId.value !== id) void openConversation(id);
-    conversationChanged(id, false);
-  } else if (conversationId.value && !selectedHasActiveTurn.value) {
-    startNewConversation(false);
-  }
+function navigateNativeVoiceConversation(target: string | null): void {
+  // An activation may end without a request. Navigate once there is a destination.
+  if (!target || transcription.isBusy.value) return;
+  if (conversationId.value !== target) void openConversation(target);
+  conversationChanged(target, false);
 }
 watch(nativeComposerActive, active => { if (!active) resizeComposer(); });
+// Covers drafts changed in code (send, restore, clear, conversation switch) and a remounted textarea.
+watch([draft, composerInput], resizeComposer);
 watch(() => props.nativeVoiceActive, active => { if (!active) clearNativeVoiceStreams(true); });
 watch(isRestoring, restoring => {
-  if (!restoring && shareRequested) void receiveSharedFiles();
-  if (!restoring && explicitDestination) { const id = explicitDestination; explicitDestination = null; void openConversation(id); }
+  if (restoring) return;
+  if (explicitDestination) {
+    const destination = explicitDestination;
+    explicitDestination = null;
+    void openDestination(destination);
+  }
+  if (shareRequested) void receiveSharedFiles();
 });
-defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges });
+watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.value], () => {
+  const target = pendingMessageFocus;
+  if (!target) return;
+  if (target.load !== conversationLoad || target.id !== conversationId.value || focusNotificationMessage(target.messageId))
+    pendingMessageFocus = null;
+}, { flush: 'post' });
+defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare, reminderOpportunityReceived, acceptNativeSpokenReminder });
 onMounted(() => {
+  document.addEventListener('visibilitychange', spokenReminderVisibility);
+  window.addEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.addEventListener('focus', attachNativeSpokenReminderOnFocus);
+  window.addEventListener('blur', spokenReminderBlur);
+  configureSpokenReminders();
   document.addEventListener('visibilitychange', serverForeground);
   document.addEventListener('visibilitychange', flushPresentationOnHidden);
+  document.addEventListener('visibilitychange', drafts.flush); window.addEventListener('pagehide', drafts.flush);
   window.addEventListener('focus', serverForeground);
   window.addEventListener('aegis-app-visibility', serverForeground);
   window.addEventListener('online', serverNetworkChanged);
@@ -1803,18 +2623,32 @@ onMounted(() => {
 
   void loadConversationHistory(true);
   window.addEventListener('aegis-shared-attachments', receiveSharedFiles);
-  void restoreConversation().finally(receiveSharedFiles);
+  document.addEventListener('visibilitychange', receiveAfterCamera);
+  void restoreConversation().finally(() => {
+    receiveSharedFiles();
+    void pollSpokenReminder();
+  });
   void voice.refreshStatus();
   void transcription.refreshStatus();
   void checkServerHealth();
+  void refreshCreditNotice();
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(spokenRetry);
+  document.removeEventListener('visibilitychange', spokenReminderVisibility);
+  window.removeEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
+  window.removeEventListener('focus', attachNativeSpokenReminderOnFocus);
+  window.removeEventListener('blur', spokenReminderBlur);
+  stopSpokenReminder();
   window.removeEventListener('aegis-shared-attachments', receiveSharedFiles);
+  document.removeEventListener('visibilitychange', receiveAfterCamera);
   document.removeEventListener('visibilitychange', flushPresentationOnHidden);
+  document.removeEventListener('visibilitychange', drafts.flush); window.removeEventListener('pagehide', drafts.flush); drafts.flush();
   for (const p of textPresentations.values()) clearTimeout(p.timer);
   textPresentations.clear(); nativeVoiceTurns.clear(); closedNativeVoiceTurns.clear();
   disposed = true;
+  primaryAbort?.abort();
   conversationSync.dispose(); clearTimeout(conversationSyncTimer); clearTimeout(pushRecoveryTimer); for (const timer of conversationRetryTimers.values()) clearTimeout(timer); conversationRetryTimers.clear();
   healthController?.abort();
   clearTimeout(conversationHeadTimer);
@@ -1849,7 +2683,11 @@ onBeforeUnmount(() => {
   ++conversationLoad;
   layoutObserver?.disconnect();
   if (streamScrollFrame !== null) cancelAnimationFrame(streamScrollFrame);
-  for (const turn of [...activeTurns.values()]) void stopActiveTurn('view_unmounted', turn);
+  // An accepted answer keeps running on the server; only this client's stream ends. Unaccepted sends are stopped as before.
+  for (const turn of [...activeTurns.values()]) {
+    if (turn.accepted) turn.controller.abort();
+    else void stopActiveTurn('view_unmounted', turn);
+  }
   for (const context of new Set([selected.value, newConversation, ...unsentConversations.value, ...contexts.values()]))
     context.files.forEach(file => releaseAttachment(file, true));
   stopPlayback();
@@ -1884,6 +2722,8 @@ onBeforeUnmount(() => {
         :conversations="conversations"
         :generating-conversation-ids="generatingConversationIds"
         :active-conversation-id="conversationId"
+        :primary-conversation-id="primaryConversationId"
+        :primary-conversation-unread="primaryConversationUnread"
         :open="isSidebarOpen"
         :has-more="hasMoreHistory"
         :is-loading-more="isLoadingHistory"
@@ -1896,7 +2736,9 @@ onBeforeUnmount(() => {
         @request-delete-conversation="requestDeleteConversation"
         @load-more="loadConversationHistory(false)"
         @retry-history="loadConversationHistory(true)"
+        @open-memory-map="openMemoryMap"
       ><template #global-navigation><slot name="global-navigation" /></template></ConversationSidebar>
+      <MemoryMapView v-if="isMemoryMapOpen" @close="isMemoryMapOpen = false" />
 
       <section class="chat-panel" aria-label="Conversa com a Aegis" @dragover="dragFiles" @drop="dragFiles">
       <header class="chat-header">
@@ -1931,15 +2773,21 @@ onBeforeUnmount(() => {
 
         <div v-else-if="messages.length === 0" class="empty-state">
           <RuriMascot />
-          <span class="empty-state__eyebrow">Aegis</span>
-          <strong>Nova conversa</strong>
+          <span v-if="!isPrimaryConversation" class="empty-state__eyebrow">Aegis</span>
+          <strong v-if="!isPrimaryConversation">Nova conversa</strong>
           <span>Digite ou fale uma mensagem.</span>
         </div>
 
         <template v-else>
-          <template v-for="message in messages" :key="message.id">
+          <template v-for="(message, index) in messages" :key="message.id">
+          <h2 v-if="noticeMessageDates[index]?.day" class="message-day-divider">
+            <time :datetime="noticeMessageDates[index]?.day?.dateTime">{{ noticeMessageDates[index]?.day?.label }}</time>
+          </h2>
           <ChatMessage
             :message="message"
+            :timestamp="noticeMessageDates[index]?.time"
+            :data-chat-message-id="message.serverId ?? message.id"
+            tabindex="-1"
             :data-proactive-sequence="message.isProactive ? message.proactiveSequence : undefined"
             :data-proactive-conversation="message.isProactive ? message.conversationId : undefined"
             :feedback-status="feedbackStatusByMessageId[message.serverId ?? message.id]"
@@ -1950,10 +2798,15 @@ onBeforeUnmount(() => {
             :activity-state="toolStatusState === 'completed' ? 'completed' : toolStatusState === 'failed' ? 'failed' : 'working'"
             :research-sites="message.role === 'assistant' && message.id === messages[messages.length - 1]?.id ? selectedResearchSites : null"
             :resolve-video="resolveVideo"
+            :can-edit="canEditMessage(message)"
+            :edit-locked="!!sentEdit"
+            :can-resend="!selectedHasActiveTurn && !sentEdit && canEditMessage(message) && hasNoAnswer(message)"
             @open-video="openVideo"
             @feedback="openFeedback"
             @replay="replayMessage"
-            @stop-playback="stopPlayback"
+            @stop-playback="stopPlayback()"
+            @edit="startEdit"
+            @resend="resendMessage"
           />
           <BackgroundResearchStatus :job="selectedJobByMessage.get(message.serverId ?? message.id)"
             :cancelling="cancellingResearch" @cancel="stopBackgroundResearch" />
@@ -1972,33 +2825,44 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <form class="composer" @submit.prevent="!nativeComposerActive && (selectedHasActiveTurn ? stopActiveTurn() : handleSubmit())">
+      <form class="composer" @submit.prevent="!nativeComposerActive && (stopMode ? Date.now() - editSentAt > 700 && stopActiveTurn() : handleSubmit())">
         <p v-if="unsentConversation && unsentConversation !== selected" class="background-turn-notice" role="status">
           Uma mensagem não pôde ser enviada.
           <button type="button" @click="recoverUnsentConversation">Recuperar mensagem</button>
         </p>
         <p v-if="emailConnectionMessage" class="email-connection-notice" :class="`email-connection-notice--${emailConnectionState}`" role="status">{{ emailConnectionMessage }}</p>
+        <p v-if="selectedBackgroundRunning" class="composer-hint" role="status">A Aegis está respondendo.</p>
         <p v-if="showErrorMessage" class="composer-error" role="alert">{{ errorMessage }}</p>
-        <div class="composer-box" :class="{ 'composer-box--with-files': selected.files.length }">
-          <ul v-if="selected.files.length" class="attachment-previews" aria-label="Anexos da mensagem">
-            <AttachmentPreview v-for="(file, index) in selected.files" :key="file.localId" :file="file"
+        <div v-if="selected.editing" class="composer-edit" role="status">
+          <span>{{ editNotice }}</span>
+          <button type="button" aria-label="Cancelar edição" title="Cancelar edição" :disabled="!!sentEdit" @click="cancelEdit">×</button>
+        </div>
+        <p v-if="spokenActionFeedback && spokenActionFeedback.conversationId === conversationId" class="composer-hint" role="status">{{ spokenActionFeedback.text }}</p>
+        <p v-if="creditNotice" class="composer-credit" role="status">{{ creditNotice }}</p>
+        <div class="composer-box" :class="{ 'composer-box--with-files': composerFiles.length }">
+          <ul v-if="composerFiles.length" class="attachment-previews" :inert="!!sentEdit" aria-label="Anexos da mensagem">
+            <AttachmentPreview v-for="(file, index) in composerFiles" :key="file.localId" :file="file"
               @remove="releaseAttachment(selected.files.splice(index, 1)[0]!, true)" />
           </ul>
           <div v-show="nativeComposerActive"><slot name="native-voice-composer" /></div>
           <template v-if="!nativeComposerActive">
             <RecordingComposer v-if="transcription.isBusy.value" :state="transcription.state.value" :levels="transcription.inputLevels.value"
               @cancel="cancelRecording" @review="transcription.stopRecording('review')" @send="transcription.stopRecording('send')" />
-            <div v-else class="composer-field">
-              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" />
+            <div v-else class="composer-field" :class="{ 'composer-field--stacked': isComposerStacked }" @focusout="leaveComposer" @click="settleComposer">
+              <ChatAttachmentPicker @files="stageFiles(selected, $event.map(pickedFile))" @gallery="pickGalleryMedia" @camera="takeNativePhoto" />
+              <ChatModelPicker @layout="resizeComposer" @active="setPickingModel" />
               <textarea
                 v-model="draft"
                 rows="1"
-                placeholder="Escreva para a Aegis..."
+                :readonly="!!sentEdit"
+                :placeholder="composerHint"
                 aria-label="Mensagem"
-                :class="{ 'composer-input--scrollable': isComposerScrollable }"
+                :class="{ 'composer-input--scrollable': isComposerScrollable, 'composer-input--empty': !draft }"
                 ref="composerInput"
                 @input="resizeComposer"
+                @focus="isWriting = true; resizeComposer()"
                 @paste="pasteFiles"
+                enterkeyhint="enter"
                 @keydown="handleKeydown"
               ></textarea>
 
@@ -2013,8 +2877,8 @@ onBeforeUnmount(() => {
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></svg>
               </button>
 
-              <button class="send-button" :class="{ 'send-button--stop': selectedHasActiveTurn }" type="submit" :disabled="(!selectedHasActiveTurn && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="selectedHasActiveTurn ? 'Interromper geração' : 'Enviar mensagem'">
-                <svg v-if="selectedHasActiveTurn" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
+              <button class="send-button" :class="{ 'send-button--stop': stopMode }" type="submit" :disabled="(!stopMode && !canSend) || isRestoring || emailConnectionState === 'pending'" :aria-label="stopMode ? 'Interromper geração' : 'Enviar mensagem'">
+                <svg v-if="stopMode" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.25" y="6.25" width="7.5" height="7.5" rx="1.2" /></svg>
                 <svg v-else viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 16V4m0 0L5.8 8.2M10 4l4.2 4.2" /></svg>
               </button>
             </div>
@@ -2023,7 +2887,7 @@ onBeforeUnmount(() => {
         <template v-if="!nativeComposerActive">
           <p v-if="transcription.errorMessage.value" class="composer-error" role="status">{{ transcription.errorMessage.value }}</p>
           <p v-if="voice.voiceMessage.value && !voice.voiceAvailable.value" class="composer-error" role="status">{{ voice.voiceMessage.value }}</p>
-          <span class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
+          <span v-if="transcription.isBusy.value || composerProfileNow() === 'desktop'" class="composer-hint">{{ transcription.isBusy.value ? 'Esc para cancelar' : 'Enter para enviar · Shift + Enter para nova linha' }}</span>
         </template>
       </form>
       </section>

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, cpSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -94,7 +96,7 @@ test('temporary synchronization updates all consumers without changing branch fi
     // The static gateway retains version-only manifests at the old path for
     // compatibility with the trusted main preview version synchronizer.
     'packages/aegis-client/package.json', 'packages/aegis-client/package-lock.json', 'packages/aegis-client/src/services/releaseIdentity.ts',
-    'frontend/aegis-pwa/package.json', 'frontend/aegis-pwa/package-lock.json'];
+    'frontend/aegis-pwa/package.json', 'frontend/aegis-pwa/package-lock.json', 'apps/aegis-node/src-tauri/tauri.linux.conf.json'];
   const original = readFileSync(join(root, files[0]), 'utf8');
   try {
     for (const file of files) { mkdirSync(dirname(join(work, file)), { recursive: true }); cpSync(join(root, file), join(work, file)); }

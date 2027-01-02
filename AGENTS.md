@@ -12,6 +12,8 @@ mais facilitadora.** Prefira soluções simples, eficientes e incrementais.
 ## Pesquisa antes de implementar uma funcionalidade
 
 - Estude como empresas ou projetos reconhecidos resolvem o mesmo problema em uso real. Priorize fontes primárias e aproveite a pesquisa existente quando ela cobrir a decisão atual.
+- Não reinvente a roda: descubra como quem já faz isso bem em grande escala construiu a solução e implemente essa abordagem na Aegis, de preferência localmente. Isso não quer dizer contratar o serviço pronto. Evite acrescentar serviços externos além dos que o projeto já usa; quando um for mesmo necessário, explique por que a implementação própria não serve e peça a aprovação do proprietário. Se a abordagem comprovada não servir, registre o que foi avaliado e qual medição justifica a diferença.
+- Em mudança grande, como trocar a arquitetura de voz, conclua a pesquisa e o plano, com as fontes, antes de escrever código do produto. Protótipo descartável para responder a uma dúvida do plano é permitido.
 - Registre na documentação da funcionalidade as referências, as condições de uso e o motivo da abordagem escolhida. Valide na Aegis o comportamento que motivou a escolha.
 - Prefira uma solução que sirva aos dispositivos e cenários previstos na etapa da versão. Quando ela depender de uma capacidade específica, detecte sua disponibilidade, avalie uma alternativa para os demais dispositivos e documente os limites de suporte.
 
@@ -61,6 +63,12 @@ Veja a [filosofia de desenvolvimento](README.md#filosofia-de-desenvolvimento).
   Push ou build bem-sucedido não conclui uma tarefa destinada a teste. Bloqueie
   operações sensíveis quando dependerem de ação administrativa ou risco aos dados;
   conclua o trabalho independente e informe precisamente a evidência e o bloqueio.
+- Depois de publicar uma versão estável, confirme que seus instaladores estão
+  disponíveis e que os feeds recomendados apontam para a distribuição estável.
+  Em seguida, exclua do GitHub as páginas e os assets das pré-releases `unstable`,
+  incluindo as sobras de linhas anteriores. Preserve as tags Git, o histórico,
+  o ledger de distribuição, as releases estáveis e os assets dos feeds vigentes.
+  Confira os feeds e os instaladores estáveis novamente após a limpeza.
 - Consulte [distribuição e CI](docs/distribuicao-e-ci.md) antes de alterar workflows,
   assinatura, identidade, versões ou atualização dos aplicativos. Use o mecanismo
   existente de sincronização de versão e preserve códigos Android monotônicos.
@@ -108,6 +116,12 @@ funcionamento físico em Windows ou Android.
 
 ## Infraestrutura e dados
 
+- O servidor da Aegis só é acessível pela VPN privada do proprietário. Android,
+  Windows e Fedora usam WireGuard no aparelho ou uma rota site-to-site. Valide
+  os fluxos contra a instalação privada com a VPN em funcionamento. Preserve a
+  topologia e a exposição atuais. O aplicativo usa a rota normal do sistema
+  operacional e deve funcionar também quando o túnel é mantido pelo roteador.
+
 Não introduza uma instalação permanente completa da Aegis no computador do
 proprietário apenas para desenvolver. Compilações, testes unitários e bancos
 descartáveis da infraestrutura de desenvolvimento continuam permitidos.
@@ -127,6 +141,29 @@ Consulte [operação privada](docs/operacao-privada.md). Preserve configuraçõe
 PostgreSQL, Qdrant, Neo4j, FCM, Data Protection e identidades. Nunca remova volumes,
 resete banco nem execute Down como rollback automático. Não rode migrations no
 startup de Production nem testes destrutivos nos dados pessoais.
+
+## Prompts e textos gerados
+
+A Aegis é uma assistente ágil: cada palavra a mais é lida na tela e falada em voz alta.
+Todo texto enviado a um modelo (prompt de sistema, instrução, descrição de ferramenta) e
+todo texto montado pelo código para o proprietário segue estas regras:
+
+- Peça o resultado mais curto que resolve: uma frase por assunto, com o fato novo primeiro.
+  Declare o limite no próprio prompt. Texto livre sem limite é defeito.
+- Em avisos proativos, faça o modelo decidir antes se vale a pena falar: o proprietário já
+  sabe disso? O que ele perde se não for avisado agora? É um estado passageiro que o próximo
+  evento resolve? Sem ganho claro para ele, silêncio.
+- Junte itens do mesmo tipo em uma frase que cita só o que muda entre eles. Nunca gere uma
+  frase por item nem um cabeçalho seguido de lista.
+- Não conte ocorrências ("4 atualizações") nem remeta a outra tela ("os detalhes estão na
+  conversa"): diga o que aconteceu.
+- Não peça cortesia, introdução, encerramento, repetição do pedido nem explicação do que é
+  óbvio para aquele tipo de mensagem. Prazo, valor e ressalva entram só quando mudam o que
+  o proprietário faz.
+- O que é falado obedece ao mesmo limite do que é escrito. Links, códigos e rótulos de botão
+  ficam fora da fala.
+- Ao criar ou alterar um prompt, inclua testes com vários itens parecidos e com uma
+  informação que o proprietário já conhece. Veja [Sentinels](docs/v0.10.0/sentinels.md).
 
 ## Relatório de conclusão
 

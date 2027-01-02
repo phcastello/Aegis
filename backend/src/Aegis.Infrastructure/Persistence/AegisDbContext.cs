@@ -1,9 +1,12 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Chat;
 using Aegis.Application.Common;
 using Aegis.Domain;
 using Aegis.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using System.Data;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Aegis.Infrastructure.Persistence;
 
@@ -25,10 +28,12 @@ public sealed class AegisDbContext(
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         var changed = CaptureConversationChanges();
+        var turnRows = CaptureTurnRows();
         int count;
         try
         {
             count = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            if (turnRows.Length > 0) await HideRowsOfEditedTurnsAsync(turnRows, changed);
         }
         catch (DbUpdateConcurrencyException error) when (error.Entries.Any(e => e.Entity is UploadedChatFile))
         {
@@ -36,6 +41,59 @@ public sealed class AegisDbContext(
         }
         if (count > 0) RecordConversationChanges(changed);
         return count;
+    }
+
+    // The user message of the turn this context serves; rows the turn saves late are tied to it.
+    public Guid? TurnUserMessageId { get; set; }
+
+    private readonly record struct TurnRow(Guid User, Guid? Answer = null, Guid? Job = null, Guid? Entry = null);
+
+    // The turn rows this save adds: answer, research job, observed tool results.
+    private TurnRow[] CaptureTurnRows() => ChangeTracker.Entries()
+        .Where(e => e.State == EntityState.Added)
+        .Select(e => e.Entity switch
+        {
+            LlmRequestAudit { AssistantMessageId: not null } a => new TurnRow(a.UserMessageId, Answer: a.AssistantMessageId),
+            ResearchJob j => new TurnRow(j.UserMessageId, Job: j.Id),
+            ToolContextEntry t when TurnUserMessageId is { } user => new TurnRow(user, Entry: t.Id),
+            _ => (TurnRow?)null
+        }).OfType<TurnRow>().ToArray();
+
+    // A turn saved after an edit (its text finished, or a tool answered, while the edit ran) lands visible.
+    // The locking read waits for an edit still in flight and then sees it; an edit that runs later updates these committed rows itself.
+    private async Task HideRowsOfEditedTurnsAsync(TurnRow[] rows, Guid[] changed)
+    {
+        var users = rows.Select(r => r.User).Distinct().ToArray();
+        var edited = Database.IsRelational()
+            ? (await ChatMessages.FromSqlInterpolated(
+                    $"SELECT * FROM chat_messages WHERE \"Id\" = ANY({users}) FOR SHARE")
+                .IgnoreQueryFilters().AsNoTracking().Select(m => new { m.Id, m.SupersededAt }).ToListAsync())
+                .Where(m => m.SupersededAt != null).Select(m => m.Id).ToList()
+            : await ChatMessages.IgnoreQueryFilters().Where(m => users.Contains(m.Id) && m.SupersededAt != null).Select(m => m.Id).ToListAsync();
+        if (edited.Count == 0) return;
+        var hit = rows.Where(r => edited.Contains(r.User)).ToArray();
+        var answers = hit.Where(r => r.Answer is not null).Select(r => r.Answer!.Value).ToArray();
+        var jobs = hit.Where(r => r.Job is not null).Select(r => r.Job!.Value).ToArray();
+        var entries = hit.Where(r => r.Entry is not null).Select(r => r.Entry!.Value).ToArray();
+        var now = DateTimeOffset.UtcNow;
+        if (!Database.IsRelational())
+        {
+            foreach (var m in await ChatMessages.Where(m => answers.Contains(m.Id)).ToListAsync()) m.Supersede(now);
+            foreach (var j in await ResearchJobs.Where(j => jobs.Contains(j.Id)).ToListAsync()) j.Cancel(now);
+            foreach (var t in await ToolContextEntries.Where(t => entries.Contains(t.Id)).ToListAsync()) t.Replace(now);
+            await base.SaveChangesAsync();
+        }
+        else
+        {
+            await ChatMessages.Where(m => answers.Contains(m.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, now).SetProperty(m => m.UpdatedAt, now));
+            await ResearchJobs.Where(j => jobs.Contains(j.Id) && (j.State == ResearchJob.Queued || j.State == ResearchJob.Running))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled).SetProperty(j => j.Phase, (string?)null)
+                    .SetProperty(j => j.UpdatedAt, now).SetProperty(j => j.Revision, j => j.Revision + 1));
+            await ToolContextEntries.Where(t => entries.Contains(t.Id) && t.ReplacedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.ReplacedAt, now).SetProperty(t => t.UpdatedAt, now));
+        }
+        RecordConversationChanges(changed);
     }
 
     private Guid[] CaptureConversationChanges()
@@ -89,6 +147,10 @@ public sealed class AegisDbContext(
     public DbSet<NodePairingAttempt> NodePairingAttempts => Set<NodePairingAttempt>();
 
     public DbSet<Reminder> Reminders => Set<Reminder>();
+    public DbSet<Sentinel> Sentinels => Set<Sentinel>();
+    public DbSet<SentinelSourceState> SentinelSourceStates => Set<SentinelSourceState>();
+    public DbSet<SentinelDecision> SentinelDecisions => Set<SentinelDecision>();
+    public DbSet<SentinelNoticeLesson> NoticeLessons => Set<SentinelNoticeLesson>();
     public DbSet<MemoryRecord> MemoryRecords => Set<MemoryRecord>();
     public DbSet<OwnerPreferences> OwnerPreferences => Set<OwnerPreferences>();
     public DbSet<MemoryEvidence> MemoryEvidences => Set<MemoryEvidence>();
@@ -98,6 +160,10 @@ public sealed class AegisDbContext(
     public DbSet<MemoryRelationEvidence> MemoryRelationEvidences => Set<MemoryRelationEvidence>();
     public DbSet<MemoryProjectionJob> MemoryProjectionJobs => Set<MemoryProjectionJob>();
     public DbSet<MemoryExtractionJob> MemoryExtractionJobs => Set<MemoryExtractionJob>();
+    public DbSet<MemoryParticipant> MemoryParticipants => Set<MemoryParticipant>();
+    public DbSet<MemoryClaimLink> MemoryClaimLinks => Set<MemoryClaimLink>();
+    public DbSet<MemoryRestriction> MemoryRestrictions => Set<MemoryRestriction>();
+    public DbSet<MemoryContextExclusion> MemoryContextExclusions => Set<MemoryContextExclusion>();
     public DbSet<MemoryActivityEvent> MemoryActivityEvents => Set<MemoryActivityEvent>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
     public DbSet<ReminderDeliveryAttempt> ReminderDeliveryAttempts => Set<ReminderDeliveryAttempt>();
@@ -118,11 +184,11 @@ public sealed class AegisDbContext(
     {
         var rows = await VisibleAttachments.Where(a => a.Message.ConversationId == conversationId)
             .OrderBy(a => a.Position)
-            .Select(a => new { a.MessageId, a.Id, a.FileName, a.ContentType, a.SizeBytes,
+            .Select(a => new { a.MessageId, a.Id, a.FileName, a.ContentType, a.SizeBytes, a.Width, a.Height, a.SourceUrl,
                 LinkData = a.ContentType == ChatLinkAttachment.ContentType ? a.Data : null })
             .ToListAsync(ct);
         return rows.ToLookup(a => a.MessageId, a => new ChatAttachmentResponse(a.Id, a.FileName, a.ContentType, a.SizeBytes,
-            ChatLinkAttachment.ReadUrl(a.LinkData)));
+            ChatLinkAttachment.ReadUrl(a.LinkData), a.Width, a.Height, a.SourceUrl));
     }
 
     public Task<List<ChatAttachment>> GetMessageAttachmentsAsync(Guid messageId, CancellationToken ct) =>
@@ -152,9 +218,26 @@ public sealed class AegisDbContext(
                 throw new ArgumentException("Um envio já foi utilizado ou expirou. Confira a conversa antes de enviar novamente.");
             if (received.GetValueOrDefault(id) != ChatUploadLimits.ChunkCount(upload.SizeBytes))
                 throw new ArgumentException("O envio do arquivo ainda está incompleto.");
-            files.Add(new ChatAttachment(messageId, files.Count, upload));
+            var file = new ChatAttachment(messageId, files.Count, upload);
+            if (upload.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                try
+                {
+                    // A header that cannot be read here is retried on the first preview.
+                    await using var stream = await OpenAttachmentContentAsync(file, ct);
+                    if (await ImageSize.ReadAsync(stream, upload.SizeBytes, ct) is var (width, height)) file.SetImageSize(width, height);
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { }
+            files.Add(file);
         }
         return files;
+    }
+
+    public async Task SetAttachmentImageSizeAsync(Guid attachmentId, int width, int height, CancellationToken ct)
+    {
+        var attachment = await ChatAttachments.SingleOrDefaultAsync(a => a.Id == attachmentId && a.Width == null, ct);
+        if (attachment is null) return;
+        attachment.SetImageSize(width, height);
+        await SaveChangesAsync(ct);
     }
 
     public Task<Stream> OpenAttachmentContentAsync(ChatAttachment attachment, CancellationToken ct) =>
@@ -169,6 +252,9 @@ public sealed class AegisDbContext(
     public DbSet<LlmRequestAudit> LlmRequestAudits => Set<LlmRequestAudit>();
 
     public DbSet<WebSearchUsageEntry> WebSearchUsage => Set<WebSearchUsageEntry>();
+    public DbSet<ModelUsageEntry> ModelUsage => Set<ModelUsageEntry>();
+
+    public DbSet<NodeMusicTest> NodeMusicTests => Set<NodeMusicTest>();
 
     public DbSet<EmailAccountConnection> EmailAccountConnections => Set<EmailAccountConnection>();
 
@@ -179,6 +265,8 @@ public sealed class AegisDbContext(
     public DbSet<PendingEmailAction> PendingEmailActions => Set<PendingEmailAction>();
 
     public DbSet<EmailActionAudit> EmailActionAudits => Set<EmailActionAudit>();
+
+    public DbSet<GmailSenderRule> GmailSenderRules => Set<GmailSenderRule>();
 
     public DbSet<ToolContextEntry> ToolContextEntries => Set<ToolContextEntry>();
 
@@ -201,6 +289,12 @@ public sealed class AegisDbContext(
     IQueryable<EmailActionAudit> IAegisDbContext.EmailActionAudits => EmailActionAudits;
 
     IQueryable<ToolContextEntry> IAegisDbContext.ToolContextEntries => ToolContextEntries;
+
+    public async Task SaveMessageMetadataAsync(ChatMessage message, CancellationToken ct) {
+        if (!Database.IsRelational()) { await SaveChangesAsync(ct); return; }
+        await ChatMessages.Where(m => m.Id == message.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.MetadataJson, message.MetadataJson), ct);
+    }
 
     public async Task<bool> SetGeneratedTitleIfEligibleAsync(Guid id, string title, string? raw, CancellationToken ct) {
         var now = DateTimeOffset.UtcNow;
@@ -228,6 +322,23 @@ public sealed class AegisDbContext(
     }
 
     public void AddMemoryExtractionJob(MemoryExtractionJob job) => MemoryExtractionJobs.Add(job);
+
+    public async Task ReleaseHeldMemoryExtractionJobsAsync(Guid conversationId, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var held = await MemoryExtractionJobs
+                .Where(job => job.ConversationId == conversationId && job.Status == MemoryExtractionStatus.Held)
+                .ToListAsync(cancellationToken);
+            foreach (var job in held) job.Release(now);
+            return;
+        }
+        // Conditional on Held: a concurrent forget that suppressed a job keeps it, and a processing job is never reset.
+        await Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE memory_extraction_jobs SET "Status" = 'Pending', "UpdatedAt" = {now}
+            WHERE "ConversationId" = {conversationId} AND "Status" = 'Held'
+            """, cancellationToken);
+    }
 
     public void AddMessageFeedback(MessageFeedback feedback)
     {
@@ -274,6 +385,81 @@ public sealed class AegisDbContext(
                 cancellationToken);
     }
 
+    public async Task<ChatMessage?> GetChatMessageIncludingSupersededAsync(
+        Guid messageId,
+        CancellationToken cancellationToken = default)
+    {
+        return await ChatMessages.IgnoreQueryFilters()
+            .Include(message => message.Conversation)
+            .FirstOrDefaultAsync(
+                message => message.Id == messageId && message.Conversation!.DeletedAt == null,
+                cancellationToken);
+    }
+
+    public async Task<IChatEditScope> BeginMessageEditAsync(ChatMessage replaced, Guid replacementId,
+        int replacementFileCount, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var visible = await ChatMessages.AnyAsync(m => m.Id == replaced.Id, cancellationToken);
+            if (!visible) throw ChatMessageEdit.Invalid();
+            foreach (var later in await ChatMessages.Where(m => m.ConversationId == replaced.ConversationId &&
+                !m.IsProactive && m.CreatedAt >= replaced.CreatedAt).ToListAsync(cancellationToken))
+                later.Supersede(now);
+            foreach (var job in await MemoryExtractionJobs.Where(j => j.ConversationId == replaced.ConversationId).ToListAsync(cancellationToken))
+                if (await ChatMessages.IgnoreQueryFilters().AnyAsync(m => m.Id == job.UserMessageId && m.SupersededAt != null, cancellationToken))
+                    job.Supersede(now);
+            // Results observed in the hidden turns (memory search, reminder lists, ...) must not reach the next prompt.
+            foreach (var entry in await ToolContextEntries.Where(e => e.ConversationId == replaced.ConversationId &&
+                e.ReplacedAt == null && e.Scope != "script_workspace" && e.CreatedAt >= replaced.CreatedAt).ToListAsync(cancellationToken))
+                entry.Replace(now);
+            foreach (var job in await ResearchJobs.Where(j => j.ConversationId == replaced.ConversationId &&
+                (j.State == ResearchJob.Queued || j.State == ResearchJob.Running)).ToListAsync(cancellationToken))
+                if (await ChatMessages.IgnoreQueryFilters().AnyAsync(m => m.Id == job.UserMessageId && m.SupersededAt != null, cancellationToken))
+                    job.Cancel(now);
+            return new ChatEditScope(this, null, replaced.Id, replacementId, replacementFileCount);
+        }
+
+        var transaction = await Database.BeginTransactionAsync(cancellationToken);
+        var scope = new ChatEditScope(this, transaction, replaced.Id, replacementId, replacementFileCount);
+        try
+        {
+            // The row lock comes first: a concurrent edit of the same message waits here, then finds it superseded.
+            var locked = await ChatMessages.Where(m => m.Id == replaced.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, m => m.SupersededAt), cancellationToken);
+            if (locked == 0) throw ChatMessageEdit.Invalid();
+            await ChatMessages.Where(m => m.ConversationId == replaced.ConversationId && !m.IsProactive &&
+                    m.CreatedAt >= replaced.CreatedAt)
+                .ExecuteUpdateAsync(s => s.SetProperty(m => m.SupersededAt, now), cancellationToken);
+            await MemoryExtractionJobs
+                .Where(j => j.ConversationId == replaced.ConversationId &&
+                    (j.Status == MemoryExtractionStatus.Pending || j.Status == MemoryExtractionStatus.Held || j.Status == MemoryExtractionStatus.Processing) &&
+                    ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, MemoryExtractionStatus.Suppressed)
+                    .SetProperty(j => j.LastError, "superseded_by_edit")
+                    // A worker already extracting from the replaced message loses its lease.
+                    .SetProperty(j => j.LeaseId, (Guid?)null).SetProperty(j => j.LeaseExpiresAt, (DateTimeOffset?)null), cancellationToken);
+            await ResearchJobs
+                .Where(j => j.ConversationId == replaced.ConversationId &&
+                    (j.State == ResearchJob.Queued || j.State == ResearchJob.Running) &&
+                    ChatMessages.IgnoreQueryFilters().Any(m => m.Id == j.UserMessageId && m.SupersededAt != null))
+                .ExecuteUpdateAsync(s => s.SetProperty(j => j.State, ResearchJob.Cancelled)
+                    .SetProperty(j => j.Phase, (string?)null).SetProperty(j => j.UpdatedAt, now)
+                    // Revision is the concurrency token: a worker finishing at this moment must lose.
+                    .SetProperty(j => j.Revision, j => j.Revision + 1), cancellationToken);
+            await ToolContextEntries
+                .Where(e => e.ConversationId == replaced.ConversationId && e.ReplacedAt == null &&
+                    e.Scope != "script_workspace" && e.CreatedAt >= replaced.CreatedAt)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.ReplacedAt, now).SetProperty(e => e.UpdatedAt, now), cancellationToken);
+            return scope;
+        }
+        catch
+        {
+            await scope.DisposeAsync();
+            throw;
+        }
+    }
+
     public async Task<ChatMessage?> GetPreviousUserMessageAsync(
         Guid conversationId,
         DateTimeOffset before,
@@ -295,7 +481,8 @@ public sealed class AegisDbContext(
         Guid feedbackId,
         CancellationToken cancellationToken = default)
     {
-        return await MessageFeedback
+        // Feedback given on an answer that an edit later hid stays in the list: only the message filter is lifted.
+        return await MessageFeedback.IgnoreQueryFilters()
             .Include(feedback => feedback.Message)
             .Include(feedback => feedback.Conversation)
             .FirstOrDefaultAsync(
@@ -308,7 +495,8 @@ public sealed class AegisDbContext(
         CancellationToken cancellationToken = default)
     {
         var normalizedLimit = Math.Max(1, limit);
-        return await MessageFeedback
+        // Feedback given on an answer that an edit later hid stays in the list: only the message filter is lifted.
+        return await MessageFeedback.IgnoreQueryFilters()
             .Include(feedback => feedback.Message)
             .Include(feedback => feedback.Conversation)
             .Where(feedback => feedback.Conversation!.DeletedAt == null)
@@ -375,12 +563,12 @@ public sealed class AegisDbContext(
                     (
                         SELECT COUNT(*)::integer
                         FROM chat_messages m
-                        WHERE m."ConversationId" = c."Id"
+                        WHERE m."ConversationId" = c."Id" AND m."SupersededAt" IS NULL
                     ) AS "MessageCount",
                     (
                         SELECT lm."Content"
                         FROM chat_messages lm
-                        WHERE lm."ConversationId" = c."Id"
+                        WHERE lm."ConversationId" = c."Id" AND lm."SupersededAt" IS NULL
                         ORDER BY lm."CreatedAt" DESC, lm."Id" DESC
                         LIMIT 1
                     ) AS "LastMessageContent",
@@ -428,6 +616,34 @@ public sealed class AegisDbContext(
             }
         }
     }
+
+    // Rules added in this unit of work are not in the database yet, so the local tracker is checked first.
+    public async Task<GmailSenderRule?> GetGmailSenderRuleAsync(string address, CancellationToken cancellationToken = default) =>
+        GmailSenderRules.Local.FirstOrDefault(rule => rule.SenderAddress == address)
+        ?? await GmailSenderRules.FirstOrDefaultAsync(rule => rule.SenderAddress == address, cancellationToken);
+
+    public async Task<IReadOnlyList<GmailSenderRule>> GetGmailSenderRulesAsync(CancellationToken cancellationToken = default) =>
+        await GmailSenderRules.AsNoTracking().OrderBy(rule => rule.SenderAddress).ToListAsync(cancellationToken);
+
+    public void AddGmailSenderRule(GmailSenderRule rule) => GmailSenderRules.Add(rule);
+
+    public void RemoveGmailSenderRule(GmailSenderRule rule) => GmailSenderRules.Remove(rule);
+
+    public async Task<IReadOnlyList<SentinelDecision>> GetNotifiedGmailDecisionsAsync(
+        string gmailMessageId,
+        CancellationToken cancellationToken = default)
+    {
+        var suffix = ":" + gmailMessageId;
+        return await SentinelDecisions.AsNoTracking()
+            .Where(d => d.SourceKind == "gmail" && d.Outcome == "notified" && d.ObservationId.EndsWith(suffix))
+            .ToListAsync(cancellationToken);
+    }
+
+    // At most two rows: enough for callers to tell a single decision from a digest.
+    public async Task<IReadOnlyList<SentinelDecision>> GetSentinelDecisionsForMessageAsync(
+        Guid chatMessageId,
+        CancellationToken cancellationToken = default) =>
+        await SentinelDecisions.AsNoTracking().Where(d => d.MessageId == chatMessageId).Take(2).ToListAsync(cancellationToken);
 
     public async Task<PendingEmailAction?> GetLatestOpenPendingEmailActionAsync(
         Guid conversationId,
@@ -562,11 +778,23 @@ public sealed class AegisDbContext(
             entity.HasKey(p => p.Id);
             entity.Property(p => p.Id).ValueGeneratedNever();
             entity.Property(p => p.CustomInstructions).HasMaxLength(Aegis.Domain.Entities.OwnerPreferences.MaximumInstructionsLength);
+            entity.Property(p => p.ChatModel).HasMaxLength(64);
+            entity.Property(p => p.ChatReasoningEffort).HasMaxLength(16);
             entity.Property(p => p.Revision).IsConcurrencyToken();
             entity.HasData(new OwnerPreferences());
         });
+        modelBuilder.Entity<GmailSenderRule>(entity =>
+        {
+            entity.ToTable("gmail_sender_rules");
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Id).ValueGeneratedNever();
+            entity.Property(r => r.SenderAddress).HasMaxLength(320).IsRequired();
+            entity.Property(r => r.Mode).HasMaxLength(16).IsRequired();
+            entity.HasIndex(r => r.SenderAddress).IsUnique();
+        });
         modelBuilder.ConfigureMemory();
         modelBuilder.ConfigureNodes();
+        modelBuilder.ConfigureSentinels();
         Aegis.Infrastructure.Reminders.ReminderCompletionModelConfiguration.ConfigureReminderCompletion(modelBuilder);
         Aegis.Infrastructure.Places.PlaceModelConfiguration.ConfigurePlaces(modelBuilder);
         modelBuilder.Entity<Reminder>(e =>
@@ -642,6 +870,8 @@ public sealed class AegisDbContext(
                 .UsePropertyAccessMode(PropertyAccessMode.Field);
 
             entity.HasIndex(conversation => new { conversation.DeletedAt, conversation.UpdatedAt, conversation.Id });
+            entity.HasIndex(conversation => conversation.IsPrimary).IsUnique()
+                .HasFilter("\"IsPrimary\" AND \"DeletedAt\" IS NULL");
         });
 
         modelBuilder.Entity<ReminderIntervention>(e => {
@@ -673,6 +903,8 @@ public sealed class AegisDbContext(
         {
             entity.ToTable("chat_messages");
             entity.HasKey(message => message.Id);
+            // Edited-away messages stay stored; readers that need them use IgnoreQueryFilters.
+            entity.HasQueryFilter(message => message.SupersededAt == null);
 
             entity.Property(message => message.Role)
                 .HasMaxLength(50)
@@ -704,6 +936,7 @@ public sealed class AegisDbContext(
             entity.HasKey(a => a.Id);
             entity.Property(a => a.FileName).HasMaxLength(255);
             entity.Property(a => a.ContentType).HasMaxLength(128);
+            entity.Property(a => a.SourceUrl).HasMaxLength(2048);
             entity.HasIndex(a => new { a.MessageId, a.Position }).IsUnique();
             entity.HasOne(a => a.Message).WithMany().HasForeignKey(a => a.MessageId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -786,6 +1019,13 @@ public sealed class AegisDbContext(
             entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.ResultMessageId).OnDelete(DeleteBehavior.SetNull);
         });
 
+        modelBuilder.Entity<NodeMusicTest>(entity =>
+        {
+            entity.ToTable("node_music_tests");
+            entity.HasKey(item => new { item.NodeId, item.Id });
+            entity.Property(item => item.Result).IsRequired();
+        });
+
         modelBuilder.Entity<WebSearchUsageEntry>(entity =>
         {
             entity.ToTable("web_search_usage");
@@ -797,6 +1037,17 @@ public sealed class AegisDbContext(
             entity.Property(item => item.FirstObservedAt).IsRequired();
             entity.Property(item => item.LastObservedAt).IsRequired();
             entity.HasIndex(item => item.FirstObservedAt);
+        });
+
+        modelBuilder.Entity<ModelUsageEntry>(entity =>
+        {
+            entity.ToTable("model_usage");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedOnAdd();
+            entity.Property(item => item.Purpose).HasMaxLength(40).IsRequired();
+            entity.Property(item => item.Provider).HasMaxLength(20).IsRequired();
+            entity.Property(item => item.Model).HasMaxLength(80).IsRequired();
+            entity.HasIndex(item => item.At);
         });
 
         modelBuilder.Entity<LlmRequestAudit>(entity =>
@@ -1123,5 +1374,30 @@ public sealed class AegisDbContext(
             entity.HasIndex(entry => new { entry.ConversationId, entry.Scope, entry.ExpiresAt });
             entity.HasIndex(entry => entry.ReplacedAt);
         });
+    }
+}
+
+internal sealed class ChatEditScope(AegisDbContext db, IDbContextTransaction? transaction, Guid replacedId,
+    Guid replacementId, int replacementFileCount) : IChatEditScope
+{
+    // Files move only now: the replacement row must already be saved for the foreign key.
+    public async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        if (transaction is null)
+        {
+            foreach (var file in await db.ChatAttachments.Where(a => a.MessageId == replacedId).ToListAsync(cancellationToken))
+                file.MoveTo(replacementId, replacementFileCount);
+            await db.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        await db.ChatAttachments.Where(a => a.MessageId == replacedId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.MessageId, replacementId)
+                .SetProperty(a => a.Position, a => a.Position + replacementFileCount), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (transaction is not null) await transaction.DisposeAsync();
     }
 }

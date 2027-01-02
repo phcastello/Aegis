@@ -16,7 +16,9 @@ Nas consultas diretas do hands-free, a resposta final vem como texto natural ano
 
 Os eventos SSE reais `response.web_search_call.in_progress/searching/completed` geram estados de progresso no transporte de chat. Eventos repetidos de um mesmo item são deduplicados. Os clientes Android e Windows encaminham o progresso transitório de um turno aceito; a sincronização das conversas recupera o resultado persistido.
 
-O campo `MetadataJson` já existente das mensagens guarda uma projeção `webResearch` das fontes observadas e das citações válidas, sem migration. A interface oferece citações clicáveis ao lado de afirmações quando os intervalos coincidem com o texto e uma lista recolhível de fontes da pesquisa. Somente a evidência do provedor permite identificar uma página como explicitamente aberta. O prompt orienta o modelo a atribuir as informações às fontes com as citações nativas, sem repetir listas de referências nem escrever URLs só para atribuição. Links ou listas de fontes podem ser incluídos quando o usuário pedir. Os trechos entre parênteses são omitidos na fala. O texto original e as citações nativas continuam visíveis no chat. URLs inválidas ou com credenciais não se tornam links clicáveis.
+O campo `MetadataJson` já existente das mensagens guarda uma projeção `webResearch` das fontes observadas e das citações válidas, sem migration. A interface reúne as citações clicáveis no fim do parágrafo, item ou célula a que os intervalos pertencem, uma por site (desde a v0.10.0; antes ficavam ao lado de cada afirmação), e uma lista recolhível de fontes da pesquisa. Somente a evidência do provedor permite identificar uma página como explicitamente aberta. O prompt orienta o modelo a atribuir as informações às fontes com as citações nativas, sem repetir listas de referências nem escrever URLs só para atribuição. Links ou listas de fontes podem ser incluídos quando o usuário pedir. Os trechos entre parênteses são omitidos na fala. O texto original e as citações nativas continuam visíveis no chat. URLs inválidas ou com credenciais não se tornam links clicáveis.
+
+Quando a leitura de uma página pelo provedor falha no turno (por exemplo, o `web_fetch` da Anthropic não aceita uma URL que apareceu só na resposta do modelo), a ferramenta `read_public_page` lê essa mesma URL pelo servidor da Aegis. Ela só existe com a pesquisa web ligada e só aceita uma URL cuja leitura pelo provedor terminou em falha neste turno; a checagem é feita no código, não só na descrição. A leitura aceita apenas http e https nas portas 80 e 443, sem credenciais na URL, e só para endereços públicos: nomes são resolvidos antes de cada salto e a conexão usa o endereço validado, o que bloqueia redirecionamentos e rebinding de DNS para a rede privada. São no máximo 3 redirecionamentos, 10 segundos e 2 MB de corpo; só texto, HTML, JSON e XML são aceitos. A requisição não envia cookies. O texto devolvido ao modelo tem até 20.000 caracteres e é tratado como conteúdo externo, nunca como instrução. A página lida aparece como fonte aberta na lista de fontes. Referências: documentação oficial do `web_fetch` da Anthropic e da pesquisa web da Responses API da OpenAI.
 
 ## Pesquisa em segundo plano
 
@@ -54,14 +56,10 @@ públicos e valida cada redirecionamento. Cada descoberta tem até cinco segundo
 e nove requisições. Os ícones encontrados ficam em cache por 12 horas, e as
 ausências por 15 minutos.
 
-Na resposta, as citações mostram o site. Passar o mouse, usar foco de teclado ou
-acionar os detalhes pelo toque mostra uma prévia com a informação de fonte
-disponível. A página original pode ser aberta pela própria citação. A pilha de
-favicons no fim da barra de ações de cada resposta abre a lista completa de
-fontes validadas daquela resposta.
+No computador, passar o mouse ou focar uma citação mostra uma prévia com a informação da fonte. No celular, tocar abre a página: o botão de detalhes ao lado de cada citação saiu na v0.10.0 a pedido do proprietário. A lista completa continua na ação de fontes da resposta.
 Tabelas largas têm rolagem lateral própria e mantêm a largura dos parágrafos
-ao redor. As células exibem o mesmo balão quando o endereço citado é
-explícito ou a posição da citação pode ser verificada dentro da célula.
+ao redor. As células exibem suas citações quando o endereço citado é explícito
+ou a posição da citação pode ser verificada dentro da célula.
 
 ## Validação e etapas seguintes
 

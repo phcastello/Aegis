@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { invoke } from '@tauri-apps/api/core';
 
 export interface HandsFreeState {
@@ -6,6 +8,9 @@ export interface HandsFreeState {
   assistantSelected: boolean;
   permissionGranted: boolean;
   modelReady: boolean;
+  /** Where the detector comes from when none is installed. Absent on older builds: behave as before. */
+  modelSource?: 'installed' | 'server' | 'unpaired';
+  modelDownloading?: boolean;
   modelName?: string | null;
   modelVersion?: string | null;
   modelSha256?: string | null;
@@ -197,7 +202,7 @@ export function batteryRateDifference(after?: HandsFreeBatteryRun, before?: Hand
   return typeof a === 'number' && typeof b === 'number' ? a - b : null;
 }
 
-export type HandsFreeDiagnosticCode = 'command_not_authorized' | 'bridge_unavailable' | 'timeout' | 'invalid_response' | 'native_failure' | 'unsupported' | 'invalid_request' | 'audio_busy' | 'model_invalid' | 'model_runtime_unavailable';
+export type HandsFreeDiagnosticCode = 'command_not_authorized' | 'bridge_unavailable' | 'timeout' | 'invalid_response' | 'native_failure' | 'unsupported' | 'invalid_request' | 'audio_busy' | 'model_invalid' | 'model_runtime_unavailable' | 'report_save_failed' | 'pairing_required' | 'wake_model_missing' | 'backend_unavailable';
 const diagnosticMessages: Record<HandsFreeDiagnosticCode, string> = {
   command_not_authorized: 'A autorização interna da escuta está indisponível nesta versão.',
   bridge_unavailable: 'Não foi possível acessar o controle nativo da escuta.',
@@ -206,8 +211,12 @@ const diagnosticMessages: Record<HandsFreeDiagnosticCode, string> = {
   native_failure: 'O controle nativo não conseguiu concluir a operação.',
   unsupported: 'Este controle hands-free está indisponível neste dispositivo.',
   invalid_request: 'A configuração de escuta é inválida.',
-  model_invalid: 'Escolha o ZIP original do modelo Micro v2 + Open v2.',
-  model_runtime_unavailable: 'O Windows não conseguiu carregar o modelo de voz neste computador.',
+  model_invalid: 'Esse arquivo não é o detector original da Aegis. A escuta continua como estava.',
+  model_runtime_unavailable: 'Não foi possível carregar o modelo de voz neste computador.',
+  pairing_required: 'Pareie este computador em Configurações > Dispositivos para baixar o detector.',
+  wake_model_missing: 'O seu servidor ainda não tem o detector. Importe o arquivo.',
+  backend_unavailable: 'Não consegui falar com o seu servidor para baixar o detector. Tente de novo ou importe o arquivo.',
+  report_save_failed: 'Não foi possível salvar o relatório de latência.',
   audio_busy: 'O áudio está em uso pela sessão hands-free. Aguarde ou cancele a interação.'
 };
 export class HandsFreeError extends Error {
@@ -238,6 +247,8 @@ function stateResponse(value: unknown): HandsFreeState {
   }
   if (row.modelSha256 !== undefined && row.modelSha256 !== null && (typeof row.modelSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.modelSha256)))
     throw new HandsFreeError('invalid_response');
+  if ((row.modelSource !== undefined && !['installed', 'server', 'unpaired'].includes(String(row.modelSource))) ||
+      (row.modelDownloading !== undefined && typeof row.modelDownloading !== 'boolean')) throw new HandsFreeError('invalid_response');
   if (row.batteryDiagnostics !== undefined && !batteryDiagnostics(row.batteryDiagnostics)) throw new HandsFreeError('invalid_response');
   if (row.mediaReference !== undefined) {
     const ref = row.mediaReference;
@@ -268,7 +279,7 @@ async function invokeControl(args: Record<string, unknown>): Promise<unknown> {
   try { return await invoke<unknown>('node_hands_free', args); }
   catch (reason) { throw handsFreeError(reason); }
 }
-export type HandsFreeOperation = 'state' | 'configure' | 'permission' | 'assistant' | 'import' | 'export' | 'cancel' | 'collectionConfigure' | 'collectionDelete' | 'collectionSync' | 'batteryStart' | 'batteryFinish' | 'batteryExport' | 'batteryAutoStart' | 'batteryAutoValidate' | 'batteryAutoCancel' | 'mediaReferenceStart' | 'mediaReferenceStop';
+export type HandsFreeOperation = 'state' | 'configure' | 'permission' | 'assistant' | 'import' | 'export' | 'timingExport' | 'cancel' | 'collectionConfigure' | 'collectionDelete' | 'collectionSync' | 'batteryStart' | 'batteryFinish' | 'batteryExport' | 'batteryAutoStart' | 'batteryAutoValidate' | 'batteryAutoCancel' | 'mediaReferenceStart' | 'mediaReferenceStop';
 export interface HandsFreeOptions { enabled?: boolean; diagnostic?: boolean; collectionEnabled?: boolean; collectionLimitMiB?: number; batteryMode?: HandsFreeBatteryMode }
 export async function handsFree(operation: HandsFreeOperation, options?: HandsFreeOptions): Promise<HandsFreeState> {
   return stateResponse(await invokeControl({ operation, ...options }));

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-play-private-reminder"
+description = "Enables the node_play_private_reminder command without any pre-configured scope."
+commands.allow = ["node_play_private_reminder"]
+
+[[permission]]
+identifier = "deny-node-play-private-reminder"
+description = "Denies the node_play_private_reminder command without any pre-configured scope."
+commands.deny = ["node_play_private_reminder"]

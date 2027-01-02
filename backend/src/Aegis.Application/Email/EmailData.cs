@@ -1,9 +1,17 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Email;
 
 public enum EmailBodyReadPurpose
 {
     Briefing,
     Full
+}
+
+// Same Gmail thread URL the Sentinel notices use; the Android app opens it in the Gmail app.
+public static class GmailLinks
+{
+    public static string ThreadUrl(string threadId) => $"https://mail.google.com/mail/#all/{Uri.EscapeDataString(threadId)}";
 }
 
 public sealed record EmailSummaryData(
@@ -21,6 +29,7 @@ public sealed record EmailSummaryData(
     bool IsImportant)
 {
     public bool HasAttachments => Attachments.Count > 0;
+    public string? Link => string.IsNullOrEmpty(ThreadId) ? null : GmailLinks.ThreadUrl(ThreadId);
 }
 
 public sealed record EmailSearchResultData(
@@ -41,7 +50,10 @@ public sealed record EmailContentData(
     IReadOnlyList<EmailAttachmentData> Attachments,
     bool IsUnread,
     bool IsStarred,
-    bool IsImportant);
+    bool IsImportant)
+{
+    public string? Link => string.IsNullOrEmpty(ThreadId) ? null : GmailLinks.ThreadUrl(ThreadId);
+}
 
 public sealed record EmailAttachmentData(
     string? AttachmentId,

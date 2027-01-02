@@ -1,7 +1,10 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { invoke } from '@tauri-apps/api/core';
+import type { Platform } from './runtime.js';
 export type NodeState = 'unpaired' | 'pairing' | 'paired' | 'disabled' | 'revoked' | 'pairingError';
 export interface NodeView {
-  id: string; name: string; platform: 'android' | 'windows'; enabled: boolean; receiveReminders?: boolean;
+  id: string; name: string; platform: Exclude<Platform, 'unsupported'>; enabled: boolean; receiveReminders?: boolean;
   appVersion: string; protocolVersion: number; pairedAt: string;
   availability?: 'online' | 'backgroundReachable' | 'offline'; lastSeenAt?: string | null; lastHeartbeatAt?: string | null;
   capabilities?: { name: string; version: number }[]; targetPriority?: number;

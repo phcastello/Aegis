@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Test-only crash evidence: discard messages, frames, paths and process/device identifiers.
 export function safeAndroidCrashTypes(logcat) {
   const types = new Set();

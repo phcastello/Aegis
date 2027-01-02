@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Private development publication. No daemon, runner, or production DB test doubles.
 
 The state machine is deliberately separate from Docker/GitHub IO so failures can
@@ -23,6 +25,8 @@ import uuid
 REPOSITORY = "phcastello/Aegis"
 REVISION = "org.opencontainers.image.revision"
 MAX_PREVIEW_NUMBER = 65535
+LINUX_PAIRING_MIGRATION = "20261129215953_AllowLinuxNodePairing"
+LINUX_READ_COMPATIBLE_API = "4301c1841144369878fb35ec73ab7f9b64fb702f"
 # Reviewed Up: additive columns with defaults, new tables and indexes; replaces
 # a nonunique ConversationId index with a prefix-compatible composite index.
 # The UPDATE initializes NEW columns only. Down is never executed.
@@ -53,6 +57,67 @@ SAFE_MIGRATIONS = {
     # keys belong to new tables; existing attachments and their bytes stay intact.
     "20261127155758_ChunkedChatUploads":
         "94b646a46d0b4d07b95c75d31bc183eb89df45849c4c4e0c5b8714317ff676be",
+    # Up widens two platform check constraints without changing stored rows.
+    # The recovery API must be able to read Linux identities after pairing.
+    LINUX_PAIRING_MIGRATION:
+        "10cb3773377a90dc44e5e3afdf0f3606e7080e60cd433b1ab2eddbd0bcbec453",
+    # Reviewed Up creates only the sentinel, source state and decision tables
+    # and their indexes. References to existing conversations and messages
+    # are nullable with SetNull. Existing rows and table definitions stay intact.
+    "20261130013109_AddSentinelInfrastructure":
+        "bf96b1eee077d2e0b88283cbd58f86cd48908785483df5a0a77218eb1cf3dc08",
+    # Up adds optional expiry and recheck identity, a false default for existing
+    # scoped watchers, and two indexes. The new check keeps old workers away
+    # from the new modes. Existing cursors and decisions are preserved.
+    "20261130172505_AddGeneralGmailSentinel":
+        "b352a230950872c6cd417c193fa69116b63726e7b53e584d9e3c42aaf03b3818",
+    # Up adds a false-by-default marker and a filtered unique index to
+    # conversations. Existing rows and old client/API contracts are preserved.
+    "20261130200242_AddPrimaryConversation":
+        "eff7452d33144fa88a7fa185179ae11b1375f03794e5dc2f8277b937eb526790",
+    # Up adds an optional digest summary and a filtered, nonunique index.
+    # Old writes can omit the column and existing rows retain their prior data.
+    "20261208134651_AddGmailSentinelDigest":
+        "e8346e423ec072145f99a2460d6da448f365aad53d5b8603ff40a3f72ed1420b",
+    # Up adds nullable SenderAddress columns to sentinel_decisions and
+    # pending_email_actions and creates gmail_sender_rules with a unique index
+    # on its own column. Old writes omit the new columns; no row is rewritten.
+    "20261217070641_AddGmailSenderRules":
+        "1e9ee9800e97d130762f83d76d23e3b9edd5c57dcce1d67f14ec8fc2267eca0f",
+    # Up adds one nullable integer column, MaxNoticesPerDay, to sentinels.
+    # Existing rows read NULL (no limit); no row is rewritten.
+    "20261218032019_AddSentinelTaskNoticeLimit":
+        "082721ce7b2c355fd9daf868f8f15f13340eac8626d5acd81f6bb1a0c7c6e7f6",
+    # Up adds two nullable text columns to owner_preferences: ChatModel (64)
+    # and ChatReasoningEffort (16). Existing rows read NULL (configured chat
+    # default); no row is rewritten.
+    "20261221120000_AddOwnerChatModel":
+        "c1491ec9c835c6cd045768c629c6b27c687361b84ffc78c35e5507360ee6f916",
+    # Up adds nullable claim columns to memory_records and memory_entities (IsOwner
+    # defaults to false), four new tables, indexes and check constraints. Two checks
+    # are replaced by wider ones. No row is deleted or rewritten.
+    "20261223082020_AddMemoryClaimFoundation":
+        "9797d59ddd7971ee437a5091c860f6f8814f192728abefe37d4c897a92a24ab9",
+    # Up widens one check constraint with the Held extraction status. No row changes.
+    "20261224000000_HeldMemoryExtractionJobs":
+        "ed07187d783bcefa12b5b0a30d4082f3d523a78a56cae1546f293644363a0eaa",
+    # Up creates one new table, notice_lessons. No existing table changes.
+    "20261224120000_AddNoticeLessons":
+        "a601af224a6831ea741e6d1ce6df78e892ff6e8982ae25b9e8f7404c674d8117",
+    # Up adds one nullable SupersededAt column to chat_messages. No row changes;
+    # hiding is done by the application query filter.
+    "20261226120000_AddChatMessageSupersession":
+        "9b14bd80889345adfe157b2348be53834dfc5b430843f38ae2f5fadeb375e3fe",
+    # Up adds three nullable columns (Width, Height, SourceUrl) to chat_attachments.
+    # No row changes; old images are measured on their first preview.
+    "20261226180000_AddChatAttachmentImageInfo":
+        "ba57f6577a821293907475539053f195f0cb096a032081af2a7b25d136c2ff31",
+    # Up creates one new table, node_music_tests. No existing table changes.
+    "20261227060000_AddNodeMusicTests":
+        "0ae97371392f92785cf2ac1d5ff79a3679ed4798cfa4d3bed49158cd5c95f6cb",
+    # Up creates one new table, model_usage, and one index on its time column. No existing table changes.
+    "20270101024443_AddModelUsage":
+        "bb63a65b4fe1aa6ecf2c7102c965cc42f508ad7aeab09095b19b6e057047bec9",
 }
 
 
@@ -80,9 +145,16 @@ def sha256(path):
     return digest.hexdigest()
 
 
+LEGAL_TEXTS = ("LICENSE", "AUTHORS.md", "NOTICE.md", "THIRD-PARTY-NOTICES.md")
+
+
 def scope(paths):
     result = set()
     for path in paths:
+        # The About screen bundles these legal texts into the native app.
+        if path in LEGAL_TEXTS:
+            result.add("native")
+            continue
         # Match CI's distinction: packaged prompts are runtime input; README,
         # AGENTS and other Markdown documentation never publish applications.
         if path.endswith(".md") and not re.match(r"^backend/src/[^/]+/Prompts/", path):
@@ -151,6 +223,107 @@ def reconciled_web_search_defaults(paths, before, after, runtime_env, appsetting
                 "AEGIS_WEB_SEARCH_MAX_CALLS", "AegisWebSearch__Enabled",
                 "AegisWebSearch__MaxSearchActionsPerTurn"))
             and appsettings.get("AegisWebSearch") == {"Enabled": True, "MaxSearchActionsPerTurn": 20})
+
+
+def reconciled_ai_provider_routing(paths, before, after, runtime_env):
+    """Allow only the reviewed provider variables while the installation still runs on OpenAI."""
+    old = "      OPENAI_API_KEY: ${OPENAI_API_KEY}\n"
+    new = """      AEGIS_AI_PROVIDER: ${AEGIS_AI_PROVIDER:-openai}
+      AEGIS_AI_FALLBACK_PROVIDER: ${AEGIS_AI_FALLBACK_PROVIDER:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AEGIS_ANTHROPIC_CHAT_MODEL: ${AEGIS_ANTHROPIC_CHAT_MODEL:-claude-sonnet-5-5}
+      AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT: ${AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT:-low}
+      AEGIS_ANTHROPIC_UTILITY_MODEL: ${AEGIS_ANTHROPIC_UTILITY_MODEL:-claude-haiku-5-5}
+"""
+    # Publication keeps the installation's own environment. Without these variables the new
+    # API stays on OpenAI, so its key must exist and no route may be configured yet.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and bool(runtime_env.get("OPENAI_API_KEY"))
+            and not any(key in runtime_env for key in (
+                "AEGIS_AI_PROVIDER", "AEGIS_AI_FALLBACK_PROVIDER", "ANTHROPIC_API_KEY",
+                "AEGIS_ANTHROPIC_CHAT_MODEL", "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT",
+                "AEGIS_ANTHROPIC_UTILITY_MODEL")))
+
+
+def reconciled_voice_switches(paths, before, after, runtime_env):
+    """Allow only the reviewed voice switches while the installation sets neither of them."""
+    old = "      AEGIS_ANTHROPIC_UTILITY_MODEL: ${AEGIS_ANTHROPIC_UTILITY_MODEL:-claude-haiku-5-5}\n"
+    new = old + """      AEGIS_VOICE_DIRECT_REPLY: ${AEGIS_VOICE_DIRECT_REPLY:-true}
+      AEGIS_VOICE_PREWARM: ${AEGIS_VOICE_PREWARM:-true}
+"""
+    # Publication keeps the installation's own environment. Unset, the API already runs with
+    # both on, which is also the Compose default, so nothing changes until the owner sets one.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and not any(key in runtime_env for key in ("AEGIS_VOICE_DIRECT_REPLY", "AEGIS_VOICE_PREWARM")))
+
+
+TTS_PLACEHOLDER = "http://tts.example.internal:8001"
+
+
+def reconciled_tts_placeholder(paths, before, after, api_env):
+    """Allow only the speech address default becoming a neutral example, while the installation has its own address."""
+    line = r"(?m)^      AEGIS_TTS_BASE_URL: \$\{AEGIS_TTS_BASE_URL:-(http://[^}\s]+)\}$"
+    old = re.findall(line, before)
+    running = api_env.get("AEGIS_TTS_BASE_URL", "")
+    return (paths == ["docker-compose.yml"] and len(old) == 1 and old[0] != TTS_PLACEHOLDER and
+            running.startswith("http") and running != TTS_PLACEHOLDER and
+            after == before.replace("${AEGIS_TTS_BASE_URL:-" + old[0] + "}", "${AEGIS_TTS_BASE_URL:-" + TTS_PLACEHOLDER + "}"))
+
+
+def reconciled_github_token(paths, before, after, runtime_env):
+    """Allow only the reviewed pass-through of the owner's GitHub token into the API container."""
+    old = "      AEGIS_VOICE_PREWARM: ${AEGIS_VOICE_PREWARM:-true}\n"
+    new = old + "      AEGIS_GITHUB_TOKEN: ${AEGIS_GITHUB_TOKEN:-}\n"
+    # The token is the owner's own value from the server's .env; the change only forwards it when the runtime has none.
+    return (paths == ["docker-compose.yml"]
+            and before.count(old) == 1 and after == before.replace(old, new, 1)
+            and "AEGIS_GITHUB_TOKEN" not in runtime_env)
+
+
+# The owner raised the chat output limit on 2026-12-20; production still reads 7000 from the previous publication.
+REVIEWED_ENV_UPDATES = {
+    "AEGIS_MAX_OUTPUT_TOKENS": ("7000", "15000"),
+    "AEGIS_ANTHROPIC_CHAT_MODEL": ("claude-sonnet-5-5", "claude-opus-5-6"),
+    "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": ("low", "high"),
+    # Turns on the reworked memory once. An explicit "false" on the server is kept.
+    "AEGIS_MEMORY_CLAIMS_ENABLED": (None, "true"),
+    # A hands-free command may now last 2 minutes; the old value would refuse it when realtime transcription is down.
+    "AEGIS_STT_MAX_RECORDING_SECONDS": ("90", "125"),
+}
+
+
+def apply_reviewed_env_updates(config):
+    """Return a copy of the Compose config with reviewed aegis-api values raised, and the applied changes."""
+    updated = json.loads(json.dumps(config))
+    env = updated["services"]["aegis-api"].get("environment", {})
+    applied = []
+    # The effort was reviewed only for the Sonnet 5.5 model, so it moves only when the model update applies.
+    model_applies = env.get("AEGIS_ANTHROPIC_CHAT_MODEL") == "claude-sonnet-5-5"
+    for key, (old, new) in REVIEWED_ENV_UPDATES.items():
+        if key == "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT" and not model_applies:
+            continue
+        if env.get(key) == old:
+            env[key] = new
+            applied.append({"key": key, "old": old, "new": new})
+    return updated, applied
+
+
+def apply_owner_github_token(config, env_file):
+    """Copy the owner's GitHub token from the server's .env when the API has none. The evidence never holds the value."""
+    updated = json.loads(json.dumps(config))
+    env = updated["services"]["aegis-api"].setdefault("environment", {})
+    if env.get("AEGIS_GITHUB_TOKEN") or not env_file.is_file():
+        return updated, []
+    lines = [line.partition("=")[2].strip().strip("\"'") for line in env_file.read_text(encoding="utf-8").splitlines()
+             if line.startswith("AEGIS_GITHUB_TOKEN=")]
+    if not lines or not lines[-1]:
+        return updated, []
+    # Compose interpolates the candidate file again, so a literal dollar sign needs escaping.
+    env["AEGIS_GITHUB_TOKEN"] = lines[-1].replace("$", "$$")
+    return updated, [{"key": "AEGIS_GITHUB_TOKEN", "old": "unset", "new": "set from .env"}]
 
 
 def migration_policy(source, pending):
@@ -338,7 +511,7 @@ class PrivateHost:
         labels = container["Config"].get("Labels") or {}
         return {"sha": labels.get(REVISION), "image": container["Image"]}
 
-    def discover(self, ref, full=False, rebuild=()):
+    def discover(self, ref, full=False, rebuild=(), minimum_preview_number=1):
         require(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"),
                 "Use the local private Docker socket; remote Docker endpoints are not supported.")
         require(self.run(["docker", "context", "show"]).strip() == "default", "Use the local private Docker context.")
@@ -409,12 +582,21 @@ class PrivateHost:
         plan = dict(sha=sha, branch=branch, components=components, pending=pending, appliedMigrations=applied, previous=known,
                     previousRecommended=self.feed["version"], compatibility=self.feed["compatibility"],
                     composeProject=self.project, privateAccess="local Docker socket on existing private host")
+        if minimum_preview_number > 1:
+            plan["minimumPreviewNumber"] = minimum_preview_number
         save(self.op / "plan.json", plan)
         return plan
 
     def preflight(self, plan):
         self.git("worktree", "add", "--detach", str(self.source), plan["sha"])
         migration_policy(self.source, plan["pending"])
+        if LINUX_PAIRING_MIGRATION in plan["pending"]:
+            previous_backend = plan["previous"]["backend"]["sha"]
+            require(previous_backend, "Deploy a Linux-readable API before enabling Linux pairing.")
+            try:
+                self.git("merge-base", "--is-ancestor", LINUX_READ_COMPATIBLE_API, previous_backend)
+            except Blocked:
+                raise Blocked("Deploy a Linux-readable API before enabling Linux pairing.") from None
         comparison = self.gh(f"compare/{plan['sha']}...{plan['branch']}")
         require(comparison["status"] in ("ahead", "identical"), "Selected SHA is not on the pushed branch.")
         if "native" in plan["components"]:
@@ -449,6 +631,14 @@ class PrivateHost:
                                         labels.get("com.docker.compose.volume") == name,
                                         "New mount name is already used by another volume.")
                         self.add_file_volumes = True
+                    elif reconciled_ai_provider_routing(paths, before, after, self.api_env):
+                        reviewed_change = "ai-provider-routing-with-openai-still-active"
+                    elif reconciled_voice_switches(paths, before, after, self.api_env):
+                        reviewed_change = "voice-switches-on-by-default-and-unset"
+                    elif reconciled_github_token(paths, before, after, self.api_env):
+                        reviewed_change = "github-token-passthrough-to-api"
+                    elif reconciled_tts_placeholder(paths, before, after, self.api_env):
+                        reviewed_change = "tts-address-default-made-neutral-with-own-address-set"
                     else:
                         settings = self.source / "backend/src/Aegis.Api/appsettings.json"
                         if settings.is_file() and reconciled_web_search_defaults(
@@ -624,6 +814,14 @@ class PrivateHost:
             service = "aegis-api" if component == "backend" else "aegis-pwa"
             config["services"][service]["image"] = image
             config["services"][service].setdefault("labels", {})[REVISION] = plan["sha"]
+        if "backend" in self.images:
+            config, env_updates = apply_reviewed_env_updates(config)
+            # The Compose project directory is an old publication's folder. The owner keeps .env in the main checkout.
+            checkout = Path(self.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()).parent
+            config, token_update = apply_owner_github_token(config, checkout / ".env")
+            env_updates += token_update
+            if env_updates:
+                save(self.op / "env-updates.json", env_updates)
         candidate = self.op / "deployment.compose.private.json"
         save(candidate, config)
         self.ndc = ["docker", "compose", "--project-directory", str(self.deploy_root), "-p", self.project, "-f", str(candidate)]
@@ -774,7 +972,7 @@ class PrivateHost:
         fedora_tags = self.gh("git/matching-refs/tags/node-fedora-v")
         pattern = rf"refs/tags/node-fedora-v{re.escape(line)}-unstable\.([1-9]\d*)"
         events.extend(int(match[1]) for tag in fedora_tags if (match := re.fullmatch(pattern, tag["ref"])))
-        number = max(events, default=0) + 1
+        number = max(max(events, default=0) + 1, plan.get("minimumPreviewNumber", 1))
         require(1 <= number <= MAX_PREVIEW_NUMBER, "Preview number exceeds the native version range.")
         version = line + "-unstable." + str(number)
         actual = json.loads((self.state / "current.json").read_text())
@@ -839,13 +1037,17 @@ def main():
     parser.add_argument("--full", action="store_true", help="explicitly rebuild all components, allocating a native preview")
     parser.add_argument("--rebuild", action="append", choices=("backend", "pwa", "native"), default=[],
                         help="force a component rebuild; native allocates a preview")
+    parser.add_argument("--minimum-preview-number", type=int, default=1,
+                        help="use at least this number for the next unstable (1..65535)")
     parser.add_argument("--plan", action="store_true", help="inspect and print scope without builds/deploy/versions")
     args = parser.parse_args()
+    if not 1 <= args.minimum_preview_number <= MAX_PREVIEW_NUMBER:
+        parser.error("--minimum-preview-number must be between 1 and 65535")
     root = Path(__file__).resolve().parents[1]
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "aegis/publish-dev"
     with locked(state):
         port = PrivateHost(root, state)
-        plan = port.discover(args.ref, args.full, args.rebuild)
+        plan = port.discover(args.ref, args.full, args.rebuild, args.minimum_preview_number)
         print(json.dumps(plan, indent=2), flush=True)
         if args.plan:
             return

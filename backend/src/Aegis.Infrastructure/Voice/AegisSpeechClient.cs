@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Voice;
 using Aegis.Application.Observability;
 using Microsoft.Extensions.Logging;
@@ -39,7 +41,7 @@ public sealed class AegisSpeechClient(
         var payload = new
         {
             request_id = request.NativeRequestId,
-            text = request.Text,
+            text = SpeechPronunciation.ForSpeech(request.Text),
             priority = Math.Clamp(settings.DefaultPriority, 0, 100),
             interrupt_policy = "enqueue",
             stream = true,

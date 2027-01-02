@@ -43,13 +43,16 @@ internal class HandsFreeRing(private val capacity:Int=40000) {
         return length
     }
 
+    /** False when there is too little audio before the speech to measure a floor at all (a null floor then means "not measured"). */
+    fun hasFloorAudio(postSamples: Int): Boolean = (count - postSamples - 16000).coerceAtLeast(0) / HandsFreeVad.FRAME_SAMPLES >= 15
+
     /** A speech threshold derived from sustained pre-keyword audio. The recent
      * keyword and command are excluded so they cannot set their own gate. */
     fun sustainedSpeechFloor(postSamples: Int): Double? {
         val end = (count - postSamples - 16000).coerceAtLeast(0)
         val frameSize = HandsFreeVad.FRAME_SAMPLES
         val frameCount = end / frameSize
-        if (frameCount < 15) return null
+        if (!hasFloorAudio(postSamples)) return null
         val first = (head - count + capacity) % capacity
         val levels = DoubleArray(frameCount) { frame ->
             var sum = 0.0
@@ -115,16 +118,25 @@ internal fun interface HandsFreeSpeechClassifier { fun isSpeech(frame:ShortArray
 internal class HandsFreeVad(
     private val classifier:HandsFreeSpeechClassifier,
     private val silenceSamples:Int=12800,
-    private val maxSamples:Int=320000,
+    var maxSamples:Int=320000,
     private val noSpeechSamples:Int=NO_SPEECH_SAMPLES,
-    private val sustainedSpeechFloor: Double? = null
+    private val sustainedSpeechFloor: Double? = null,
+    /**
+     * After an interruption the learned noise floor may be far below the room (it was learned while the canceller
+     * muted the microphone), so room noise the classifier likes would keep the command open until the cap. A frame
+     * must also reach this share of the recent voice peak to count as speech. 0 keeps the plain rule.
+     */
+    private val relativeFloor: Double = 0.0
 ) {
+    private var peak=0.0
     private val frame=ShortArray(FRAME_SAMPLES)
     private var pending=0
     private var voicedRun=0
     private var quiet=0
     private var noise=8.0
     var total=0;private set
+    /** Samples since the last active frame: a short run of it is a dip between words. */
+    val quietSamples:Int get()=quiet
     var hasSpeech=false;private set
     val hasVoiceStart:Boolean get()=hasSpeech
     var confirmedStartSample:Int?=null;private set
@@ -148,7 +160,8 @@ internal class HandsFreeVad(
             val rms=sqrt(maxOf(0.0,square/FRAME_SAMPLES-mean*mean))
             if(rms>=8.0)signalSamples+=FRAME_SAMPLES
             val classified=classifier.isSpeech(frame)
-            val active=classified && rms>=maxOf(sustainedSpeechFloor ?: 8.0,noise*1.4)
+            peak=if(classified && rms>peak)rms else peak*.995
+            val active=classified && rms>=maxOf(sustainedSpeechFloor ?: 8.0,noise*1.4,peak*relativeFloor)
             if(active) {
                 voicedRun+=FRAME_SAMPLES
                 // An isolated loud syllable from the room cannot restart the hangover.
@@ -189,19 +202,38 @@ internal class HandsFreeVad(
     }
 }
 
+/** The one way a command capture is started, for the first call, a reply and an assistant activation. The noise floor
+ * comes from the audio before the speech (the reply itself never sets it). Only a reply too close to the start of its
+ * listening to have enough audio to measure keeps the floor of the first request; a room that was measured and found
+ * quiet or varying has no floor, the same as for a first call. */
+internal fun handsFreeCommandCapture(command:ShortArray,length:Int,classifier:HandsFreeSpeechClassifier,ring:HandsFreeRing,
+    retainedFloor:Double?,waitForActivationCue:Boolean)=HandsFreeCommandCapture(command,length,classifier,
+    waitForActivationCue=waitForActivationCue,sustainedSpeechFloor=if(ring.hasFloorAudio(length))ring.sustainedSpeechFloor(length) else retainedFloor)
+
 /** Same activation initialization used by the controller and regression tests. */
 internal class HandsFreeCommandCapture(
-    private val command:ShortArray,
+    private var command:ShortArray,
     initialPostCount:Int,
     classifier:HandsFreeSpeechClassifier,
     private val initialSpeechConfirmed: Boolean = false,
     initialNoiseRms: Double = 8.0,
     private val waitForActivationCue: Boolean = false,
-    val sustainedSpeechFloor: Double? = null
+    val sustainedSpeechFloor: Double? = null,
+    relativeFloor: Double = 0.0
 ) {
     private val vad=HandsFreeVad(classifier,maxSamples=320000,noSpeechSamples=initialPostCount+HandsFreeVad.NO_SPEECH_SAMPLES,
-        sustainedSpeechFloor = sustainedSpeechFloor)
+        sustainedSpeechFloor = sustainedSpeechFloor, relativeFloor = relativeFloor)
     private var afterActivation=0
+    /** Where the command ends by length. 20 s until a long speech check allows more (see HandsFreeLongSpeech). */
+    var limit=320000;private set
+    /** The command PCM; it changes only when the limit grows. */
+    val pcm:ShortArray get()=command
+    val quietSamples:Int get()=vad.quietSamples
+    fun extendLimit(samples:Int) {
+        if(samples<=limit)return
+        if(samples>command.size){val old=command;command=old.copyOf(samples);old.fill(0)}
+        limit=samples;vad.maxSamples=samples
+    }
     private var postCueSample:Int?=null
     private var postCueTimeMs=0L
     private var postCueSpeech=false
@@ -230,7 +262,7 @@ internal class HandsFreeCommandCapture(
         samples.copyInto(command,length,0,accepted);length+=accepted;afterActivation+=accepted
         val previousConfirmedEnd=vad.latestConfirmedSpeechEndSample
         val endpoint=vad.process(samples,accepted)
-        if(length==command.size || afterActivation>=320000)return true
+        if(length==command.size || afterActivation>=limit)return true
         if(waitForActivationCue) {
             val readySample=postCueSample
             if(readySample==null) {
@@ -312,13 +344,21 @@ internal object HandsFreeCueSignal {
 }
 
 internal fun handsFreeWav(samples:ShortArray,count:Int,start:Int=0):ByteArray {
-    require(start in 0..samples.size && count in 0..minOf(samples.size-start,360000))
+    require(start in 0..samples.size && count in 0..minOf(samples.size-start,HandsFreeLongSpeech.ABSOLUTE_SAMPLES))
     val buffer=ByteBuffer.allocate(44+count*2).order(ByteOrder.LITTLE_ENDIAN)
     buffer.put("RIFF".toByteArray());buffer.putInt(36+count*2);buffer.put("WAVEfmt ".toByteArray())
     buffer.putInt(16);buffer.putShort(1);buffer.putShort(1);buffer.putInt(16000);buffer.putInt(32000);buffer.putShort(2);buffer.putShort(16)
     buffer.put("data".toByteArray());buffer.putInt(count*2)
     for(i in start until start+count)buffer.putShort(samples[i])
     return buffer.array()
+}
+
+/** Applied when the command ends, before the final commit: when what came after his accepted speech was not for her ([HandsFreeLongSpeech.cutAt]),
+ * the stream keeps only the accepted text. Returns how many samples of the command, from its transcription start, go to the WAV. */
+internal fun handsFreeKeepAccepted(capture:HandsFreeCommandCapture,speech:HandsFreeLongSpeech?,realtime:HandsFreeRealtimeTranscription?):Int {
+    val cutAt=speech?.cutAt ?: return capture.transcriptionLength
+    realtime?.keepOnly(speech.acceptedText)
+    return minOf(capture.transcriptionLength,(cutAt-capture.transcriptionStart).coerceAtLeast(0))
 }
 
 /** A correction received while the first command is still being transcribed.
@@ -357,4 +397,6 @@ internal object MicroWakeWordNative {
     external fun process(handle:Long,samples:ShortArray,count:Int):Long
     /** Instantaneous score and five-score decision mean at the first returned event; NaN if absent. */
     external fun activationScores(handle:Long):FloatArray
+    /** Highest five-score mean since the last reset: what the detector's decision compares with its threshold. */
+    external fun peakScore(handle:Long):Float
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Build six private references, then test held-out recordings with Rustpotter 3.0.2."""
 
 import argparse

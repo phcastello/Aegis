@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Email;
 
 public interface IEmailService
@@ -40,6 +42,10 @@ public interface IEmailService
         CancellationToken cancellationToken = default);
 
     Task<EmailModificationResult> MarkImportantAsync(
+        IReadOnlyList<string> emailIds,
+        CancellationToken cancellationToken = default);
+
+    Task<EmailModificationResult> MarkSpamAsync(
         IReadOnlyList<string> emailIds,
         CancellationToken cancellationToken = default);
 

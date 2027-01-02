@@ -1,7 +1,6 @@
 package com.aegis.node
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -9,7 +8,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -35,15 +33,19 @@ object NodeUpdates {
    if(target!=null&&(installed>=target || System.currentTimeMillis()-file.lastModified()>TimeUnit.DAYS.toMillis(7))) file.delete()
   }
  }
- fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String):JSONObject {
+ fun install(activity:Activity,version:String,url:String,versionCode:Long,sha256:String,route:String="installer"):JSONObject {
   var phase="verification"
+  var began=false
   try {
   requireUpdate(NodeUpdateContract.supportedVersion(version),"update_version_mismatch")
   requireUpdate(url=="https://github.com/phcastello/Aegis/releases/download/node-v$version/Aegis-Android-arm64.apk","update_package_mismatch")
   requireUpdate(Regex("[0-9a-f]{64}").matches(sha256),"update_archive_invalid")
+  requireUpdate(route=="session"||route=="installer","update_installer_failed")
   cleanup(activity)
   val current=activity.packageManager.getPackageInfo(activity.packageName,flags())
   requireUpdate(versionCode in 1..2100000000L&&versionCode>code(current),"update_version_mismatch")
+  requireUpdate(NodeUpdateInstall.begin(activity,versionCode,route),"update_install_busy")
+  began=true
   val target=File(directory(activity),"aegis-update-$versionCode.apk")
   val partial=File(target.path+".part")
   if(target.exists())try{verify(activity,target,current,version,versionCode,sha256)}catch(_:Exception){check(target.delete())}
@@ -51,30 +53,35 @@ object NodeUpdates {
    partial.delete()
    try {
     phase="download"
+    NodeUpdateInstall.phase(activity,"downloading")
     download(url,partial)
     phase="verification"
     verify(activity,partial,current,version,versionCode,sha256)
     check(partial.renameTo(target))
    }finally{partial.delete()}
   }
+  NodeUpdateInstall.phase(activity,"verifying")
   verify(activity,target,current,version,versionCode,sha256)
   phase="install_permission"
   if(Build.VERSION.SDK_INT>=26&&!activity.packageManager.canRequestPackageInstalls()) {
+   NodeUpdateInstall.release(activity)
    handoff(activity,Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:${activity.packageName}")))
    return JSONObject().put("status","permission_required").put("message","Permita que a Aegis abra o instalador e toque em Atualizar novamente.")
   }
-  val uri=FileProvider.getUriForFile(activity,"${activity.packageName}.updates",target)
   phase="installer_launch"
-  val intent=Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-   .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-  intent.clipData=ClipData.newRawUri("Aegis update",uri)
-  handoff(activity,intent)
-  return JSONObject().put("status","installer_opened")
+  // The installer screen of Android first; the session (which asks the question itself) is the second way.
+  if(route=="session")NodeUpdateInstall.commit(activity,target)
+  else {
+   handoff(activity,NodeUpdateInstall.openInstaller(activity,target)?:throw IllegalStateException())
+   NodeUpdateTrace.handedOver(activity)
+  }
+  return JSONObject().put("status","installer_opened").put("route",route)
   }catch(failure:Exception) {
    val code=if(failure is Rejected)failure.safeCode else when(phase){
     "download"->"update_download_failed";"verification"->"update_archive_invalid"
     "install_permission"->"update_permission_failed";else->"update_installer_failed"
    }
+   if(began)NodeUpdateInstall.fail(activity,code)
    // Codes identify the failed phase without exposing URLs, payloads or exceptions.
    return JSONObject().put("status","failed").put("phase",phase).put("code",code)
   }

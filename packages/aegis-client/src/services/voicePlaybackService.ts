@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export type VoicePlaybackState = 'idle' | 'initializing' | 'buffering' | 'playing' | 'stopping' | 'stopped' | 'failed';
 
 type PlaybackMetrics = {

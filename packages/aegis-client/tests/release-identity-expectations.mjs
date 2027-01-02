@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Test expectations are deliberately independent of the product implementation.
 // Only an editorial identity actually assigned to this family may be asserted.
 export const legacyReleaseIdentity = Object.freeze({
@@ -12,6 +14,10 @@ export const researchReleaseIdentity = Object.freeze({
   codename: 'Thinking Outside',
   tagline: null,
 });
+const sentinelsReleaseIdentity = Object.freeze({
+  codename: 'Glad You Didn’t Ask',
+  tagline: null,
+});
 export function expectedReleaseIdentity(version) {
   const normalized = version.replace(/^v/, '');
   const family = /^(\d+)\.(\d+)\./.exec(normalized);
@@ -21,6 +27,7 @@ export function expectedReleaseIdentity(version) {
     ...(family[1] === '0' && family[2] === '7' ? legacyReleaseIdentity
       : family[1] === '0' && family[2] === '8' ? handsFreeReleaseIdentity
       : family[1] === '0' && family[2] === '9' ? researchReleaseIdentity
+      : family[1] === '0' && family[2] === '10' ? sentinelsReleaseIdentity
       : { codename: 'Codinome indisponível', tagline: null }),
   };
 }

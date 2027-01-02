@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
@@ -5,6 +7,8 @@ using Aegis.Application.Email;
 using Aegis.Application.Google;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
+using Aegis.Infrastructure.Proactivity;
+using Aegis.Infrastructure.Sentinels;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -35,19 +39,17 @@ public sealed class GmailConnectionService(
                 connection.CreatedAt);
     }
 
-    public Task<EmailAuthorizationResponse> CreateConnectLinkAsync(CancellationToken cancellationToken = default)
-    {
-        var configured = GetConfiguredOptions();
-        // Only this short entry URL crosses the model. The browser obtains a fresh protected state
-        // from the existing connect endpoint, including when it opens an older chat message.
-        var connectUrl = new Uri(new Uri(configured.RedirectUri!), "../connect?redirect=true");
-        return Task.FromResult(new EmailAuthorizationResponse(connectUrl.AbsoluteUri));
-    }
+    public Task<EmailAuthorizationResponse> CreateConnectLinkAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new EmailAuthorizationResponse(CreateConnectLink(options.Value).AbsoluteUri));
+
+    // This durable link issues fresh protected state when opened, including from older messages.
+    internal static Uri CreateConnectLink(GmailOptions options) =>
+        new(new Uri(GetConfiguredOptions(options).RedirectUri!), "../connect?redirect=true");
 
     public Task<EmailAuthorizationResponse> CreateAuthorizationUrlAsync(
         CancellationToken cancellationToken = default)
     {
-        var gmailOptions = GetConfiguredOptions();
+        var gmailOptions = GetConfiguredOptions(options.Value);
         var state = CreateProtectedState();
         var query = new Dictionary<string, string?>
         {
@@ -80,7 +82,7 @@ public sealed class GmailConnectionService(
         }
 
         ValidateProtectedState(state);
-        var gmailOptions = GetConfiguredOptions();
+        var gmailOptions = GetConfiguredOptions(options.Value);
         using var tokenResponse = await httpClient.PostAsync(
             "https://oauth2.googleapis.com/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
@@ -111,56 +113,41 @@ public sealed class GmailConnectionService(
         var emailAddress = await GetEmailAddressAsync(tokens.AccessToken, cancellationToken);
         var scopes = string.IsNullOrWhiteSpace(tokens.Scope) ? GoogleScopes.EnsureRequired(gmailOptions.Scopes) : tokens.Scope;
 
-        var existing = await dbContext.EmailAccountConnections
-            .Where(connection => connection.Provider == EmailAccountConnection.GmailProvider)
-            .OrderByDescending(connection => connection.CreatedAt)
-            .FirstOrDefaultAsync(cancellationToken);
-
         if (!GoogleScopes.Contains(scopes, GoogleScopes.Gmail))
             throw new EmailConnectionException("connection_unconfirmed", "Google did not grant Gmail access. The existing connection was preserved.");
-        if (existing is not null && !string.Equals(existing.EmailAddress, emailAddress, StringComparison.OrdinalIgnoreCase))
-            throw new EmailConnectionException("google_account_mismatch", "Reauthorize with the Google account already connected.");
 
-        if (string.IsNullOrWhiteSpace(emailAddress) ||
-            (refreshTokenEncrypted is null && string.IsNullOrWhiteSpace(existing?.RefreshTokenEncrypted)))
+        await new ReminderInterventionStore(dbContext, TimeProvider.System).Locked(async () =>
         {
-            throw new EmailConnectionException("connection_unconfirmed", "Google did not confirm the account or provide a durable authorization.");
-        }
+            var existing = await dbContext.EmailAccountConnections
+                .Where(connection => connection.Provider == EmailAccountConnection.GmailProvider)
+                .OrderByDescending(connection => connection.CreatedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (existing is not null && !string.Equals(existing.EmailAddress, emailAddress, StringComparison.OrdinalIgnoreCase))
+                throw new EmailConnectionException("google_account_mismatch", "Reauthorize with the Google account already connected.");
+            if (string.IsNullOrWhiteSpace(emailAddress) ||
+                (refreshTokenEncrypted is null && string.IsNullOrWhiteSpace(existing?.RefreshTokenEncrypted)))
+                throw new EmailConnectionException("connection_unconfirmed", "Google did not confirm the account or provide a durable authorization.");
 
-        if (existing is null)
-        {
-            dbContext.EmailAccountConnections.Add(new EmailAccountConnection(
-                EmailAccountConnection.GmailProvider,
-                emailAddress,
-                accessTokenEncrypted,
-                refreshTokenEncrypted,
-                expiresAt,
-                scopes));
-        }
-        else
-        {
-            existing.ReplaceTokens(
-                emailAddress,
-                accessTokenEncrypted,
-                refreshTokenEncrypted,
-                expiresAt,
-                scopes);
-        }
+            if (existing is null)
+                dbContext.EmailAccountConnections.Add(new EmailAccountConnection(EmailAccountConnection.GmailProvider,
+                    emailAddress, accessTokenEncrypted, refreshTokenEncrypted, expiresAt, scopes));
+            else
+                existing.ReplaceTokens(emailAddress, accessTokenEncrypted, refreshTokenEncrypted, expiresAt, scopes);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+            await SentinelService.ResetGeneralGmailSourceAsync(dbContext, DateTimeOffset.UtcNow, cancellationToken);
+            return true;
+        }, cancellationToken, clearTrackedEntities: false);
     }
 
-    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
-    {
-        var connection = await GetActiveConnectionAsync(cancellationToken);
-        if (connection is null)
+    public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
+        new ReminderInterventionStore(dbContext, TimeProvider.System).Locked(async () =>
         {
-            return;
-        }
-
-        connection.Disconnect();
-        await dbContext.SaveChangesAsync(cancellationToken);
-    }
+            var connection = await GetActiveConnectionAsync(cancellationToken);
+            if (connection is null) return false;
+            connection.Disconnect();
+            await SentinelService.ResetGeneralGmailSourceAsync(dbContext, DateTimeOffset.UtcNow, cancellationToken);
+            return true;
+        }, cancellationToken, clearTrackedEntities: false);
 
     private async Task<string?> GetEmailAddressAsync(
         string accessToken,
@@ -189,9 +176,8 @@ public sealed class GmailConnectionService(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    private GmailOptions GetConfiguredOptions()
+    private static GmailOptions GetConfiguredOptions(GmailOptions gmailOptions)
     {
-        var gmailOptions = options.Value;
         if (string.IsNullOrWhiteSpace(gmailOptions.ClientId) ||
             string.IsNullOrWhiteSpace(gmailOptions.ClientSecret) ||
             string.IsNullOrWhiteSpace(gmailOptions.RedirectUri))

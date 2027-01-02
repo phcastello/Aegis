@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Shared Vue UI with real Chromium layout/scrolling and an isolated HTTP fixture.
 // Native visibility/IPC are simulated; this is not an Android WebView acceptance.
 import assert from 'node:assert/strict';
@@ -12,6 +14,8 @@ const data = new Map([first, second].map((id, index) => [id, {
   id, title: index ? 'Outra conversa' : 'Conversa proativa', read: 0, messages: []
 }]));
 const posts = [];
+const replies = [];
+let primaryConversation;
 let nextActivitySnapshot, releaseActivity, holdActivity = false;
 const summary = row => ({ id: row.id, title: row.title, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-27T00:00:00Z', messageCount: row.messages.length,
   hasUnreadProactive: row.messages.length > row.read });
@@ -38,6 +42,19 @@ const server = http.createServer(async (req, res) => {
     return json(res, snapshot);
   }
   if (url.pathname === '/api/chat/conversations') return json(res, { items: [...data.values()].map(summary), hasMore: false });
+  if (url.pathname === '/api/chat/conversations/primary' && primaryConversation)
+    return json(res, { conversationId: primaryConversation });
+  if (url.pathname === '/api/chat/messages/stream') {
+    replies.push(body);
+    const { turnId, conversationId } = body;
+    const events = [
+      { type: 'conversation', turnId, conversationId },
+      { type: 'token', turnId, content: 'Resposta de teste.' },
+      { type: 'done', turnId, conversationId, messageId: crypto.randomUUID(), conversationTitle: 'Aegis' }
+    ];
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    return res.end(events.map(event => JSON.stringify(event)).join('\n') + '\n');
+  }
   const match = /^\/api\/chat\/conversations\/([^/]+)(?:\/(proactive-messages|proactive-read))?$/.exec(url.pathname);
   const row = data.get(match?.[1]);
   if (row && match[2] === 'proactive-read') {
@@ -55,9 +72,9 @@ let android, windows;
 const pause = () => new Promise(resolve => setTimeout(resolve, 180));
 const poll = async page => { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await pause(); };
 const unread = page => page.locator('[aria-label="Mensagem da Aegis não lida"]');
-const add = (number, long = false) => {
+const add = (number, long = false, id = `proactive-${number}`, createdAt = `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`) => {
   const content = `Aviso proativo ${number}.` + (long ? '\n\n' + Array.from({length: 35}, (_, i) => `Parágrafo ${i + 1} do aviso ${number}, para verificar a posição real de leitura.`).join('\n\n') : ' Ative a localização para recuperar os lembretes.');
-  data.get(first).messages.push({ id: `proactive-${number}`, conversationId: first, role: 'assistant', content, createdAt: `2026-10-27T12:${String(number).padStart(2, '0')}:00Z`, isProactive: true, proactiveSequence: number });
+  data.get(first).messages.push({ id, conversationId: first, role: 'assistant', content, createdAt, isProactive: true, proactiveSequence: number });
 };
 // Pair the deterministic position with user intent; scrollTop alone also occurs
 // during layout restoration and does not represent a manual reading gesture.
@@ -74,7 +91,7 @@ const waitRead = async sequence => {
   assert.equal(data.get(first).read, sequence);
 };
 try {
-  android = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  android = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Sao_Paulo' });
   await android.addInitScript(({ version, first }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
     window.fixtureForeground = true;
@@ -106,21 +123,28 @@ try {
   await phone.getByLabel('Abrir histórico', { exact: true }).click();
   await unread(phone).waitFor(); assert.equal(data.get(first).read, 0);
   // A second client represents the Windows/UI consumer of the shared server marker.
-  windows = await browser.newContext({ viewport: { width: 1500, height: 900 } });
-  await windows.addInitScript(({ version }) => {
+  windows = await browser.newContext({ viewport: { width: 1500, height: 900 }, timezoneId: 'America/Sao_Paulo' });
+  const target = '30000000-0000-4000-8000-000000000003';
+  await windows.addInitScript(({ version, first, second, target }) => {
     localStorage.setItem('aegis.voice.autoSpeak', 'false');
+    const route = new URLSearchParams(location.search);
+    let pending = route.has('push') ? { conversationId: first, messageId: target }
+      : route.has('legacy-push') ? { conversationId: second } : null;
     window.__TAURI_INTERNALS__ = { invoke: async command => {
-      if (command === 'runtime_info') return { platform: 'windows', backendUrl: 'http://127.0.0.1:18094', version, processSessionId: 'read-fixture-desktop' };
+      if (command === 'runtime_info') return { platform: 'windows', backendUrl: 'http://127.0.0.1:18094', version, processSessionId: `read-fixture-desktop${location.search}` };
       if (command === 'node_status') return { state: 'unpaired', node: null, error: null };
       if (command === 'node_transport_status') return { transportState: 'online' };
       if (command === 'node_action_state') return { pendingActions: 0 };
       if (command === 'node_notification_settings') return { granted: false, pushConfigured: false };
-      if (command === 'node_consume_reminder_open') return { reminderId: null, conversationId: null };
+      if (command === 'node_consume_reminder_open') {
+        const destination = pending; pending = null;
+        return { reminderId: null, ...destination };
+      }
       if (command === 'plugin:updater|check') return null;
       if (command === 'check_backend') return { status: 'connected' };
       return;
     } };
-  }, { version });
+  }, { version, first, second, target });
   const desktop = await windows.newPage(); desktop.on('pageerror', error => errors.push(error.message));
   await desktop.goto('http://127.0.0.1:1420'); await unread(desktop).waitFor();
   await phone.getByRole('button', { name: /^Conversa proativa/ }).click();
@@ -201,8 +225,88 @@ try {
   await phone.locator('[data-proactive-sequence="6"]').waitFor(); await end(phone); await waitRead(6);
   await poll(desktop); await unread(desktop).waitFor({ state: 'hidden' });
   assert.deepEqual(posts.map(post => post.sequence), [1, 2, 3, 4, 5, 6], 'Each visible sequence is acknowledged once; no stale or regressing writes');
+
+  primaryConversation = first; data.get(first).title = 'Aegis';
+  const newerTarget = crypto.randomUUID();
+  // Crossing midnight in UTC does not start a new day until midnight on the device.
+  add(7, false, target, '2026-10-28T02:59:00Z');
+  add(8, true, newerTarget, '2026-10-28T03:00:00Z');
+  const checkNoticeTimeline = async page => {
+    await page.locator(`[data-chat-message-id="${newerTarget}"] .message-time`).waitFor();
+    const dates = page.locator('.message-day-divider time');
+    assert.deepEqual(await dates.evaluateAll(elements => elements.map(element => element.dateTime)), ['2026-09-30', '2026-10-27', '2026-10-28']);
+    assert.deepEqual(await dates.allTextContents(), ['30 de setembro de 2026', '27 de outubro de 2026', '28 de outubro de 2026']);
+    assert.equal(await page.locator('.message-time').count(), 9);
+    const lastBeforeMidnight = page.locator(`[data-chat-message-id="${target}"] .message-time`);
+    const firstAfterMidnight = page.locator(`[data-chat-message-id="${newerTarget}"] .message-time`);
+    assert.match(await lastBeforeMidnight.textContent(), /23:59$/);
+    assert.match(await firstAfterMidnight.textContent(), /00:00$/);
+    assert.equal(await firstAfterMidnight.getAttribute('datetime'), '2026-10-28T03:00:00.000Z');
+    assert.equal(await page.locator('.messages').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+  };
+  await phone.reload();
+  await checkNoticeTimeline(phone);
+  await desktop.goto('http://127.0.0.1:1420/?primary');
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+  await checkNoticeTimeline(desktop);
+  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).count(), 1, 'Aegis has one pinned entry');
+  assert.equal(await desktop.getByRole('button', { name: 'Aegis', exact: true }).getAttribute('aria-current'), 'page');
+  await desktop.getByRole('button', { name: 'Outra conversa', exact: true }).click();
+  await desktop.getByRole('heading', { name: 'Outra conversa' }).waitFor();
+  assert.equal(await desktop.locator('.message-day-divider, .message-time').count(), 0, 'ordinary conversations keep their existing layout');
+  await desktop.getByRole('button', { name: 'Aegis', exact: true }).click();
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Aegis', exact: true }).waitFor();
+
+  // An incoming notice on another day must not re-create existing message anchors or move the reader.
+  await top(desktop);
+  const originalNotice = desktop.locator(`[data-chat-message-id="${target}"]`);
+  await originalNotice.evaluate(element => { element.dataset.timelineFixture = 'initial'; });
+  add(9, false, 'proactive-new-day', '2026-10-29T12:00:00Z');
+  await poll(desktop);
+  const latestNotice = desktop.locator('[data-chat-message-id="proactive-new-day"]');
+  await latestNotice.waitFor();
+  assert.equal(await latestNotice.evaluate(element => element.previousElementSibling?.querySelector('time')?.dateTime), '2026-10-29');
+  assert.equal(await originalNotice.getAttribute('data-timeline-fixture'), 'initial');
+  assert.equal(await desktop.locator('.messages').evaluate(element => element.scrollTop), 0);
+
+  const checkFocused = async (messageId = target) => {
+    await desktop.waitForFunction(id => document.activeElement?.dataset.chatMessageId === id, messageId);
+    assert.ok(await desktop.locator(`[data-chat-message-id="${messageId}"]`).evaluate(element => {
+      const top = element.getBoundingClientRect().top;
+      const viewport = element.closest('.messages').getBoundingClientRect();
+      return top >= viewport.top && top < viewport.bottom;
+    }));
+  };
+  const sendText = async (content) => {
+    await desktop.getByRole('textbox', { name: 'Mensagem', exact: true }).fill(content);
+    const sent = desktop.waitForResponse(response => new URL(response.url()).pathname === '/api/chat/messages/stream');
+    await desktop.getByRole('button', { name: 'Enviar mensagem', exact: true }).click();
+    await sent;
+    return replies.at(-1);
+  };
+  const ordinary = await sendText('Oi, Aegis.');
+  assert.equal(ordinary.replyToMessageId, undefined, 'opening the app alone uses ordinary conversation context');
+  await desktop.locator('.message-row--user .message-time').waitFor();
+  await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
+    { conversationId: first, messageId: target });
+  await checkFocused();
+  await desktop.goto('http://127.0.0.1:1420/?push');
+  await checkFocused();
+  const reply = await sendText('Qual era o prazo anterior?');
+  assert.equal(reply.conversationId, first);
+  assert.equal(reply.replyToMessageId, target, 'the normal composer replies to the notification that opened the app');
+  const draft = desktop.getByRole('textbox', { name: 'Mensagem', exact: true });
+  await draft.fill('Já estava escrevendo sobre outra coisa.');
+  await desktop.evaluate(detail => window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail })),
+    { conversationId: first, messageId: newerTarget });
+  await checkFocused(newerTarget);
+  assert.equal(await draft.inputValue(), 'Já estava escrevendo sobre outra coisa.');
+  const originalDraft = await sendText(await draft.inputValue());
+  assert.equal(originalDraft.replyToMessageId, undefined, 'opening another notice never retargets an existing draft');
+  await desktop.goto('http://127.0.0.1:1420/?legacy-push');
+  await desktop.locator('.chat-header').getByRole('heading', { name: 'Outra conversa', exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS proactive reading: two shared Vue clients, actual layout/scroll, history, clipped end, tall message, overlay, background/resume, offline retry, stale activity, rapid navigation and notification deep link (native IPC simulated).');
+  console.log('PASS proactive reading, primary conversation, and exact notification message on both running and cold app (native IPC simulated).');
 } finally {
   releaseActivity?.(); await android?.close(); await windows?.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
 }

@@ -1,6 +1,7 @@
 package com.aegis.node
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -18,6 +19,30 @@ import app.tauri.plugin.JSObject
 
 @TauriPlugin(permissions=[Permission(strings=[Manifest.permission.RECORD_AUDIO],alias="handsFreeAudio"),Permission(strings=[Manifest.permission.POST_NOTIFICATIONS],alias="notifications"),Permission(strings=[Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION],alias="location"),Permission(strings=[Manifest.permission.ACCESS_COARSE_LOCATION],alias="approximateLocation"),Permission(strings=[Manifest.permission.ACCESS_BACKGROUND_LOCATION],alias="backgroundLocation")])
 class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
+ private val gmailThreadId = Regex("[A-Za-z0-9_-]{1,128}")
+
+ @Command fun openGmailThread(invoke: Invoke) {
+  val threadId = invoke.getArgs().optString("threadId")
+  if (!gmailThreadId.matches(threadId)) {
+   invoke.resolve(JSObject().put("opened", false))
+   return
+  }
+  activity.runOnUiThread {
+   // Gmail's app-to-app HTTPS handler uses DEFAULT without BROWSABLE.
+   val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com/mail/#all/$threadId"))
+    .setPackage("com.google.android.gm")
+   val opened = try {
+    activity.startActivity(intent)
+    true
+   } catch (_: ActivityNotFoundException) {
+    false
+   } catch (_: SecurityException) {
+    false
+   }
+   invoke.resolve(JSObject().put("opened", opened))
+  }
+ }
+
  @Command override fun requestPermissions(invoke:Invoke) {
   val prefs=NodeNativeNotifications.prefs(activity)
   if(Build.VERSION.SDK_INT<33 || getPermissionState("notifications")==PermissionState.GRANTED || prefs.getBoolean("asked",false)) { invoke.resolve(); return }
@@ -41,6 +66,30 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  @Command fun currentLocation(invoke:Invoke) {
   NodeGeofences.background { try{invoke.resolve(JSObject(NodeLocation.current(activity).toString()))}catch(_:Exception){invoke.reject("Não foi possível obter uma localização recente.")} }
  }
+ @Command fun homeNetworkStatus(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::status) }
+ @Command fun saveHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::save) }
+ @Command fun clearHomeNetwork(invoke:Invoke) { homeNetwork(invoke, NodeHomeNetwork::clear) }
+ @Command fun removeHomeNetwork(invoke:Invoke) {
+  homeNetwork(invoke) { context -> NodeHomeNetwork.remove(context, invoke.getArgs().getString("networkId")) }
+ }
+ @Command fun setHomeQuietHours(invoke:Invoke) {
+  homeNetwork(invoke) { context ->
+   val args = invoke.getArgs()
+   val hours = HomeQuietHours(args.getInt("quietStartMinutes"), args.getInt("quietEndMinutes"))
+   NodeHomeNetwork.setQuietHours(context, args.getString("networkId"), hours)
+  }
+ }
+ private fun homeNetwork(invoke:Invoke, operation:(android.content.Context)->org.json.JSONObject) {
+  NodeGeofences.background {
+   try { invoke.resolve(JSObject(operation(activity.applicationContext).toString())) }
+   catch(_:Exception) { invoke.reject("Não foi possível verificar o Wi-Fi de casa.") }
+  }
+ }
+ @Command fun spokenPreference(invoke:Invoke) {
+  val args=invoke.getArgs()
+  homeNetwork(invoke) { context -> NodeSpokenReminder.preference(context, if(args.has("enabled")) args.getBoolean("enabled") else null) }
+ }
+ @Command fun spokenTest(invoke:Invoke) { homeNetwork(invoke, NodeSpokenReminder::test) }
  @Command fun syncGeofences(invoke:Invoke) {
   NodeGeofences.background {try{invoke.resolve(JSObject(NodeGeofences.sync(activity).toString()))}catch(_:Exception){invoke.reject("Sincronização pendente. Verifique a conexão e as permissões.")} }
  }
@@ -73,7 +122,10 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
  }
  @Command fun installUpdate(invoke:Invoke) {
   val args=org.json.JSONObject(invoke.getArgs().toString())
-  NodeUpdates.background {try{invoke.resolve(JSObject(NodeUpdates.install(activity,args.getString("version"),args.getString("url"),args.getLong("versionCode"),args.getString("sha256")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")} }
+  NodeUpdates.background {try{invoke.resolve(JSObject(NodeUpdates.install(activity,args.getString("version"),args.getString("url"),args.getLong("versionCode"),args.getString("sha256"),args.optString("route","installer")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")} }
+ }
+ @Command fun updateControl(invoke:Invoke) {
+  try{invoke.resolve(JSObject(NodeUpdateInstall.control(activity,org.json.JSONObject(invoke.getArgs().toString()).getString("action")).toString()))}catch(_:Exception){invoke.reject("update_installer_failed")}
  }
  @Command fun playNativeSpeech(invoke:Invoke) {
   val args=org.json.JSONObject(invoke.getArgs().toString())
@@ -113,11 +165,22 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
   invoke.resolve(JSObject(NodeHandsFree.state(activity)))
  }
  @Command fun selectHandsFreeAssistant(invoke:Invoke) {
-  val intent=if(Build.VERSION.SDK_INT>=29) {
-   val roles=activity.getSystemService(android.app.role.RoleManager::class.java)
-   if(roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT))roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT) else Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-  }else Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-  startActivityForResult(invoke,intent,"handsFreeAssistantCallback")
+  val defaultApps = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+  val intent = if (Build.VERSION.SDK_INT >= 29 && !NodeHandsFree.selected(activity)) {
+   val roles = activity.getSystemService(android.app.role.RoleManager::class.java)
+   val assistant = android.app.role.RoleManager.ROLE_ASSISTANT
+   if (roles.isRoleAvailable(assistant) && !roles.isRoleHeld(assistant)) roles.createRequestRoleIntent(assistant) else defaultApps
+  } else defaultApps
+  try {
+   startActivityForResult(invoke, intent, "handsFreeAssistantCallback")
+  } catch (_: ActivityNotFoundException) {
+   // Some manufacturers do not expose the direct default-apps settings action.
+   try {
+    startActivityForResult(invoke, Intent(Settings.ACTION_SETTINGS), "handsFreeAssistantCallback")
+   } catch (_: ActivityNotFoundException) {
+    invoke.reject("Não foi possível abrir as configurações de assistente do Android.")
+   }
+  }
  }
  @ActivityCallback private fun handsFreeAssistantCallback(invoke:Invoke,result:ActivityResult){NodeHandsFree.runtime(activity).recoverFromSystem();invoke.resolve(JSObject(NodeHandsFree.state(activity)))}
  @Command fun importHandsFreeModel(invoke:Invoke) {
@@ -159,9 +222,40 @@ class NodeNotificationsPlugin(private val activity:Activity):Plugin(activity) {
     invoke.resolve(JSObject(NodeHandsFree.state(activity)))
   }catch(_:Exception){invoke.reject("Não foi possível exportar o ZIP. Escolha outro destino.")}}
  }
+ // Android photo picker (images and videos, no storage permission). Chosen files join the shared-file intake.
+ @Command fun pickMedia(invoke:Invoke) {
+   val intent=Intent("android.provider.action.PICK_IMAGES").putExtra("android.provider.extra.PICK_IMAGES_MAX",20)
+   // No resolveActivity check: package visibility on Android 11+ can hide the system picker from it.
+   try{startActivityForResult(invoke,intent,"pickMediaCallback")}catch(_:ActivityNotFoundException){invoke.reject("Não foi possível abrir a galeria.")}
+ }
+ @ActivityCallback private fun pickMediaCallback(invoke:Invoke,result:ActivityResult) {
+   val data=result.data
+   if(result.resultCode==Activity.RESULT_OK && data!=null){
+     val uris=arrayListOf<Uri>()
+     data.data?.let(uris::add)
+     data.clipData?.let{clip->for(i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)}
+     if(uris.isNotEmpty()) SharedChatAttachments.accept(Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris))
+   }
+   invoke.resolve(JSObject())
+ }
+ // Native camera: the call is resolved when the camera returns (MainActivity); the photo joins the shared-file intake.
+ // The plugin is a process-wide singleton: its constructor activity may be destroyed, so launch from the live one.
+ @Command fun takePhoto(invoke:Invoke) {
+   val context=activity.applicationContext
+   val dir=CameraCapture.directory(context.cacheDir)
+   try{
+     val live=app.tauri.plugin.PluginManager.activity as MainActivity
+     // A tap with the app in front means no camera is open: only a quick double tap is ignored, so a lost result never blocks the button.
+     if(live.photoOpen && android.os.SystemClock.elapsedRealtime()-live.photoOpenedAt<1_500L){invoke.resolve(JSObject());return}
+     val uri=androidx.core.content.FileProvider.getUriForFile(live,"${live.packageName}.fileprovider",CameraCapture.begin(dir))
+     live.photoOpen=true;live.photoOpenedAt=android.os.SystemClock.elapsedRealtime()
+     MainActivity.photoInvoke=invoke
+     try{live.takePhotoLauncher.launch(uri)}catch(e:Exception){live.photoOpen=false;MainActivity.photoInvoke=null;throw e}
+   }catch(_:Exception){CameraCapture.claim(dir)?.delete();invoke.reject("Não foi possível abrir a câmera.")}
+ }
  @Command fun takeSharedAttachments(invoke:Invoke) {
    sharedFilesIo.execute {
-     invoke.resolve(JSObject(SharedChatAttachments.take(activity).toString()))
+     invoke.resolve(JSObject(SharedChatAttachments.take(activity.applicationContext).toString()))
    }
  }
  @Command fun sharedAttachment(invoke:Invoke) {

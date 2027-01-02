@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -75,6 +77,8 @@ public sealed class AssistantRefinementTests
         else await chat.SendMessageAsync(request);
         Assert.False(string.IsNullOrWhiteSpace(loop.Request!.ReplyStyleInstructions));
         Assert.Contains(loop.Request.ReplyStyleInstructions!, loop.Request.Instructions);
+        Assert.NotNull(loop.Request.StableInputCount);
+        Assert.Equal(current, loop.Request.InputItems![loop.Request.StableInputCount!.Value - 1].GetProperty("content").GetString());
         var messages = loop.Request.InputItems!.Where(x => x.GetProperty("role").GetString() is "user" or "assistant").ToArray();
         Assert.Equal(history.Length + 1, messages.Length);
         Assert.Equal(history.Select(x => x.Content).Append(current), messages.Select(x => x.GetProperty("content").GetString()));

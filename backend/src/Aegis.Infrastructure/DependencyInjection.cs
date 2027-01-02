@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Reminders;
 using Aegis.Infrastructure.Reminders;
 using Aegis.Application.Common;
@@ -44,7 +46,9 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Application.Nodes.INodeTransportHistory, Aegis.Infrastructure.Nodes.NodeTransportHistory>();
         services.AddScoped<Aegis.Application.Nodes.INodeRegistry, Aegis.Infrastructure.Nodes.NodeRegistry>();
         services.AddScoped<IAegisDbContext>(provider => provider.GetRequiredService<AegisDbContext>());
+        services.AddScoped<IPrimaryConversation, PrimaryConversationService>();
         services.AddScoped<IOwnerInstructions, OwnerInstructionsStore>();
+        services.AddScoped<IChatModelSettings, OwnerChatModelStore>();
         services.AddScoped<ChatUploadStore>();
         services.AddSingleton<IScriptArtifactStore, ScriptArtifactStore>();
         services.AddHostedService<ChatUploadCleanup>();
@@ -72,6 +76,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, BackgroundWorkStatusTool>();
         services.AddHostedService<ResearchWorker>();
         services.AddSingleton<IWebSearchUsageRecorder, WebSearchUsageRecorder>();
+        services.AddSingleton<IModelUsageLedger, ModelUsageLedger>();
 
         services.Configure<OpenAIOptions>(options =>
         {
@@ -90,7 +95,7 @@ public static class DependencyInjection
                 "AEGIS_MAX_OUTPUT_TOKENS",
                 options.MaxOutputTokens);
         });
-        services.AddHttpClient<IAegisModelClient, OpenAIResponsesClient>((provider, client) =>
+        services.AddHttpClient<OpenAIResponsesClient>((provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<OpenAIOptions>>().Value;
             var baseUrl = string.IsNullOrWhiteSpace(options.BaseUrl)
@@ -100,6 +105,58 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(baseUrl);
             client.Timeout = TimeSpan.FromMinutes(5);
         });
+
+        services.Configure<AnthropicOptions>(options =>
+        {
+            options.ApiKey = Read(configuration, "ANTHROPIC_API_KEY", null);
+            options.ChatModel = Read(configuration, "AEGIS_ANTHROPIC_CHAT_MODEL", options.ChatModel);
+            options.UtilityModel = Read(configuration, "AEGIS_ANTHROPIC_UTILITY_MODEL", options.UtilityModel);
+            options.ChatReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT",
+                options.ChatReasoningEffort).ToLowerInvariant();
+            options.VoiceModel = Read(configuration, "AEGIS_ANTHROPIC_VOICE_MODEL", options.VoiceModel);
+            options.VoiceReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_VOICE_REASONING_EFFORT",
+                options.VoiceReasoningEffort).ToLowerInvariant();
+            options.BackgroundModel = Read(configuration, "AEGIS_ANTHROPIC_BACKGROUND_MODEL", options.BackgroundModel);
+            options.BackgroundReasoningEffort = Read(configuration, "AEGIS_ANTHROPIC_BACKGROUND_REASONING_EFFORT",
+                options.BackgroundReasoningEffort).ToLowerInvariant();
+            options.MaxOutputTokens = ReadInt(configuration, "AEGIS_MAX_OUTPUT_TOKENS", options.MaxOutputTokens);
+        });
+        services.AddOptions<AiProviderOptions>().Configure(options =>
+        {
+            options.DefaultProvider = Read(configuration, "AEGIS_AI_PROVIDER", AiProviderOptions.OpenAI).ToLowerInvariant();
+            var fallback = Read(configuration, "AEGIS_AI_FALLBACK_PROVIDER", null).ToLowerInvariant();
+            options.FallbackProvider = fallback is "" or "null" ? null : fallback;
+        }).Validate(options => options.DefaultProvider is AiProviderOptions.OpenAI or AiProviderOptions.Anthropic &&
+            options.FallbackProvider is null or AiProviderOptions.OpenAI or AiProviderOptions.Anthropic &&
+            options.DefaultProvider != options.FallbackProvider,
+            "Invalid AEGIS_AI_PROVIDER/AEGIS_AI_FALLBACK_PROVIDER. Choose distinct supported providers or leave fallback empty.")
+          .Validate<IOptions<AnthropicOptions>>((route, anthropic) =>
+            (route.DefaultProvider != AiProviderOptions.Anthropic && route.FallbackProvider != AiProviderOptions.Anthropic) ||
+            !string.IsNullOrWhiteSpace(anthropic.Value.ApiKey), "ANTHROPIC_API_KEY is required for this route.")
+          .Validate<IOptions<OpenAIOptions>>((route, openai) =>
+            (route.FallbackProvider is null && string.IsNullOrWhiteSpace(configuration["AEGIS_AI_PROVIDER"])) ||
+            (route.DefaultProvider != AiProviderOptions.OpenAI && route.FallbackProvider != AiProviderOptions.OpenAI) ||
+            !string.IsNullOrWhiteSpace(openai.Value.ApiKey), "OPENAI_API_KEY is required for this route.")
+          .ValidateOnStart();
+
+        static void ConfigureAnthropic(IServiceProvider provider, HttpClient client)
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<AnthropicOptions>>().Value.BaseUrl);
+            client.Timeout = TimeSpan.FromMinutes(5);
+        }
+        services.AddHttpClient<AnthropicMessagesClient>(ConfigureAnthropic)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.AddHttpClient<AuxiliaryModelClient>(ConfigureAnthropic)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.OpenAI, (sp, _) => sp.GetRequiredService<OpenAIResponsesClient>());
+        services.AddKeyedTransient<IAegisModelClient>(AiProviderOptions.Anthropic, (sp, _) => sp.GetRequiredService<AnthropicMessagesClient>());
+        if (IsAnthropicRoute(configuration))
+            services.AddTransient<IModelCacheWarmer>(sp => sp.GetRequiredService<AnthropicMessagesClient>());
+        services.AddTransient<Func<string, IAegisModelClient>>(sp => name => sp.GetRequiredKeyedService<IAegisModelClient>(name));
+        services.AddSingleton<ProviderCreditState>();
+        services.AddTransient<IAegisModelClient, RoutedModelClient>();
 
         services.Configure<AegisTtsOptions>(options =>
         {
@@ -214,6 +271,64 @@ public static class DependencyInjection
         services.AddHttpClient<IEmailConnectionService, GmailConnectionService>();
         services.AddHttpClient<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
         services.AddHttpClient<IEmailService, GmailService>();
+        services.AddHttpClient<Aegis.Application.Sentinels.ISentinelSource, GmailService>();
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.ITechnologyNewsFeedReader, Aegis.Infrastructure.Sentinels.TechnologyNewsFeedReader>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ITechnologyNewsSelector, Aegis.Infrastructure.Sentinels.TechnologyNewsSelector>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TechnologyNewsSource>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelTaskResearcher, Aegis.Infrastructure.Sentinels.SentinelTaskResearcher>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.TaskSource>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource>(provider => new Aegis.Infrastructure.Sentinels.InitiativeSource(
+            provider.GetRequiredService<Aegis.Infrastructure.Sentinels.ISentinelTaskResearcher>(),
+            provider.GetRequiredService<Aegis.Application.Models.IAegisModelClient>(),
+            (now, ct) => Aegis.Infrastructure.Sentinels.InitiativeSource.ReadContextAsync(
+                provider.GetRequiredService<Aegis.Application.Memory.IMemoryStore>(),
+                provider.GetRequiredService<Aegis.Infrastructure.Persistence.AegisDbContext>(), now, ct),
+            provider.GetService<Aegis.Application.Sentinels.INoticeLessons>(), provider.GetService<TimeProvider>(),
+            provider.GetService<Microsoft.Extensions.Logging.ILogger<Aegis.Infrastructure.Sentinels.InitiativeSource>>(),
+            provider.GetService<Aegis.Application.Memory.MemoryClaimRetriever>(),
+            watch: provider.GetService<Aegis.Infrastructure.Sentinels.IInitiativeWatch>()));
+        services.AddScoped<Aegis.Infrastructure.Sentinels.IInitiativeWatch, Aegis.Infrastructure.Sentinels.InitiativeWatchStore>();
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.IWeatherAlertFeed, Aegis.Infrastructure.Sentinels.WeatherAlertFeedReader>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.WeatherAlertSource>();
+        services.AddTransient<Aegis.Infrastructure.Calendar.ICalendarSyncFeed>(provider =>
+            (Aegis.Infrastructure.Calendar.ICalendarSyncFeed)provider.GetRequiredService<ICalendarService>());
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ICalendarActionOrigins, Aegis.Infrastructure.Sentinels.CalendarActionOrigins>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource, Aegis.Infrastructure.Sentinels.CalendarChangeSource>();
+        services.Configure<Aegis.Infrastructure.Sentinels.GitHubOptions>(options =>
+            options.Token = ReadAny(configuration, null, "AEGIS_GITHUB_TOKEN"));
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.GitHubNotificationSource>(client =>
+        {
+            client.BaseAddress = new Uri("https://api.github.com/");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Aegis-Sentinel");
+        });
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelSource>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.GitHubNotificationSource>());
+        services.AddHttpClient<Aegis.Application.Tools.IPublicPageReader, Aegis.Infrastructure.Chat.PublicPageReader>(client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => Aegis.Infrastructure.Chat.ResearchFaviconNetwork.CreateHandler()).RemoveAllLoggers();
+        // The same protected reader serves attach_image's downloads.
+        services.AddTransient<Aegis.Application.Tools.IPublicImageReader>(sp =>
+            (Aegis.Application.Tools.IPublicImageReader)sp.GetRequiredService<Aegis.Application.Tools.IPublicPageReader>());
+        services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelService>();
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelService>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
+        services.AddScoped<Aegis.Application.Sentinels.ISentinelScheduler>(sp =>
+            sp.GetRequiredService<Aegis.Infrastructure.Sentinels.SentinelService>());
+        services.AddScoped<Aegis.Application.Sentinels.INoticeLessons, Aegis.Infrastructure.Sentinels.NoticeLessonStore>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelPersonalContext, Aegis.Infrastructure.Sentinels.SentinelPersonalContext>();
+        services.AddScoped<Aegis.Infrastructure.Sentinels.ISentinelEvaluator, Aegis.Infrastructure.Sentinels.SentinelEvaluator>();
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.ISentinelNotificationPreviewGenerator, Aegis.Infrastructure.Sentinels.SentinelNotificationPreviewGenerator>((provider, client) =>
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+        });
+        // The writer takes the shared AuxiliaryModelClient by constructor, as the preview generator does.
+        services.AddHttpClient<Aegis.Infrastructure.Sentinels.ISentinelDigestWriter, Aegis.Infrastructure.Sentinels.SentinelDigestWriter>((provider, client) =>
+        {
+            client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+        });
+        services.AddScoped<Aegis.Infrastructure.Sentinels.SentinelProcessor>();
+        services.AddHostedService<Aegis.Infrastructure.Sentinels.SentinelWorker>();
         services.AddOptions<GoogleCalendarOptions>()
             .Configure(options =>
             {
@@ -261,6 +376,14 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds + 2));
         });
         services.AddHostedService<ConversationTitleWorker>();
+        // One instance serves the controller and the shutdown hook; each turn opens its own scope.
+        services.AddSingleton<Aegis.Application.Turns.AnswerWorkTracker>();
+        services.AddSingleton<Aegis.Application.Turns.IAnswerWork>(p => p.GetRequiredService<Aegis.Application.Turns.AnswerWorkTracker>());
+        services.AddSingleton<Aegis.Application.Turns.IAnswerWorkSink, Aegis.Infrastructure.Nodes.NodeAnswerWorkSink>();
+        services.AddHostedService<AnswerWorkService>();
+        services.AddSingleton<DetachedChatTurns>();
+        services.AddSingleton<IDetachedChatTurns>(provider => provider.GetRequiredService<DetachedChatTurns>());
+        services.AddHostedService(provider => provider.GetRequiredService<DetachedChatTurns>());
         services.AddOptions<ReminderOptions>().Configure(o =>
         {
             configuration.GetSection("Reminders").Bind(o);
@@ -295,10 +418,15 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(20);
         }).RemoveAllLoggers();
         services.AddScoped<IMemoryStore, MemoryStore>();
+        services.AddScoped<MemoryClaimStore>();
+        services.AddScoped<IMemoryClaimStore>(sp => sp.GetRequiredService<MemoryClaimStore>());
         services.AddScoped<IMemoryActivityStore, MemoryActivityStore>();
         var automatic = new MemoryAutomaticOptions();
         configuration.GetSection("MemoryAutomatic").Bind(automatic);
         automatic.Enabled = ReadBool(configuration, "AEGIS_MEMORY_AUTOMATIC_WRITES_ENABLED", automatic.Enabled);
+        automatic.ClaimsEnabled = ReadBool(configuration, "AEGIS_MEMORY_CLAIMS_ENABLED", automatic.ClaimsEnabled);
+        // Without a configured name, the owner is the entity the existing graph already treats as the owner.
+        automatic.OwnerName = Read(configuration, "AEGIS_OWNER_NAME", MemoryHybridRetriever.PersonalHubName);
         automatic.Model = Read(configuration, "AEGIS_MEMORY_EXTRACTION_MODEL", automatic.Model);
         automatic.ReasoningEffort = Read(configuration, "AEGIS_MEMORY_EXTRACTION_REASONING_EFFORT", automatic.ReasoningEffort);
         automatic.BaseUrl = Read(configuration, "AEGIS_MEMORY_EXTRACTION_BASE_URL", automatic.BaseUrl);
@@ -309,8 +437,24 @@ public static class DependencyInjection
         if (automatic.TimeoutSeconds is < 1 or > 90 || automatic.MaxOutputTokens is < 100 or > 8000 ||
             automatic.PollSeconds is < 1 or > 60 || automatic.ReasoningEffort is not ("none" or "low" or "medium" or "high"))
             throw new InvalidOperationException("Invalid MemoryAutomatic configuration.");
+        if (automatic.ClaimsEnabled)
+        {
+            // Installed settings date from the limit of eight claims.
+            automatic.TimeoutSeconds = Math.Max(automatic.TimeoutSeconds, MemoryAutomaticOptions.ClaimTimeoutSeconds);
+            automatic.MaxOutputTokens = Math.Max(automatic.MaxOutputTokens, MemoryAutomaticOptions.ClaimOutputTokens);
+        }
         services.AddSingleton(automatic);
+        if (automatic.ClaimsEnabled)
+        {
+            services.AddScoped<IAegisTool, MemoryForgetEntityTool>();
+            services.AddScoped<IAegisTool, MemoryRestrictEntityTool>();
+        }
         services.AddHttpClient<IMemoryExtractionClient, OpenAiMemoryExtractionClient>(client =>
+        {
+            client.BaseAddress = new Uri(automatic.BaseUrl.TrimEnd('/') + "/");
+            client.Timeout = TimeSpan.FromSeconds(automatic.TimeoutSeconds + 5);
+        }).RemoveAllLoggers();
+        services.AddHttpClient<IMemoryClaimExtractionClient, OpenAiMemoryClaimExtractionClient>(client =>
         {
             client.BaseAddress = new Uri(automatic.BaseUrl.TrimEnd('/') + "/");
             client.Timeout = TimeSpan.FromSeconds(automatic.TimeoutSeconds + 5);
@@ -378,6 +522,8 @@ public static class DependencyInjection
             .Bind(configuration.GetSection("LocationContext")).Validate(o => o.IsValid(), "Invalid location context thresholds.").ValidateOnStart();
         services.AddScoped<IReminderStore>(p => p.GetRequiredService<ReminderStore>());
         services.AddScoped<ReminderProcessor>();
+        services.AddSingleton<ReminderDeliveryContext>();
+        services.AddScoped<SpokenReminderClaims>();
         services.AddScoped<ILegacyReminderInteractionTokens, LegacyReminderInteractionTokens>();
         services.AddScoped<Aegis.Application.Chat.IConversationProactivity, Aegis.Infrastructure.Proactivity.ConversationProactivity>();
         services.AddScoped<Aegis.Infrastructure.Proactivity.ProactiveNotificationProcessor>();
@@ -386,9 +532,28 @@ public static class DependencyInjection
         services.AddScoped<Aegis.Infrastructure.Proactivity.IProactiveMessageGenerator, Aegis.Infrastructure.Proactivity.ProactiveMessageGenerator>();
         services.AddHostedService<Aegis.Infrastructure.Proactivity.ReminderInterventionWorker>();
         services.AddHostedService<ReminderWorker>();
+        // The direct voice reply was measured on Claude only, so it exists on the Anthropic route only: other routes
+        // keep the in-request decision and the segmented contract. AEGIS_VOICE_DIRECT_REPLY=false switches it off.
+        if (IsAnthropicRoute(configuration) && ReadBool(configuration, "AEGIS_VOICE_DIRECT_REPLY", true))
+        {
+            services.AddScoped<IVoiceDirectionGate, VoiceDirectionGate>();
+            services.AddHttpClient<IVoiceDirectionSecondOpinion, VoiceDirectionSecondOpinion>((provider, client) =>
+            {
+                client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<OpenAIOptions>>().Value.BaseUrl);
+            });
+            // Warms the Anthropic cache when the wake word is granted. AEGIS_VOICE_PREWARM=false switches it off.
+            if (ReadBool(configuration, "AEGIS_VOICE_PREWARM", true))
+            {
+                services.AddScoped<Aegis.Application.Voice.VoiceTurnWarmer>();
+                services.AddSingleton<Aegis.Application.Voice.VoiceWarmTrigger>();
+            }
+        }
 
         return services;
     }
+
+    private static bool IsAnthropicRoute(IConfiguration configuration) =>
+        Read(configuration, "AEGIS_AI_PROVIDER", AiProviderOptions.OpenAI).ToLowerInvariant() == AiProviderOptions.Anthropic;
 
     private static string Read(IConfiguration configuration, string key, string? fallback)
     {

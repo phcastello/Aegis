@@ -101,7 +101,8 @@ internal class HandsFreeNativeAecLease<R : Any> private constructor(
         fun <R : Any> tryOpen(
             port: HandsFreeNativeAecPort<R>,
             microphoneBlocked: (Boolean) -> Boolean,
-            onUnavailable: (String) -> Unit
+            onUnavailable: (String) -> Unit,
+            onStage: (String) -> Unit = {}
         ): HandsFreeNativeAecLease<R>? {
             val lease = HandsFreeNativeAecLease(port, microphoneBlocked)
             var acquired = false
@@ -116,6 +117,7 @@ internal class HandsFreeNativeAecLease<R : Any> private constructor(
                 if (microphoneBlocked(false)) return unavailable("native_aec_microphone_blocked")
                 lease.modeRequested = true
                 if (!port.enterMode()) return unavailable("native_aec_mode_unavailable")
+                onStage("playback_mode_ready")
                 if (microphoneBlocked(true)) return unavailable("native_aec_microphone_blocked")
                 lease.speakerRequested = true
                 if (!port.selectSpeaker() || !port.mediaSpeakerActive())
@@ -125,6 +127,7 @@ internal class HandsFreeNativeAecLease<R : Any> private constructor(
                 val record = port.openRecord()
                 lease.recordValue = record
                 if (!port.recordReady(record)) return unavailable("native_aec_recorder_unavailable")
+                onStage("playback_route_ready")
                 port.registerRecord(record)
                 val effect = port.attachEffect(record) ?: return unavailable("native_aec_effect_unavailable")
                 lease.effect = effect
@@ -163,6 +166,7 @@ internal class HandsFreeConversationAudio private constructor(
             context: Context,
             microphoneBlocked: (allowCommunication: Boolean) -> Boolean,
             ownAudioSession: (Int) -> Unit,
+            onStage: (String) -> Unit = {},
             onUnavailable: (String) -> Unit = {}
         ): HandsFreeConversationAudio? {
             // VOICE_COMMUNICATION defaults to privacy-sensitive capture. Before API 30
@@ -173,7 +177,7 @@ internal class HandsFreeConversationAudio private constructor(
             }
             val manager = context.getSystemService(AudioManager::class.java)
             val port = AndroidNativeAecPort(context, manager, ownAudioSession)
-            return HandsFreeNativeAecLease.tryOpen(port, microphoneBlocked, onUnavailable)
+            return HandsFreeNativeAecLease.tryOpen(port, microphoneBlocked, onUnavailable, onStage)
                 ?.let(::HandsFreeConversationAudio)
         }
     }

@@ -1,22 +1,119 @@
 package com.aegis.node
 
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var currentWebView:WebView?=null
-  private var readResumed=false
+  @Volatile private var readResumed=false
+  @Volatile private var lastReminderInputAt=0L
+  // Registered with a fixed key at construction: after the activity is recreated, the pending photo
+  // result is delivered to this same callback. The file is found through CameraCapture's marker.
+  // True while the camera is open: a second tap must not open a second camera over the first.
+  @Volatile var photoOpen=false
+  @Volatile var photoOpenedAt=0L
+  // The pending takePhoto call, resolved when the camera returns. Static: the activity may be recreated meanwhile.
+  companion object { @Volatile var photoInvoke:Invoke?=null }
+  // The result code is not trusted (see CameraCapture.finish); a content uri returned in the data fills an empty file.
+  private object PhotoContract : ActivityResultContract<Uri, ActivityResult>() {
+    override fun createIntent(context: Context, input: Uri): Intent = ActivityResultContracts.TakePicture().createIntent(context, input)
+    override fun parseResult(resultCode: Int, intent: Intent?) = ActivityResult(resultCode, intent)
+  }
+  val takePhotoLauncher = activityResultRegistry.register("aegis-take-photo", PhotoContract) { result ->
+    photoOpen=false
+    var outcome:CameraCapture.Outcome=CameraCapture.Outcome.Failed("X")
+    try{
+      outcome=CameraCapture.finish(CameraCapture.directory(cacheDir), result.resultCode==Activity.RESULT_OK, SharedChatAttachments.MAX_BYTES){target->
+        result.data?.data?.let{returned->contentResolver.openInputStream(returned)?.use{input->target.outputStream().use{input.copyTo(it)}}}
+      }
+    }catch(_:Exception){}
+    when (outcome) {
+      is CameraCapture.Outcome.Photo -> SharedChatAttachments.acceptPhoto(outcome.file)
+      is CameraCapture.Outcome.Failed -> SharedChatAttachments.rejectPhoto(outcome.code)
+      CameraCapture.Outcome.Cancelled -> {}
+    }
+    // The page awaits this promise, as it does for the gallery, and then takes the files itself.
+    photoInvoke?.resolve(JSObject()); photoInvoke=null
+    if (outcome !== CameraCapture.Outcome.Cancelled) currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
+  }
   // A cleared WebView input focus does not mean the Activity is in background.
   // Query the current Activity/window state through the existing closed JNI bridge.
   fun readVisibility(payload:String):String = (readResumed && hasWindowFocus()).toString()
+  fun canAnnounceReminder(payload: String): String = (reminderReadiness(payload) != "null").toString()
+  fun reminderReadiness(payload: String): String = runCatching {
+    val lastInput = lastReminderInputAt
+    if (!readResumed || !hasWindowFocus() || lastInput == 0L) return "null"
+    val idleMilliseconds = SystemClock.uptimeMillis() - lastInput
+    if (idleMilliseconds !in 0L..45_000L) return "null"
+    val keyguard = getSystemService(KeyguardManager::class.java)
+    val power = getSystemService(PowerManager::class.java)
+    val notifications = getSystemService(NotificationManager::class.java)
+    val audio = getSystemService(AudioManager::class.java)
+    val channelAudible = Build.VERSION.SDK_INT < 26 ||
+      notifications.getNotificationChannel(NodeNativeNotifications.CHANNEL)?.let {
+        it.importance >= NotificationManager.IMPORTANCE_DEFAULT && it.sound != null
+      } == true
+    val ready = power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked &&
+      NodeNativeNotifications.granted(this) && channelAudible &&
+      notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
+      audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+      !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 &&
+      NodeHomeNetwork.canSpeak(this)
+    if (!ready || !readResumed || !hasWindowFocus() || lastReminderInputAt < lastInput) return "null"
+    // AudioRouting only lets this AudioTrack prefer a device. Android may reroute
+    // to a speaker when the device disconnects, so the phone stays daytime-only.
+    org.json.JSONObject().put("idleMilliseconds", idleMilliseconds).put("privateAudio", false).toString()
+  }.getOrDefault("null")
+
+  private fun noteReminderInput(time: Long) {
+    if (readResumed && hasWindowFocus() && time in 1..SystemClock.uptimeMillis())
+      lastReminderInputAt = maxOf(lastReminderInputAt, time)
+  }
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN && event.device?.isVirtual == false &&
+      (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) || event.isFromSource(InputDevice.SOURCE_MOUSE)))
+      noteReminderInput(event.eventTime)
+    return super.dispatchTouchEvent(event)
+  }
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+      (event.flags and (KeyEvent.FLAG_VIRTUAL_HARD_KEY or KeyEvent.FLAG_SOFT_KEYBOARD)) == 0 &&
+      event.device?.isVirtual == false && event.isFromSource(InputDevice.SOURCE_KEYBOARD))
+      noteReminderInput(event.eventTime)
+    // In a call-like audio mode Android sends the volume keys to the call stream, even with volumeControlStream set to media.
+    if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && NodeHandsFree.runtime(this).volumeKeysActive()) {
+      HandsFreeVolumeKeys.direction(event)?.let { HandsFreeVolumeKeys.adjustMedia(getSystemService(android.media.AudioManager::class.java), it) }
+      return true
+    }
+    return super.dispatchKeyEvent(event)
+  }
   private fun notifyReadVisibility() {
     currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-app-visibility'))",null) }
   }
   override fun onWindowFocusChanged(hasFocus:Boolean) {
     super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) lastReminderInputAt = 0
     notifyReadVisibility()
   }
   private val settingsBack=object:androidx.activity.OnBackPressedCallback(false) {
@@ -25,6 +122,13 @@ class MainActivity : TauriActivity() {
   fun settingsOpen(payload:String):String {
     val enabled=org.json.JSONObject(payload).getBoolean("open")
     runOnUiThread { settingsBack.isEnabled=enabled }
+    return "success"
+  }
+  // The WebView says which conversation is open and what the server lists as running; Rust forwards it.
+  fun answerView(payload:String):String {
+    val json=org.json.JSONObject(payload)
+    val active=json.optJSONArray("active")?.let { list -> (0 until list.length()).map { list.getString(it) }.toSet() }
+    NodeAnswerStatus.view(this,if(json.isNull("conversationId")) null else json.optString("conversationId"),active)
     return "success"
   }
   fun hideKeyboard(payload:String):String {
@@ -48,16 +152,20 @@ class MainActivity : TauriActivity() {
       currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new Event('aegis-shared-attachments'))", null) }
   }
   private fun openReminder(intent:android.content.Intent?) {
-    intent?.getStringExtra("conversationId")?.let { id ->
-      intent.removeExtra("conversationId")
-      try {
-        if(java.util.UUID.fromString(id).toString()==id) {
-          NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen",id).commit()
-          currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-conversation-open',{detail:{conversationId:'$id'}}))",null) }
-        }
-      } catch(_:Exception) {}
+    if (intent == null) return
+    val conversation = NodeConversationNotificationDestination.parse(intent.getStringExtra("conversationId"), intent.getStringExtra("messageId"))
+    intent.removeExtra("conversationId")
+    intent.removeExtra("messageId")
+    if (conversation != null) {
+      val prefs = NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen", conversation.conversationId)
+      if (conversation.messageId == null) prefs.remove("pendingConversationMessageOpen")
+      else prefs.putString("pendingConversationMessageOpen", conversation.messageId)
+      prefs.commit()
+      val detail = org.json.JSONObject().put("conversationId", conversation.conversationId)
+        .put("messageId", conversation.messageId ?: org.json.JSONObject.NULL)
+      currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-conversation-open',{detail:$detail}))", null) }
     }
-    val id=intent?.getStringExtra("reminderId") ?: return
+    val id=intent.getStringExtra("reminderId") ?: return
     intent.removeExtra("reminderId")
     try { if(java.util.UUID.fromString(id).toString()!=id)return }catch(_:Exception){return}
     NodeNativeNotifications.prefs(this).edit().putString("pendingReminderOpen",id).commit()
@@ -70,6 +178,8 @@ class MainActivity : TauriActivity() {
     NodeNativeNotifications.initialize(this)
     onBackPressedDispatcher.addCallback(this,settingsBack)
     NodeUpdates.cleanup(this)
+    NodeUpdates.background{try{NodeUpdateInstall.onStart(this)}catch(_:Exception){}}
+    CameraCapture.sweepOncePerProcess(CameraCapture.directory(cacheDir))
     receiveShare(intent)
     openReminder(intent)
   }
@@ -97,7 +207,8 @@ class MainActivity : TauriActivity() {
   }
   override fun onResume() {
     super.onResume()
-    readResumed=true
+    readResumed=true;NodeSpokenReminder.appResumed=true
+    NodeUpdates.background{try{NodeUpdateInstall.onResume(this)}catch(_:Exception){}}
     NodeConversationChanges.listener=conversationChanged
     voiceSearchGeneration++
     NodeConversationChanges.voiceSearchListener=voiceSearchProgress
@@ -115,7 +226,8 @@ class MainActivity : TauriActivity() {
     NodeHandsFree.runtime(this).recoverFromSystem()
   }
   override fun onPause() {
-    readResumed=false
+    readResumed=false;NodeSpokenReminder.appResumed=false
+    lastReminderInputAt=0
     if(NodeConversationChanges.listener===conversationChanged)NodeConversationChanges.listener=null
     voiceSearchGeneration++
     if(NodeConversationChanges.voiceSearchListener===voiceSearchProgress)NodeConversationChanges.voiceSearchListener=null
@@ -123,6 +235,7 @@ class MainActivity : TauriActivity() {
     NodeBackgroundWork.actionsChanged=null
     connectivityCallback?.let{try{getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it)}catch(_:Exception){}}
     connectivityCallback=null
+    NodeAnswerStatus.view(this,null,null)
     super.onPause()
   }
 
@@ -130,9 +243,12 @@ class MainActivity : TauriActivity() {
   fun consumeReminderOpen(payload:String):String {
     val prefs=NodeNativeNotifications.prefs(this)
     val id=prefs.getString("pendingReminderOpen",null)
-    val conversationId=prefs.getString("pendingConversationOpen",null)
-    prefs.edit().remove("pendingReminderOpen").remove("pendingConversationOpen").commit()
-    return org.json.JSONObject().put("reminderId",id ?: org.json.JSONObject.NULL).put("conversationId",conversationId ?: org.json.JSONObject.NULL).toString()
+    val conversation = NodeConversationNotificationDestination.parse(
+      prefs.getString("pendingConversationOpen", null), prefs.getString("pendingConversationMessageOpen", null))
+    prefs.edit().remove("pendingReminderOpen").remove("pendingConversationOpen").remove("pendingConversationMessageOpen").commit()
+    return org.json.JSONObject().put("reminderId", id ?: org.json.JSONObject.NULL)
+      .put("conversationId", conversation?.conversationId ?: org.json.JSONObject.NULL)
+      .put("messageId", conversation?.messageId ?: org.json.JSONObject.NULL).toString()
   }
   fun nodeActionState(payload:String):String {
     return NodeReminderActions.diagnostics(this).toString()
@@ -193,8 +309,25 @@ class MainActivity : TauriActivity() {
   fun handsFreeManualAcquire(payload:String):String=NodeHandsFree.manualAcquire(this,payload)
   fun handsFreeManualRelease(payload:String):String=NodeHandsFree.manualRelease(this,payload)
   fun handsFreeCancel(payload:String):String=NodeHandsFree.cancel(this)
+  fun handsFreeMusicTestState(payload:String):String=NodeHandsFreeMusicTest.state()
+  fun handsFreeMusicTestStart(payload:String):String=NodeHandsFreeMusicTest.start(this)
+  fun handsFreeMusicTestAnswer(payload:String):String=NodeHandsFreeMusicTest.answer(payload)
+  fun handsFreeMusicTestStop(payload:String):String=NodeHandsFreeMusicTest.stop()
+  fun handsFreeMusicTestRecord(payload:String):String=NodeHandsFreeMusicTest.record(this)
+  fun handsFreeMusicTestRecordEnd(payload:String):String=NodeHandsFreeMusicTest.recordEnd(this)
+  fun handsFreeMusicTestSend(payload:String):String=NodeHandsFreeMusicTest.send(this)
+  fun handsFreeCallRecordState(payload:String):String=NodeCallRecord.state(this)
+  fun handsFreeCallRecordStart(payload:String):String=NodeCallRecord.start(this,payload)
+  fun handsFreeCallRecordPause(payload:String):String=NodeCallRecord.pause(this)
+  fun handsFreeCallRecordEnd(payload:String):String=NodeCallRecord.end(this)
+  fun handsFreeCallRecordList(payload:String):String=NodeCallRecord.list(this)
+  fun handsFreeCallRecordClip(payload:String):String=NodeCallRecord.clip(this,payload)
+  fun handsFreeCallRecordDiscard(payload:String):String=NodeCallRecord.discard(this,payload)
+  fun handsFreeCallRecordSend(payload:String):String=NodeCallRecord.send(this)
+  // Leaving the app or turning the screen off ends the test: the microphone is not ours in the background.
+  override fun onStop(){NodeHandsFreeMusicTest.stop("left",false);super.onStop()}
   fun handsFreeCollectionConfigure(payload:String):String=NodeHandsFree.configureCollection(this,payload)
   fun handsFreeCollectionDelete(payload:String):String=NodeHandsFree.deleteCollection(this)
-  override fun onDestroy(){NodeExternalPlaybackReference.cancelPendingConsent();NodeManualSpeech.cancel();super.onDestroy();NodeHandsFree.runtime(this).releaseActivityAudio()}
+  override fun onDestroy(){NodeHandsFreeMusicTest.stop("left",false);NodeExternalPlaybackReference.cancelPendingConsent();NodeManualSpeech.cancel();super.onDestroy();NodeHandsFree.runtime(this).releaseActivityAudio()}
 
 }

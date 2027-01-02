@@ -1,10 +1,36 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 mod config;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_wake_report;
+#[cfg(feature = "native-runtime")]
+mod hands_free;
 #[cfg(test)]
 #[path = "../hands_free_acl.rs"]
 mod hands_free_acl_contract;
-#[cfg(feature = "native-runtime")]
-mod hands_free;
 mod health;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_hands_free;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_notifications;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_activity;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_private_speech;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_spoken_reminders;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_volume_hold;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_word_gate;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
+mod desktop_word_check;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_updates;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_voice_audio;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_wakeword;
 #[cfg(feature = "native-runtime")]
 mod native_notifications;
 mod node_capabilities;
@@ -23,29 +49,40 @@ mod platform;
 mod updates;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_notifications;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_private_jack;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_private_jack_commands;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_media;
+#[cfg(all(feature = "native-runtime", target_os = "linux"))]
+mod linux_media;
 
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_updates;
 
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_voice_audio;
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_voice_backend;
+#[cfg(any(test, all(feature = "native-runtime", windows)))]
+mod windows_barge_in_signal;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_hands_free;
 #[cfg(all(feature = "native-runtime", windows))]
-mod windows_wakeword;
-#[cfg(all(feature = "native-runtime", windows))]
-mod windows_wake_dataset;
-#[cfg(any(test, all(feature = "native-runtime", windows)))]
+mod windows_voice_audio;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod windows_voice_backend;
+#[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
 mod windows_voice_signal;
-#[cfg(any(test, all(feature = "native-runtime", windows)))]
-mod windows_barge_in_signal;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_wake_dataset;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_call_record;
+#[cfg(all(feature = "native-runtime", windows))]
+mod windows_wakeword;
 
 #[cfg(feature = "native-runtime")]
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WindowsDownloadProgress {
+struct DownloadProgress {
     received: u64,
     total: Option<u64>,
 }
@@ -55,7 +92,7 @@ struct WindowsDownloadProgress {
 async fn prepare_windows_update(
     webview: tauri::Webview,
     update_rid: u32,
-    on_progress: tauri::ipc::Channel<WindowsDownloadProgress>,
+    on_progress: tauri::ipc::Channel<DownloadProgress>,
 ) -> Result<u32, String> {
     #[cfg(windows)]
     {
@@ -148,6 +185,7 @@ async fn check_android_update() -> Result<Option<updates::AndroidUpdate>, String
 async fn install_android_update(
     app: tauri::AppHandle,
     version: String,
+    route: Option<String>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -156,17 +194,47 @@ async fn install_android_update(
             .await?
             .filter(|u| u.version == version)
             .ok_or("update_asset_mismatch")?;
+        // The installer screen of Android is the normal route; "session" is the second way.
+        let mut payload = serde_json::to_value(update).map_err(|_| "update_installer_failed")?;
+        payload["route"] = if route.as_deref() == Some("session") { "session" } else { "installer" }.into();
         let result: Result<serde_json::Value, _> = app
             .state::<native_notifications::AndroidBridge>()
             .0
-            .run_mobile_plugin_async("installUpdate", update)
+            .run_mobile_plugin_async("installUpdate", payload)
             .await;
         return result.map_err(|_| "update_installer_failed".into());
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, version);
+        let _ = (app, version, route);
         Err("AtualizaÃƒÆ’Ã‚Â§ÃƒÆ’Ã‚Â£o Android disponÃƒÆ’Ã‚Â­vel somente no celular.".into())
+    }
+}
+
+/// Reads the state of the running update ("status") or closes and reopens the app ("restart").
+#[cfg(feature = "native-runtime")]
+#[tauri::command]
+async fn android_update_control(
+    app: tauri::AppHandle,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(), "status" | "restart") {
+        return Err("update_installer_failed".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let result: Result<serde_json::Value, _> = app
+            .state::<native_notifications::AndroidBridge>()
+            .0
+            .run_mobile_plugin_async("updateControl", serde_json::json!({ "action": action }))
+            .await;
+        return result.map_err(|_| "update_installer_failed".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("update_installer_failed".into())
     }
 }
 
@@ -176,20 +244,18 @@ pub fn run() {
     #[cfg(feature = "android-framework-fixture")]
     native_notifications::fixture_panic_diagnostics();
     let builder = tauri::Builder::default();
-    // One Windows process owns this installation's credential checkpoint at a time.
+    // One desktop process owns this installation's credential checkpoint at a time.
     // Register first so a second launch exits before secure-store initialization.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        #[cfg(windows)]
         if node_window_activation::background_launch(&args) {
             windows_notifications::activate(app, &args);
             return;
         }
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        #[cfg(target_os = "linux")]
+        let _ = args;
+        native_notifications::open(app);
     }));
     let builder = builder.plugin(
         tauri_plugin_opener::Builder::new()
@@ -212,6 +278,8 @@ pub fn run() {
                 .build(),
         );
     let builder = builder.plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(native_notifications::plugin());
     let mut context = tauri::generate_context!();
@@ -225,7 +293,7 @@ pub fn run() {
                 tauri::utils::config::Csp::Policy(endpoint.client_content_policy(&csp.to_string()));
         }
     }
-    builder
+    let app = builder
         .setup(|app| {
             use tauri::Manager;
             app.manage(node_commands::NodeRuntime::initialize(app.handle().clone()));
@@ -234,6 +302,8 @@ pub fn run() {
                 native_notifications::tray(app.handle())?;
                 app.manage(windows_hands_free::WindowsHandsFree::start(app.handle())?);
             }
+            #[cfg(target_os = "linux")]
+            app.manage(linux_hands_free::LinuxHandsFree::start(app.handle())?);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 handle
@@ -252,7 +322,7 @@ pub fn run() {
                         )),
                 )
                 .on_navigation(move |url| {
-                    url.origin().ascii_serialization() == "https://tauri.localhost"
+                    platform::current().allows_local_navigation(url)
                         || (cfg!(debug_assertions)
                             && dev_origin
                                 .as_ref()
@@ -260,6 +330,11 @@ pub fn run() {
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .on_permission_request(|_, kind| match kind {
+                    // WebKitGTK denies unhandled capture. Only the local app can navigate
+                    // this WebView, which starts manual recording on user action.
+                    PermissionKind::Microphone if cfg!(target_os = "linux") => {
+                        PermissionResponse::Allow
+                    }
                     PermissionKind::Microphone | PermissionKind::Autoplay => {
                         PermissionResponse::Default
                     }
@@ -273,6 +348,10 @@ pub fn run() {
                 if let Ok(hwnd) = window.hwnd() {
                     app.state::<windows_hands_free::WindowsHandsFree>()
                         .set_window_handle(hwnd.0 as isize);
+                    windows_private_jack_commands::initialize(
+                        app.handle(),
+                        windows::Win32::Foundation::HWND(hwnd.0),
+                    );
                 }
                 let opened_window = windows_notifications::initialize(app.handle());
                 if node_window_activation::hide_after_activation(
@@ -292,6 +371,17 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            #[cfg(target_os = "linux")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main"
+                    && window
+                        .try_state::<node_commands::NodeRuntime>()
+                        .is_some_and(|runtime| runtime.spoken_reminders.enabled())
+                    && window.hide().is_ok()
+                {
+                    api.prevent_close();
+                }
             }
             #[cfg(target_os = "android")]
             if matches!(
@@ -329,6 +419,12 @@ pub fn run() {
             check_android_update,
             prepare_windows_update,
             install_windows_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::check_linux_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::prepare_linux_update,
+            #[cfg(target_os = "linux")]
+            linux_updates::install_linux_update,
             node_commands::node_status,
             node_commands::node_transport_status,
             node_commands::node_transport_reconnect,
@@ -350,40 +446,66 @@ pub fn run() {
             node_domains::node_reminders,
             node_domains::node_places,
             node_domains::node_custom_instructions,
+            node_domains::node_ai_usage,
+            node_domains::node_initiative,
             node_domains::node_wake_dataset,
             node_domains::node_location,
             node_domains::node_geofences,
             node_domains::node_settings_open,
             node_domains::node_hide_keyboard,
+            node_domains::node_answer_view,
+            #[cfg(target_os = "android")]
+            node_domains::node_open_gmail_thread,
             node_domains::node_read_visibility,
+            native_notifications::node_can_announce_reminder,
+            native_notifications::node_reminder_activity,
+            native_notifications::node_reminder_readiness,
+            native_notifications::node_play_private_reminder,
+            native_notifications::node_cancel_private_reminder,
+            #[cfg(any(windows, target_os = "linux"))]
+            desktop_spoken_reminders::node_spoken_reminders_preference,
+            #[cfg(any(windows, target_os = "linux"))]
+            desktop_spoken_reminders::node_spoken_reminders_test,
+            #[cfg(windows)]
+            windows_private_jack_commands::node_windows_private_jack,
             node_domains::node_consume_reminder_open,
             node_domains::node_take_shared_attachments,
+            node_domains::node_pick_media,
+            node_domains::node_take_photo,
             node_domains::node_shared_attachment,
-            install_android_update
+            install_android_update,
+            android_update_control
         ])
         .build(context)
-        .expect("error while building Aegis")
-        .run(|app, event| {
-            use tauri::Manager;
-            #[cfg(not(target_os = "android"))]
-            if matches!(event, tauri::RunEvent::Resumed) {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    handle
-                        .state::<node_commands::NodeRuntime>()
-                        .lifecycle(true)
-                        .await;
-                });
-            }
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
-                #[cfg(windows)]
-                app.state::<windows_hands_free::WindowsHandsFree>().shutdown();
-                app.state::<node_commands::NodeRuntime>().shutdown();
-            }
-        });
+        .expect("error while building Aegis");
+    let handle_event = |app: &tauri::AppHandle, event: tauri::RunEvent| {
+        use tauri::Manager;
+        #[cfg(not(target_os = "android"))]
+        if matches!(event, tauri::RunEvent::Resumed) {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // The first desktop resume can precede setup. Setup initializes transport.
+                if let Some(runtime) = handle.try_state::<node_commands::NodeRuntime>() {
+                    runtime.lifecycle(true).await;
+                }
+            });
+        }
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            #[cfg(windows)]
+            app.state::<windows_hands_free::WindowsHandsFree>()
+                .shutdown();
+            #[cfg(target_os = "linux")]
+            app.state::<linux_hands_free::LinuxHandsFree>().shutdown();
+            app.state::<node_commands::NodeRuntime>().shutdown();
+        }
+    };
+    #[cfg(target_os = "linux")]
+    linux_updates::exit_or_restart(app.run_return(handle_event));
+    #[cfg(not(target_os = "linux"))]
+    app.run(handle_event);
 }
 
 // Exercise the exact dependency error check without requiring an Android JNI runtime.

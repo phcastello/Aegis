@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +35,8 @@ export function affectedSubsystems(paths, { unknown = false } = {}) {
   for (const path of paths) {
     if (/^backend\/src\/.*\/Prompts\/.*\.md$/.test(path)) { enable('backend'); continue; }
     if (path === 'scripts/check-compose.mjs') { enable('backend'); continue; }
+    // The About screen bundles these legal texts into the client.
+    if (/^(?:LICENSE|AUTHORS\.md|NOTICE\.md|THIRD-PARTY-NOTICES\.md)$/.test(path)) { enable('ui', 'identity'); continue; }
     if (path === 'scripts/check-docs.mjs' || /\.md$/.test(path) || /^(?:docs\/|Aegis_.*\.zip$)/.test(path)) continue;
     if (/^(?:\.github\/|Dockerfile(?:\.[^/]+)?$|\.dockerignore$|Makefile$|CMakeLists\.txt$)/.test(path)) { all(); continue; }
     if (/^deploy\/sql\//.test(path)) { enable('backend'); continue; }

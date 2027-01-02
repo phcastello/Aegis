@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -14,7 +16,7 @@ using Microsoft.Extensions.Options;
 namespace Aegis.Infrastructure.Calendar;
 
 public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTokenProvider tokenProvider,
-    IEmailConnectionService connectionService, ILogger<GoogleCalendarService> logger, IOptions<GoogleCalendarOptions> options) : ICalendarService
+    IEmailConnectionService connectionService, ILogger<GoogleCalendarService> logger, IOptions<GoogleCalendarOptions> options) : ICalendarService, ICalendarSyncFeed
 {
     private const string BaseUrl = "https://www.googleapis.com/calendar/v3";
     private const int MaxCalendars = 1000;
@@ -105,6 +107,95 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         return new(selectedEvents, selectedHolidays, moreEvents || moreHolidays, moreEvents, moreHolidays);
     }
 
+    public async Task<IReadOnlyList<MonitoredCalendar>> ListMonitoredCalendarsAsync(CancellationToken cancellationToken) =>
+        (await DiscoverCalendarsAsync(await AccessTokenAsync(cancellationToken), cancellationToken))
+        .Where(calendar => CanReadEvents(calendar) && calendar.CalendarType != "holiday")
+        .Select(calendar => new MonitoredCalendar(calendar.CalendarId, calendar.AccessRole == "owner")).ToList();
+
+    // Sync reads keep deleted entries (showDeleted=true). Google rejects timeMin, timeMax and orderBy together with syncToken,
+    // so the window bounds and the order are sent only on the initial (token-less) read.
+    public async Task<CalendarSyncPage> SyncEventsAsync(string calendarId, string? syncToken, DateTimeOffset? timeMin, DateTimeOffset? timeMax,
+        CancellationToken cancellationToken)
+    {
+        var token = await AccessTokenAsync(cancellationToken);
+        var items = new List<CalendarSyncEvent>();
+        string? pageToken = null;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            var parameters = new Dictionary<string, string> { ["singleEvents"] = "true", ["showDeleted"] = "true", ["maxResults"] = "250" };
+            if (syncToken is not null) parameters["syncToken"] = syncToken;
+            else
+            {
+                parameters["orderBy"] = "startTime";
+                if (timeMin is { } from) parameters["timeMin"] = from.ToString("O");
+                if (timeMax is { } to) parameters["timeMax"] = to.ToString("O");
+            }
+            if (pageToken is not null) parameters["pageToken"] = pageToken;
+            var result = await SendAsync(HttpMethod.Get, Url(EventsUrl(calendarId), parameters), token, null, null,
+                "events.sync", cancellationToken);
+            items.AddRange((result?["items"] as JsonArray ?? []).OfType<JsonObject>().Select(MapSync));
+            pageToken = result?["nextPageToken"]?.GetValue<string>();
+            // A missing nextSyncToken is not fatal: the caller reads the calendar in full again next round.
+            if (string.IsNullOrEmpty(pageToken)) return new(items, result?["nextSyncToken"]?.GetValue<string>());
+        }
+        // Page cap reached: the items read are kept (nearest first when ordered) and no token is returned, so the next round reads again.
+        return new(items, null, Truncated: true);
+    }
+
+    public async Task<bool> OthersCanWriteAsync(string calendarId, CancellationToken cancellationToken)
+    {
+        var account = (await connectionService.GetStatusAsync(cancellationToken)).EmailAddress;
+        string token;
+        try { token = await tokenProvider.GetAccessTokenAsync(GoogleScopes.CalendarAcl, cancellationToken); }
+        catch (GoogleScopeMissingException) { throw new CalendarException("calendar_acl_scope_missing", "Autorização para ler permissões de agenda ausente."); }
+        string? pageToken = null;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            var parameters = new Dictionary<string, string> { ["maxResults"] = "250" };
+            if (pageToken is not null) parameters["pageToken"] = pageToken;
+            var result = await SendAsync(HttpMethod.Get, Url(BaseUrl + "/calendars/" + Uri.EscapeDataString(calendarId) + "/acl", parameters),
+                token, null, null, "acl.list", cancellationToken);
+            foreach (var rule in (result?["items"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                var role = rule["role"]?.GetValue<string>();
+                if (role is not ("writer" or "owner" or "writerWithoutPrivateAccess")) continue;
+                var scope = rule["scope"] as JsonObject;
+                if (scope?["type"]?.GetValue<string>() == "user" &&
+                    string.Equals(scope["value"]?.GetValue<string>(), account, StringComparison.OrdinalIgnoreCase)) continue;
+                return true;
+            }
+            pageToken = result?["nextPageToken"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(pageToken)) return false;
+        }
+        throw new CalendarException("calendar_result_limit_exceeded", "A lista de permissões excedeu o limite defensivo de consulta.");
+    }
+
+    private static CalendarSyncEvent MapSync(JsonObject item)
+    {
+        var allDay = item["start"]?["date"] is not null;
+        return new(item["id"]?.GetValue<string>() ?? throw Invalid("Evento sem ID."), item["status"]?.GetValue<string>() == "cancelled",
+            item["organizer"]?["self"]?.GetValue<bool>() == true, SyncInstant(item["start"], allDay), SyncInstant(item["end"], allDay), allDay,
+            item["summary"]?.GetValue<string>(), item["location"]?.GetValue<string>(),
+            item["updated"]?.GetValue<string>() is { } updated ? ParseTimestamp(updated) : DateTimeOffset.UnixEpoch,
+            item["recurringEventId"]?.GetValue<string>(), IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>(), item["iCalUID"]?.GetValue<string>());
+    }
+
+    private static bool IsTransparent(JsonObject item) => item["transparency"]?.GetValue<string>() == "transparent";
+
+    private static bool DeclinedBySelf(JsonObject item) =>
+        (item["attendees"] as JsonArray ?? []).OfType<JsonObject>().Any(a => a["self"]?.GetValue<bool>() == true && a["responseStatus"]?.GetValue<string>() == "declined");
+
+    // All-day dates are midnight in the reference zone; Google's end.date is exclusive, so it is also midnight.
+    private static DateTimeOffset? SyncInstant(JsonNode? time, bool allDay)
+    {
+        if (time is null) return null;
+        if (!allDay) return time["dateTime"]?.GetValue<string>() is { } value ? ParseTimestamp(value) : null;
+        if (time["date"]?.GetValue<string>() is not { } text) return null;
+        var date = ParseDate(text);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(RuntimeContextProvider.ReferenceTimeZoneId);
+        return new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), zone.GetUtcOffset(date.ToDateTime(TimeOnly.MinValue)));
+    }
+
     private static List<CalendarEventData> Ordered(IEnumerable<CalendarEventData> items) => items
         .DistinctBy(item => (item.CalendarId, item.EventId)).OrderBy(StartInstant)
         .ThenBy(item => item.CalendarId, StringComparer.Ordinal).ThenBy(item => item.EventId, StringComparer.Ordinal).ToList();
@@ -190,9 +281,59 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
         var holidayCheck = checksDates
             ? await FindHolidayWarningsAsync(eventData, token, cancellationToken)
             : (Warnings: new List<CalendarHolidayWarning>(), HasMore: false);
+        var conflictSummary = checksDates && !eventData.AllDay && calendar.AccessRole == "owner"
+            ? await FindConflictSummaryAsync(eventData, eventId, current?["iCalUID"]?.GetValue<string>(), token, cancellationToken) : null;
+        if (conflictSummary is not null && recurrence is not null) conflictSummary += " Só a primeira ocorrência foi checada.";
         return new(status.EmailAddress ?? throw new CalendarException("calendar_not_connected", "Conta Google não confirmada."),
             current?["etag"]?.GetValue<string>(), fields, summary, holidayCheck.Warnings, holidayCheck.HasMore,
-            actionType == CalendarActionTypes.Delete ? null : changes.ReminderMode ?? (current is null ? "aegis_default" : "keep"), recurrence);
+            actionType == CalendarActionTypes.Delete ? null : changes.ReminderMode ?? (current is null ? "aegis_default" : "keep"), recurrence, null, null, conflictSummary);
+    }
+
+    // Names the other timed events in readable calendars that overlap the proposed time. The proposal is not blocked:
+    // a failed lookup only drops this note, which is logged.
+    private async Task<string?> FindConflictSummaryAsync(CalendarEventData target, string eventId, string? iCalUid, string token, CancellationToken cancellationToken)
+    {
+        if (target.Start is null || target.End is null) return null;
+        var start = ParseTimestamp(target.Start);
+        var end = ParseTimestamp(target.End);
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var calendar in (await DiscoverCalendarsAsync(token, cancellationToken)).Where(c => c.CalendarType != "holiday" && c.AccessRole == "owner"))
+            {
+                var result = await ListCalendarEventsAsync(calendar, token, target.Start, target.End, null, 50, cancellationToken);
+                foreach (var item in result.Items)
+                {
+                    // A copy of the same event (same iCalUID) in another calendar is neither its own conflict nor named twice.
+                    if (item.EventId == eventId || item.AllDay || item.Start is null || item.End is null) continue;
+                    if (item.ICalUid is not null && (item.ICalUid == iCalUid || seen.Contains(item.ICalUid))) continue;
+                    var itemStart = ParseTimestamp(item.Start);
+                    var itemEnd = ParseTimestamp(item.End);
+                    if (CalendarConflicts.Occupies(itemStart, itemEnd, item.AllDay, item.Transparent, item.SelfDeclined, item.EventType) &&
+                        CalendarConflicts.Overlaps(start, end, itemStart, itemEnd))
+                    {
+                        if (item.ICalUid is not null) seen.Add(item.ICalUid);
+                        names.Add(item.Summary ?? "Sem título");
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is CalendarException or HttpRequestException ||
+            error is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Calendar conflict check skipped: {Code}.", error is CalendarException calendarError ? calendarError.Code : error.GetType().Name);
+            return null;
+        }
+        if (names.Count == 0) return null;
+        // Names at most two events, like the Sentinel note, so the answer stays short.
+        var joined = names.Count switch
+        {
+            1 => names[0],
+            2 => names[0] + " e " + names[1],
+            _ => names[0] + ", " + names[1] + " e outros compromissos"
+        };
+        return $"Sobrepõe-se a {joined} no horário pedido.";
     }
 
     public async Task ExecuteAsync(string actionType, string calendarId, string eventId, CalendarActionPayload payload,
@@ -398,6 +539,8 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
 
     private static CalendarException MapError(HttpStatusCode status, HashSet<string> reasons, string operation)
     {
+        if (status == HttpStatusCode.Gone && operation == "events.sync")
+            return new("calendar_sync_token_expired", "O token de sincronização expirou; a agenda será lida de novo.");
         if (reasons.Overlaps(["SERVICE_DISABLED", "accessNotConfigured"]))
             return new("calendar_api_disabled", "A Google Calendar API está desativada no projeto Google Cloud da conexão. Ative essa API no mesmo projeto e tente novamente.");
         if (reasons.Overlaps(["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]))
@@ -406,7 +549,7 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
             return new("calendar_temporarily_unavailable", "Google Calendar está temporariamente indisponível ou limitou as requisições. Tente novamente mais tarde.");
         return status switch
         {
-            HttpStatusCode.NotFound or HttpStatusCode.Gone => operation.StartsWith("calendarList", StringComparison.Ordinal) || operation is "events.list" or "events.insert"
+            HttpStatusCode.NotFound or HttpStatusCode.Gone => operation.StartsWith("calendarList", StringComparison.Ordinal) || operation is "events.list" or "events.insert" or "events.sync"
                 ? new("calendar_not_found", "Calendário não encontrado ou não está mais acessível.")
                 : new("calendar_event_not_found", "Evento não encontrado no calendário informado."),
             HttpStatusCode.Unauthorized => new("calendar_authentication_failed", "A autorização Google foi recusada. Autorize novamente a mesma conta."),
@@ -586,6 +729,7 @@ public sealed class GoogleCalendarService(HttpClient httpClient, IGoogleAccessTo
             allDay ? item["start"]?["date"]?.GetValue<string>() : item["start"]?["dateTime"]?.GetValue<string>(), end, allDay,
             item["start"]?["timeZone"]?.GetValue<string>() ?? calendar.TimeZone ?? RuntimeContextProvider.ReferenceTimeZoneId, Text("location", 1024), details ? Text("description", 8000) : null,
             item["status"]?.GetValue<string>(), item["htmlLink"]?.GetValue<string>(), calendar.CalendarType == "holiday" ? "holiday" : "event",
-            ReadReminders(item["reminders"]), details && item["description"]?.GetValue<string>().Length > 8000);
+            ReadReminders(item["reminders"]), details && item["description"]?.GetValue<string>().Length > 8000,
+            IsTransparent(item), DeclinedBySelf(item), item["eventType"]?.GetValue<string>(), item["iCalUID"]?.GetValue<string>());
     }
 }

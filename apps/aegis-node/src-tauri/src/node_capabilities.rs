@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Build support for existing foreground interactive audio, not permission or remote delivery.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -7,8 +9,9 @@ pub struct NodeCapability {
     pub version: u32,
 }
 pub(crate) struct CapabilityRegistry;
+pub(crate) const REMINDER_OPPORTUNITY: &str = "reminder.opportunity";
 impl CapabilityRegistry {
-    // Both supported Tauri builds embed shared push-to-talk/MediaRecorder and PCM/WebAudio.
+    // Supported Tauri builds embed shared push-to-talk/MediaRecorder and PCM/WebAudio.
     // Unknown/unsupported builds advertise nothing. No notification/location placeholders.
     pub fn current() -> Vec<NodeCapability> {
         match crate::platform::current() {
@@ -20,6 +23,7 @@ impl CapabilityRegistry {
                         "conversation.notify",
                         "reminder.notify",
                         "reminder.withdraw",
+                        REMINDER_OPPORTUNITY,
                     ] {
                         capabilities.push(NodeCapability {
                             name: name.into(),
@@ -36,7 +40,7 @@ impl CapabilityRegistry {
                         crate::platform::current(),
                         crate::platform::Platform::Android
                     ) {
-                        for name in ["location.current", "geofence.monitor"] {
+                        for name in ["location.current", "geofence.monitor", "answer.status"] {
                             capabilities.push(NodeCapability {
                                 name: name.into(),
                                 version: 1,
@@ -47,6 +51,24 @@ impl CapabilityRegistry {
                 capabilities
             }
             crate::platform::Platform::Unsupported => Vec::new(),
+            crate::platform::Platform::Linux => {
+                let mut capabilities = Self::audio(true, true);
+                if cfg!(feature = "native-runtime") {
+                    capabilities.extend(
+                        [
+                            "notification.show",
+                            "conversation.notify",
+                            "conversation.sync",
+                            REMINDER_OPPORTUNITY,
+                        ]
+                        .map(|name| NodeCapability {
+                            name: name.into(),
+                            version: 1,
+                        }),
+                    );
+                }
+                capabilities
+            }
         }
     }
     pub fn audio(input: bool, output: bool) -> Vec<NodeCapability> {
@@ -101,17 +123,30 @@ mod tests {
                         ("conversation.notify", 1),
                         ("reminder.notify", 1),
                         ("reminder.withdraw", 1),
+                        (REMINDER_OPPORTUNITY, 1),
                     ]);
                     if crate::platform::current() == crate::platform::Platform::Windows {
                         capabilities.push(("conversation.sync", 1));
                     }
                     if crate::platform::current() == crate::platform::Platform::Android {
-                        capabilities.extend([("location.current", 1), ("geofence.monitor", 1)]);
+                        capabilities.extend([("location.current", 1), ("geofence.monitor", 1), ("answer.status", 1)]);
                     }
                 }
                 capabilities
             }
             crate::platform::Platform::Unsupported => Vec::new(),
+            crate::platform::Platform::Linux => {
+                let mut capabilities = vec![("audio.input", 1), ("audio.output", 1)];
+                if cfg!(feature = "native-runtime") {
+                    capabilities.extend([
+                        ("notification.show", 1),
+                        ("conversation.notify", 1),
+                        ("conversation.sync", 1),
+                        (REMINDER_OPPORTUNITY, 1),
+                    ]);
+                }
+                capabilities
+            }
         }
         .into_iter()
         .map(|(name, version)| (name.to_owned(), version))

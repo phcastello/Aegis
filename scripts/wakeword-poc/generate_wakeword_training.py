@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Make a small local Piper PT-BR corpus; never reads owner recordings."""
 
 import argparse

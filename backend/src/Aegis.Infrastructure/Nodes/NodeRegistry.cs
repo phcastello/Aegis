@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Nodes;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
@@ -65,7 +67,13 @@ public sealed class NodeRegistry(AegisDbContext db, TimeProvider clock, INodeCon
     {
         if (request.AttemptId == Guid.Empty) throw NodeSecrets.PairingError();
         var code = NodeSecrets.NormalizeCode(request.Code); var recovery = NodeSecrets.RecoveryKey(request.RecoveryKey);
-        var platform = request.Platform switch { "android" => NodePlatform.Android, "windows" => NodePlatform.Windows, _ => (NodePlatform)(-1) };
+        var platform = request.Platform switch
+        {
+            "android" => NodePlatform.Android,
+            "windows" => NodePlatform.Windows,
+            "linux" => NodePlatform.Linux,
+            _ => (NodePlatform)(-1)
+        };
         try { AegisNode.Validate(request.Name, platform, request.AppVersion, request.ProtocolVersion); }
         catch (ArgumentException) { throw new NodeException("invalid_node", "Informe nome, plataforma e versão/protocolo de Node válidos."); }
         await Prune(ct);

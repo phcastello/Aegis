@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 /** Presentation-only envelope of the measured, played PCM spectrum. */
 export class PlaybackSpectrumDisplay {
   static readonly bandCount = 16;

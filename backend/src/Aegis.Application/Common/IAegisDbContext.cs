@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Chat;
 using Aegis.Domain.Entities;
 
@@ -23,6 +25,20 @@ public interface IAegisDbContext
 
     IQueryable<EmailActionAudit> EmailActionAudits { get; }
 
+    Task<GmailSenderRule?> GetGmailSenderRuleAsync(string address, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<GmailSenderRule>> GetGmailSenderRulesAsync(CancellationToken cancellationToken = default);
+
+    void AddGmailSenderRule(GmailSenderRule rule);
+
+    void RemoveGmailSenderRule(GmailSenderRule rule);
+
+    // Sentinel notices already sent for a Gmail message, used to mute the sender after a spam mark.
+    Task<IReadOnlyList<SentinelDecision>> GetNotifiedGmailDecisionsAsync(string gmailMessageId, CancellationToken cancellationToken = default);
+
+    // Up to two decisions linked to a chat message; a Gmail digest links several.
+    Task<IReadOnlyList<SentinelDecision>> GetSentinelDecisionsForMessageAsync(Guid chatMessageId, CancellationToken cancellationToken = default);
+
     IQueryable<ToolContextEntry> ToolContextEntries { get; }
 
     void AddConversation(Conversation conversation);
@@ -39,9 +55,14 @@ public interface IAegisDbContext
 
     Task<List<ChatAttachment>> ResolveChatUploadsAsync(Guid messageId, IReadOnlyList<Guid> uploadIds, CancellationToken ct);
 
+    Task SetAttachmentImageSizeAsync(Guid attachmentId, int width, int height, CancellationToken ct);
+
     Task<Stream> OpenAttachmentContentAsync(ChatAttachment attachment, CancellationToken ct);
 
     void AddMemoryExtractionJob(MemoryExtractionJob job);
+
+    /// <summary>Makes the conversation's held extraction jobs claimable; saved with the caller's next SaveChanges.</summary>
+    Task ReleaseHeldMemoryExtractionJobsAsync(Guid conversationId, DateTimeOffset now, CancellationToken cancellationToken = default);
 
     void AddMessageFeedback(MessageFeedback feedback);
 
@@ -59,8 +80,26 @@ public interface IAegisDbContext
 
     void AddToolContextEntry(ToolContextEntry entry);
 
+    // The user message of the turn served by this context: what the turn saves after an edit replaced it stays hidden.
+    Guid? TurnUserMessageId { get; set; }
+
     Task<ChatMessage?> GetChatMessageAsync(
         Guid messageId,
+        CancellationToken cancellationToken = default);
+
+    // For readers of memory evidence and audits, which must still see edited-away messages.
+    Task<ChatMessage?> GetChatMessageIncludingSupersededAsync(
+        Guid messageId,
+        CancellationToken cancellationToken = default);
+
+    // Opens the transaction of an accepted edit: hides the replaced message and its later non-proactive
+    // messages, moves its files to the replacement, and cancels their pending jobs. Commit only after the
+    // replacement is saved; a replaced message that was already edited away fails with ArgumentException.
+    Task<IChatEditScope> BeginMessageEditAsync(
+        ChatMessage replaced,
+        Guid replacementId,
+        int replacementFileCount,
+        DateTimeOffset now,
         CancellationToken cancellationToken = default);
 
     Task<ChatMessage?> GetPreviousUserMessageAsync(
@@ -130,5 +169,13 @@ public interface IAegisDbContext
         conversation.SetGeneratedTitle(title, raw); await SaveChangesAsync(ct); return true;
     }
 
+    // Saves only this message's metadata, never other pending rows (e.g. an unsent reply of a cancelled turn).
+    async Task SaveMessageMetadataAsync(ChatMessage message, CancellationToken ct) => await SaveChangesAsync(ct);
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IChatEditScope : IAsyncDisposable
+{
+    Task CommitAsync(CancellationToken cancellationToken = default);
 }

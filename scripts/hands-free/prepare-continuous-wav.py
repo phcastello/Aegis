@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Prepare the accepted private continuous replay sequence for the ARM64 CLI.
 
 No new recordings. Prefix is 30 seconds of existing public audio, followed by

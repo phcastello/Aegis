@@ -10,6 +10,7 @@ import java.util.Properties
 import kotlin.math.abs
 
 class NodeHandsFreeVerifierTest {
+    private val REPLAY_SKIP="Replay equivalence runs only with the pinned graphs: set AEGIS_WAKE_VERIFIER_MODELS to the pinned model directory (package models keep full replay)"
     private fun floats(bytes:ByteArray):FloatArray {
         require(bytes.size%4==0)
         val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
@@ -125,5 +126,50 @@ class NodeHandsFreeVerifierTest {
         } finally { detector.close() }
         detector.close()
         assertThrows(IllegalStateException::class.java){detector.score(samples,samples.size,candidate)}
+    }
+
+    @Test fun capturedPrefixCompletesToTheSameBitsAsFullScoreForEveryFixture() {
+        val root=fixtureRoot();val names=File(root,"cases.txt").readLines().filter(String::isNotBlank)
+        var compared=0;var mismatches=0;var firstMismatch="none"
+        verifier(root).use { detector->
+            assumeTrue(REPLAY_SKIP,detector.boundedReplay)
+            for(name in names) {
+                val samples=pcm(File(root,"$name.pcm"));val count=samples.size
+                val candidate=properties(root,name).getProperty("candidateSample").toInt()
+                val expected=detector.score(samples,count,candidate).toRawBits()
+                for(extra in intArrayOf(0,640,960,1280,2240,2560)) {
+                    val available=minOf(count,candidate+extra)
+                    val prefix=ShortArray(count).also{samples.copyInto(it,0,0,available)}
+                    val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false})
+                    replay.use {
+                        val actual=detector.complete(replay,samples,count,candidate){false}?.toRawBits()
+                        compared++
+                        if(actual!=expected){ if(mismatches==0)firstMismatch="$name available=$available";mismatches++ }
+                    }
+                }
+            }
+        }
+        assertEquals("first mismatch: $firstMismatch",0,mismatches)
+        assertEquals(names.size*6,compared)
+    }
+
+    @Test fun replayRefusesChangedPrefixOtherWindowShapesAndClosedReplays() {
+        val root=fixtureRoot();val name=File(root,"cases.txt").readLines().first(String::isNotBlank)
+        val samples=pcm(File(root,"$name.pcm"));val count=samples.size
+        val candidate=properties(root,name).getProperty("candidateSample").toInt()
+        val available=minOf(count,candidate+2560)
+        verifier(root).use { detector->
+            assumeTrue(REPLAY_SKIP,detector.boundedReplay)
+            val prefix=ShortArray(count).also{samples.copyInto(it,0,0,available)}
+            val replay=checkNotNull(detector.prepare(prefix,available,count,candidate){false})
+            val changed=samples.copyOf().also{it[0]=(it[0]+1).toShort()}
+            assertNull(detector.complete(replay,changed,count,candidate){false})
+            assertNull(detector.complete(replay,samples,count-1,candidate){false})
+            assertNull(detector.complete(replay,samples,count,candidate-1){false})
+            assertNotNull(detector.complete(replay,samples,count,candidate){false})
+            replay.close();replay.close()
+            assertTrue("closing zero-fills the prefix",prefix.all{it==0.toShort()})
+            assertNull(detector.complete(replay,samples,count,candidate){false})
+        }
     }
 }

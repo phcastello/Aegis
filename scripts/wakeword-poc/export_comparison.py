@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Export only allowlisted metrics from completed comparison summaries/CSVs."""
 
 import argparse

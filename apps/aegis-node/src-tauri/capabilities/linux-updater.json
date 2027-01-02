@@ -1,0 +1,12 @@
+{
+  "identifier": "linux-updater",
+  "description": "Check and install verified Fedora RPM updates from the local main window.",
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": [
+    "allow-check-linux-update",
+    "allow-prepare-linux-update",
+    "allow-install-linux-update",
+    "core:resources:allow-close"
+  ]
+}

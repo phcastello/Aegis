@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
@@ -15,6 +17,7 @@ public static class NodeApiServices
             policy.AddAuthenticationSchemes(NodeAuthenticationHandler.SchemeName).RequireAuthenticatedUser()));
         services.AddScoped<NodeApiFilter>();
         services.AddSingleton<WakeDatasetStore>();
+        services.AddScoped<MusicTestStore>();
         services.AddSingleton<VoiceActivationArbiter>();
         services.AddHostedService<VoiceActivationArbiter>(p => p.GetRequiredService<VoiceActivationArbiter>());
         services.AddDataProtection();
@@ -25,6 +28,7 @@ public static class NodeApiServices
         services.AddScoped<Aegis.Application.Nodes.INodeBackgroundAvailability>(p => p.GetRequiredService<Aegis.Infrastructure.Nodes.NodePushRegistrations>());
         services.AddScoped<Aegis.Application.Nodes.INodePushNotifications, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
         services.AddScoped<Aegis.Application.Nodes.INodePushDomainSignals, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
+        services.AddScoped<Aegis.Application.Nodes.INodePushAnswerStatus, Aegis.Infrastructure.Nodes.NodeFcmTransport>();
         services.AddScoped<Aegis.Application.Nodes.INodeDomainSignals, Aegis.Application.Nodes.NodeDomainSignals>();
         services.AddScoped<Aegis.Application.Nodes.INodeNotificationDispatcher, Aegis.Application.Nodes.NodeNotificationDispatcher>();
         services.AddHttpClient("node-fcm", c => c.Timeout = TimeSpan.FromSeconds(8));

@@ -1,3 +1,5 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
 <script setup lang="ts">
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
@@ -84,7 +86,7 @@ const renderedResearch = computed(() => {
 });
 const renderedContent = computed(() => DOMPurify.sanitize(renderedResearch.value.html, { ADD_ATTR: ['referrerpolicy', 'target'] }));
 
-type PreviewMode = 'hover' | 'focus' | 'pinned';
+type PreviewMode = 'hover' | 'focus';
 const previewId = useId();
 const previewElement = ref<HTMLElement | null>(null);
 const citationPreview = shallowRef<{
@@ -101,7 +103,6 @@ function closeCitationPreview(): void {
   keepCitationPreview();
   const preview = citationPreview.value;
   preview?.trigger.removeAttribute('aria-describedby');
-  if (preview?.mode === 'pinned') preview.trigger.setAttribute('aria-expanded', 'false');
   citationPreview.value = null;
   previewPosition.value = undefined;
 }
@@ -114,7 +115,6 @@ function showCitationPreview(group: HTMLElement, trigger: HTMLElement, mode: Pre
   if (!source) return;
   closeCitationPreview();
   trigger.setAttribute('aria-describedby', previewId);
-  if (mode === 'pinned') trigger.setAttribute('aria-expanded', 'true');
   citationPreview.value = { group, trigger, source, mode };
 }
 
@@ -160,12 +160,6 @@ function clickMessage(event: MouseEvent): void {
     return;
   }
   const group = citationGroup(event.target);
-  const details = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.web-citation__details') : null;
-  if (group && details) {
-    if (citationPreview.value?.trigger === details) closeCitationPreview();
-    else showCitationPreview(group, details, 'pinned');
-    return;
-  }
   if (group) closeCitationPreview();
   void followLink(event);
 }
@@ -409,11 +403,20 @@ function wrapAnimatedText(textNode: Text, start: number, end: number, elapsed: n
 }
 .markdown-message :deep(.video-citation:hover) { background: var(--surface-raised); }
 .markdown-message :deep(.video-citation:focus-visible) { outline: 2px solid var(--accent); }
+.markdown-message :deep(.web-citation-cluster) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .4em;
+  max-inline-size: 100%;
+  margin-inline-start: .35em;
+  vertical-align: middle;
+}
+/* A paragraph has its sources on a line of their own; list items and table cells keep them beside the text. */
+.markdown-message > :deep(p > .web-citation-cluster) { display: flex; margin: .45em 0 0; }
 .markdown-message :deep(.web-citation-group) {
   display: inline-flex;
   align-items: stretch;
   max-inline-size: min(13rem, calc(100% - .5em));
-  margin-inline: .28em .14em;
   vertical-align: middle;
   white-space: nowrap;
   font-size: .79em;
@@ -435,8 +438,7 @@ function wrapAnimatedText(textNode: Text, start: number, end: number, elapsed: n
 .markdown-message :deep(.web-citation:hover) { color: var(--text); }
 .markdown-message :deep(.web-citation-group:hover),
 .markdown-message :deep(.web-citation-group:focus-within) { background: var(--surface-raised); }
-.markdown-message :deep(.web-citation:focus-visible),
-.markdown-message :deep(.web-citation__details:focus-visible) {
+.markdown-message :deep(.web-citation:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
@@ -466,29 +468,6 @@ function wrapAnimatedText(textNode: Text, start: number, end: number, elapsed: n
 }
 .markdown-message :deep(.web-citation__icon--ready::before) { visibility: hidden; }
 .markdown-message :deep(.web-citation__icon--ready .web-citation__favicon) { visibility: visible; }
-.markdown-message :deep(.web-citation__details) {
-  display: none;
-  place-items: center;
-  flex: 0 0 26px;
-  min-block-size: 26px;
-  padding: 0;
-  border-radius: 0 var(--radius-inline) var(--radius-inline) 0;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-}
-.markdown-message :deep(.web-citation__details span) {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.15em;
-  block-size: 1.15em;
-  font-size: .88em;
-  font-weight: 650;
-}
-.markdown-message :deep(.web-citation__details span::before) { content: 'i'; }
-@media (any-pointer: coarse), (hover: none) {
-  .markdown-message :deep(.web-citation__details) { display: inline-grid; }
-}
 .web-citation-preview {
   position: fixed;
   z-index: 50;

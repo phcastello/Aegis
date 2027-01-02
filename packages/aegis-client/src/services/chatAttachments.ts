@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { clientEnvironment, type SharedAttachment } from './clientEnvironment';
 import { requestJson } from './aegisApi';
 
@@ -19,17 +21,41 @@ export interface DraftFile extends DraftAttachmentInfo {
   source: File | string;
   previewUrl?: string;
   upload?: Upload;
+  /** Natural size of a picked picture, read as soon as it is chosen so the sent bubble has its true proportion at once. */
+  width?: number;
+  height?: number;
 }
 export interface DraftLink extends DraftAttachmentInfo { kind: 'link'; url: string }
 export type DraftAttachment = DraftFile | DraftLink;
+
+// The model refuses a picture with a longer side (ChatUploadLimits.MaxImageSide on the server).
+export const MAX_IMAGE_SIDE = 8000;
+export function oversizedImage(file: DraftAttachment): string | null {
+  if (file.kind !== 'file' || !(Math.max(file.width ?? 0, file.height ?? 0) > MAX_IMAGE_SIDE)) return null;
+  return `${file.name} tem ${file.width} × ${file.height} pixels. O limite é ${MAX_IMAGE_SIDE} em cada lado. Corte a imagem em partes e anexe de novo.`;
+}
+
+export function measureImage(file: DraftFile, measured?: () => void): void {
+  if (typeof file.source === 'string' || !isImageType(file.type) || typeof Image === 'undefined') return;
+  const url = URL.createObjectURL(file.source);
+  const image = new Image();
+  image.onload = () => { file.width = image.naturalWidth; file.height = image.naturalHeight; URL.revokeObjectURL(url); measured?.(); };
+  image.onerror = () => URL.revokeObjectURL(url);
+  image.src = url;
+}
 
 export function pickedFile(source: File): DraftFile {
   return { kind: 'file', localId: ++nextDraftId, source, name: source.name, size: source.size, type: source.type || 'application/octet-stream' };
 }
 
+// The preview shown in the sent bubble: a shared Android file has only the small JPEG the native side made, not a Blob.
+export function sentPreviewUrl(file: DraftFile): string | undefined {
+  return typeof file.source === 'string' ? file.previewUrl : URL.createObjectURL(file.source);
+}
+
 export function sharedAttachmentFile(file: SharedAttachment): DraftFile {
   const previewUrl = file.previewUrl?.startsWith('data:image/jpeg;base64,') ? file.previewUrl : undefined;
-  return { kind: 'file', localId: ++nextDraftId, source: file.handle, name: file.fileName, size: file.sizeBytes, type: file.contentType, previewUrl };
+  return { kind: 'file', localId: ++nextDraftId, source: file.handle, name: file.fileName, size: file.sizeBytes, type: file.contentType, previewUrl, width: file.width, height: file.height };
 }
 
 export function attachmentLinkUrl(value: string): URL | null {
@@ -54,6 +80,8 @@ export function checkAttachmentLimits(files: readonly DraftAttachment[]): void {
     if (file.kind === 'link') continue;
     if (!Number.isSafeInteger(file.size) || file.size < 1) throw new Error(`O arquivo ${file.name} está vazio ou não pôde ser lido.`);
     if (file.size > MAX_ATTACHMENT_BYTES) throw new Error(`${file.name} excede 512 MiB por arquivo.`);
+    const oversized = oversizedImage(file);
+    if (oversized) throw new Error(oversized);
   }
 }
 
@@ -63,10 +91,12 @@ function ensureActive(signal: AbortSignal): void {
 
 const uploadPath = (id: string) => `/api/chat/uploads/${encodeURIComponent(id)}`;
 
-export function chatAttachmentUrl(messageId: string, attachmentId: string): string {
+export function chatAttachmentUrl(messageId: string, attachmentId: string, query = ''): string {
   const baseUrl = clientEnvironment().apiBaseUrl;
-  return `${baseUrl}/api/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return `${baseUrl}/api/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}${query}`;
 }
+export const isImageType = (type: string) => /^image\/(png|jpe?g|webp|gif|avif|bmp)$/i.test(type);
+
 
 async function startUpload(file: DraftFile, signal: AbortSignal): Promise<Upload> {
   const expiresAt = Date.now() + UPLOAD_LIFETIME;

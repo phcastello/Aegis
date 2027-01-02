@@ -136,6 +136,13 @@ class NodeHandsFreeConversationAudioTest {
         assertFalse("release_effect" in unavailable.operations)
     }
 
+    @Test fun nativeLeaseReportsModeAndRouteStagesInOrder() {
+        val stages = mutableListOf<String>()
+        val lease = checkNotNull(HandsFreeNativeAecLease.tryOpen(Port(), { false }, {}, stages::add))
+        assertEquals(listOf("playback_mode_ready", "playback_route_ready"), stages)
+        lease.close()
+    }
+
     @Test fun recorderCloseDoesNotChangeRoutingDuringPlaybackAndFullCloseIsIdempotent() {
         val port = Port()
         val lease = checkNotNull(HandsFreeNativeAecLease.tryOpen(port, { false }, {}))

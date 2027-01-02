@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Diagnostics.Metrics;
 using Aegis.Api.Controllers;
 using Microsoft.AspNetCore.Http;
@@ -5,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Aegis.Application.Chat;
 using Aegis.Application.Llm;
 using Aegis.Application.Memory;
@@ -15,6 +18,7 @@ using Aegis.Application.Runtime;
 using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
+using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Chat;
 using Aegis.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -188,6 +192,115 @@ public sealed class FinalSpeechSegmentTests
         Assert.Equal(answer, (await fixture.Db.ChatMessages.SingleAsync(x => x.Role == "assistant")).Content);
     }
 
+    [Fact]
+    public async Task ReplayingAProactiveMessageUsesItsConversationAndAllowsADictatedReply()
+    {
+        using var fixture = new Fixture();
+        var conversation = new Conversation("Aegis");
+        var notice = conversation.AddProactiveMessage("O prazo agora é amanhã às 17h.", DateTimeOffset.UtcNow);
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        var turnId = Guid.NewGuid();
+        var speechRequestId = Guid.NewGuid();
+
+        Assert.Null(fixture.Registry.Find(turnId));
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(turnId, speechRequestId, notice.Id));
+
+        var speech = Assert.Single(fixture.Speech.Requests);
+        Assert.Equal(turnId, speech.TurnId);
+        Assert.Equal(conversation.Id, speech.ConversationId);
+        Assert.Equal(notice.Content, speech.Text);
+        Assert.Equal(notice.Id, fixture.Registry.Find(turnId)?.AssistantMessageId);
+        Assert.True((await fixture.Db.ChatMessages.SingleAsync()).IsProactive);
+
+        fixture.Voice.CompleteSpeech(speechRequestId);
+        var reply = await fixture.Chat.SendMessageAsync(new SendMessageRequest { ConversationId = conversation.Id,
+            ReplyToMessageId = notice.Id, Content = "Qual é o horário?" });
+        Assert.Equal(conversation.Id, reply?.ConversationId);
+        Assert.Contains(Assert.Single(fixture.Model.Requests).Request.InputItems!, item =>
+            item.GetProperty("role").GetString() == "user" && item.GetProperty("content").ToString().Contains("avisoRespondido"));
+    }
+
+    [Theory]
+    [InlineData(true, true, "Pega o livro antes de sair.")]
+    [InlineData(true, false, "Lembrete: Pega o livro antes de sair.")]
+    [InlineData(false, true, "Lembrete: Pega o livro antes de sair.")]
+    public async Task SpeechSkipsTheFixedHeadingOnlyForSpokenReminders(bool proactive, bool reminderMetadata,
+        string expectedSpeech)
+    {
+        using var fixture = new Fixture();
+        const string savedText = "Lembrete: Pega o livro antes de sair.";
+        var conversation = new Conversation("Aegis");
+        var message = proactive
+            ? conversation.AddProactiveMessage(savedText, DateTimeOffset.UtcNow)
+            : conversation.AddMessage("assistant", savedText);
+        if (reminderMetadata)
+            message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
+            {
+                spokenReminder = new { reminderId = Guid.NewGuid(), Generation = 1, nodeId = Guid.NewGuid() }
+            }));
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), message.Id));
+
+        Assert.Equal(expectedSpeech, Assert.Single(fixture.Speech.Requests).Text);
+        Assert.Equal(savedText, (await fixture.Db.ChatMessages.SingleAsync()).Content);
+    }
+
+    [Fact]
+    public async Task ReplayingSavedMessageKeepsTheAnswerInProgressAndCancelsOnlyItsOwnSpeech()
+    {
+        using var fixture = new Fixture();
+        var conversation = new Conversation("Aegis");
+        var saved = conversation.AddMessage("assistant", "Mensagem salva.");
+        fixture.Db.Conversations.Add(conversation);
+        await fixture.Db.SaveChangesAsync();
+        var answer = fixture.Registry.Register(Guid.NewGuid(), conversation.Id);
+        var speechRequestId = Guid.NewGuid();
+
+        await using var audio = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), speechRequestId, saved.Id));
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+
+        await fixture.Voice.CancelSpeechAsync(speechRequestId);
+        Assert.True(fixture.Registry.IsCurrent(conversation.Id, answer.TurnId));
+        Assert.False(answer.Cancellation.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ReplyToNoticeRejectsMissingDestinationOrdinaryMessagesAndInvalidConversationsBeforeSending()
+    {
+        using var fixture = new Fixture();
+        var source = new Conversation("Aegis");
+        var other = new Conversation("Outra conversa");
+        var deleted = new Conversation("Conversa excluída");
+        var notice = source.AddProactiveMessage("O prazo mudou.", DateTimeOffset.UtcNow);
+        var reply = source.AddMessage("assistant", "Uma resposta comum.");
+        var hiddenNotice = deleted.AddProactiveMessage("Aviso anterior.", DateTimeOffset.UtcNow);
+        deleted.Delete();
+        fixture.Db.Conversations.AddRange(source, other, deleted);
+        await fixture.Db.SaveChangesAsync();
+
+        foreach (var invalid in new[] { (ConversationId: (Guid?)null, MessageId: notice.Id),
+            (ConversationId: (Guid?)other.Id, MessageId: notice.Id), (ConversationId: (Guid?)source.Id, MessageId: reply.Id),
+            (ConversationId: (Guid?)deleted.Id, MessageId: hiddenNotice.Id) })
+        {
+            var request = new SendMessageRequest { TurnId = Guid.NewGuid(), ConversationId = invalid.ConversationId,
+                ReplyToMessageId = invalid.MessageId, Content = "Quando?" };
+            var controller = new ChatController(fixture.Chat, fixture.Voice, NullLogger<ChatController>.Instance)
+            { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+            await using var body = new MemoryStream();
+            controller.Response.Body = body;
+            await controller.StreamMessage(request, default);
+            Assert.Equal(StatusCodes.Status400BadRequest, controller.Response.StatusCode);
+            Assert.Contains("invalid_message_reply", System.Text.Encoding.UTF8.GetString(body.ToArray()));
+            Assert.IsType<BadRequestObjectResult>((await controller.SendMessage(request, default)).Result);
+        }
+        Assert.Empty(fixture.Model.Requests);
+        Assert.Equal(3, await fixture.Db.ChatMessages.CountAsync());
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -258,6 +371,61 @@ public sealed class FinalSpeechSegmentTests
         Assert.Equal(evidence.Sources.ToArray(), message.WebResearch!.Sources.ToArray());
         Assert.Equal(evidence.Citations.ToArray(), message.WebResearch.Citations.ToArray());
         Assert.Null(Assert.Single(conversation.Messages.Where(item => item.Role == "user")).WebResearch);
+    }
+
+    [Fact]
+    public async Task AnswerHeldAtZeroVolumeIsDescribedToTheModelAsNotHeard()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var initial = new List<ChatStreamEvent>();
+        await foreach (var item in fixture.Chat.StreamMessageAsync(fixture.Request())) initial.Add(item);
+        var first = initial.Single(x => x.Type == "final_segment" && x.Sequence == 0);
+        var pointer = new VoicePlaybackInterruption(first.TurnId!.Value, first.AssistantMessageId!.Value,
+            first.SegmentId!.Value, 0, 0, null);
+        var request = new SendMessageRequest
+        {
+            TurnId = Guid.NewGuid(), ConversationId = first.ConversationId, Origin = "hands_free",
+            VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, Content = "O que você falou?",
+            InterruptedPlayback = pointer
+        };
+        await foreach (var _ in fixture.Chat.StreamMessageAsync(request)) { }
+        var context = fixture.Model.Requests[1].Request.InputItems!
+            .Select(x => x.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+                ? content.GetString() : null).Single(x => x?.Contains("milissegundosOuvidosNoTrecho") == true)!;
+        Assert.Contains("\"unidadesIntegralmenteOuvidas\":0", context);
+        Assert.Contains("\"milissegundosOuvidosNoTrecho\":0", context);
+        Assert.Contains("\"trechoIntegralmenteOuvido\":false", context);
+    }
+
+    [Fact]
+    public async Task UnheardAnswerRecordedInItsConversationReachesTheModelOnTheOrdinaryPath()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var initial = new List<ChatStreamEvent>();
+        await foreach (var item in fixture.Chat.StreamMessageAsync(fixture.Request())) initial.Add(item);
+        var first = initial.Single(x => x.Type == "final_segment" && x.Sequence == 0);
+        var pointer = new VoicePlaybackInterruption(first.TurnId!.Value, first.AssistantMessageId!.Value,
+            first.SegmentId!.Value, 0, 0, null);
+        // Another conversation, or a message that is not part of the answer, never records anything.
+        Assert.False(await fixture.Chat.RecordUnheardPlaybackAsync(Guid.NewGuid(), pointer));
+        Assert.False(await fixture.Chat.RecordUnheardPlaybackAsync(first.ConversationId!.Value,
+            pointer with { AssistantMessageId = Guid.NewGuid() }));
+        Assert.True(await fixture.Chat.RecordUnheardPlaybackAsync(first.ConversationId!.Value, pointer));
+        // The next ordinary turn of that conversation carries no pointer at all.
+        var request = new SendMessageRequest
+        {
+            TurnId = Guid.NewGuid(), ConversationId = first.ConversationId, Origin = "hands_free",
+            VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, Content = "O que você falou?"
+        };
+        await foreach (var _ in fixture.Chat.StreamMessageAsync(request)) { }
+        var context = fixture.Model.Requests[1].Request.InputItems!
+            .Select(x => x.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
+                ? content.GetString() : null).Single(x => x?.Contains("milissegundosOuvidosNoTrecho") == true)!;
+        Assert.Contains("\"unidadesIntegralmenteOuvidas\":0", context);
+        Assert.Contains("\"trechoIntegralmenteOuvido\":false", context);
+        Assert.Contains("volume zerado", context);
     }
 
     [Fact]
@@ -429,6 +597,131 @@ public sealed class FinalSpeechSegmentTests
         if (handsFree) Assert.Contains("memory_search", fixture.Model.Requests[0].Request.InputItems!.Last().GetRawText());
     }
 
+    [Fact]
+    public async Task LatencyDetailAddsStageTimingsOnlyToTheDoneEvent()
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        var text = await StreamOverHttp(fixture.Chat, fixture.Voice, fixture.Request(), "1");
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(lines, line => line.Contains("\"type\":\"done\""));
+        using var done = JsonDocument.Parse(lines[^1]);
+        Assert.Equal("done", done.RootElement.GetProperty("type").GetString());
+        var stages = LatencyStages(done.RootElement);
+        Assert.InRange(stages.Count, 1, 64);
+        Assert.All(stages, stage => Assert.Matches("^[a-z][a-z_.]{0,47}$", stage.Name));
+        Assert.Equal(stages.Count, stages.Select(stage => stage.Name).Distinct().Count());
+        var ordered = new[] { "chat.enter", "chat.prepare", "model.request_start", "chat.final_segment" }
+            .Select(name => stages.Single(stage => stage.Name == name)).ToList();
+        Assert.All(ordered, stage => Assert.True(stage.N >= 1));
+        for (var i = 1; i < ordered.Count; i++) Assert.True(ordered[i - 1].EndMs <= ordered[i].EndMs);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task TypedAnnouncementIsSavedAndSpokenBeforeTheToolsAndTheEndSpeaksOnlyTheRest(bool speakAnnouncement, bool announcementWasSpoken)
+    {
+        using var fixture = new Fixture();
+        var tool = new ProbeTool();
+        var chat = fixture.CreateChat(tool: tool);
+        fixture.Model.TypedAnnouncement = "Vou conferir isso agora.";
+        fixture.Model.ToolCall = new("probe-1", tool.Name, JsonSerializer.SerializeToElement(new { }));
+        var request = new SendMessageRequest { TurnId = Guid.NewGuid(), Content = "Confira.", SpeakAnnouncement = speakAnnouncement };
+        var events = new List<ChatStreamEvent>();
+        await foreach (var item in chat.StreamMessageAsync(request))
+        {
+            events.Add(item);
+            if (item.Type != "announcement") continue;
+            // The announcement is a saved message of its own at this point, while the tool has not answered yet.
+            Assert.Equal(1, fixture.Model.Requests.Count);
+            Assert.Equal("Vou conferir isso agora.", (await fixture.Db.GetChatMessageAsync(item.AssistantMessageId!.Value, CancellationToken.None))!.Content);
+            if (announcementWasSpoken)
+            {
+                await using var playback = await fixture.Voice.StartSpeechAsync(new(Guid.NewGuid(), Guid.NewGuid(), item.AssistantMessageId!.Value));
+                Assert.Equal("Vou conferir isso agora.", fixture.Speech.Requests[^1].Text.Trim());
+            }
+        }
+
+        Assert.Equal(speakAnnouncement, events.Any(e => e.Type == "announcement"));
+        var done = events.Single(e => e.Type == "done");
+        var saved = (await fixture.Db.GetChatMessageAsync(done.AssistantMessageId!.Value, CancellationToken.None))!;
+        Assert.Equal("Vou conferir isso agora.\n\nResultado final.", saved.Content);
+        if (speakAnnouncement) Assert.Equal(saved.Id, events.Single(e => e.Type == "announcement").AssistantMessageId);
+        Assert.Equal(1, fixture.Db.ChatMessages.Count(m => m.Role == "assistant"));
+
+        await using var end = await fixture.Voice.StartSpeechAsync(new(request.TurnId!.Value, Guid.NewGuid(), saved.Id));
+        var endText = fixture.Speech.Requests[^1].Text;
+        if (announcementWasSpoken) { Assert.Equal("Resultado final.", endText.Trim()); }
+        else Assert.Contains("Vou conferir isso agora.", endText);
+    }
+
+    [Fact]
+    public async Task ToolNamesStayOutOfTheLatencyReport()
+    {
+        using var fixture = new Fixture();
+        var tool = new ProbeTool();
+        var chat = fixture.CreateChat(tool: tool);
+        fixture.Model.ToolCall = new("probe-1", tool.Name, JsonSerializer.SerializeToElement(new { }));
+        fixture.Model.Release.TrySetResult();
+        var text = await StreamOverHttp(chat, fixture.Voice, fixture.Request(), "1");
+        Assert.Equal(2, fixture.Model.Requests.Count);
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using var done = JsonDocument.Parse(lines[^1]);
+        Assert.Equal("done", done.RootElement.GetProperty("type").GetString());
+        Assert.DoesNotContain(tool.Name, done.RootElement.GetProperty("latency").GetRawText());
+        var tools = LatencyStages(done.RootElement).Where(stage => stage.Name == "tool").ToList();
+        Assert.Single(tools);
+        Assert.True(tools[0].N >= 1);
+    }
+
+    [Fact]
+    public async Task WithoutTheDetailHeaderTheStreamIsUnchanged()
+    {
+        var plain = await RunScriptedVoiceTurn(null);
+        var other = await RunScriptedVoiceTurn("0");
+        Assert.DoesNotContain("latency", plain);
+        Assert.DoesNotContain("latency", other);
+        // Only the generated turn, message and conversation ids differ between runs.
+        Assert.Equal(
+            Regex.Replace(plain, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<guid>"),
+            Regex.Replace(other, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<guid>"));
+    }
+
+    private static async Task<string> RunScriptedVoiceTurn(string? latencyDetail)
+    {
+        using var fixture = new Fixture();
+        fixture.Model.Release.TrySetResult();
+        return await StreamOverHttp(fixture.Chat, fixture.Voice, fixture.Request(), latencyDetail);
+    }
+
+    private static async Task<string> StreamOverHttp(ChatService chat, VoiceService voice, SendMessageRequest request, string? latencyDetail)
+    {
+        var controller = new ChatController(chat, voice, NullLogger<ChatController>.Instance)
+        { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        if (latencyDetail is not null) controller.Request.Headers["X-Aegis-Latency-Detail"] = latencyDetail;
+        await using var body = new MemoryStream();
+        controller.Response.Body = body;
+        await controller.StreamMessage(request, default);
+        return System.Text.Encoding.UTF8.GetString(body.ToArray());
+    }
+
+    private static List<(string Name, int EndMs, int N)> LatencyStages(JsonElement done) =>
+        done.GetProperty("latency").GetProperty("stages").EnumerateArray()
+            .Select(stage => (Name: stage.GetProperty("stage").GetString()!, EndMs: stage.GetProperty("endMs").GetInt32(),
+                N: stage.GetProperty("n").GetInt32()))
+            .ToList();
+
+    private sealed class ProbeTool : IAegisTool
+    {
+        public string Name => "zz_latency_probe_tool";
+        public string Description => "Leitura sintética";
+        public JsonElement ParametersSchema => JsonSerializer.SerializeToElement(new { type = "object" });
+        public Task<AegisToolResult> ExecuteAsync(JsonElement arguments, ToolExecutionContext context, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AegisToolResult(true, "{}"));
+    }
+
     private sealed class Fixture : IDisposable
     {
         public AegisDbContext Db { get; } = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -448,8 +741,8 @@ public sealed class FinalSpeechSegmentTests
             Chat = CreateChat();
         }
         public ChatService CreateChat(MemoryHybridRetriever? hybrid = null, MemoryAutomaticOptions? automatic = null,
-            WebSearchOptions? webSearch = null, IResearchDelegationQueue? researchQueue = null) => new(Db, new PromptBuilder(new Runtime()),
-            new AegisToolLoop(Model, new AegisToolRegistry([]), NullLogger<AegisToolLoop>.Instance, Metrics, webSearch), titles, Registry, Voice,
+            WebSearchOptions? webSearch = null, IResearchDelegationQueue? researchQueue = null, IAegisTool? tool = null) => new(Db, new PromptBuilder(new Runtime()),
+            new AegisToolLoop(Model, new AegisToolRegistry(tool is null ? new IAegisTool[] { } : new[] { tool }), NullLogger<AegisToolLoop>.Instance, Metrics, webSearch), titles, Registry, Voice,
             hybrid: hybrid, automaticMemory: automatic, researchQueue: researchQueue);
         public SendMessageRequest Request(bool includeProgress = false) => new() { TurnId = Guid.NewGuid(), Content = "Como vai?", Origin = "hands_free", VoiceSessionId = Guid.NewGuid(), VoiceSegments = true, IncludeWebResearchSources = includeProgress };
         public void Dispose() { Db.Dispose(); Registry.Dispose(); Metrics.Dispose(); }
@@ -484,11 +777,35 @@ public sealed class FinalSpeechSegmentTests
         public IReadOnlyList<JsonElement> ResearchOutputs { get; set; } = [];
         public ModelToolCall? ResearchDelegation { get; set; }
         private static readonly LlmRequestAuditData Audit = new("test", "test", true, 1, "{}", 200, "{}", null, null);
+        public ModelToolCall? ToolCall { get; set; }
+        public string? TypedAnnouncement { get; set; }
         public Task<ModelToolResponse> RespondWithToolsAsync(ModelToolRequest request, CancellationToken cancellationToken = default)
         { Requests.Add(request); return Task.FromResult(new ModelToolResponse(Answer, "test", "test", ModelPurpose.Chat, [], ResearchOutputs, null, null, Audit)); }
         public async IAsyncEnumerable<ModelToolStreamChunk> RespondWithToolsStreamAsync(ModelToolRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+            // Stands in for the provider client, which writes this mark when its request starts.
+            TurnLatencyProfile.Mark("model.request_start");
+            if (TypedAnnouncement is { } typed)
+            {
+                // Typed answer: some text, then a tool, then the rest.
+                if (Requests.Count == 1)
+                {
+                    yield return new(typed, false, [], []);
+                    yield return new(null, true, [ToolCall!], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                else
+                {
+                    yield return new("Resultado final.", false, [], []);
+                    yield return new(null, true, [], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                }
+                yield break;
+            }
+            if (ToolCall is { } call && Requests.Count == 1)
+            {
+                yield return new(null, true, [call], [], Provider: "test", Model: "test", Purpose: ModelPurpose.Chat, AuditData: Audit);
+                yield break;
+            }
             if (ResearchDelegation is { } delegated)
             {
                 Assert.Contains(request.Tools, tool => tool.Name == delegated.Name);

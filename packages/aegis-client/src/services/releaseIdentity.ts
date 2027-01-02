@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 /** Editorial identity belongs to a release family; the caller owns its runtime/build version. */
 export function getReleaseIdentity(value?: string | null) {
   const version = value?.trim().replace(/^v/, '') ?? '';
@@ -8,6 +10,7 @@ export function getReleaseIdentity(value?: string | null) {
     '0.7': { codename: "It's Not Stalking. It's a Feature.", tagline: "You're terrible at hiding." },
     '0.8': { codename: 'I Miss the Peace and Quiet', tagline: null },
     '0.9': { codename: 'Thinking Outside', tagline: null },
+    '0.10': { codename: 'Glad You Didn’t Ask', tagline: null },
   };
   const identity = family ? identities[family] : undefined;
   return {

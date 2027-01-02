@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 # Isolated CPU whisper.cpp binding, multilingual Tiny Q5_1 and Silero VAD.
 set -euo pipefail
 whisper_root="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/aegis-wakeword-poc/comparison}"

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // API 26 Settings.Secure maps mode changes to provider-list updates in its Java
 // wrapper. The settings shell command bypasses that wrapper.
 const setting = (run, name) => run(['shell','settings','get','secure',name]).replace(/\r?\n$/, '');

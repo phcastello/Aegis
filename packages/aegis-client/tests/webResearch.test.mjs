@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import MarkdownIt from 'markdown-it';
@@ -18,20 +20,19 @@ test('older messages preserve exactly the original Markdown rendering', () => {
   }
 });
 
-test('plain text gets multiple clickable sources at their actual UTF-16 boundary, preserving Unicode', () => {
-  const content = '🎵 A primeira afirmação. A segunda afirmação. A terceira.';
+test('the sources of a paragraph are gathered at its end, one per site, and the text reads without interruptions', () => {
+  const other = 'https://other.test/three';
+  const content = '🎵 A primeira afirmação. A segunda afirmação. A terceira.\n\nOutro parágrafo.';
   const research = { sources: [{ url: url1, title: 'Fonte A', siteName: 'Portal A', kind: 'opened' }, { url: url2, kind: 'consulted' }],
-    citations: [citation(url2, content, 'segunda afirmação.'), citation(url1, content, 'primeira afirmação.')] };
+    citations: [citation(other, content, 'segunda afirmação.'), citation(url2, content, 'A terceira.'), citation(url1, content, 'primeira afirmação.'),
+      citation(other, content, 'Outro parágrafo.')] };
   const result = renderWebResearchMarkdown(markdown, content, research);
-  assert.match(result.html, /primeira afirmação\.<span class="web-citation-group" data-citation-index="0"><a href="https:\/\/example\.test\/one"[^>]*>.*?<\/button><\/span> A segunda/);
-  assert.match(result.html, /segunda afirmação\.<span class="web-citation-group" data-citation-index="1"><a href="https:\/\/example\.test\/two"[^>]*>.*?<\/button><\/span> A terceira/);
-  assert.deepEqual(result.inlineCitations.map(({ url, siteName, title }) => [url, siteName, title]),
-    [[url1, 'Portal A', 'Fonte A'], [url2, 'Example', 'example.test/two']]);
+  assert.match(result.html, /<p>🎵 A primeira afirmação\. A segunda afirmação\. A terceira\.<span class="web-citation-cluster">/);
+  assert.match(result.html, /<p>Outro parágrafo\.<span class="web-citation-cluster">/);
+  assert.deepEqual(result.inlineCitations.map(source => source.url), [url1, other, other], 'the second page of the same site is not repeated in the paragraph');
+  assert.equal(result.sources.length, 3, 'every page stays in the sources action');
   assert.match(result.html, /class="web-citation__label">Portal A<\/span>/);
-  assert.match(result.html, /class="web-citation__label">Example<\/span>/);
-  assert.equal(result.sources.length, 2);
-  assert.equal(result.sources[0].kind, 'opened');
-  assert.match(result.html, /🎵 A primeira afirmação/);
+  assert.doesNotMatch(result.html, /<button/, 'no information button beside the link');
 });
 
 test('formatted Markdown retains markup and avoids nested anchors for source spans crossing existing links', () => {
@@ -40,8 +41,8 @@ test('formatted Markdown retains markup and avoids nested anchors for source spa
     sources: [], citations: [citation(url1, content, 'link existente'), citation(url2, content, 'explicação.')]
   });
   assert.match(result.html, /<strong>Texto forte<\/strong>/);
-  assert.match(result.html, /<a href="https:\/\/a\.test\/">link existente<\/a>\.<span class="web-citation-group"[^>]+><a href="https:\/\/example\.test\/one"/);
-  assert.match(result.html, /<code>código<\/code> e explicação\.<span class="web-citation-group"[^>]+><a href="https:\/\/example\.test\/two"/);
+  assert.match(result.html, /<a href="https:\/\/a\.test\/">link existente<\/a>\.<span class="web-citation-cluster"><span class="web-citation-group"[^>]+><a href="https:\/\/example\.test\/one"/);
+  assert.match(result.html, /<code>código<\/code> e explicação\.<span class="web-citation-cluster"><span class="web-citation-group"[^>]+><a href="https:\/\/example\.test\/two"/);
   assert.equal(result.sources.length, 2);
 });
 
@@ -105,10 +106,9 @@ test('only whole parenthesized links with cited URLs become badges, without dupl
   const content = `**Afirmação.** ([Uma fonte](${url1})) Outra frase (${url2}). (observação) ([interno](https://unrelated.test/)) (mais [contexto](${url1})).`;
   const research = { sources: [], citations: [citation(url1, content, 'Afirmação.'), citation(url2, content, 'Outra frase')] };
   const result = renderWebResearchMarkdown(markdown, content, research);
-  assert.equal(result.inlineCitations.length, 2);
-  assert.deepEqual(result.inlineCitations.map(source => source.url), [url1, url2]);
-  assert.match(result.html, /<strong>Afirmação\.<\/strong> <span class="web-citation-group"/);
-  assert.match(result.html, /Outra frase <span class="web-citation-group"/);
+  assert.deepEqual(result.inlineCitations.map(source => source.url), [url1]);
+  assert.match(result.html, /<strong>Afirmação\.<\/strong> Outra frase\. \(observação\)/);
+  assert.match(result.html, /\)\.<span class="web-citation-cluster"><span class="web-citation-group"/);
   assert.doesNotMatch(result.html, /Uma fonte|\(<span class="web-citation-group"/);
   assert.match(result.html, /\(observação\) \(<a href="https:\/\/unrelated\.test\/">interno<\/a>\)/);
   assert.match(result.html, /\(mais <a href="https:\/\/example\.test\/one">contexto<\/a>\)/);
@@ -121,7 +121,7 @@ test('evidenced parenthesized links can be rendered even when sources have no of
     sources: [{ url: url1, kind: 'opened', cited: true }, { url: url2, kind: 'consulted' }], citations: []
   });
   assert.deepEqual(result.inlineCitations.map(source => source.url), [url1]);
-  assert.match(result.html, /Uma afirmação <span class="web-citation-group"/);
+  assert.match(result.html, /<p>Uma afirmação outra \( <a/);
   assert.match(result.html, /outra \( <a href="https:\/\/example\.test\/two">Referência<\/a> \)\./);
 });
 
@@ -136,7 +136,7 @@ test('tables render exact cited links and leave a bare domain pointing to its or
     sources: [{ url, kind: 'opened', cited: true }], citations: []
   });
   assert.deepEqual(result.inlineCitations.map(source => source.url), [url]);
-  assert.match(result.html, /<td>Informação <span class="web-citation-group"/);
+  assert.match(result.html, /<td>Informação<span class="web-citation-cluster"><span class="web-citation-group"/);
   assert.match(result.html, /<td>Endereço \(<a href="http:\/\/example\.org">example\.org<\/a>\)<\/td>/);
 });
 
@@ -157,7 +157,7 @@ test('table citation ranges use the matching cell, retaining overlapping ranges 
     ]
   });
   assert.deepEqual(result.inlineCitations.map(source => source.url), [url1]);
-  assert.match(result.html, /<td>Mesmo trecho\.<\/td>\s*<td>Mesmo trecho\.<span class="web-citation-group"/);
+  assert.match(result.html, /<td>Mesmo trecho\.<\/td>\s*<td>Mesmo trecho\.<span class="web-citation-cluster"><span class="web-citation-group"/);
   assert.equal(result.sources.length, 3);
 });
 

@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Return an inspection-only view of the program, without user-controlled literals or names."""
 
 import io

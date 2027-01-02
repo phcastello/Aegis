@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import assert from 'node:assert/strict';
 import { test, afterEach } from 'node:test';
 import { mockIPC, clearMocks } from '@tauri-apps/api/mocks';
@@ -5,7 +7,7 @@ import { checkUpdate } from '../.test-build/services/updates.js';
 afterEach(() => { if (globalThis.window) clearMocks(); });
 import { validateWindowsUpdate, compareUpdateVersions } from '../.test-build/services/updateMetadata.js';
 import { useUpdates } from '../.test-build/composables/useUpdates.js';
-import { updateFailure } from '../.test-build/services/updateDiagnostics.js';
+import { updateFailure, attemptSeconds, attemptLabel, traceLines } from '../.test-build/services/updateDiagnostics.js';
 
 test('automatic update checks are coalesced and do not interrupt chat on no update/network failure', async () => {
   for (const check of [async () => null, async () => { throw new Error('offline'); }]) {
@@ -268,4 +270,185 @@ test('a Windows installer launch failure can retry the same verified download', 
   await state.install(); assert.equal(state.state.value, 'opened');
   assert.equal(downloads, 1); assert.equal(attempts, 2);
   await update.dispose();
+});
+
+test('Fedora checks on launch, downloads on demand and installs verified bytes only on separate confirmation', async () => {
+  globalThis.window = { crypto: globalThis.crypto };
+  const calls = [];
+  const failures = ['update_install_cancelled', 'update_authorization_failed'];
+  const metadata = { updateRid: 17, version: '0.10.0-unstable.4', sourceCommit: 'a'.repeat(40), publishedAt: '2026-11-29T12:00:00Z' };
+  mockIPC((command, args) => {
+    calls.push(command);
+    if (command === 'check_linux_update') {
+      assert.deepEqual(args ?? {}, {});
+      return metadata;
+    }
+    if (command === 'prepare_linux_update') {
+      assert.equal(args.updateRid, 17);
+      args.onProgress.onmessage({ received: 8, total: 10 });
+      return 31;
+    }
+    if (command === 'install_linux_update') {
+      assert.deepEqual(args, { updateRid: 17, bytesRid: 31 });
+      if (failures.length) throw failures.shift();
+      return;
+    }
+    assert.fail(`Unexpected native command: ${command}`);
+  });
+  const state = useUpdates(() => checkUpdate({ platform: 'linux', version: '0.10.0-unstable.3', backendUrl: null }));
+  await state.start();
+  assert.deepEqual(calls, ['check_linux_update']);
+  assert.equal(state.update.value.kind, 'rpm');
+  assert.equal(state.update.value.sourceCommit, metadata.sourceCommit);
+  await assert.rejects(() => state.update.value.install(), /update_archive_invalid/);
+  await state.install();
+  assert.deepEqual(calls, ['check_linux_update', 'prepare_linux_update']);
+  assert.equal(state.progress.value, 80);
+  assert.equal(state.state.value, 'ready');
+  for (const code of ['update_install_cancelled', 'update_authorization_failed']) {
+    await state.install();
+    assert.equal(state.state.value, 'error');
+    assert.equal(state.readyToInstall.value, true);
+    assert.deepEqual(state.diagnostic.value, updateFailure(code, 'install_permission'));
+  }
+  await Promise.all([state.install(), state.install()]);
+  assert.equal(state.state.value, 'restarting');
+  assert.equal(state.busy.value, true);
+  await state.start(true);
+  assert.deepEqual(calls, [
+    'check_linux_update', 'prepare_linux_update',
+    'install_linux_update', 'install_linux_update', 'install_linux_update',
+  ]);
+});
+
+const apkUpdate = (answers, calls = { restart: 0 }) => ({ version: '0.10.0-unstable.44', kind: 'apk',
+  async install() { return { status: 'installer_opened' }; },
+  async status() { return answers.length > 1 ? answers.shift() : answers[0]; },
+  async restart() { calls.restart++; } });
+const attempt = (status, code = '') => ({ status, code, startedAt: 1, committedAt: 2, pendingAt: 0, confirmedAt: 0, endedAt: 0 });
+const waitFor = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 5)); };
+
+test('the page follows what Android says and shows plain words for each failure', async () => {
+  for (const [status, code, state, text] of [
+    ['cancelled', 'update_install_cancelled', 'error', /cancelada/],
+    ['failed', 'update_android_6', 'error', /espaço/],
+    ['failed', 'update_android_2', 'error', /bloqueou/],
+    ['no_answer', 'update_no_answer', 'stalled', /Feche a Aegis/],
+  ]) {
+    const calls = { restart: 0 };
+    const updates = useUpdates(async () => apkUpdate([attempt('waiting_user'), attempt(status, code)], calls), 5);
+    await updates.start(true); await updates.install();
+    assert.equal(updates.state.value, 'opened');
+    await waitFor(() => updates.state.value !== 'opened');
+    assert.equal(updates.state.value, state); assert.match(updates.error.value, text); assert.equal(updates.diagnostic.value.code, code);
+    if (state === 'stalled') { await updates.restartApp(); assert.equal(calls.restart, 1); }
+  }
+});
+
+test('the page says what is happening while Android works and keeps the last attempt', async () => {
+  const updates = useUpdates(async () => apkUpdate([attempt('waiting_user'), attempt('installing')]), 5);
+  await updates.start(true); await updates.install();
+  await waitFor(() => updates.step.value === 'installing');
+  assert.equal(updates.step.value, 'installing'); assert.equal(updates.state.value, 'opened');
+  assert.equal(updates.lastAttempt.value.status, 'installing');
+  updates.dismiss();
+});
+
+test('a second tap while the installer is open starts nothing', async () => {
+  let installs = 0;
+  const updates = useUpdates(async () => ({ ...apkUpdate([attempt('waiting_user')]), async install() { installs++; await new Promise((r) => setTimeout(r, 20)); return { status: 'installer_opened' }; } }), 5);
+  await updates.start(true);
+  await Promise.all([updates.install(), updates.install()]);
+  assert.equal(installs, 1);
+  updates.dismiss();
+});
+
+test('the installer screen is the first route; after a failure, silence or an unfinished return the other way is offered, with the browser link', async () => {
+  for (const [status, code, state, route, other] of [['failed', 'update_android_2', 'error', 'installer', 'session'], ['no_answer', 'update_no_answer', 'stalled', 'installer', 'session'], ['not_finished', 'update_installer_returned', 'stalled', 'installer', 'session'], ['failed', 'update_android_2', 'error', 'session', 'installer']]) {
+    const routes = [];
+    const base = apkUpdate([attempt('handed_off'), { ...attempt(status, code), route, returns: [40], target: 9 }]);
+    const updates = useUpdates(async () => ({ ...base, versionCode: 9, url: 'https://example.test/a.apk', async install(_p, requested) { routes.push(requested); return { status: 'installer_opened', route: requested }; } }), 5);
+    await updates.start(true); await updates.install();
+    assert.equal(updates.installerOffered.value, false);
+    await waitFor(() => updates.state.value === state);
+    assert.equal(updates.installerOffered.value, true); assert.equal(updates.otherRoute.value, other);
+    // Coming back without the install is not called a failure.
+    if (status === 'not_finished') assert.match(updates.error.value, /ainda não terminou/);
+    assert.equal(updates.browserUrl.value, 'https://example.test/a.apk');
+    await updates.install(updates.otherRoute.value); assert.deepEqual(routes, ['installer', other]); assert.equal(updates.state.value, 'opened');
+    updates.dismiss();
+  }
+  const bad = useUpdates(async () => ({ ...apkUpdate([attempt('failed', 'update_download_failed')]), async install() { return { status: 'failed', phase: 'download', code: 'update_download_failed' }; } }), 5);
+  await bad.start(true); await bad.install();
+  assert.equal(bad.installerOffered.value, false); assert.equal(bad.browserUrl.value, null);
+});
+
+test('the last attempt is read even when no update is available', async () => {
+  const last = { ...attempt('failed', 'update_android_6'), route: 'installer', android: 6 };
+  const updates = useUpdates(async () => null, 5, async () => last);
+  await updates.start(true);
+  assert.equal(updates.update.value, null); assert.deepEqual(updates.lastAttempt.value, last);
+  const failing = useUpdates(async () => { throw new Error('update_timeout'); }, 5, async () => last);
+  await failing.start(true);
+  assert.equal(failing.lastAttempt.value.code, 'update_android_6');
+});
+
+test('a success is timed from the hand-over to Android, and a return without install says it has not finished', () => {
+  assert.equal(attemptSeconds({ status: 'success', startedAt: 1000, committedAt: 21000, endedAt: 141000 }), 120);
+  assert.equal(attemptSeconds({ status: 'failed', startedAt: 1000, committedAt: 21000, endedAt: 141000 }), 140);
+  assert.equal(attemptLabel('not_finished'), 'ainda não terminou');
+  assert.match(updateFailure('update_installer_returned', 'installer_launch').message, /ainda não terminou/);
+});
+
+test('"Tentar de novo" opens the installer again on the same file, with no restart, after a return or after 60 s in front', async () => {
+  for (const handedOffFor of [null, 61000]) {
+    const routes = []; const calls = { restart: 0 };
+    const answer = handedOffFor ? { ...attempt('handed_off'), route: 'installer', committedAt: Date.now() - handedOffFor } : { ...attempt('not_finished', 'update_installer_returned'), route: 'installer', returns: [40] };
+    const base = apkUpdate([attempt('handed_off'), answer], calls);
+    const updates = useUpdates(async () => ({ ...base, async install(_p, requested) { routes.push(requested); return { status: 'installer_opened' }; } }), 5);
+    await updates.start(true); await updates.install();
+    await waitFor(() => updates.state.value === 'stalled');
+    assert.equal(updates.state.value, 'stalled'); assert.equal(updates.retryOffered.value, true);
+    await updates.install('installer');
+    assert.deepEqual(routes, ['installer', 'installer']); assert.equal(calls.restart, 0); assert.equal(updates.state.value, 'opened');
+    updates.dismiss();
+  }
+  // Not before 60 s, and never offered by itself while the app is hidden.
+  const early = useUpdates(async () => apkUpdate([{ ...attempt('handed_off'), committedAt: Date.now() - 5000 }]), 5);
+  await early.start(true); await early.install(); await new Promise((r) => setTimeout(r, 40));
+  assert.equal(early.state.value, 'opened'); assert.equal(early.retryOffered.value, false);
+  early.dismiss();
+  globalThis.document = { visibilityState: 'hidden' };
+  try {
+    const hidden = useUpdates(async () => apkUpdate([{ ...attempt('handed_off'), committedAt: Date.now() - 90000 }]), 5);
+    await hidden.start(true); await hidden.install(); await new Promise((r) => setTimeout(r, 40));
+    assert.equal(hidden.state.value, 'opened'); hidden.dismiss();
+  } finally { delete globalThis.document; }
+});
+
+test('the record of the installation is read in plain Portuguese with seconds since the hand-over', () => {
+  const lines = traceLines([[1000, 'handover', ''], [1000, 'verifier_timeout', 'unreadable'], [2500, 'apk_opened', ''], [4000, 'session_created', '1'],
+    [31000, 'check_30', '1,90'], [61000, 'check_60', '0,-1'], [90000, 'process_start', '']]);
+  assert.deepEqual(lines.slice(0, 1), ['0 s: Arquivo entregue ao instalador do Android']);
+  assert.match(lines[1], /não deixa ler/); assert.equal(lines[2], '2 s: O instalador abriu o arquivo');
+  assert.match(lines[3], /^3 s: Sessão 1 criada/); assert.match(lines[4], /^30 s: Conferência aos 30 s: 1 sessão.*90%/);
+  assert.match(lines[5], /nenhuma sessão/); assert.match(lines[6], /^89 s: A Aegis iniciou um processo novo/);
+  assert.deepEqual(traceLines(undefined), []);
+});
+
+test('the record of the steps keeps arriving while the update is stalled, and stops after the last check', async () => {
+  let asked = 0; let committedAt = Date.now() - 61000;
+  const base = apkUpdate([attempt('handed_off')]);
+  const status = async () => ({ ...attempt('handed_off'), route: 'installer', committedAt, trace: Array(++asked).fill({ at: 1, event: 'check_60' }) });
+  const updates = useUpdates(async () => ({ ...base, status }), 5);
+  await updates.start(true); await updates.install();
+  await waitFor(() => updates.state.value === 'stalled');
+  const seen = updates.lastAttempt.value.trace.length;
+  await waitFor(() => updates.lastAttempt.value.trace.length > seen + 1);
+  assert.ok(updates.lastAttempt.value.trace.length > seen + 1);
+  assert.equal(updates.state.value, 'stalled');
+  committedAt = Date.now() - 151000;
+  await new Promise((r) => setTimeout(r, 30)); const last = asked;
+  await new Promise((r) => setTimeout(r, 40)); assert.equal(asked, last);
+  updates.dismiss();
 });

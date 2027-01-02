@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """No provider calls: prove that audio backpressure cannot delay the done clock."""
 import importlib.util
 import json

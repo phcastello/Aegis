@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Domain.Entities;
 
 namespace Aegis.Application.Memory;
@@ -11,9 +13,22 @@ public interface IMemoryStore
     Task<bool> HasEvidenceAsync(Guid memoryId, MemorySourceKind kind, Guid? messageId, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> SearchAsync(string query, int limit, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> SearchHistoricalAsync(string query, int limit, CancellationToken ct);
+    Task<IReadOnlyList<MemoryRecord>> FindClaimsForEntitiesAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset validAt,
+        DateTimeOffset? knownAt, int limit, CancellationToken ct, bool withEnded = false);
+    // Entities (with everything merged into them) the owner asked not to hear about by themselves.
+    Task<IReadOnlySet<Guid>> FindDoNotMentionEntitiesAsync(CancellationToken ct);
+    Task<IReadOnlyList<(Guid ClaimId, Guid EntityId)>> FindClaimParticipantEntitiesAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindClaimsWithProbableParticipantsAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    // Effect that ended each intention (by its lineage, whatever version the link points to); an open one is absent.
+    // Postpones is returned only when nothing ended it. Time passing never ends an intention.
+    Task<IReadOnlyDictionary<Guid, MemoryClaimEffect>> FindIntentionOutcomesAsync(IReadOnlyList<Guid> claimIds, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindRelationClaimIdsAsync(IReadOnlyList<Guid> entityIds, CancellationToken ct) =>
+        Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
     Task<IReadOnlyList<MemoryRecord>> LoadActiveByIdsAsync(IReadOnlyList<Guid> ids, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadHistoricalByIdsAsync(IReadOnlyList<Guid> ids,
         DateTimeOffset now, CancellationToken ct);
+    Task<IReadOnlyList<MemoryRecord>> LoadAnyByIdsAsync(IReadOnlyList<Guid> ids, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> FindContextExcludedAsync(IReadOnlyList<Guid> messageIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> LoadRecentConversationMemoriesAsync(Guid conversationId,
         IReadOnlyList<Guid> messageIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecord>> FindSupersededByReplacementIdsAsync(IReadOnlyList<Guid> ids,
@@ -38,6 +53,7 @@ public interface IMemoryStore
     Task<bool> HasRelationEvidenceAsync(Guid relationId, Guid memoryId, CancellationToken ct);
     Task<bool> SourceIsAvailableAsync(MemoryExtractionSource source, CancellationToken ct);
     Task SuppressExtractionForMessageAsync(Guid? messageId, DateTimeOffset now, CancellationToken ct);
+    Task SuppressUnprocessedExtractionsUntilAsync(DateTimeOffset limit, DateTimeOffset now, CancellationToken ct);
     Task<IReadOnlyList<(MemoryEntity Entity, string Name)>> ListEntityNamesAsync(CancellationToken ct);
     Task<IReadOnlyList<MemoryRelationContext>> FindRelationsByMemoryAsync(IReadOnlyList<Guid> memoryIds, DateTimeOffset asOf, int limit, CancellationToken ct);
     Task<IReadOnlyList<MemoryRelationContext>> FindRelationsByEntitiesAsync(IReadOnlyList<Guid> entityIds, DateTimeOffset asOf, int limit, CancellationToken ct);
@@ -45,4 +61,7 @@ public interface IMemoryStore
     Task<IReadOnlyList<string>> ListPredicatesAsync(int limit, CancellationToken ct);
     Task<IReadOnlyList<MemoryRelation>> FindRelationsExclusivelySupportedByMemoryAsync(Guid memoryId, DateTimeOffset at, CancellationToken ct);
     Task<IReadOnlySet<Guid>> FindRelationsWithoutValidSupportAsync(IReadOnlyList<Guid> relationIds, DateTimeOffset at, CancellationToken ct);
+    Task<MemoryMapSource> LoadMapSourceAsync(CancellationToken ct);
+    Task<MemoryMapSource> LoadFullMapSourceAsync(CancellationToken ct);
+    Task<MemoryMapSearchSource> SearchMapAsync(string query, int limit, CancellationToken ct);
 }

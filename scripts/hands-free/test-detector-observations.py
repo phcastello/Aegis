@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 """Prove detector observations preserve the frozen library's outputs on private WAVs.
 
 Run against an immutable baseline library and this checkout's host build. No model,

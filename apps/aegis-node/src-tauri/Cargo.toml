@@ -1,10 +1,11 @@
 [package]
 name = "aegis-node"
-version = "0.9.0"
-description = "Aegis Android and Windows foundation"
+version = "0.10.0"
+description = "Aegis desktop and Android client"
 authors = ["Aegis contributors"]
 edition = "2021"
 rust-version = "1.94"
+publish = false
 
 [lib]
 # Different names for the library and binary avoid Windows linker conflicts.
@@ -14,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["native-runtime"]
 # Allows portable unit tests without linking a desktop WebView runtime.
-native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart"]
+native-runtime = ["dep:tauri", "dep:tauri-build", "dep:tauri-utils", "dep:tauri-plugin-opener", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart", "dep:notify-rust", "dep:zbus-secret-service-keyring-store", "dep:rustix", "dep:gtk", "dep:ort", "dep:tempfile", "dep:zip"]
 tauri-plugin-notification = ["dep:tauri-plugin-notification"]
 tauri-plugin-autostart = ["dep:tauri-plugin-autostart"]
 # Disposable x86_64 emulator APK only; forbidden for distributable ARM64 builds.
@@ -46,8 +47,25 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 
-[target.'cfg(any(windows, target_os = "android"))'.dependencies]
+[target.'cfg(any(windows, target_os = "android", target_os = "linux"))'.dependencies]
 keyring-core = "1.0.0"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2.13.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
+notify-rust = { version = "4.18.1", optional = true }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24", "download-binaries", "tls-native"], optional = true }
+rustix = { version = "1.1.5", features = ["event", "fs", "process"], optional = true }
+sonora-agc2 = "=0.3.0"
+sonora-simd = "=0.3.0"
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", features = ["process"] }
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "1.0.0"
@@ -60,14 +78,12 @@ sonora-aec3 = "=0.3.0"
 sonora-agc2 = "=0.3.0"
 sonora-simd = "=0.3.0"
 sonora-common-audio = "=0.3.0"
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_ML", "AI_MachineLearning", "Foundation_Collections", "Storage_Streams", "Media_Control", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_System_Threading", "Win32_Security", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "UI_Shell", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_System_WinRT_ML", "AI_MachineLearning", "Foundation_Collections", "Foundation_Metadata", "Storage_Streams", "Media_Control", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_Security", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
+windows-core = "0.62"
 windows-registry = "0.6"
-rusqlite = { version = "0.37", features = ["bundled"] }
 windows-native-keyring-store = "1.1.0"
-tauri-plugin-single-instance = { version = "2", optional = true }
-tauri-plugin-updater = { version = "2.13.1", optional = true }
 tauri-plugin-process = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 

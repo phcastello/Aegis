@@ -1,10 +1,16 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
+using System.Security.Claims;
+using System.Text.Json;
 using Aegis.Api.Nodes;
+using Aegis.Api.Nodes.Transport;
 using Aegis.Application.Reminders;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Reminders;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 namespace Aegis.Api.Controllers;
 
@@ -13,6 +19,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
 {
     public sealed record CreateRequest(string Text, string DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible");
     public sealed record UpdateRequest(int ExpectedRevision, string? Text = null, string? DueAt = null, string? TimeZoneId = null);
+    public sealed record SpokenReport(string Reason, Guid? MessageId = null);
     [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0, [FromQuery] int seriesOffset = 0, [FromQuery] Guid? focusId = null)
     {
         if (offset is < 0 or > 1_000_000 || seriesOffset is < 0 or > 1_000_000 || focusId == Guid.Empty) return BadRequest(new { code = "invalid_page", error = "Página ou referência inválida." });
@@ -68,6 +75,72 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         try { return Ok(await actions.ApplyAsync(id, request, ct)); }
         catch (ReminderException e) { return BadRequest(new { code = e.Code, error = e.Message }); }
         catch (ArgumentException) { return BadRequest(new { code = "invalid_action" }); }
+    }
+
+    [HttpGet("spoken-opportunity")]
+    public IActionResult SpokenOpportunity([FromServices] ReminderDeliveryContext context) =>
+        context.GetSpokenOpportunity() is { } requiresPrivateAudio ? Ok(new { requiresPrivateAudio }) : NoContent();
+
+    [HttpPost("spoken-claim")]
+    public async Task<IActionResult> SpokenClaim([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] JsonElement? request,
+        [FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        if (request is not { ValueKind: JsonValueKind.Object } body) return NoContent();
+        var nodeId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (body.TryGetProperty("useReportedActivity", out var retry))
+        {
+            if (retry.ValueKind != JsonValueKind.True || body.EnumerateObject().Count() != 1)
+                return BadRequest(new { code = "invalid_spoken_claim" });
+            var cachedClaim = await claims.ClaimAsync(nodeId, null, ct);
+            return cachedClaim is null ? NoContent() : Ok(cachedClaim);
+        }
+
+        // Older clients cannot attest to current activity and the audio route.
+        if (!body.TryGetProperty("idleMilliseconds", out var idle) ||
+            !body.TryGetProperty("privateAudio", out var route) || idle.ValueKind == JsonValueKind.Null)
+            return NoContent();
+        var hasMedia = body.TryGetProperty("mediaPlaying", out var media);
+        var maximum = media.ValueKind == JsonValueKind.True
+            ? ReminderDeliveryContext.MaximumMediaIdleMilliseconds : ReminderDeliveryContext.MaximumIdleMilliseconds;
+        if (body.EnumerateObject().Count() != (hasMedia ? 3 : 2) || idle.ValueKind != JsonValueKind.Number ||
+            !idle.TryGetInt32(out var idleMilliseconds) || idleMilliseconds < 0 || idleMilliseconds > maximum ||
+            route.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            (hasMedia && media.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+            return BadRequest(new { code = "invalid_spoken_claim" });
+        var claim = await claims.ClaimAsync(nodeId, new(idleMilliseconds, route.GetBoolean(), media.ValueKind == JsonValueKind.True), ct);
+        return claim is null ? NoContent() : Ok(claim);
+    }
+
+    [HttpGet("spoken-status")]
+    public IActionResult SpokenStatus([FromServices] ReminderDeliveryContext context) =>
+        Ok(new { reason = context.LastReason(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)) });
+
+    [HttpPost("spoken-report")]
+    public async Task<IActionResult> ReportSpoken(SpokenReport request, [FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        if (!SpokenReminderClaims.DeviceReasons.Contains(request.Reason)) return BadRequest(new { code = "invalid_spoken_report" });
+        await claims.ReportAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request.Reason, request.MessageId, ct);
+        return NoContent();
+    }
+
+    [HttpPost("spoken-test")]
+    public async Task<IActionResult> SpokenTest([FromServices] SpokenReminderClaims claims, CancellationToken ct)
+    {
+        var (messageId, reason) = await claims.CreateTestAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), ct);
+        return Ok(new { messageId, reason });
+    }
+
+    [HttpPost("home-observation")]
+    public async Task<IActionResult> ObserveHome(ReminderHomeObservation request, [FromServices] SpokenReminderClaims claims,
+        [FromServices] NodeConnectionRegistry connections, CancellationToken ct)
+    {
+        try
+        {
+            if (await claims.ObserveHomeAsync(Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request, ct))
+                await connections.BroadcastReminderOpportunityAsync(ct);
+        }
+        catch (ArgumentException) { return BadRequest(new { code = "invalid_home_observation" }); }
+        return NoContent();
     }
 }
 

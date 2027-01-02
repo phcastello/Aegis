@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using Aegis.Application.Nodes;
 using Aegis.Infrastructure.Nodes;
@@ -15,6 +17,27 @@ namespace Aegis.Application.Tests;
 
 public sealed class ReminderTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfiguredPersonalPhoneOwnsTheVisualFallbackUnlessItHasOptedOut(bool phoneReceivesReminders)
+    {
+        using var f = new Fixture();
+        var phone = f.AddNode(NodePlatform.Android, online: false);
+        f.Background.Nodes.Add(phone.Id);
+        phone.SetReceiveReminders(phoneReceivesReminders, f.Clock.GetUtcNow());
+        var desktop = f.AddNode(NodePlatform.Windows, priority: 100);
+        var profile = new NodeLocationProfile(phone.Id);
+        profile.Select(true);
+        f.Db.Set<NodeLocationProfile>().Add(profile);
+        await f.Create();
+        f.Clock.Advance(TimeSpan.FromHours(1));
+
+        await using var processing = new AegisDbContext(f.DbOptions);
+        Assert.True(await f.CreateProcessor(processing, useRegistry: true).ProcessNextAsync());
+        Assert.Equal(phoneReceivesReminders ? phone.Id : desktop.Id, Assert.Single(f.Native.Commands).NodeId);
+    }
+
     [Fact]
     public async Task CreationRequiresNotificationNodeEvenWithLegacySubscription()
     {
@@ -458,10 +481,10 @@ public sealed class ReminderTests
             Resolver = new(new NodeTargetResolver(registry, Live, Background));
             Processor = new(Db, Store, Resolver, new NodeNotificationDispatcher(registry, Resolver, Live, Native, Native, Background, Clock), Clock, Metrics);
         }
-        public ReminderProcessor CreateProcessor(AegisDbContext db)
+        public ReminderProcessor CreateProcessor(AegisDbContext db, bool useRegistry = false)
         {
             var registry = new NodeRegistry(db, Clock, Live, Background); var resolver = new NodeTargetResolver(registry, Live, Background);
-            return new(db, new(db), resolver, new NodeNotificationDispatcher(registry, resolver, Live, Native, Native, Background, Clock), Clock, Metrics);
+            return new(db, new(db), resolver, new NodeNotificationDispatcher(registry, resolver, Live, Native, Native, Background, Clock), Clock, Metrics, useRegistry ? registry : null);
         }
         public AegisNode AddNode(NodePlatform platform = NodePlatform.Windows, bool online = true, int priority = 0)
         {

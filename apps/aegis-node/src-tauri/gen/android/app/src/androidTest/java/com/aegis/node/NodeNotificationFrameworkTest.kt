@@ -1,5 +1,6 @@
 package com.aegis.node
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ContextWrapper
 import android.content.Intent
@@ -63,6 +64,21 @@ class NodeNotificationFrameworkTest {
     val result = NodeNativeNotifications.show(context, payload.commandId, payload.expiresAt, payload.title, payload.body)
     assertEquals("diagnostic=${result.diagnostic?.code}", "success", result.status)
     expectActive(id)
+  }
+  @Test fun conversationPreviewsUsePrivateVisibilityAndAcceptLegacyDestinations() {
+    for (messageId in listOf(UUID.randomUUID().toString(), null)) {
+      val id = id()
+      val input = JSONObject().put("title", "Mudança de prazo").put("body", "O prazo passou para amanhã.")
+        .put("conversationId", UUID.randomUUID().toString())
+      if (messageId != null) input.put("messageId", messageId)
+      val payload = JSONObject().put("commandId", id).put("capability", "conversation.notify")
+        .put("capabilityVersion", 1).put("expiresAt", Instant.now().plusSeconds(60).toString())
+        .put("input", input).toString()
+      assertEquals("success", NodeNativeNotifications.fromCommand(context, payload).status)
+      expectActive(id)
+      val notification = manager.activeNotifications.single { it.tag == id && it.id == 1 }.notification
+      assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
+    }
   }
   @Test fun invalidExpiryHasClosedDiagnosticAndPostsNothing() {
     val id = id()

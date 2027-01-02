@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Domain.Entities;
 
 public sealed class Conversation : AuditableEntity
@@ -40,6 +42,14 @@ public sealed class Conversation : AuditableEntity
     public string? TitleGenerationRawResponse { get; private set; }
 
     public DateTimeOffset? DeletedAt { get; private set; }
+
+    public bool IsPrimary { get; private set; }
+
+    public void MarkPrimary()
+    {
+        IsPrimary = true;
+        if (TitleSource != ManualTitleSource) Rename("Aegis");
+    }
 
     public ICollection<ChatMessage> Messages => _messages;
 

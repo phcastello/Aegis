@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -240,4 +242,12 @@ test('subsystem scope is independent from depth for native audio and distributio
     assert.equal(selectJobs([path]).idle, false, path);
     assert.equal(selectJobs([path], release()).idle, true, path);
   }
+});
+
+test('legal texts bundled by the About screen select the client checks', () => {
+  for (const path of ['LICENSE', 'AUTHORS.md', 'NOTICE.md', 'THIRD-PARTY-NOTICES.md']) {
+    const affected = affectedSubsystems([path]);
+    assert.equal(affected.ui, true, path); assert.equal(affected.identity, true, path); assert.equal(affected.unknown, false, path);
+  }
+  assert.equal(affectedSubsystems(['README.md']).ui, false);
 });

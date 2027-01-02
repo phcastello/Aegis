@@ -3,6 +3,6 @@
   "identifier": "external-links",
   "description": "Open user-selected HTTP(S) and mail links in the system browser only.",
   "windows": ["main"],
-  "platforms": ["windows", "android"],
+  "platforms": ["windows", "android", "linux"],
   "permissions": [{ "identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}, {"url": "http://*"}, {"url": "mailto:*"}] }]
 }

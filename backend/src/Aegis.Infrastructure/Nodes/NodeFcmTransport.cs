@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Diagnostics.Metrics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -6,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Aegis.Application.Nodes;
+using Aegis.Application.Turns;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Google.Apis.Auth.OAuth2;
@@ -77,7 +80,7 @@ public sealed class NodePushRegistrations(AegisDbContext db, IDataProtectionProv
     }
 }
 public sealed class NodeFcmTransport(AegisDbContext db, NodePushRegistrations registrations, INodeFcmCredentials credentials,
-    IHttpClientFactory clients, IOptions<NodeFcmOptions> options, TimeProvider clock, ILogger<NodeFcmTransport> logger) : INodePushNotifications, INodePushDomainSignals
+    IHttpClientFactory clients, IOptions<NodeFcmOptions> options, TimeProvider clock, ILogger<NodeFcmTransport> logger) : INodePushNotifications, INodePushDomainSignals, INodePushAnswerStatus
 {
     // This JSON is sent directly as application/json, never embedded in HTML.
     // Share the UTF-8 encoding policy between the payload budget and HTTP body;
@@ -95,7 +98,17 @@ public sealed class NodeFcmTransport(AegisDbContext db, NodePushRegistrations re
     public Task<string> SendDomainAsync(Guid id, NodeDomainCommand command, CancellationToken ct) => SendDataAsync(id, command.CommandId, command.ExpiresAt,
         new() { ["nodeId"] = id.ToString(), ["type"] = "domain.sync", ["version"] = "1", ["commandId"] = command.CommandId.ToString(), ["expiresAt"] = command.ExpiresAt.ToString("O"), ["capability"] = command.Capability,
             ["input"] = JsonSerializer.Serialize(command.Input, TransportJson) }, ct);
-    private async Task<string> SendDataAsync(Guid id, Guid commandId, DateTimeOffset expiresAt, Dictionary<string, string> data, CancellationToken ct)
+    // Ids and phase only, never the question or the answer. A start lives a minute: a later one supersedes it.
+    // An end lives as long as the notification it clears (until the server bound plus its margin), so a phone in Doze still clears it at its next window.
+    public Task<string> SendAnswerStatusAsync(Guid id, AnswerWorkSignal signal, bool visibleResult, CancellationToken ct)
+    {
+        var commandId = Guid.NewGuid(); var expires = clock.GetUtcNow().AddMinutes(1);
+        var ends = AnswerWorkTracker.IsEnd(signal.Phase);
+        if (ends && signal.Until > expires) expires = signal.Until;
+        var input = JsonSerializer.Serialize(new { workId = signal.WorkId, conversationId = signal.ConversationId, phase = signal.Phase, seq = signal.Sequence, until = signal.Until.ToUnixTimeMilliseconds() }, TransportJson);
+        return SendDataAsync(id, commandId, expires, new() { ["nodeId"] = id.ToString(), ["type"] = "answer.status", ["version"] = "1", ["commandId"] = commandId.ToString(), ["expiresAt"] = expires.ToString("O"), ["input"] = input }, ct, high: visibleResult, maxTtlSeconds: ends ? 4 * 3600 : 300);
+    }
+    private async Task<string> SendDataAsync(Guid id, Guid commandId, DateTimeOffset expiresAt, Dictionary<string, string> data, CancellationToken ct, bool? high = null, int maxTtlSeconds = 300)
     {
         if (JsonSerializer.SerializeToUtf8Bytes(data, TransportJson).Length > 3900) return "failed";
         if (expiresAt <= clock.GetUtcNow()) return "expired";
@@ -108,7 +121,7 @@ public sealed class NodeFcmTransport(AegisDbContext db, NodePushRegistrations re
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await credentials.AccessTokenAsync(deadline.Token));
             request.Content = JsonContent.Create(new { message = new { token = registrations.Unprotect(registration),
                 data,
-                android = new { priority = data["type"] is NotificationContract.Capability or NotificationContract.ConversationCapability or ReminderNotificationContract.NotifyCapability ? "HIGH" : "NORMAL", ttl = Math.Clamp((int)Math.Ceiling((expiresAt - clock.GetUtcNow()).TotalSeconds), 1, 300) + "s", restricted_package_name = "com.aegis.node" } } }, options: TransportJson);
+                android = new { priority = high ?? data["type"] is NotificationContract.Capability or NotificationContract.ConversationCapability or ReminderNotificationContract.NotifyCapability ? "HIGH" : "NORMAL", ttl = Math.Clamp((int)Math.Ceiling((expiresAt - clock.GetUtcNow()).TotalSeconds), 1, maxTtlSeconds) + "s", restricted_package_name = "com.aegis.node" } } }, options: TransportJson);
             if (!await registrations.HasRouteAsync(id, deadline.Token)) return "unavailable";
             using var response = await clients.CreateClient("node-fcm").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.IsSuccessStatusCode) { logger.LogInformation("Node notification accepted NodeId={NodeId} CommandId={CommandId} Transport=fcm", id, commandId); return "accepted"; }

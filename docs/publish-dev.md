@@ -46,6 +46,23 @@ Depois, verifica a identidade dos volumes antigos e novos e os limites do
 `tmpfs` no container iniciado. A configuração de recuperação conserva os
 mounts da imagem anterior.
 
+Na v0.10.0 o publicador reconhece a alteração de Compose que acrescenta as
+variáveis dos [provedores de IA](provedores-ia.md). Ela só é aceita enquanto a API em
+execução tem a chave da OpenAI e nenhuma dessas variáveis: a imagem nova inicia com o
+ambiente da instalação e continua na OpenAI. Trocar de provedor é uma mudança da
+instalação. Atualize o Compose e o `.env` reais e recrie a API com a imagem publicada.
+
+O publicador reconhece também a alteração que acrescenta os interruptores da
+[resposta direta por voz](v0.8.0/utterance-directedness.md), `AEGIS_VOICE_DIRECT_REPLY` e
+`AEGIS_VOICE_PREWARM`. Ela só é aceita enquanto a API em execução não define nenhum dos
+dois: sem eles o código já usa o padrão do Compose, ligado, e nada muda ao publicar.
+Desligar um deles é uma mudança da instalação, como a troca de provedor: a variável com
+`false` precisa estar no Compose e no `.env` reais, e a API precisa ser recriada com a
+imagem publicada. Publicar não leva as duas linhas ao Compose da instalação.
+
+O publicador também reconhece a troca do endereço padrão da voz em `docker-compose.yml`
+por um exemplo neutro, desde que a API em execução tenha o próprio `AEGIS_TTS_BASE_URL`.
+
 Sem migrations pendentes, não há backup, restauração de ensaio nem execução do
 migrador. Migration pendente precisa de revisão exata em `SAFE_MIGRATIONS` no
 script. Nome ou palavras como AddColumn não provam segurança. A revisão considera Up, dados e
@@ -77,8 +94,9 @@ job confiável. Só recomenda a nova versão depois de verificar os três downlo
 públicos. O código candidato nunca executa no job que recebe as chaves oficiais.
 
 O publicador usa o ledger e as tags existentes de RPMs do Fedora para escolher a
-próxima prévia. O workflow conserva a alocação independente e monotônica do
-código Android.
+próxima prévia. Use `--minimum-preview-number N` se precisar superar uma
+instalação de teste que nunca teve tag. O workflow conserva a alocação
+independente e monotônica do código Android.
 
 O comando termina depois de solicitar a execução; o terminal pode ser fechado.
 Não envia heartbeat nem status com validade curta, não acompanha o workflow por

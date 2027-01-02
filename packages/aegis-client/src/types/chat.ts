@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 export type ChatRole = 'user' | 'assistant' | 'system' | string;
 
 export type MemoryActivityKind = 'used' | 'consulted' | 'created' | 'updated' | 'deleted';
@@ -41,6 +43,25 @@ export interface ChatAttachment {
   contentType: string;
   sizeBytes: number;
   linkUrl?: string;
+  isImage?: boolean;
+  width?: number | null;
+  height?: number | null;
+  // Page the picture came from, when the server knows it.
+  sourceUrl?: string | null;
+  // Just-sent image shown from the device until the server preview replaces it.
+  localPreviewUrl?: string;
+}
+
+export interface GalleryImage {
+  id: string;
+  name: string;
+  ratio: number;
+  // Preview (small, server) and device copy (just sent); view is the full-size URL the viewer uses.
+  src?: string;
+  localSrc?: string;
+  view?: string;
+  original?: string;
+  source?: string;
 }
 
 export interface ChatMessage {
@@ -64,6 +85,8 @@ export interface Conversation {
   updatedAt: string;
   titleSource?: string | null;
   messages: ChatMessage[];
+  // Turns still running on the server for this conversation.
+  runningTurnIds?: string[];
 }
 
 export interface ConversationSummary {
@@ -86,9 +109,12 @@ export interface ConversationPage {
 export interface SendMessageRequest {
   turnId?: string;
   conversationId?: string | null;
+  replyToMessageId?: string;
+  replaceMessageId?: string;
   content: string;
   attachmentUploadIds?: string[];
   attachmentLinks?: string[];
+  speakAnnouncement?: boolean;
 }
 
 export interface SendMessageResponse {
@@ -109,10 +135,11 @@ export interface LocalChatMessage extends ChatMessage {
 }
 
 export interface ChatStreamHandlers {
-  onConversation: (turnId: string, conversationId: string) => void;
+  onConversation: (turnId: string, conversationId: string, userMessageId?: string) => void;
   onToken: (turnId: string, content: string) => void;
   onToolStatus?: (turnId: string, status: { category: string; state: 'started' | 'completed' | 'failed'; message: string }) => void;
   onWebResearchSources?: (turnId: string, sources: WebResearchSourceCount[]) => void;
+  onAnnouncement?: (turnId: string, messageId: string) => void;
   onDone: (event: {
     turnId: string;
     conversationId: string;

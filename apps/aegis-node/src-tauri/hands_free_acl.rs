@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! The same capability selection and platform resolver used by generate_context!.
 use std::collections::BTreeMap;
 use tauri_utils::{
@@ -41,7 +43,7 @@ pub fn verify(
         return Err("app_command_manifest_required");
     }
     let allowed = resolved.allowed_commands.get("node_hands_free");
-    if !matches!(target, Target::Android | Target::Windows) {
+    if !matches!(target, Target::Android | Target::Linux | Target::Windows) {
         return if allowed.is_none() {
             Ok(())
         } else {
@@ -156,7 +158,7 @@ mod tests {
         let mut changed = files;
         changed.get_mut("android-hands-free").unwrap().platforms = None;
         assert_eq!(
-            verify(&config, &manifests, changed, Target::Linux),
+            verify(&config, &manifests, changed, Target::MacOS),
             Err("hands_free_platform_unsupported")
         );
     }

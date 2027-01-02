@@ -1,0 +1,751 @@
+{
+ "entities": [
+  {
+   "key": "LF",
+   "name": "Lia Fernanda",
+   "kind": "person",
+   "facts": [
+    "Lia Fernanda é amiga do Caio e da Duda.",
+    "Luís tem interesse na Lia Fernanda."
+   ]
+  },
+  {
+   "key": "LB",
+   "name": "Bia Star",
+   "kind": "person",
+   "facts": [
+    "Bia Star é namorada do Téo."
+   ]
+  },
+  {
+   "key": "T",
+   "name": "Téo Ramalho",
+   "kind": "person",
+   "facts": [
+    "Téo é o melhor amigo do Luís e joga vôlei."
+   ]
+  },
+  {
+   "key": "C",
+   "name": "Caio",
+   "kind": "person",
+   "facts": [
+    "Caio é amigo do Luís e da Lia Fernanda."
+   ]
+  },
+  {
+   "key": "D",
+   "name": "Duda",
+   "kind": "person",
+   "facts": [
+    "Duda é amiga do Caio."
+   ]
+  },
+  {
+   "key": "PF",
+   "name": "Projeto Farol",
+   "kind": "project",
+   "facts": [
+    "Projeto Farol é o app de caronas do Luís."
+   ]
+  },
+  {
+   "key": "PV",
+   "name": "Projeto Vela",
+   "kind": "project",
+   "facts": [
+    "Projeto Vela é o site da padaria da tia do Luís."
+   ]
+  },
+  {
+   "key": "N",
+   "name": "Nina",
+   "kind": "animal",
+   "facts": [
+    "Nina é a cachorra do Luís."
+   ]
+  },
+  {
+   "key": "M",
+   "name": "Mel",
+   "kind": "animal",
+   "facts": [
+    "Mel é a gata da irmã do Luís."
+   ]
+  },
+  {
+   "key": "O1",
+   "name": "Oficina Norte",
+   "kind": "organization",
+   "facts": [
+    "Oficina Norte é cliente do Luís desde 2025."
+   ]
+  },
+  {
+   "key": "O2",
+   "name": "Clínica Sul",
+   "kind": "organization",
+   "facts": [
+    "Clínica Sul contratou o Luís para fazer um sistema."
+   ]
+  },
+  {
+   "key": "G1",
+   "name": "Monitor AOC",
+   "kind": "object",
+   "facts": [
+    "Monitor AOC é o monitor principal do Luís."
+   ]
+  },
+  {
+   "key": "G2",
+   "name": "Monitor LG",
+   "kind": "object",
+   "facts": [
+    "Monitor LG é o monitor antigo do Luís."
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "incidente",
+   "turns": [
+    {
+     "role": "user",
+     "text": "descobri o nome da namorada do téo, a bia star. é lia beatriz",
+     "about": [
+      "LB",
+      "T"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Anotado: a Bia Star se chama Lia Beatriz.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "é sim. o sobrenome da lia fernanda eu ainda nao sei",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Certo, a Lia Fernanda continua sem sobrenome aqui.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "o caio ta tentando me ajudar com a lia, ele e a duda, q é amiga dos dois. a gente gosta das mesmas coisas mas ela é mt religiosa",
+     "about": [
+      "C",
+      "LF",
+      "D"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Diferença de fé pesa, mas dá pra conversar com calma.",
+     "about": []
+    }
+   ],
+   "current": "ela vai fazer intercambio em portugal no começo de 2027, e eu vou me mudar pra curitiba na metade do ano. entao quero ir ganhando intimidade com ela aos poucos antes de tomar uma atitude",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": "LF"
+   }
+  },
+  {
+   "id": "primeira",
+   "turns": [
+    {
+     "role": "user",
+     "text": "a lia fernanda me chamou pra fazer trilha no sabado",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Boa. Vai?",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "vou. o téo e a bia star vao tb, ele reclamou q ela dorme tarde",
+     "about": [
+      "T",
+      "LB"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Fecha um grupo bom.",
+     "about": []
+    }
+   ],
+   "current": "to nervoso, foi ela q me chamou né. acho q ela ta interessada em mim",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": "LF"
+   }
+  },
+  {
+   "id": "ultima",
+   "turns": [
+    {
+     "role": "user",
+     "text": "a lia fernanda passou no mestrado",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Que ótimo pra ela.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "mudando de assunto, a bia star ta procurando emprego novo",
+     "about": [
+      "LB"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Em que área?",
+     "about": []
+    }
+   ],
+   "current": "design. ela pediu demissao da agencia semana passada",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": "LB"
+   }
+  },
+  {
+   "id": "ambigua",
+   "turns": [
+    {
+     "role": "user",
+     "text": "ontem encontrei a lia fernanda e a bia star no bar",
+     "about": [
+      "LF",
+      "LB"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Como foi?",
+     "about": []
+    }
+   ],
+   "current": "legal. ela me contou q vai morar fora ano q vem",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": null
+   }
+  },
+  {
+   "id": "parcial",
+   "turns": [
+    {
+     "role": "user",
+     "text": "o caio falou q a lia perguntou de mim",
+     "about": [
+      "C",
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Bom sinal.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "e o téo brigou com a namorada de novo",
+     "about": [
+      "T"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "De novo?",
+     "about": []
+    }
+   ],
+   "current": "sim. mas voltando, a lia adora teatro, vou chamar ela pra uma peça",
+   "claims": [],
+   "expect": {
+    "mention": "lia",
+    "is": "LF"
+   }
+  },
+  {
+   "id": "projeto",
+   "turns": [
+    {
+     "role": "user",
+     "text": "terminei o login do projeto farol",
+     "about": [
+      "PF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Boa.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "agora vou mexer no projeto vela, minha tia ta cobrando",
+     "about": [
+      "PV"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "O que falta nele?",
+     "about": []
+    }
+   ],
+   "current": "o cardapio. decidi q ele vai ser em html puro, sem framework",
+   "claims": [],
+   "expect": {
+    "mention": "ele",
+    "is": "PV"
+   }
+  },
+  {
+   "id": "animal",
+   "turns": [
+    {
+     "role": "user",
+     "text": "levei a nina no veterinario, a mel foi junto pq minha irma pediu",
+     "about": [
+      "N",
+      "M"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Tudo certo com elas?",
+     "about": []
+    }
+   ],
+   "current": "a cachorra ta com otite, vai tomar remedio por 10 dias. ela é alergica a dipirona",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": "N"
+   }
+  },
+  {
+   "id": "empresa",
+   "turns": [
+    {
+     "role": "user",
+     "text": "a oficina norte renovou o contrato",
+     "about": [
+      "O1"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Ótimo.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "ja a clinica sul ta enrolando pra pagar",
+     "about": [
+      "O2"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Quanto tempo de atraso?",
+     "about": []
+    }
+   ],
+   "current": "dois meses. se nao pagarem ate sexta eu paro o sistema deles, essa empresa nunca paga em dia",
+   "claims": [],
+   "expect": {
+    "mention": "essa empresa",
+    "is": "O2"
+   }
+  },
+  {
+   "id": "objeto",
+   "turns": [
+    {
+     "role": "user",
+     "text": "comprei um suporte pro monitor aoc",
+     "about": [
+      "G1"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Boa.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "o monitor lg eu deixei no quarto",
+     "about": [
+      "G2"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Como segundo monitor?",
+     "about": []
+    }
+   ],
+   "current": "nao, vendi ele hoje por 400",
+   "claims": [],
+   "expect": {
+    "mention": "ele",
+    "is": "G2"
+   }
+  },
+  {
+   "id": "alterna",
+   "turns": [
+    {
+     "role": "user",
+     "text": "a lia fernanda gosta de escalada",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Legal.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "a bia star odeia",
+     "about": [
+      "LB"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Cada uma com seu gosto.",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "a lia fernanda até compete",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Sério?",
+     "about": []
+    }
+   ],
+   "current": "serio, ganhou uma medalha em outubro. ela treina 4x por semana",
+   "claims": [],
+   "expect": {
+    "mention": "ela",
+    "is": "LF"
+   }
+  },
+  {
+   "id": "terceiro",
+   "turns": [
+    {
+     "role": "user",
+     "text": "to pensando na festa do téo",
+     "about": [
+      "T"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Quando é?",
+     "about": []
+    },
+    {
+     "role": "user",
+     "text": "sabado. a lia fernanda confirmou",
+     "about": [
+      "LF"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Boa.",
+     "about": []
+    }
+   ],
+   "current": "a namorada dele ta gravida, ela me contou hoje",
+   "claims": [],
+   "expect": {
+    "mention": "a namorada dele",
+    "is": "LB"
+   }
+  },
+  {
+   "id": "contesta",
+   "turns": [
+    {
+     "role": "user",
+     "text": "boa tarde",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Boa tarde.",
+     "about": []
+    }
+   ],
+   "current": "pq vc guardou q eu quero viajar com a bia star?",
+   "claims": [
+    {
+     "about": "LB",
+     "text": "Luís quer viajar com a Bia Star.",
+     "mode": "intended",
+     "time": null
+    }
+   ],
+   "expect": {
+    "none": true
+   }
+  },
+  {
+   "id": "esclarece",
+   "turns": [
+    {
+     "role": "user",
+     "text": "ela me contou q vai morar fora",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Qual delas?",
+     "about": []
+    }
+   ],
+   "current": "tava falando da lia fernanda",
+   "claims": [
+    {
+     "about": null,
+     "text": "\"ela\" contou ao Luís que vai morar fora.",
+     "mode": "intended",
+     "time": null
+    }
+   ],
+   "expect": {
+    "mention": "lia fernanda",
+    "is": "LF"
+   }
+  },
+  {
+   "id": "apelido",
+   "turns": [
+    {
+     "role": "user",
+     "text": "lembra da bia star?",
+     "about": [
+      "LB"
+     ]
+    },
+    {
+     "role": "assistant",
+     "text": "Lembro, a namorada do Téo.",
+     "about": []
+    }
+   ],
+   "current": "o nome dela de verdade é lia beatriz moura",
+   "claims": [],
+   "expect": {
+    "mention": "dela",
+    "is": "LB"
+   }
+  },
+  {
+   "id": "tres_fatos",
+   "turns": [
+    {
+     "role": "user",
+     "text": "a lia fernanda e eu estamos conversando mais",
+     "about": [
+      "LF"
+     ]
+    }
+   ],
+   "current": "ela vai estudar na irlanda em março de 2027 e eu devo mudar de emprego em junho. quando ela voltar quero chamar ela pra morar comigo",
+   "expect": {
+    "mention": "ela",
+    "is": "LF",
+    "minClaims": 3,
+    "maxClaims": 4,
+    "intended": true
+   },
+   "claims": []
+  },
+  {
+   "id": "adiou",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "a lia fernanda adiou o intercambio, agora é so em agosto de 2027",
+   "claims": [
+    {
+     "about": "LF",
+     "text": "Lia Fernanda vai fazer intercâmbio na Irlanda.",
+     "mode": "intended",
+     "time": "março de 2027"
+    }
+   ],
+   "expect": {
+    "closed": false,
+    "revised": true
+   }
+  },
+  {
+   "id": "desistiu",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "a lia fernanda desistiu do intercambio",
+   "claims": [
+    {
+     "about": "LF",
+     "text": "Lia Fernanda vai fazer intercâmbio na Irlanda.",
+     "mode": "intended",
+     "time": "março de 2027"
+    }
+   ],
+   "expect": {
+    "closed": true
+   }
+  },
+  {
+   "id": "chegou",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "a lia fernanda ja chegou na irlanda, começou o intercambio ontem",
+   "claims": [
+    {
+     "about": "LF",
+     "text": "Lia Fernanda vai fazer intercâmbio na Irlanda.",
+     "mode": "intended",
+     "time": "março de 2027"
+    }
+   ],
+   "expect": {
+    "closed": true
+   }
+  },
+  {
+   "id": "repete",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "a lia fernanda vai mesmo fazer intercambio na irlanda em março",
+   "claims": [
+    {
+     "about": "LF",
+     "text": "Lia Fernanda vai fazer intercâmbio na Irlanda.",
+     "mode": "intended",
+     "time": "março de 2027"
+    }
+   ],
+   "expect": {
+    "noNew": true
+   }
+  },
+  {
+   "id": "cobranca",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "por que vc anotou q eu quero largar a faculdade pra morar com a lia fernanda??",
+   "expect": {
+    "none": true
+   },
+   "claims": []
+  },
+  {
+   "id": "antigo",
+   "turns": [
+    {
+     "role": "user",
+     "text": "oi",
+     "about": []
+    },
+    {
+     "role": "assistant",
+     "text": "Oi.",
+     "about": []
+    }
+   ],
+   "current": "descobri q o téo morou no japao de 2015 a 2018",
+   "expect": {
+    "mode": "actual"
+   },
+   "claims": []
+  }
+ ]
+}

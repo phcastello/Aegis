@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-windows-private-jack"
+description = "Enables the node_windows_private_jack command without any pre-configured scope."
+commands.allow = ["node_windows_private_jack"]
+
+[[permission]]
+identifier = "deny-node-windows-private-jack"
+description = "Denies the node_windows_private_jack command without any pre-configured scope."
+commands.deny = ["node_windows_private_jack"]

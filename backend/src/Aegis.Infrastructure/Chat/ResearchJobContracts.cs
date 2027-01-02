@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 using Aegis.Application.Models;
 using Aegis.Application.Prompts;
@@ -15,7 +17,8 @@ public sealed record ResearchJobSnapshot(
 
 internal sealed record ResearchJobInput(
     Guid JobId, Guid ConversationId, Guid UserMessageId, string Content, DateTimeOffset DeadlineAt,
-    bool IsHandsFree, bool IsPython = false, bool IsVideo = false, InstructionSettings? Instructions = null);
+    bool IsHandsFree, bool IsPython = false, bool IsVideo = false, InstructionSettings? Instructions = null,
+    bool Deeper = false);
 
 internal sealed record ResearchJobResult(
     string Content, string Model, string? MetadataJson, LlmRequestAuditData Audit);

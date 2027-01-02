@@ -77,4 +77,30 @@ class NodeHandsFreeVerificationWindowTest {
         ring.append(samples,samples.size)
         HandsFreeWakeCandidate(40320,160,floatArrayOf(.7f,.5f)).verificationWindow(ring,46000)
     }
+    @Test fun verificationPrefixIsTheCapturedHeadOfTheLaterWindow() {
+        val total=130000
+        val samples=ShortArray(total){((it*7919)%30000-15000).toShort()}
+        for(decision in longArrayOf(30000L,120000L)) {
+            // 120000 wraps the ring; 30000 is a young stream whose window starts at zero.
+            val ring=HandsFreeRing(HandsFreeWakeCandidate.RING_CAPACITY)
+            val candidate=HandsFreeWakeCandidate(decision,160,floatArrayOf(.7f,.5f))
+            var appended=0
+            for(stream in longArrayOf(decision,decision+1000,decision+2560,decision+3200)) {
+                while(appended<stream) {
+                    val count=minOf(3200,stream.toInt()-appended)
+                    ring.append(samples.copyOfRange(appended,appended+count),count);appended+=count
+                }
+                val prefix=candidate.verificationPrefix(ring,stream)
+                val begin=maxOf(0L,decision-40000).toInt()
+                val available=(minOf(stream,decision+2560)-begin).toInt()
+                assertEquals(available,prefix.available)
+                assertEquals((decision-begin).toInt(),prefix.candidateSample)
+                assertEquals((decision+2560-begin).toInt(),prefix.samples.size)
+                assertArrayEquals(samples.copyOfRange(begin,begin+available),prefix.samples.copyOf(available))
+                assertTrue(prefix.samples.copyOfRange(available,prefix.samples.size).all{it==0.toShort()})
+                if(stream>=decision+2560)
+                    assertArrayEquals(candidate.verificationWindow(ring,stream).samples,prefix.samples)
+            }
+        }
+    }
 }

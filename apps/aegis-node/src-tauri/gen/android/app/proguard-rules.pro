@@ -23,7 +23,10 @@
 -keepclassmembers class com.aegis.node.MainActivity {
   public java.lang.String settingsOpen(java.lang.String);
   public java.lang.String hideKeyboard(java.lang.String);
+  public java.lang.String answerView(java.lang.String);
   public java.lang.String readVisibility(java.lang.String);
+  public java.lang.String canAnnounceReminder(java.lang.String);
+  public java.lang.String reminderReadiness(java.lang.String);
   public java.lang.String nodeActionState(java.lang.String);
   public java.lang.String consumeReminderOpen(java.lang.String);
 }
@@ -31,6 +34,7 @@
 -keepnames class com.aegis.node.NodeSyncWorker
 -keepnames class com.aegis.node.NodeWakeDatasetWorker
 -keepnames class com.aegis.node.NodeLocationWorker
+-keepnames class com.aegis.node.NodeHomeObservationWorker
 -keepnames class com.aegis.node.NodeGeoConfirmWorker
 -keepnames class com.aegis.node.NodeGeofenceRestoreWorker
 -keepnames class com.aegis.node.NodeGeofenceReportWorker
@@ -59,6 +63,21 @@
   public java.lang.String handsFreeManualAcquire(java.lang.String);
   public java.lang.String handsFreeManualRelease(java.lang.String);
   public java.lang.String handsFreeCancel(java.lang.String);
+  public java.lang.String handsFreeMusicTestState(java.lang.String);
+  public java.lang.String handsFreeMusicTestStart(java.lang.String);
+  public java.lang.String handsFreeMusicTestAnswer(java.lang.String);
+  public java.lang.String handsFreeMusicTestStop(java.lang.String);
+  public java.lang.String handsFreeMusicTestRecord(java.lang.String);
+  public java.lang.String handsFreeMusicTestRecordEnd(java.lang.String);
+  public java.lang.String handsFreeMusicTestSend(java.lang.String);
+  public java.lang.String handsFreeCallRecordState(java.lang.String);
+  public java.lang.String handsFreeCallRecordStart(java.lang.String);
+  public java.lang.String handsFreeCallRecordPause(java.lang.String);
+  public java.lang.String handsFreeCallRecordEnd(java.lang.String);
+  public java.lang.String handsFreeCallRecordList(java.lang.String);
+  public java.lang.String handsFreeCallRecordClip(java.lang.String);
+  public java.lang.String handsFreeCallRecordDiscard(java.lang.String);
+  public java.lang.String handsFreeCallRecordSend(java.lang.String);
 }
 -keep class com.aegis.node.MicroWakeWordNative { *; }
 -keep class com.aegis.node.HandsFreeSpeechVadNative { *; }

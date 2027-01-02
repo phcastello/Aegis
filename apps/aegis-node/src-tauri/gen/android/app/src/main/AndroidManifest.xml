@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -16,7 +17,16 @@
     <!-- Explicit assistant permission and visible microphone foreground service. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The camera app takes the photo (ACTION_IMAGE_CAPTURE): declaring CAMERA here would require granting it first. -->
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Spoken reminders with the screen off: media foreground service, alarm-usage audio, and a full-screen fallback. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -72,14 +82,24 @@
             <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
           </intent-filter>
         </receiver>
-        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+        <!-- PackageInstaller answers here; MY_PACKAGE_REPLACED brings the services back after an update. -->
+        <receiver android:name=".NodeUpdateStatusReceiver" android:exported="false" />
+        <receiver android:name=".NodeUpdateReplacedReceiver" android:exported="false">
+          <intent-filter>
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+          </intent-filter>
+        </receiver>
+        <provider android:name=".NodeUpdateFileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
           <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
+        <service android:name=".NodeSpokenReminderService" android:exported="false" android:foregroundServiceType="mediaPlayback" android:stopWithTask="false" />
+        <activity android:name=".NodeSpokenReminderActivity" android:exported="false" android:showWhenLocked="true" android:turnScreenOn="true"
+          android:excludeFromRecents="true" android:launchMode="singleTask" android:taskAffinity="" android:theme="@android:style/Theme.Material.NoActionBar" />
         <service android:name=".NodeMessagingService" android:exported="false">
           <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
         <provider
-          android:name="androidx.core.content.FileProvider"
+          android:name=".NodePhotoFileProvider"
           android:authorities="${applicationId}.fileprovider"
           android:exported="false"
           android:grantUriPermissions="true">
@@ -88,4 +108,11 @@
             android:resource="@xml/file_paths" />
         </provider>
     </application>
+
+    <!-- Lets the camera button open the camera app: Android 11+ hides apps that are not queried. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
 </manifest>

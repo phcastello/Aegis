@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -28,14 +30,19 @@ public sealed class NodeIdentityTests
         var receipt = await Registry.PairAsync(request);
         return (await Registry.FinalizeAsync(new(request.AttemptId, receipt.Credential)), receipt.Credential);
     }
-    [Fact] public async Task IdentityExistsOnlyAfterSecureStorageConfirmation()
+    [Theory]
+    [InlineData("android")]
+    [InlineData("windows")]
+    [InlineData("linux")]
+    public async Task IdentityExistsOnlyAfterSecureStorageConfirmation(string platform)
     {
-        var request = Request((await Registry.CreateCodeAsync(null)).Code);
+        var request = Request((await Registry.CreateCodeAsync(null)).Code, platform);
         var receipt = await Registry.PairAsync(request);
         Assert.Empty(db.Nodes); Assert.Single(db.NodePairingAttempts);
         Assert.False((await Registry.AuthenticateAsync(receipt.Credential)).Authenticated);
         var node = await Registry.FinalizeAsync(new(request.AttemptId, receipt.Credential));
         Assert.Equal(receipt.NodeId, node.Id); Assert.True(node.Enabled); Assert.Equal(1, node.ProtocolVersion);
+        Assert.Equal(platform, node.Platform);
         Assert.Empty(db.NodePairingAttempts); Assert.True((await Registry.AuthenticateAsync(receipt.Credential)).Authenticated);
         Assert.Equal(32, (await db.NodeCredentials.SingleAsync()).SecretHash.Length);
         Assert.Equal(NodeSecrets.Hash(receipt.Credential), (await db.NodeCredentials.SingleAsync()).SecretHash);
@@ -89,7 +96,7 @@ public sealed class NodeIdentityTests
     }
     [Theory] [InlineData("invalid")] [InlineData("")] [InlineData("0000-0000-0000-0000-0000-0000")]
     public async Task InvalidCodeHasGenericFailure(string code) => Assert.Equal("pairing_unavailable", (await Assert.ThrowsAsync<NodeException>(() => Registry.PairAsync(Request(code)))).Code);
-    [Theory] [InlineData("linux")] [InlineData("ios")] [InlineData("macos")]
+    [Theory] [InlineData("Linux")] [InlineData("ios")] [InlineData("macos")]
     public async Task UnsupportedPlatformRejected(string platform)
     { var code = (await Registry.CreateCodeAsync(null)).Code; await Assert.ThrowsAsync<NodeException>(() => Registry.PairAsync(Request(code, platform))); }
     [Fact] public async Task ProtocolAndNameValidated()

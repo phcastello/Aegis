@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Domain;
 using Aegis.Application.Chat;
 using Aegis.Domain.Entities;
@@ -138,7 +140,10 @@ public sealed class PrivateOperationPostgresTests
                 await File.WriteAllTextAsync(path, "rascunho");
                 pending.Publish(await store.StageAsync([file], context, default));
                 await File.WriteAllTextAsync(path, "total\n42");
-                pending.Publish(await store.StageAsync([file], context, default));
+                var revised = await store.StageAsync([file], context, default);
+                pending.Publish(revised);
+                // The recipe that produced the file is kept with the answer, so an expired workspace can be rebuilt.
+                pending.RecordRecipe(conversation.Id, Guid.NewGuid(), revised.Values);
                 await File.WriteAllBytesAsync(path, []);
                 pending.Publish(await store.StageAsync([new ScriptArtifactFile("vazio.txt", path)], context, default));
                 Assert.Empty(await db.GetAttachmentIndexAsync(conversation.Id, default));
@@ -152,6 +157,9 @@ public sealed class PrivateOperationPostgresTests
             Assert.Equal(new[] { "relatório.csv", "vazio.txt" }, outputs.Select(x => x.FileName));
             var output = outputs.First();
             Assert.Equal("text/csv", output.ContentType);
+            var recipe = await reopened.ToolContextEntries.Where(e => e.Scope == ScriptRecipeReferences.Scope).ToListAsync();
+            Assert.Contains(recipe, e => e.EntryType == ScriptRecipeReferences.Delivery && e.Key == answerId.ToString("N") && e.ConversationId == conversation.Id);
+            Assert.Contains(recipe, e => e.EntryType == ScriptRecipeReferences.Output && e.Key == output.Id.ToString("N"));
             await using var bytes = await reopened.OpenAttachmentContentAsync(output, default);
             Assert.Equal("total\n42", await new StreamReader(bytes).ReadToEndAsync());
             Assert.Null(await reopened.GetAttachmentAsync(question.Id, output.Id, default));
@@ -164,8 +172,62 @@ public sealed class PrivateOperationPostgresTests
             await using (var discarded = interrupted.Artifacts)
                 await store.StageAsync([new ScriptArtifactFile("cancelado.txt", path)], interrupted, default);
             Assert.False(await reopened.ChatUploads.AnyAsync(upload => upload.AttachmentId == null));
+            // An answer without generated files reports none at all, not an empty list.
+            await using var empty = new ScriptArtifacts();
+            Assert.Null(await empty.AttachAsync(reopened, answerId, default));
         }
         finally { File.Delete(path); }
+    });
+
+    [OperationFact]
+    public Task GeneratedFilesKeepTheTwentyFileLimitDistinctNamesAndTheSizeLimitAndNothingIsLeftBehind() => WithSchema(async create =>
+    {
+        await using var db = create();
+        await db.Database.MigrateAsync();
+        await using var services = new ServiceCollection().AddScoped<AegisDbContext>(_ => create())
+            .AddScoped<ChatUploadStore>().BuildServiceProvider();
+        var store = new ScriptArtifactStore(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<ScriptArtifactStore>.Instance);
+        var context = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "");
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            ScriptArtifactFile Small(string name)
+            {
+                var path = Path.Combine(folder, name);
+                File.WriteAllText(path, name);
+                return new(name, path);
+            }
+            var twenty = Enumerable.Range(1, 20).Select(i => Small($"saida-{i:D2}.txt")).ToArray();
+            await using (var pending = context.Artifacts)
+            {
+                pending.Publish(await store.StageAsync(twenty, context, default));
+                // A new version of a name already in the answer replaces it; a 21st name is refused.
+                pending.Publish(await store.StageAsync([twenty[0]], context, default));
+                var extra = await Assert.ThrowsAsync<ArgumentException>(() => store.StageAsync([Small("saida-21.txt")], context, default));
+                Assert.Contains("20 arquivos", extra.Message);
+
+            }
+
+            var other = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "");
+            await using (other.Artifacts)
+            {
+                var copy = Small("a.txt");
+                var same = await Assert.ThrowsAsync<ArgumentException>(() => store.StageAsync([copy, new("A.TXT", copy.FullPath)], other, default));
+                Assert.Contains("nomes distintos", same.Message);
+            }
+
+            var oversized = new ToolExecutionContext(Guid.NewGuid(), Guid.NewGuid(), "");
+            await using (oversized.Artifacts)
+            {
+                var huge = Path.Combine(folder, "enorme.bin");
+                await using (var sparse = File.Create(huge)) sparse.SetLength(ChatUploadLimits.MaxFileBytes + 1L);
+                var big = await Assert.ThrowsAsync<ArgumentException>(() => store.StageAsync([new("enorme.bin", huge)], oversized, default));
+                Assert.Contains("gerado excede 512 MiB", big.Message);
+            }
+            await using var reopened = create();
+            Assert.False(await reopened.ChatUploads.AnyAsync(upload => upload.AttachmentId == null));
+        }
+        finally { Directory.Delete(folder, true); }
     });
 
     [OperationFact]

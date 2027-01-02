@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,9 +24,9 @@ test('Android cue remains gated by authenticated winner, command readiness and m
   const capture = source('NodeHandsFree').split('private fun capture(')[1];
   const activation = capture.indexOf('if(event>=0 || pendingActivation)');
   const authority = capture.indexOf('verifiedPending?.election?.canActivate()!=true', activation);
-  const ready = capture.indexOf('commandCapture=HandsFreeCommandCapture(', authority);
+  const ready = capture.indexOf('commandCapture=handsFreeCommandCapture(', authority);
   const focus = capture.indexOf('sessionMediaFocus.acquire(session)', ready);
-  const cue = capture.indexOf('cueCompletion=beep()', focus);
+  const cue = capture.indexOf('cueCompletion=beep(', focus);
   const stt = capture.indexOf('activeBackend.beginCapture(', cue);
   assert.ok(activation >= 0 && activation < authority && authority < ready && ready < focus && focus < cue && cue < stt);
   assert.match(capture.slice(authority, ready), /continue/);
@@ -45,7 +47,7 @@ test('Android credits elapsed verified-candidate age without changing claim JSON
   const pending = source('NodeHandsFreePendingWakeVerification');
   assert.match(pending, /if\(score>=threshold && !stopped\.get\(\)\)election\?\.claim/);
   const capture = source('NodeHandsFree').split('private fun capture(')[1];
-  const cue = capture.indexOf('cueCompletion=beep()');
+  const cue = capture.indexOf('cueCompletion=beep(');
   const metrics = capture.indexOf('metrics.timing("wake_server_election_wait"', cue);
   const stt = capture.indexOf('activeBackend.beginCapture(', cue);
   assert.ok(cue < metrics && metrics < stt);
@@ -55,4 +57,17 @@ test('Android credits elapsed verified-candidate age without changing claim JSON
   assert.match(backend, /connectionPool\(ConnectionPool\(1,5,TimeUnit.MINUTES\)\)/);
   assert.doesNotMatch(backend, /\.pingInterval\(/);
   assert.match(backend, /followRedirects\(false\)\.followSslRedirects\(false\)\.retryOnConnectionFailure\(false\)/);
+});
+
+test('Android requests the panel and cue before checkpointing metrics', () => {
+  const runtime = source('NodeHandsFree');
+  const capture = runtime.split('private fun capture(')[1];
+  const publish = capture.indexOf('setState("capturing","Escutando pedido…", recordMetrics=false)');
+  const panel = capture.indexOf('showSession(wakeLatency)', publish);
+  const cue = capture.indexOf('cueCompletion=beep(', panel);
+  const checkpoint = capture.indexOf('metrics.state("capturing")', cue);
+  assert.ok(publish >= 0 && publish < panel && panel < cue && cue < checkpoint);
+  assert.match(source('NodeVoiceInteractionSession'), /refresh\(runtime\.presentationStatus\(\)\)/);
+  assert.match(runtime, /fun presentationStatus\(\):String=status/);
+  assert.match(capture.slice(cue, checkpoint), /finishWakeLatency\("activation_requested"\)/);
 });

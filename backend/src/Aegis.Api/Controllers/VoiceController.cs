@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Voice;
 using Aegis.Application.Observability;
 using Aegis.Application.Voice.Transcription;
@@ -20,6 +22,8 @@ public sealed class VoiceController(
     IOptions<SttOptions> sttOptions,
     ILogger<VoiceController>? logger = null) : ControllerBase
 {
+    public const string SttRouteHeader = "X-Aegis-Stt-Route";
+
     [HttpPost("interruptions/classify")]
     [Authorize(Policy = "NodeManagement")]
     [EnableRateLimiting("node-voice-activation")]
@@ -52,6 +56,40 @@ public sealed class VoiceController(
         {
             return Ok(VoiceInterruptionDecision.Resume);
         }
+    }
+
+    /// <summary>Silent check of long speech: was this said to her? Only a verdict goes back; the text is not kept or logged.</summary>
+    [HttpPost("direction")]
+    [Authorize(Policy = "NodeManagement")]
+    [EnableRateLimiting("node-voice-activation")]
+    [RequestSizeLimit(80_000)]
+    public async Task<ActionResult<VoiceDirectionVerdict>> CheckDirection(
+        VoiceDirectionCheckRequest request, [FromServices] VoiceDirectionCheck check, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.ConversationId == Guid.Empty || string.IsNullOrWhiteSpace(request.Text)) return BadRequest(new { error = "text is required" });
+        try
+        {
+            var outcome = await check.JudgeAsync(request.ConversationId, request.Text, ct, request.Before);
+            return Ok(new VoiceDirectionVerdict(outcome switch
+            {
+                VoiceDirectionOutcome.Directed => "directed", VoiceDirectionOutcome.NotDirected => "not_directed", _ => "unavailable"
+            }, Context: true));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Ok(new VoiceDirectionVerdict("unavailable")); }
+    }
+
+    /// <summary>The phone or a computer tells the conversation that a spoken answer was never heard past this position.</summary>
+    [HttpPost("unheard")]
+    [Authorize(Policy = "NodeManagement")]
+    [EnableRateLimiting("node-voice-activation")]
+    [RequestSizeLimit(4_096)]
+    public async Task<IActionResult> RecordUnheard(
+        UnheardPlaybackRequest request, [FromServices] IChatService chat, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.Playback is null) return BadRequest(new { error = "playback is required" });
+        return await chat.RecordUnheardPlaybackAsync(request.ConversationId, request.Playback, ct) ? NoContent() : NotFound();
     }
 
     [HttpGet("status")]
@@ -209,6 +247,10 @@ public sealed class VoiceController(
             TurnLatencyProfile.Mark("stt.forward");
             var result = await transcriptionService.TranscribeAsync(request, cancellationToken);
             TurnLatencyProfile.Mark("stt.transcript_ready");
+            if (result.FallbackUsed is { } fallbackUsed)
+            {
+                Response.Headers[SttRouteHeader] = fallbackUsed ? "fallback" : "primary";
+            }
             return Ok(result);
         }
         catch (TranscriptionRequestException exception)
@@ -228,3 +270,10 @@ public sealed class VoiceController(
         }
     }
 }
+
+public sealed record UnheardPlaybackRequest(Guid ConversationId, VoicePlaybackInterruption Playback);
+
+public sealed record VoiceDirectionCheckRequest(Guid? ConversationId, string? Text, string? Before = null);
+
+/// <summary>Context says this server read the accepted text (Before); an older one answers without it and judged the later part alone.</summary>
+public sealed record VoiceDirectionVerdict(string Verdict, bool Context = false);

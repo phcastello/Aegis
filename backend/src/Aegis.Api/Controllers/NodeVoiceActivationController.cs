@@ -1,8 +1,11 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using Aegis.Api.Nodes;
 using Aegis.Application.Nodes;
+using Aegis.Application.Voice;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -11,7 +14,7 @@ namespace Aegis.Api.Controllers;
 
 [ApiController, Route("api/nodes/me/voice-activations"), Authorize(Policy = "NodeManagement")]
 [ServiceFilter(typeof(NodeApiFilter)), EnableRateLimiting("node-voice-activation"), RequestSizeLimit(1024)]
-public sealed class NodeVoiceActivationController(VoiceActivationArbiter arbiter) : ControllerBase
+public sealed class NodeVoiceActivationController(VoiceActivationArbiter arbiter, VoiceWarmTrigger? warm = null) : ControllerBase
 {
     public const string DetectionAgeHeader = "X-Aegis-Detection-Age-Ms";
     public const string ElectionWaitHeader = "X-Aegis-Election-Wait-Ms";
@@ -32,6 +35,7 @@ public sealed class NodeVoiceActivationController(VoiceActivationArbiter arbiter
         }
         var started = Stopwatch.GetTimestamp();
         var decision = arbiter.Claim(NodeId, request, ct, detectionAgeMs);
+        if (decision.Decision == "granted") warm?.Trigger();
         Response.Headers[ElectionWaitHeader] = ((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
         if (HttpContext.Items.TryGetValue(NodeAuthenticationHandler.VoiceAuthenticationTimingKey, out var auth) && auth is long authMs)
             SetOptionalTiming(NodeAuthHeader, authMs);

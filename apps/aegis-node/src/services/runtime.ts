@@ -1,6 +1,8 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import { invoke } from '@tauri-apps/api/core';
 
-export type Platform = 'android' | 'windows' | 'unsupported';
+export type Platform = 'android' | 'windows' | 'linux' | 'unsupported';
 export type BackendStatus = 'connected' | 'unavailable';
 
 export interface RuntimeInfo {

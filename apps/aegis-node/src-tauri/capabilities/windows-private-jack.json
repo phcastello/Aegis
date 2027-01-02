@@ -1,0 +1,7 @@
+{
+  "identifier": "windows-private-jack",
+  "description": "Test and confirm the current wired headphone connection in the local Windows app.",
+  "windows": ["main"],
+  "platforms": ["windows"],
+  "permissions": ["allow-node-windows-private-jack"]
+}

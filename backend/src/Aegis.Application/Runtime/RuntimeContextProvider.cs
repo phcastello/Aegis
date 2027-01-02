@@ -1,9 +1,11 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Application.Runtime;
 
 public sealed class RuntimeContextProvider(TimeProvider? clock = null) : IRuntimeContextProvider
 {
     public const string ReferenceTimeZoneId = "America/Sao_Paulo";
-    private static readonly TimeZoneInfo BrasiliaTimeZone = ResolveBrasiliaTimeZone();
+    internal static readonly TimeZoneInfo BrasiliaTimeZone = ResolveBrasiliaTimeZone();
 
     public Task<string> GetRuntimeContextAsync(CancellationToken cancellationToken = default)
     {

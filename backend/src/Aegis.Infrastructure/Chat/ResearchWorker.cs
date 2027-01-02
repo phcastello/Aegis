@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 using Aegis.Application.Chat;
 using Aegis.Application.Models;
@@ -20,6 +22,8 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         "Você é a Aegis e está concluindo uma pesquisa web solicitada pelo usuário. " +
         "Em uma tarefa delegada, o pedido já inclui o contexto público necessário. " +
         "Use a pesquisa nativa para verificar as informações públicas pertinentes. " +
+        "Responda primeiro a conclusão, com o valor e a fonte. " +
+        "Para dados que mudam (preço, promoção, estoque, horário, placar, status), leia a fonte primária antes de concluir: resultados com data passada não mostram o estado atual. " +
         "Responda em português quando o pedido não indicar outro idioma. " +
         "Quando não puder verificar uma informação necessária, diga o que ficou sem confirmação.";
 
@@ -37,7 +41,16 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         AttachmentVideoTool.Guidance;
 
     private const string VoiceIntroduction =
-        " O pedido veio por voz e a resposta completa será falada. " + HandsFreeReply.DeliveryGuidance;
+        " O pedido veio por voz e a resposta será falada. " + HandsFreeReply.DeliveryGuidance;
+
+    // Marks where the spoken answer ends; what follows is kept for the follow-up, never spoken.
+    internal const string NotesMarker = "[[ANOTACOES]]";
+
+    private const string SpokenBrief =
+        " A resposta falada deve ser curta, como uma pessoa diria em 20 a 30 segundos mesmo que vários assuntos tenham sido pedidos: " +
+        "primeiro o que Pedro mais precisa saber, depois ofereça continuar com o resto. Só alongue se ele pediu detalhes ou a lista completa. " +
+        "Depois da resposta falada, escreva uma linha com " + NotesMarker + " e, abaixo dela, o que encontrou e não coube na fala " +
+        "(fatos, números, fontes) em até 150 palavras, para responder a perguntas seguintes sem nova pesquisa.";
 
     private const string WebVoiceIntroduction =
         " Inclua as citações nativas no texto. Evite listas só de referências e instruções para abrir o aplicativo.";
@@ -47,6 +60,16 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         role = "user",
         content = "[python_tool_brief_redacted]"
     });
+
+    internal static (string Spoken, string? Notes) SplitNotes(string text)
+    {
+        var at = text.IndexOf(NotesMarker, StringComparison.Ordinal);
+        if (at < 0) return (text, null);
+        var notes = text[(at + NotesMarker.Length)..].Trim();
+        var spoken = text[..at].TrimEnd();
+        // Nothing before the marker: the notes are all there is to say.
+        return spoken.Length == 0 ? (notes, null) : (spoken, notes.Length == 0 ? null : notes);
+    }
 
     public async Task<bool> ProcessNextAsync(CancellationToken stoppingToken)
     {
@@ -67,6 +90,7 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         using var monitorCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var monitor = StopWhenCancelledAsync(job.JobId, jobCancellation, monitorCancellation.Token);
         var containsAttachments = false;
+        var content = new StringBuilder();
         LlmRequestAuditData JobAudit(LlmRequestAuditData audit) => job.IsPython ? PrivateScriptAudit(audit)
             : job.IsVideo || containsAttachments ? ChatAttachmentContent.PrivateAudit(audit) : audit;
         try
@@ -77,28 +101,34 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
             var loop = new AegisToolLoop(services.GetRequiredService<IAegisModelClient>(),
                 new AegisToolRegistry(tools),
                 services.GetRequiredService<ILogger<AegisToolLoop>>(), services.GetRequiredService<AegisMetrics>(),
-                job.IsPython || job.IsVideo ? null : options);
+                job.IsPython || job.IsVideo ? null : options, clock: clock);
             var personality = await PromptBuilder.LoadPersonalityAsync(jobCancellation.Token);
             var instructions = personality + "\n\n" + (job.IsVideo ? VideoInstructions : job.IsPython ? PythonInstructions : WebInstructions);
             var attachments = await store.GetDelegatedAttachmentsAsync(job, jobCancellation.Token);
-            containsAttachments = attachments.Files.Count > 0;
+            containsAttachments = attachments.Files.Count > 0 || attachments.HasHistoricalImages;
             if (containsAttachments) instructions += "\n" + ChatAttachmentContent.Guidance +
                 " Ao comparar um anexo com fontes externas, pesquise somente informações públicas e faça a comparação no contexto privado.";
-            if (job.IsHandsFree) instructions += VoiceIntroduction + (job.IsPython || job.IsVideo ? "" : WebVoiceIntroduction);
+            if (attachments.HasHistoricalImages) instructions += "\n" + ChatAttachmentContent.HistoricalImageGuidance;
+            if (job.IsHandsFree) instructions += VoiceIntroduction + (job.IsPython || job.IsVideo ? "" : WebVoiceIntroduction + SpokenBrief);
             var developerInput = JsonSerializer.SerializeToElement(new { role = "developer", content = instructions });
             var briefInput = JsonSerializer.SerializeToElement(new { role = "user", content = job.Content });
-            var userInput = containsAttachments ? attachments.UserInput(job.Content) : briefInput;
+            var userInput = attachments.Files.Count > 0 ? attachments.UserInput(job.Content) : briefInput;
             var input = new List<JsonElement> { developerInput, userInput };
             var audit = new List<JsonElement> { developerInput, job.IsPython || job.IsVideo ? RedactedPythonInput : briefInput };
             // Tasks created before instruction pinning keep their previous behavior.
             var preferences = job.Instructions ??
                 await services.GetRequiredService<IOwnerInstructions>().ReadAsync(jobCancellation.Token);
             OwnerInstructions.Include(input, audit, preferences.Text);
-            var request = new ModelRequest(instructions, job.Content, InputItems: input, AuditInputItems: audit);
+            // Research uses the owner's chat choice (or the chat default), read when the job runs.
+            var choice = await services.GetRequiredService<IChatModelSettings>().ReadEffectiveAsync(jobCancellation.Token);
+            var request = new ModelRequest(instructions, job.Content, InputItems: input, AuditInputItems: audit,
+                Model: choice.Model, ReasoningEffort: choice.ReasoningEffort) { AnswerRefusals = true, Use = "research" };
             var context = new ToolExecutionContext(job.ConversationId, job.UserMessageId, job.Content,
-                AttachmentReader: attachments.OffersReader ? attachments : null);
+                AttachmentReader: attachments.OffersReader ? attachments : null)
+            {
+                ResearchLimit = ResearchTimeLimit.For(job.IsHandsFree, job.Deeper)
+            };
             await using var artifacts = context.Artifacts;
-            var content = new StringBuilder();
             var progress = new ResearchProgress(job.IsPython, job.IsVideo);
 
             await foreach (var chunk in loop.StreamAsync(request, context, jobCancellation.Token))
@@ -111,11 +141,16 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
                 if (!chunk.IsDone) continue;
 
                 if (string.IsNullOrWhiteSpace(chunk.Model) || chunk.AuditData is null ||
-                    string.IsNullOrWhiteSpace(content.ToString()) || job.IsPython && !progress.HasSuccessfulScript)
+                    string.IsNullOrWhiteSpace(content.ToString()) || job.IsPython && !progress.HasSuccessfulScript && !chunk.Refused)
                     break;
 
-                await store.CompleteAsync(job, new ResearchJobResult(content.ToString(), chunk.Model,
-                    chunk.MetadataJson, JobAudit(chunk.AuditData)),
+                // The stop is persisted on the answer, so the next turn knows this research ended at its limit.
+                var stopped = context.Receipts.Where(receipt => receipt.State == AegisToolLoop.ResearchLimitState).ToList();
+                var metadata = stopped.Count > 0 ? ToolReceipts.Merge(chunk.MetadataJson, stopped) : chunk.MetadataJson;
+                var (spoken, notes) = SplitNotes(content.ToString());
+                if (notes is not null) metadata = ToolReceipts.MergeNotes(metadata, notes);
+                await store.CompleteAsync(job, new ResearchJobResult(spoken, chunk.Model,
+                    metadata, JobAudit(chunk.AuditData)),
                     jobCancellation.Token, artifacts);
                 return true;
             }
@@ -126,8 +161,10 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
         catch (OperationCanceledException) when (jobCancellation.IsCancellationRequested)
         {
             // If the user already cancelled, the terminal status is unchanged.
-            await store.FailAsync(job.JobId, deadline.IsCancellationRequested
-                ? codePrefix + "_timeout" : codePrefix + "_interrupted", null, stoppingToken);
+            // At the safety bound nothing written is thrown away: the text stays, marked incomplete.
+            var atBound = deadline.IsCancellationRequested;
+            await store.FailAsync(job.JobId, atBound ? codePrefix + "_timeout" : codePrefix + "_interrupted", null, stoppingToken,
+                atBound ? SplitNotes(content.ToString()).Spoken : null);
         }
         catch (LlmRequestException e)
         {
@@ -183,6 +220,13 @@ public sealed class ResearchWorker(IServiceScopeFactory scopes, TimeProvider clo
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ResearchJobStore>().ExpireOrphanedJobsAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception e) { logger.LogWarning("Orphaned job recovery failed: {ErrorType}", e.GetType().Name); }
         while (!stoppingToken.IsCancellationRequested)
         {
             try

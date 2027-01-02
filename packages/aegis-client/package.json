@@ -1,6 +1,7 @@
 {
   "name": "@aegis/client",
-  "version": "0.9.0",
+  "version": "0.10.0",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "exports": {
@@ -15,11 +16,20 @@
     "test:proactive-read": "node tests/proactive-read-browser.mjs",
     "test:email": "node --test tests/emailConnectionFeedback.test.mjs tests/emailConnectionLinks.test.mjs tests/emailConnectionPolling.test.mjs",
     "test:ux-stream": "node tests/ux-stream-browser.mjs",
+    "test:chat-detach": "node tests/chat-detach-browser.mjs",
     "test:hands-free-sync": "node tests/hands-free-sync-browser.mjs",
-    "test:visual-refinements": "node tests/visual-refinements-browser.mjs",
+    "test:visual-refinements": "node tests/visual-refinements-browser.mjs && node tests/composer-bar-browser.mjs",
+    "test:composer-bar": "node tests/composer-bar-browser.mjs",
     "test:server-indicator": "node tests/server-indicator-browser.mjs",
     "test:transcription-browser": "node tests/transcription-browser.mjs",
-    "test:markdown-stream": "node tests/markdown-stream-browser.mjs"
+    "test:markdown-stream": "node tests/markdown-stream-browser.mjs",
+    "test:chat-model-picker": "node tests/chat-model-picker-browser.mjs",
+    "test:credit-notice": "node tests/credit-notice-browser.mjs",
+    "test:chat-attach-menu": "node tests/chat-attach-menu-browser.mjs",
+    "test:chat-camera": "node tests/chat-camera-browser.mjs",
+    "test:chat-edit": "node tests/chat-edit-browser.mjs",
+    "test:chat-speech": "node tests/chat-speech-browser.mjs",
+    "test:chat-images": "node tests/chat-images-browser.mjs"
   },
   "dependencies": {
     "dompurify": "^3.4.8",

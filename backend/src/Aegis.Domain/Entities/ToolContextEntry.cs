@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 namespace Aegis.Domain.Entities;
 
 public sealed class ToolContextEntry : AuditableEntity
@@ -79,5 +81,12 @@ public sealed class ToolContextEntry : AuditableEntity
     {
         ReplacedAt ??= now ?? DateTimeOffset.UtcNow;
         Touch(ReplacedAt);
+    }
+
+    // Removes the stored data of an entry that carried erased text; the caller passes the empty JSON of its type.
+    public void ClearData(string emptyJson, DateTimeOffset now)
+    {
+        DataJson = emptyJson;
+        Touch(now);
     }
 }

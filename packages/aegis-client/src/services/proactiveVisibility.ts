@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 // Read the current layout, never an IntersectionObserver snapshot from an older
 // conversation. Checking the final strip also works for messages taller than the
 // viewport and avoids exact intersection ratios on fractional WebView pixels.

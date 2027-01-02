@@ -152,4 +152,103 @@ class NodeHandsFreeRealtimeTest {
             attempt.append(ShortArray(3200),3200);attempt.commit();assertEquals("não, 27, às 13h40, Ana",attempt.awaitFinal());attempt.close()
         }
     }
+
+    private fun answer(id:String,commit:Int,text:String)=JSONObject().put("type","text").put("transcriptionRequestId",id).put("commit",commit).put("text",text).toString()
+
+    @Test fun checkSessionAsksForCheckModeSendsSeveralCommitsOneAtATimeAndKeepsEveryAnswer() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val heard=CopyOnWriteArrayList<String>();val got=CountDownLatch(2)
+            val commands=CopyOnWriteArrayList<String>();val peer=AtomicReference<WebSocket>();val closed=CountDownLatch(1)
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){peer.set(ws);ws.send(ready(id))}
+                override fun onMessage(ws:WebSocket,text:String){commands.add(text);ws.send(answer(id,commands.size,if(commands.size==1)"" else "Pera."))}
+                override fun onClosing(ws:WebSocket,code:Int,reason:String){assertEquals(1000,code);closed.countDown();ws.close(1000,null)}
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onAnswer={heard.add(it);got.countDown()})
+            val request=server.takeRequest(5,TimeUnit.SECONDS)!!
+            assertEquals("check",request.requestUrl!!.queryParameter("mode"));assertNull(request.requestUrl!!.queryParameter("partials"))
+            while(!attempt.ready())Thread.sleep(5)
+            attempt.append(ShortArray(8000),8000);attempt.commit()
+            while(heard.isEmpty())Thread.sleep(5)
+            attempt.append(ShortArray(8000),8000);attempt.commit();assertTrue(got.await(5,TimeUnit.SECONDS))
+            assertEquals(listOf("","Pera."),heard);assertEquals(listOf("{\"type\":\"commit\"}","{\"type\":\"commit\"}"),commands)
+            attempt.close();assertTrue(closed.await(5,TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun checkSessionNeverSendsACommitBeforeTheLastAnswerOrBeforeReadyAndFailsOnAnOutOfOrderAnswer() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val commands=CopyOnWriteArrayList<String>()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onMessage(ws:WebSocket,text:String){commands.add(text)}
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onAnswer={})
+            attempt.commit();assertTrue(attempt.failed());assertTrue(commands.isEmpty())
+        }
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){ws.send(ready(id))}
+                override fun onMessage(ws:WebSocket,text:String){ws.send(answer(id,2,"Pera."))}
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onAnswer={})
+            while(!attempt.ready())Thread.sleep(5)
+            attempt.append(ShortArray(8000),8000);attempt.commit()
+            val until=System.nanoTime()+5_000_000_000L
+            while(!attempt.failed()&&System.nanoTime()<until)Thread.sleep(5)
+            assertTrue(attempt.failed())
+        }
+    }
+
+    @Test fun commandSessionKeepsItsContractWithNoModeAndNoPartialsParameter() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){}))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{})
+            val url=server.takeRequest(5,TimeUnit.SECONDS)!!.requestUrl!!
+            assertNull(url.queryParameter("mode"));assertNull(url.queryParameter("partials"));attempt.close()
+        }
+    }
+
+    private fun readyLong(id:String,long:Boolean)=JSONObject().put("type","ready").put("transcriptionRequestId",id).put("minAudioMilliseconds",0).apply{if(long)put("longSpeech",true)}.toString()
+    private fun checkpointFrame(id:String,n:Int,text:String)=JSONObject().put("type","checkpoint").put("transcriptionRequestId",id).put("commit",n).put("text",text).toString()
+
+    @Test fun longSpeechCheckpointsCarryTheTextOnlyForTheCheckAndTheCommandStillEndsWithOneFinal() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val commands=CopyOnWriteArrayList<String>();val texts=CopyOnWriteArrayList<String>()
+            val got=CountDownLatch(1);var asked=0
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){ws.send(readyLong(id,true))}
+                override fun onMessage(ws:WebSocket,text:String){
+                    commands.add(text)
+                    if(text.contains("checkpoint"))ws.send(checkpointFrame(id,++asked,"primeira parte")) else ws.send(final(id))
+                }
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id,onCheckpoint={texts.add(it);got.countDown()})
+            val start=System.nanoTime();while(!attempt.supportsLongSpeech()&&System.nanoTime()-start<5_000_000_000L)Thread.sleep(5)
+            assertTrue(attempt.supportsLongSpeech())
+            repeat(3){attempt.append(ShortArray(8000),8000)}
+            assertTrue(attempt.checkpoint(true));assertTrue(got.await(5,TimeUnit.SECONDS))
+            // A plain commit is answered too, but nobody judges it.
+            assertTrue(attempt.checkpoint(false));Thread.sleep(100)
+            attempt.append(ShortArray(8000),8000);attempt.commit()
+            assertEquals("não, 27, às 13h40, Ana",attempt.awaitFinal())
+            assertEquals(listOf("primeira parte"),texts.toList())
+            assertEquals(listOf("{\"type\":\"checkpoint\"}","{\"type\":\"checkpoint\"}","{\"type\":\"commit\"}"),commands.toList())
+            assertFalse(attempt.checkpoint(true));attempt.close()
+        }
+    }
+
+    @Test fun anOldServerNeverSaysLongSpeechSoNoCheckpointIsSent() {
+        MockWebServer().use { server ->
+            val id=java.util.UUID.randomUUID().toString();val commands=CopyOnWriteArrayList<String>()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object:WebSocketListener(){
+                override fun onOpen(ws:WebSocket,response:Response){ws.send(readyLong(id,false))}
+                override fun onMessage(ws:WebSocket,text:String){commands.add(text)}
+            }))
+            val attempt=HandsFreeRealtimeTranscription(client,identity(server),{},requestId=id)
+            val start=System.nanoTime();while(!attempt.ready()&&System.nanoTime()-start<5_000_000_000L)Thread.sleep(5)
+            assertTrue(attempt.ready());assertFalse(attempt.supportsLongSpeech());assertFalse(attempt.checkpoint(true))
+            assertTrue(commands.isEmpty());attempt.close()
+        }
+    }
 }

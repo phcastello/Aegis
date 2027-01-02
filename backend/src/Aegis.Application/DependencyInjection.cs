@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Reminders;
 using Aegis.Application.Memory;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -10,6 +12,7 @@ using Aegis.Application.Feedback;
 using Aegis.Application.Models;
 using Aegis.Application.Prompts;
 using Aegis.Application.Runtime;
+using Aegis.Application.Sentinels;
 using Aegis.Application.Tools;
 using Aegis.Application.Turns;
 using Aegis.Application.Voice;
@@ -38,7 +41,11 @@ public static class DependencyInjection
         services.AddScoped<MemoryEntityResolver>();
         services.AddScoped<MemoryGraphQuery>();
         services.AddScoped<MemoryHybridRetriever>();
+        services.AddScoped<MemoryClaimRetriever>();
+        services.AddSingleton(new MemoryClaimRetrieverOptions());
+        services.AddScoped<MemoryMapService>();
         services.AddScoped<MemoryAutomaticIngestionService>();
+        services.AddScoped<MemoryClaimIngestionService>();
         services.AddScoped<IAegisTool, MemoryRememberTool>();
         services.AddScoped<IAegisTool, MemorySearchTool>();
         services.AddScoped<IAegisTool, MemoryUpdateTool>();
@@ -51,6 +58,17 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, ReminderSeriesListTool>();
         services.AddScoped<IAegisTool, ReminderSeriesChangeTool>();
         services.AddScoped<IAegisTool, ReminderActionTool>();
+        services.AddSingleton<SentinelToolReferences>();
+        services.AddScoped<IAegisTool, SentinelCreateTool>();
+        services.AddScoped<IAegisTool, SentinelEnableGeneralGmailTool>();
+        services.AddScoped<IAegisTool, SentinelEnableTechnologyNewsTool>();
+        services.AddScoped<IAegisTool, SentinelListTool>();
+        services.AddScoped<IAegisTool, SentinelUpdateTool>();
+        services.AddScoped<IAegisTool, SentinelHistoryTool>();
+        services.AddScoped<IAegisTool, SentinelAcknowledgeTool>();
+        services.AddScoped<IAegisTool, NoticeLessonSaveTool>();
+        services.AddScoped<IAegisTool, NoticeLessonListTool>();
+        services.AddScoped<IAegisTool, NoticeLessonRemoveTool>();
         services.AddScoped<IChatService, ChatService>();
         services.AddSingleton<AegisMetrics>();
         services.AddScoped<IVoiceService, VoiceService>();
@@ -60,6 +78,7 @@ public static class DependencyInjection
         services.AddSingleton<IActiveTurnRegistry, ActiveTurnRegistry>();
         services.AddSingleton<VoiceInterruptionReceipts>();
         services.AddScoped<VoiceInterruptionDecisionService>();
+        services.AddScoped<VoiceDirectionCheck>();
         services.AddScoped<IConversationTitleService, ConversationTitleService>();
         services.AddScoped<IMessageFeedbackService, MessageFeedbackService>();
         services.AddScoped<CalendarToolContextService>();
@@ -78,6 +97,8 @@ public static class DependencyInjection
         services.AddScoped<IAegisToolLoop, AegisToolLoop>();
         services.AddScoped<IAegisToolRegistry, AegisToolRegistry>();
         services.AddScoped<IAegisTool, AttachmentReadTool>();
+        services.AddScoped<IAegisTool, PublicPageReadTool>();
+        services.AddScoped<IAegisTool, AttachImageTool>();
         services.AddScoped<AttachmentVideoTool>();
         services.AddScoped<IAegisTool>(provider => provider.GetRequiredService<AttachmentVideoTool>());
         services.AddScoped<IAegisTool, EmailGetStatusTool>();
@@ -92,6 +113,11 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, EmailMarkImportantTool>();
         services.AddScoped<IAegisTool, EmailUnmarkImportantTool>();
         services.AddScoped<IAegisTool, EmailConfirmPendingActionTool>();
+        services.AddScoped<IAegisTool, EmailMarkSpamTool>();
+        services.AddScoped<IAegisTool, EmailBlockSenderTool>();
+        services.AddScoped<IAegisTool, EmailUnblockSenderTool>();
+        services.AddScoped<IAegisTool, EmailListSenderRulesTool>();
+        services.AddScoped<GmailSenderRuleStore>();
         services.AddScoped<IAegisTool, EmailCancelPendingActionTool>();
         services.AddSingleton<IConversationTitleJobQueue, ConversationTitleJobQueue>();
         services.AddSingleton<IRuntimeContextProvider, RuntimeContextProvider>();

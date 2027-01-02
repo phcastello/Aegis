@@ -1,10 +1,15 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 //! Opt-in queue for the private wake-word dataset. A clip belongs to the pairing
 //! that heard it. Release the SQLite lock before any network request.
 use crate::{
     windows_voice_backend::{Backend, Result, WakeClaim},
     windows_voice_signal::{wav, RATE},
-    windows_wakeword,
 };
+#[cfg(target_os = "linux")]
+use crate::linux_wakeword::BUNDLE_DIGEST;
+#[cfg(windows)]
+use crate::windows_wakeword::BUNDLE_DIGEST;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -94,7 +99,7 @@ fn storage<T>(_: T) -> &'static str {
 }
 
 impl Queue {
-    fn new(dir: &Path) -> (Arc<Self>, Receiver<()>) {
+    pub(crate) fn new(dir: &Path) -> (Arc<Self>, Receiver<()>) {
         let (signal, rx) = mpsc::sync_channel(1);
         let path = dir.join("wake-upload.sqlite3");
         let queue = Arc::new(Self {
@@ -147,7 +152,8 @@ impl Queue {
                 CREATE TABLE IF NOT EXISTS statistics (id INTEGER PRIMARY KEY CHECK(id=1), skipped INTEGER NOT NULL);
                 INSERT OR IGNORE INTO statistics VALUES(1, 0);
                 CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, scope BLOB NOT NULL,
-                    body TEXT NOT NULL, size INTEGER NOT NULL, ready INTEGER NOT NULL, rejected INTEGER NOT NULL DEFAULT 0);").map_err(storage)?;
+                    body TEXT NOT NULL, size INTEGER NOT NULL, ready INTEGER NOT NULL, rejected INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY, at INTEGER NOT NULL, level REAL NOT NULL, block TEXT NOT NULL);").map_err(storage)?;
             data.db = Some(db);
         }
         Ok(data.db.as_mut().unwrap())
@@ -181,6 +187,7 @@ impl Queue {
         .map_err(storage)?;
         if !enabled {
             tx.execute("DELETE FROM clips", []).map_err(storage)?;
+            tx.execute("DELETE FROM kept", []).map_err(storage)?;
             tx.execute("UPDATE statistics SET skipped=0 WHERE id=1", []).map_err(storage)?;
         }
         tx.commit().map_err(storage)?;
@@ -190,6 +197,77 @@ impl Queue {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.signal.try_send(());
         Ok(())
+    }
+    /// Consent on, send status, clips waiting to upload and clips kept for review ("Gravar chamadas").
+    pub fn call_summary(&self) -> (bool, &'static str, u32, u32) {
+        let state = self.state();
+        let mut data = self.data.lock().unwrap();
+        let kept = self.connection(&mut data).ok().and_then(|db| db.query_row("SELECT count(*) FROM clips WHERE ready=2", [], |r| r.get(0)).ok()).unwrap_or(0);
+        (state.enabled, state.status, state.pending_events.saturating_sub(kept), kept)
+    }
+    /// Keeps one guided call (`body` is the upload JSON) for review. Nothing is sent until [`Queue::release_kept`].
+    /// A clip already kept under this id is left alone, so continuing a block never duplicates a call.
+    pub fn keep(&self, id: Uuid, scope: [u8; 32], body: &Value, at: i64, level: f64, block: &str) -> Result<()> {
+        let body = body.to_string();
+        let mut data = self.data.lock().unwrap();
+        let db = self.connection(&mut data)?;
+        if !db.query_row("SELECT enabled=1 AND scope=?1 FROM consent WHERE id=1", [scope.as_slice()], |r| r.get::<_, bool>(0)).map_err(storage)? {
+            return Err("no_collection");
+        }
+        if db.query_row("SELECT count(*) FROM clips WHERE id=?1", [id.to_string()], |r| r.get::<_, u32>(0)).map_err(storage)? > 0 {
+            return Ok(());
+        }
+        let tx = db.transaction().map_err(storage)?;
+        let stored = tx.execute("INSERT INTO clips(id,scope,body,size,ready) SELECT ?1,?2,?3,?4,2
+            WHERE (SELECT coalesce(sum(size),0) FROM clips) + ?4 <= ?5", params![id.to_string(), scope.as_slice(), body, body.len(), QUEUE_BYTES]).map_err(storage)?;
+        if stored == 0 {
+            return Err("storage_full");
+        }
+        tx.execute("INSERT INTO kept VALUES(?1,?2,?3,?4)", params![id.to_string(), at, level, block]).map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn bodies(&self) -> Vec<Value> {
+        let mut data = self.data.lock().unwrap();
+        let mut query = self.connection(&mut data).unwrap().prepare("SELECT body FROM clips ORDER BY rowid").unwrap();
+        query.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|b| serde_json::from_str(&b.unwrap()).unwrap()).collect()
+    }
+    /// The clips waiting for review, oldest first, as the screen lists them.
+    pub fn kept(&self) -> Vec<Value> {
+        let mut data = self.data.lock().unwrap();
+        let Ok(db) = self.connection(&mut data) else { return Vec::new() };
+        let Ok(mut query) = db.prepare("SELECT clips.id, clips.body, kept.at, kept.level, kept.block FROM clips JOIN kept USING(id) WHERE ready=2 ORDER BY clips.rowid") else { return Vec::new() };
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?, r.get::<_, String>(4)?)));
+        rows.into_iter().flatten().flatten().filter_map(|(id, body, at, level, block)| {
+            let body: Value = serde_json::from_str(&body).ok()?;
+            Some(json!({"id": id, "situation": body["situation"], "speaker": body["speaker"], "withCall": body["withCall"], "at": at, "level": level, "block": block}))
+        }).collect()
+    }
+    /// The WAV of a kept clip, base64, or None.
+    pub fn kept_audio(&self, id: &str) -> Option<String> {
+        let mut data = self.data.lock().unwrap();
+        let body: String = self.connection(&mut data).ok()?.query_row("SELECT body FROM clips WHERE id=?1 AND ready=2", [id], |r| r.get(0)).ok()?;
+        serde_json::from_str::<Value>(&body).ok()?["wav"].as_str().map(str::to_owned)
+    }
+    /// Deletes one kept clip, or every one when `id` is None. Clips already released for upload are not touched.
+    pub fn discard_kept(&self, id: Option<&str>) {
+        let mut data = self.data.lock().unwrap();
+        if let Ok(db) = self.connection(&mut data) {
+            let _ = db.execute("DELETE FROM clips WHERE ready=2 AND (?1 IS NULL OR id=?1)", [id]);
+            let _ = db.execute("DELETE FROM kept WHERE id NOT IN (SELECT id FROM clips WHERE ready=2)", []);
+        }
+    }
+    /// "Enviar tudo": the kept clips become ordinary upload entries.
+    pub fn release_kept(&self) {
+        let mut data = self.data.lock().unwrap();
+        if let Ok(db) = self.connection(&mut data) {
+            if db.execute("UPDATE clips SET ready=1 WHERE ready=2", []).is_ok() {
+                let _ = db.execute("DELETE FROM kept", []);
+                data.status = "waiting";
+                let _ = self.signal.try_send(());
+            }
+        }
     }
     pub fn stop(&self) {
         let mut data = self.data.lock().unwrap();
@@ -227,7 +305,7 @@ impl Queue {
             "origin": if diagnostic {"diagnostic"} else {"wake_word"}, "disposition":"candidate",
             "appVersion":option_env!("AEGIS_SOURCE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             "build":env!("AEGIS_INSTALLATION_CODE").parse::<u32>().ok(), "modelVersion":"Aegis Open v2",
-            "modelSha256":windows_wakeword::BUNDLE_DIGEST, "decisionScore":score,
+            "modelSha256":BUNDLE_DIGEST, "decisionScore":score,
             "sha256":format!("{:x}", Sha256::digest(&audio)), "wav":STANDARD.encode(audio)}).to_string();
         let stored = self.connection(&mut data).and_then(|db| {
             db.execute(
@@ -453,6 +531,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: true,
                     episode_id: Some(episode),
+                    coordinator: None,
                 })),
                 Some(episode),
                 "activated",
@@ -461,6 +540,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: false,
                     episode_id: Some(episode),
+                    coordinator: None,
                 })),
                 Some(episode),
                 "election_lost",
@@ -469,6 +549,7 @@ mod tests {
                 Some(Ok(WakeClaim {
                     granted: false,
                     episode_id: None,
+                    coordinator: None,
                 })),
                 None,
                 "election_lost",

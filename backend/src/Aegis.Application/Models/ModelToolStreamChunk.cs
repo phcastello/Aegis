@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Application.Llm;
 using System.Text.Json;
 
@@ -16,4 +18,10 @@ public sealed record ModelToolStreamChunk(
     LlmRequestAuditData? AuditData = null,
     string? FinalSpeechSegment = null,
     ToolStatus? ToolStatus = null,
-    IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null);
+    IReadOnlyList<WebResearchSourceCount>? WebResearchSources = null,
+    ModelRefusal? Refusal = null,
+    string? EarlyIntent = null,
+    bool ResearchStopped = false);
+
+/// <summary>A safety refusal of the provider. <see cref="Reply"/> is what the owner reads and hears in its place.</summary>
+public sealed record ModelRefusal(string? Category, string Reply);

@@ -1,4 +1,6 @@
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
+import { copyFile, cp, mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -11,6 +13,7 @@ for (const file of ['index.html', 'landing.css', 'landing.js']) {
   await copyFile(new URL(file, root), new URL(file, output));
 }
 await copyFile(new URL('public/favicon.svg', root), new URL('favicon.svg', output));
+await cp(new URL('public/downloads/', root), new URL('assets/downloads/', output), { recursive: true });
 await build({
   entryPoints: [fileURLToPath(new URL('src/sw.ts', root))],
   outfile: fileURLToPath(new URL('sw.js', output)),

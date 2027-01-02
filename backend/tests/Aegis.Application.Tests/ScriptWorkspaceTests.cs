@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Text.Json;
 using Aegis.Application.Tools;
 using Aegis.Domain.Entities;
@@ -69,6 +71,64 @@ public sealed class ScriptWorkspaceTests
             return Task.FromResult(Ok);
         }, default);
         Assert.True(second.Success);
+    }
+
+    [Fact]
+    public async Task TwentyRegularOutputFilesAreDeliveredButMoreThanTwentyOrALinkAreRefused()
+    {
+        using var app = new ScriptWorkspaceFixture();
+        var chat = app.Conversation();
+        var context = new ToolExecutionContext(chat.Id, chat.Messages.First().Id, "");
+        static Func<ScriptDirectories, CancellationToken, Task<PythonScriptResult>> Write(int count, string? link = null) => (dirs, _) =>
+        {
+            for (int i = 0; i < count; i++) File.WriteAllText(Path.Combine(dirs.Outputs, $"saida-{i:D2}.txt"), "x");
+            if (link is not null) File.CreateSymbolicLink(Path.Combine(dirs.Outputs, link), "saida-00.txt");
+            return Task.FromResult(Ok);
+        };
+
+        var twenty = await app.Workspace.RunAsync(context, [], Write(20), default);
+        Assert.True(twenty.Success, twenty.Stderr);
+        Assert.Equal(20, twenty.GeneratedFiles!.Count);
+
+        var tooMany = await app.Workspace.RunAsync(context, [], Write(21), default);
+        Assert.False(tooMany.Success);
+        Assert.Equal("invalid_workspace_files", tooMany.ErrorCode);
+
+        var linked = await app.Workspace.RunAsync(context, [], Write(1, "atalho.txt"), default);
+        Assert.False(linked.Success);
+        Assert.Equal("invalid_workspace_files", linked.ErrorCode);
+    }
+
+    [Fact]
+    public async Task AWorkspaceOlderThanItsRetentionStartsEmptyAndAMissingOrDeletedConversationIsUnavailable()
+    {
+        using var app = new ScriptWorkspaceFixture();
+        var chat = app.Conversation();
+        var context = new ToolExecutionContext(chat.Id, chat.Messages.First().Id, "");
+        Assert.True((await app.Workspace.RunAsync(context, [], (dirs, _) =>
+        {
+            File.WriteAllText(Path.Combine(dirs.Work, "saved"), "ok");
+            return Task.FromResult(Ok);
+        }, default)).Success);
+
+        // No message renewed it for longer than the retention, so the saved work is gone.
+        app.Now += TimeSpan.FromHours(80);
+        var expired = await app.NewWorkspace().RunAsync(context, [], (dirs, _) =>
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(dirs.Work));
+            return Task.FromResult(Ok);
+        }, default);
+        Assert.True(expired.Success, expired.Stderr);
+
+        var ran = false;
+        Task<PythonScriptResult> Unexpected(ScriptDirectories _, CancellationToken __) { ran = true; return Task.FromResult(Ok); }
+        var missing = await app.Workspace.RunAsync(new(Guid.NewGuid(), Guid.NewGuid(), ""), [], Unexpected, default);
+        Assert.Equal("workspace_unavailable", missing.ErrorCode);
+        chat.Delete();
+        app.Db.SaveChanges();
+        var deleted = await app.Workspace.RunAsync(context, [], Unexpected, default);
+        Assert.Equal("workspace_unavailable", deleted.ErrorCode);
+        Assert.False(ran);
     }
 
     [Fact]

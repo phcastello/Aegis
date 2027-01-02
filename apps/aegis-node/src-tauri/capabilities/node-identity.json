@@ -6,6 +6,7 @@
   ],
   "platforms": [
     "android",
+    "linux",
     "windows"
   ],
   "permissions": [
@@ -30,12 +31,22 @@
     "allow-node-reminders",
     "allow-node-places",
     "allow-node-custom-instructions",
+    "allow-node-ai-usage",
+    "allow-node-initiative",
     "allow-node-wake-dataset",
     "allow-node-location",
     "allow-node-geofences",
     "allow-node-settings-open",
     "allow-node-hide-keyboard",
+    "allow-node-answer-view",
     "allow-node-read-visibility",
+    "allow-node-can-announce-reminder",
+    "allow-node-reminder-activity",
+    "allow-node-reminder-readiness",
+    "allow-node-play-private-reminder",
+    "allow-node-cancel-private-reminder",
+    "allow-node-spoken-reminders-preference",
+    "allow-node-spoken-reminders-test",
     "allow-node-consume-reminder-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

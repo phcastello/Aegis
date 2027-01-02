@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using System.Reflection;
 using Aegis.Api.Controllers;
 using Aegis.Api.Nodes;
@@ -15,6 +17,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Diagnostics.Metrics;
+using Aegis.Infrastructure.Proactivity;
 
 // CI fixture only: loopback listener, disposable in-memory DB, local one-time bootstrap output.
 // This project is not referenced by the solution or published API/NodeAdmin image.
@@ -53,6 +56,8 @@ builder.Services.AddScoped<ReminderStore>(); builder.Services.AddScoped<IReminde
 builder.Services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
 builder.Services.AddScoped<IReminderActionStore, ReminderActionStore>(); builder.Services.AddScoped<ReminderActionService>();
 builder.Services.AddScoped<IReminderActionTokens, ReminderActionTokens>();
+builder.Services.AddSingleton<ReminderDeliveryContext>(); builder.Services.AddScoped<ReminderInterventionStore>();
+builder.Services.AddScoped<SpokenReminderClaims>();
 builder.Services.AddSingleton(metrics); builder.Services.AddSingleton(withdrawalPump);
 builder.Services.AddScoped<ReminderWithdrawalReconciler>(p => new(p.GetRequiredService<AegisDbContext>(), p.GetRequiredService<INodeRegistry>(), new FixtureWithdrawalDispatcher(metrics), TimeProvider.System));
 builder.Services.AddHostedService<FixtureWithdrawalPump>();

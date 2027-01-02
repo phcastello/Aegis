@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 from pathlib import Path
 import random, math, time, os, json, sys
 import numpy as np

@@ -76,6 +76,69 @@ do plugin Tauri com a chave existente e verifica o SHA-256 dos mesmos bytes ante
 de liberá-los para instalação. Nenhum caminho apaga dados, identidade,
 NodeId, pareamento, cofre ou preferências.
 
+#### Instalação no Android
+
+Primeira rota: a tela do instalador do Android (`ACTION_VIEW` sobre o APK
+verificado). Antes de abri-la o app para o hands-free, o serviço de
+monitoramento, a fala de lembretes e os workers. Na primeira partida da versão
+nova (`MY_PACKAGE_REPLACED` ou o primeiro processo) o que foi parado volta uma
+única vez, nas duas rotas. Segunda rota, "Tentar de outro jeito": uma sessão do
+`PackageInstaller` que sempre faz a pergunta (sem `USER_ACTION_NOT_REQUIRED`
+nem `UPDATE_PACKAGES_WITHOUT_USER_ACTION`), para nada rodar sem uma tela.
+Recusa, cancelamento ou falha devolvem os serviços; "Fechar e tentar de novo"
+continua. Sem resposta do Android em 90 s após a confirmação (180 s se a
+confirmação nunca vier) a sessão oferece essa saída.
+
+Por que não a sessão silenciosa: na primeira execução real (`unstable.44` para
+`.45`, Android 13) ela ficou 98 s sem pergunta nem falha e a mesma atualização
+instalou normalmente pela tela do instalador. Provado pelo código do Android 13
+(AOSP `android-13.0.0_r1`, não o da Samsung): o app antigo só é encerrado quando
+a instalação começa a substituí-lo, e um verificador de pacotes parado, morto ou
+lento não segura a instalação por minutos, porque o Android segue sem ele em
+cerca de um minuto. A única espera longa possível é o verificador do Google
+(Play Protect) pedir mais tempo, o que o Android 13 aceita por até uma hora.
+Isso é **hipótese**, sem log de aparelho: não se sabe por que ele faria isso na
+primeira tentativa, nem se o Android da Samsung mantém esse comportamento. Não
+está provado que a conferência do Google seja lenta. Também não está provado que
+reiniciar o app cure; na segunda observação a segunda tentativa passou no mesmo
+processo.
+
+Por isso, quando o instalador não terminou, o primeiro botão é "Tentar de novo":
+abre o instalador do Android de novo sobre o arquivo já verificado, sem reiniciar
+o app e sem baixar outra vez (o sinalizador `FLAG_ACTIVITY_CLEAR_TASK` faz a
+segunda abertura começar uma tela limpa, em vez de trazer a travada de volta).
+"Fechar e tentar de novo" e "Tentar de outro jeito" continuam depois. A oferta
+aparece assim que o dono volta ao app com a versão antiga ainda instalada, e
+sozinha cerca de 60 s depois da entrega se o app estiver visível. Nunca há nova
+tentativa automática.
+
+Registro da entrega, para provar ou derrubar a hipótese na próxima ocorrência
+(até 30 passos, guardados nas preferências `aegis-update-v1` e mantidos após o
+reinício, só etapas, contagens e tempos): entrega ao Android, instalador abriu o
+arquivo (`FileProvider` próprio, só das atualizações), sessão criada, enviada
+(progresso 0,8), entregue à verificação (0,9), terminou, processo da Aegis
+iniciado, conferência aos 30, 60 e 120 s (sessões abertas e progresso) e os
+ajustes `verifier_timeout` e `verifier_default_response` quando o Android deixa
+ler. Aparece em "Última instalação", em português, com segundos desde a
+entrega e um botão para copiar o texto. Um app comum recebe os avisos de sessão
+de outro instalador quando o pacote é o próprio (`PackageInstallerService`
+filtra por "o chamador pode ver o pacote", e o pacote da sessão é o da Aegis);
+isso foi lido no código, não testado em aparelho. Se o Android não entregasse,
+o registro mostraria "nenhuma sessão visível" nas conferências, o que não
+distingue "sem sessão" de "sessão escondida"; a entrega, a abertura do arquivo
+e a partida do processo continuam valendo. O verificador em si um app comum não
+vê: prova direta pede o log do sistema por cabo durante a travada.
+
+Voltar ao app com a versão antiga ainda instalada não é falha: o estado vira
+"ainda não terminou" (o Android pode estar conferindo), os serviços voltam e as
+opções aparecem. Se a instalação terminar depois, na primeira partida da versão
+nova ela é contada como sucesso (até uma hora após a entrega ao Android).
+
+Medição, sem dado pessoal, em "Última instalação": rota, segundos da entrega do
+APK ao Android até a primeira partida da versão nova, resultado (também no
+sucesso: "instalada em N s pelo instalador do Android") e, a cada volta ao app
+sem instalar, os segundos depois da entrega (até cinco).
+
 ### Fedora x86_64
 
 O Fedora recebe as mesmas prévias completas e versões estáveis de Windows e

@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,7 @@ import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.Window
@@ -44,6 +46,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     private val main=Handler(Looper.getMainLooper())
     private var label:TextView?=null
     private var partial:TextView?=null
+    private var notice:TextView?=null
     private var card:View?=null
     private var visualizer:HandsFreePanelView?=null
     private var visible=false
@@ -87,6 +90,10 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
             visibility=View.GONE;setPadding(0,dp(8),0,0)
             accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_NONE
         }.also{panel.addView(it,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT))}
+        notice=TextView(context).apply{
+            textSize=12f;setTextColor(0xff8c97ad.toInt());gravity=Gravity.CENTER;visibility=View.GONE;setPadding(0,dp(4),0,0)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.also{panel.addView(it,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT))}
         root.addView(panel,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.WRAP_CONTENT,Gravity.BOTTOM))
         ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
             val safe=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -102,8 +109,8 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         val runtime=NodeHandsFree.runtime(context)
         val previousSession=boundSession
         boundSession=if(args?.getBoolean("activation")==true)args.getString("sessionId") else runtime.activateFromAssistant() ?: runtime.activeSessionToken()
-        if(args?.getBoolean("activation")==true && boundSession!=runtime.activeSessionToken()){finishQuietly();return}
-        if(previousSession!=boundSession){displayedState="";partialRequestId=null;partial?.text="";partial?.visibility=View.GONE}
+        if(args?.getBoolean("activation")==true && boundSession!=runtime.activeSessionToken()){runtime.noteResearchPanel(boundSession,"onshow_token_mismatch");finishQuietly();return}
+        if(previousSession!=boundSession){displayedState="";partialRequestId=null;partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE}
         presentation.begin(boundSession)
         updatePlaybackAccessibility(null)
         current=this
@@ -112,6 +119,7 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         // AOSP creates MATCH_PARENT before onShow. Keep the real window at the bottom,
         // including the lock screen, without dimming. The active-session display
         // timeout policy is applied after status refresh below.
+        window?.setVolumeControlStream(AudioManager.STREAM_MUSIC)
         window?.window?.apply {
             addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
             installOutsideDismissal(this)
@@ -124,7 +132,14 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
             decorView.post{clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)}
         }
         visualizer?.show(this,boundSession)
-        val state=runtime.state();refresh(state.optString("status"),state.optString("message"))
+        val activationToken=boundSession
+        if(args?.getBoolean("activation")==true && activationToken!=null) {
+            runtime.noteResearchPanel(activationToken,"onshow");drawPending=activationToken
+            visualizer?.observeFirstDraw { drawnAt ->
+                if(visible && current===this && boundSession==activationToken){drawPending=null;runtime.noteResearchPanel(activationToken,"drawn");runtime.noteWakePanelPresented(activationToken,drawnAt)}
+            }
+        }
+        refresh(runtime.presentationStatus())
         updateScreenPolicy()
     }
     /** ACTION_OUTSIDE is delivered to the Window callback, not its child Views.
@@ -134,6 +149,14 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         val snapshot=presentation.snapshot()?:return
         val previous=target.callback?:return
         val wrapper=object:Window.Callback by previous {
+            // With a key-focused panel the keys never reach the media session, and the call stream wins in a call-like mode.
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+                val runtime=NodeHandsFree.runtime(context)
+                if(event.keyCode!=KeyEvent.KEYCODE_VOLUME_UP && event.keyCode!=KeyEvent.KEYCODE_VOLUME_DOWN || !runtime.volumeKeysActive())
+                    return previous.dispatchKeyEvent(event)
+                HandsFreeVolumeKeys.direction(event)?.let{HandsFreeVolumeKeys.adjustMedia(context.getSystemService(AudioManager::class.java),it)}
+                return true
+            }
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(event.actionMasked==MotionEvent.ACTION_OUTSIDE) {
                     // Even an obsolete wrapper must not forward its old outside
@@ -186,9 +209,10 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         if(view!=null && view.width>0){view.getLocationInWindow(location);outInsets.touchableRegion.set(location[0],location[1],location[0]+view.width,location[1]+view.height)}
         else outInsets.touchableRegion.setEmpty()
     }
-    internal fun refresh(state:String,message:String) {
+    internal fun refresh(state:String) {
         if(!presentation.refresh(state))return
-        if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
+        presentation.outputHeld = NodeHandsFree.runtime(context).outputHeld()
+        if(displayedState!=state){partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE;partialRequestId=null;HandsFreePanelSignal.reset(this)}
         displayedState=state
         updateErrorLabel();visualizer?.state(presentation.state)
         val token = boundSession
@@ -212,11 +236,16 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
     }
 
     private fun updateErrorLabel() {
-        val error=presentation.state==HandsFreePanelState.ERROR
-        label?.text=if(error)presentation.state.label else ""
-        label?.visibility=if(error)View.VISIBLE else View.GONE
+        val text=presentation.label()
+        label?.text=text ?: ""
+        label?.visibility=if(text!=null)View.VISIBLE else View.GONE
     }
 
+    /** A discreet line under the transcript (the last seconds of a long speech). It goes away with the state. */
+    internal fun showNotice(token:String,text:String) {
+        if(boundSession!=token || !visible)return
+        notice?.text=text;notice?.visibility=View.VISIBLE
+    }
     internal fun showPartial(token:String,requestId:String,text:String) {
         if(boundSession!=token || !visible || displayedState !in setOf("capturing","continuation"))return
         if(partialRequestId==null)partialRequestId=requestId
@@ -235,14 +264,14 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         }
     }
     private fun releaseWindowFlags(){window?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)}
-    internal fun finishIfSession(token:String,immediate:Boolean=false,failed:Boolean=false) {
+    internal fun finishIfSession(token:String,immediate:Boolean=false,failed:Boolean=false,why:String?=null) {
         if(boundSession!=token)return
-        if(presentation.delayClose(immediate,failed)){
-            partial?.text="";partial?.visibility=View.GONE;HandsFreePanelSignal.reset(this)
+        if(presentation.delayClose(immediate,failed,why)){
+            partial?.text="";partial?.visibility=View.GONE;notice?.visibility=View.GONE;HandsFreePanelSignal.reset(this)
             updatePlaybackAccessibility(null)
             updateErrorLabel();visualizer?.state(presentation.state)
             updateScreenPolicy()
-            main.removeCallbacks(dismissError);main.postDelayed(dismissError,3500)
+            main.removeCallbacks(dismissError);main.postDelayed(dismissError,presentation.dismissDelayMs())
         } else finishQuietly()
     }
     internal fun cancellationSnapshot():Runnable? {
@@ -250,7 +279,8 @@ class NodeVoiceInteractionSession internal constructor(context:Context,
         return Runnable{if(current===this && presentation.isCurrent(snapshot))finishQuietly()}
     }
     internal fun finishQuietly(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;finish()}
-    private fun stopVisuals(){presentation.end();removeOutsideDismissal();updatePlaybackAccessibility(null);main.removeCallbacks(dismissError);HandsFreePanelSignal.detach(this);visualizer?.hide()}
+    private var drawPending:String?=null
+    private fun stopVisuals(){presentation.end();removeOutsideDismissal();updatePlaybackAccessibility(null);main.removeCallbacks(dismissError);HandsFreePanelSignal.detach(this);visualizer?.hide();drawPending?.let{NodeHandsFree.runtime(context).noteResearchPanel(it,"closed_before_draw")};drawPending=null}
     override fun onHide(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;super.onHide()}
     override fun onDestroy(){visible=false;stopVisuals();releaseWindowFlags();partial?.text="";if(current===this)current=null;super.onDestroy()}
     companion object {@Volatile internal var current:NodeVoiceInteractionSession?=null}
@@ -269,6 +299,7 @@ internal class HandsFreePanelView(context:Context):View(context) {
     @Volatile private var shown=false
     private var owner:Any?=null
     private var session:String?=null
+    private var firstDrawObserver:((Long)->Unit)?=null
     @Volatile private var signalBound=false
     private var scaleObserved=false
     private var framePending=false
@@ -306,8 +337,12 @@ internal class HandsFreePanelView(context:Context):View(context) {
     }
     internal fun hide() {
         shown=false
+        firstDrawObserver=null
         pauseVisibleResources()
         owner=null;session=null
+    }
+    internal fun observeFirstDraw(observer:(Long)->Unit) {
+        firstDrawObserver=observer
     }
     internal fun state(next:HandsFreePanelState) {
         if(state!=next) {
@@ -448,5 +483,10 @@ internal class HandsFreePanelView(context:Context):View(context) {
             else->Unit
         }
         paint.alpha=255
+        // This covers the first visible View draw, before system compositing.
+        firstDrawObserver?.let { observer ->
+            firstDrawObserver=null
+            observer(now)
+        }
     }
 }

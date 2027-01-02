@@ -10,7 +10,7 @@
     "versionCode": 8000014,
     "sourceCommit": "f5af6e393092a9b0001d1340fb665e40e04f3293",
     "run": "https://github.com/phcastello/Aegis/actions/runs/42121625315",
-    "apk": "/home/phc/.cache/aegis-hands-free-waveform/official-0.8.0-unstable.14/Aegis-Android-arm64.apk",
+    "apk": "~/.cache/aegis-hands-free-waveform/official-0.8.0-unstable.14/Aegis-Android-arm64.apk",
     "apk_url": "https://github.com/phcastello/Aegis/releases/download/node-v0.8.0-unstable.14/Aegis-Android-arm64.apk",
     "apk_sha256": "3286f994a4b20a1df77302b69d2668a762efad6baab00919c220880462bcf01e",
     "apk_bytes": 27852221,
@@ -193,7 +193,7 @@
       "captureModelVadSttTtsSourcesUnchanged": true,
       "modelHashesUnchanged": true
     },
-    "visualArtifacts": "/home/phc/.cache/aegis-hands-free-waveform/visual-v3"
+    "visualArtifacts": "~/.cache/aegis-hands-free-waveform/visual-v3"
   },
   "protectedSourceSha256": {
     "apps/aegis-node/src-tauri/gen/android/app/src/main/java/com/aegis/node/NodeHandsFree.kt": "a1c12aa065a377317d87114cbc591113b0f2ef68fb2d6ac851c889ff7fd73f32",
@@ -249,10 +249,10 @@
     "privateWeightsInGitOrApk": false
   },
   "artifacts": {
-    "root": "/home/phc/.cache/aegis-hands-free-waveform",
-    "motionVideo": "/home/phc/.cache/aegis-hands-free-waveform/visual-v3/waveform-synthetic.mp4",
-    "temporalFrames": "/home/phc/.cache/aegis-hands-free-waveform/visual-v3/subframe-contact-sheet.png",
-    "interactiveFixture": "/home/phc/.cache/aegis-hands-free-waveform/visual-v3/inspection.html"
+    "root": "~/.cache/aegis-hands-free-waveform",
+    "motionVideo": "~/.cache/aegis-hands-free-waveform/visual-v3/waveform-synthetic.mp4",
+    "temporalFrames": "~/.cache/aegis-hands-free-waveform/visual-v3/subframe-contact-sheet.png",
+    "interactiveFixture": "~/.cache/aegis-hands-free-waveform/visual-v3/inspection.html"
   },
   "stableRelease": false
 }

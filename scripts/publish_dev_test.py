@@ -1,9 +1,13 @@
+# Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 import importlib.util
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -103,7 +107,9 @@ class PublicationTests(unittest.TestCase):
                  (["backend/src/Aegis.Infrastructure/Prompts/agent.md"], {"backend"}),
                  (["apps/aegis-node/src-tauri/src/lib.rs"], {"native"}),
                  (["packages/aegis-client/src/App.vue"], {"native"}),
-                 (["backend/a.cs", "apps/aegis-node/src/App.vue"], {"backend", "native"})]
+                 (["backend/a.cs", "apps/aegis-node/src/App.vue"], {"backend", "native"}),
+                 (["LICENSE"], {"native"}),
+                 (["AUTHORS.md", "NOTICE.md", "THIRD-PARTY-NOTICES.md"], {"native"})]
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(dev.scope(paths), expected)
@@ -203,6 +209,223 @@ class PublicationTests(unittest.TestCase):
                     with self.assertRaisesRegex(dev.Blocked, "Compose changes"):
                         host.preflight(candidate)
                     self.assertFalse((host.op / "compose-reconciliation.json").exists())
+
+    def test_reviewed_ai_provider_routing_requires_exact_change_and_openai_still_active(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        added = [line for line in after.split("\n") if line.startswith((
+            "      AEGIS_AI_PROVIDER:", "      AEGIS_AI_FALLBACK_PROVIDER:", "      ANTHROPIC_API_KEY:",
+            "      AEGIS_ANTHROPIC_CHAT_MODEL:", "      AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT:",
+            "      AEGIS_ANTHROPIC_UTILITY_MODEL:"))]
+        self.assertEqual(len(added), 6)
+        before = "\n".join(line for line in after.split("\n") if line not in added).replace(
+            "      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n", "      OPENAI_API_KEY: ${OPENAI_API_KEY}\n")
+        paths, env = ["docker-compose.yml"], {"OPENAI_API_KEY": "key", "AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_ai_provider_routing(paths, before, after, env))
+        cases = [
+            (paths, before, after, {}),
+            (paths, before, after, {**env, "OPENAI_API_KEY": ""}),
+            (paths, before, after, {**env, "AEGIS_AI_PROVIDER": "anthropic"}),
+            (paths, before, after, {**env, "ANTHROPIC_API_KEY": "key"}),
+            (paths, before, after, {**env, "AEGIS_ANTHROPIC_CHAT_MODEL": "claude-sonnet-5-5"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("AEGIS_AI_PROVIDER:-openai", "AEGIS_AI_PROVIDER:-anthropic"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_ai_provider_routing(changed, old, new, environment))
+
+    def test_preflight_records_ai_provider_reconciliation_only_while_openai_is_active(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        before = "\n".join(line for line in after.split("\n") if not line.startswith((
+            "      AEGIS_AI_PROVIDER:", "      AEGIS_AI_FALLBACK_PROVIDER:", "      ANTHROPIC_API_KEY:",
+            "      AEGIS_ANTHROPIC_"))).replace("OPENAI_API_KEY: ${OPENAI_API_KEY:-}", "OPENAI_API_KEY: ${OPENAI_API_KEY}")
+        running = {"AEGIS_CHAT_REASONING_EFFORT": "low", "OPENAI_API_KEY": "key"}
+        for runtime, expected in ((running, True), ({**running, "AEGIS_AI_PROVIDER": "anthropic"}, False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                host = object.__new__(dev.PrivateHost)
+                host.source = host.op = Path(directory)
+                host.api_env = runtime
+                host.api = host.pwa = host.pg = {"State": {"Running": True}}
+                host.others = []
+                host.git = lambda *args: "docker-compose.yml" if args[0] == "diff" else ""
+                host.run = lambda args, **kwargs: before if args[2].startswith("old:") else after
+                host.gh = lambda path: {"status": "identical"} if path.startswith("compare/") else {"check_runs": []}
+                host.validate = lambda *args, **kwargs: None
+                candidate = plan(previous={"backend": {"sha": "old"}}, branch="feature")
+                if expected:
+                    host.preflight(candidate)
+                    evidence = json.loads((host.op / "compose-reconciliation.json").read_text())
+                    self.assertEqual(evidence["reviewedChange"], "ai-provider-routing-with-openai-still-active")
+                else:
+                    with self.assertRaisesRegex(dev.Blocked, "Compose changes"):
+                        host.preflight(candidate)
+                    self.assertFalse((host.op / "compose-reconciliation.json").exists())
+
+    def test_reviewed_voice_switches_require_exact_change_and_unset_runtime(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        added = [line for line in after.split("\n") if line.startswith((
+            "      AEGIS_VOICE_DIRECT_REPLY:", "      AEGIS_VOICE_PREWARM:"))]
+        self.assertEqual(len(added), 2)
+        before = "\n".join(line for line in after.split("\n") if line not in added)
+        paths, env = ["docker-compose.yml"], {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_voice_switches(paths, before, after, env))
+        cases = [
+            (paths, before, after, {**env, "AEGIS_VOICE_DIRECT_REPLY": "false"}),
+            (paths, before, after, {**env, "AEGIS_VOICE_PREWARM": "true"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("AEGIS_VOICE_PREWARM:-true", "AEGIS_VOICE_PREWARM:-false"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_voice_switches(changed, old, new, environment))
+
+    def test_reviewed_tts_placeholder_requires_exact_change_and_own_address(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        self.assertEqual(after.count(dev.TTS_PLACEHOLDER), 1)
+        before = after.replace(dev.TTS_PLACEHOLDER, "http://voice.test:8001")
+        paths, env = ["docker-compose.yml"], {"AEGIS_TTS_BASE_URL": "http://voice.test:8001"}
+        self.assertTrue(dev.reconciled_tts_placeholder(paths, before, after, env))
+        cases = [
+            (paths, before, after, {}),
+            (paths, before, after, {"AEGIS_TTS_BASE_URL": dev.TTS_PLACEHOLDER}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, before.replace("voice.test", "other.test"), env),
+            (paths, after, after, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=environment, same=new == after):
+                self.assertFalse(dev.reconciled_tts_placeholder(changed, old, new, environment))
+
+    def test_reviewed_github_token_passthrough_requires_exact_change_and_unset_runtime(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        line = "      AEGIS_GITHUB_TOKEN: ${AEGIS_GITHUB_TOKEN:-}\n"
+        self.assertEqual(after.count(line), 1)
+        before = after.replace(line, "", 1)
+        paths, env = ["docker-compose.yml"], {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        self.assertTrue(dev.reconciled_github_token(paths, before, after, env))
+        cases = [
+            (paths, before, after, {**env, "AEGIS_GITHUB_TOKEN": "already-set"}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, after.replace("${AEGIS_GITHUB_TOKEN:-}", "${AEGIS_GITHUB_TOKEN}"), env),
+            (paths, before, before, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
+                self.assertFalse(dev.reconciled_github_token(changed, old, new, environment))
+
+    def test_preflight_records_voice_switches_only_while_the_installation_sets_none(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        before = "\n".join(line for line in after.split("\n") if not line.startswith("      AEGIS_VOICE_"))
+        running = {"AEGIS_CHAT_REASONING_EFFORT": "low"}
+        for runtime, expected in ((running, True), ({**running, "AEGIS_VOICE_DIRECT_REPLY": "false"}, False)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                host = object.__new__(dev.PrivateHost)
+                host.source = host.op = Path(directory)
+                host.api_env = runtime
+                host.api = host.pwa = host.pg = {"State": {"Running": True}}
+                host.others = []
+                host.git = lambda *args: "docker-compose.yml" if args[0] == "diff" else ""
+                host.run = lambda args, **kwargs: before if args[2].startswith("old:") else after
+                host.gh = lambda path: {"status": "identical"} if path.startswith("compare/") else {"check_runs": []}
+                host.validate = lambda *args, **kwargs: None
+                candidate = plan(previous={"backend": {"sha": "old"}}, branch="feature")
+                if expected:
+                    host.preflight(candidate)
+                    evidence = json.loads((host.op / "compose-reconciliation.json").read_text())
+                    self.assertEqual(evidence["reviewedChange"], "voice-switches-on-by-default-and-unset")
+                else:
+                    with self.assertRaisesRegex(dev.Blocked, "Compose changes"):
+                        host.preflight(candidate)
+                    self.assertFalse((host.op / "compose-reconciliation.json").exists())
+
+    def test_reviewed_max_output_tokens_update_is_applied_only_from_the_old_value(self):
+        def config(value):
+            return {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": value, "AEGIS_CHAT_MODEL": "m",
+                                                                  "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
+        original = config("7000")
+        updated, applied = dev.apply_reviewed_env_updates(original)
+        self.assertEqual(applied, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"}])
+        self.assertEqual(updated, config("15000"))
+        self.assertEqual(original, config("7000"))
+        self.assertEqual(dev.apply_reviewed_env_updates(config("15000")), (config("15000"), []))
+        self.assertEqual(dev.apply_reviewed_env_updates(config("4000")), (config("4000"), []))
+        missing = {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m", "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
+        self.assertEqual(dev.apply_reviewed_env_updates(missing), (missing, []))
+
+    def test_reworked_memory_is_turned_on_only_when_the_server_has_no_choice(self):
+        def config(**env):
+            return {"services": {"aegis-api": {"environment": env}}}
+        updated, applied = dev.apply_reviewed_env_updates(config())
+        self.assertEqual(updated, config(AEGIS_MEMORY_CLAIMS_ENABLED="true"))
+        self.assertEqual(applied, [{"key": "AEGIS_MEMORY_CLAIMS_ENABLED", "old": None, "new": "true"}])
+        off = config(AEGIS_MEMORY_CLAIMS_ENABLED="false")
+        self.assertEqual(dev.apply_reviewed_env_updates(off), (off, []))
+
+    def test_reviewed_chat_model_update_moves_only_the_old_sonnet_default_to_opus_high(self):
+        def config(model, effort):
+            return {"services": {"aegis-api": {"environment": {
+                "AEGIS_ANTHROPIC_CHAT_MODEL": model, "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT": effort,
+                "AEGIS_MEMORY_CLAIMS_ENABLED": "true"}}}}
+        updated, applied = dev.apply_reviewed_env_updates(config("claude-sonnet-5-5", "low"))
+        self.assertEqual(updated, config("claude-opus-5-6", "high"))
+        self.assertEqual(applied, [
+            {"key": "AEGIS_ANTHROPIC_CHAT_MODEL", "old": "claude-sonnet-5-5", "new": "claude-opus-5-6"},
+            {"key": "AEGIS_ANTHROPIC_CHAT_REASONING_EFFORT", "old": "low", "new": "high"}])
+        # A server that already chose another model keeps its value, and its effort is left alone too.
+        self.assertEqual(dev.apply_reviewed_env_updates(config("claude-sonnet-5-6", "low")),
+                         (config("claude-sonnet-5-6", "low"), []))
+
+    def test_owner_github_token_is_copied_once_and_never_recorded(self):
+        def config(**env):
+            return {"services": {"aegis-api": {"environment": {"AEGIS_CHAT_MODEL": "m", **env}}}}
+        with tempfile.TemporaryDirectory() as temp:
+            env_file = Path(temp) / ".env"
+            self.assertEqual(dev.apply_owner_github_token(config(), env_file), (config(), []))
+            env_file.write_text("AEGIS_GITHUB_TOKEN=\n")
+            self.assertEqual(dev.apply_owner_github_token(config(), env_file), (config(), []))
+            env_file.write_text("OTHER=x\nAEGIS_GITHUB_TOKEN='fake-token'\n")
+            for before in (config(), config(AEGIS_GITHUB_TOKEN="")):
+                updated, applied = dev.apply_owner_github_token(before, env_file)
+                self.assertEqual(updated, config(AEGIS_GITHUB_TOKEN="fake-token"))
+                self.assertNotIn("fake-token", json.dumps(applied))
+                self.assertEqual([item["key"] for item in applied], ["AEGIS_GITHUB_TOKEN"])
+            running = config(AEGIS_GITHUB_TOKEN="already-running")
+            self.assertEqual(dev.apply_owner_github_token(running, env_file), (running, []))
+
+    def test_deploy_applies_the_reviewed_update_to_the_candidate_only_when_backend_is_deployed(self):
+        def run(images):
+            with tempfile.TemporaryDirectory() as tmp:
+                host = object.__new__(dev.PrivateHost)
+                host.op, host.project, host.deploy_root = Path(tmp), "p", Path(tmp) / "old-publication"
+                host.images = images
+                (Path(tmp) / ".env").write_text("AEGIS_GITHUB_TOKEN=fake-token\n")
+                host.config = {"services": {"aegis-api": {"environment": {"AEGIS_MAX_OUTPUT_TOKENS": "7000", "K": "v"}},
+                                            "aegis-pwa": {}}}
+                host.run = lambda args, *a, **k: tmp + "/.git\n" if args[0] == "git" else ""
+                host.deploy({"sha": "a" * 40, "pending": []})
+                candidate = json.loads((host.op / "deployment.compose.private.json").read_text())
+                report = host.op / "env-updates.json"
+                return (candidate["services"]["aegis-api"]["environment"], host.config["services"]["aegis-api"]["environment"],
+                        json.loads(report.read_text()) if report.exists() else None)
+        env, original, report = run({"backend": "img"})
+        self.assertEqual(env, {"AEGIS_MAX_OUTPUT_TOKENS": "15000", "K": "v", "AEGIS_GITHUB_TOKEN": "fake-token",
+                               "AEGIS_MEMORY_CLAIMS_ENABLED": "true"})
+        self.assertEqual(original["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
+        self.assertEqual(report, [{"key": "AEGIS_MAX_OUTPUT_TOKENS", "old": "7000", "new": "15000"},
+                                  {"key": "AEGIS_MEMORY_CLAIMS_ENABLED", "old": None, "new": "true"},
+                                  {"key": "AEGIS_GITHUB_TOKEN", "old": "unset", "new": "set from .env"}])
+        env, _, report = run({"pwa": "img"})
+        self.assertEqual(env["AEGIS_MAX_OUTPUT_TOKENS"], "7000")
+        self.assertIsNone(report)
 
     def test_docs_only_no_application_mutation(self):
         host = FixtureHost()
@@ -378,6 +601,17 @@ class PublicationTests(unittest.TestCase):
             self.assertIn("actions/workflows/aegis-native-preview.yml", publication["url"])
             self.assertEqual(sum(c[1] == "POST" for c in calls), 1)
 
+    def test_native_preview_respects_explicit_minimum_and_existing_reservations(self):
+        for floor, expected in ((2, "0.7.2-unstable.4"), (6, "0.7.2-unstable.6")):
+            with self.subTest(floor=floor), tempfile.TemporaryDirectory() as directory:
+                host, calls = self.native_fixture(directory, listing_failure=True)
+                publication = host.native(plan(("native",), branch="development", minimumPreviewNumber=floor,
+                                               compatibility={"api": 1, "nodeData": 1}))
+                self.assertEqual(publication["version"], expected)
+                dispatched = [call for call in calls if call[1] == "POST"]
+                self.assertEqual(len(dispatched), 1)
+                self.assertEqual(dispatched[0][2]["inputs"]["version"], expected)
+
     def test_native_preview_follows_manual_fedora_tags_without_requiring_a_release_page(self):
         with tempfile.TemporaryDirectory() as directory:
             host, calls = self.native_fixture(directory, fedora_tags=("0.7.1-unstable.20", "0.7.2-unstable.6"))
@@ -387,6 +621,13 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(len(dispatched), 1)
             self.assertEqual(dispatched[0][2]["inputs"]["version"], publication["version"])
 
+    def test_invalid_minimum_preview_number_is_rejected_before_opening_publish_state(self):
+        for minimum in ("0", "65536"):
+            with self.subTest(minimum=minimum), patch.object(sys, "argv", ["publish-dev.py", "--ref", "main", "--minimum-preview-number", minimum]), \
+                    patch.object(dev, "locked", side_effect=AssertionError("Invalid number must not open state")), \
+                    patch.object(sys, "stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as result:
+                dev.main()
+            self.assertEqual(result.exception.code, 2)
     def test_exhausted_fedora_preview_range_blocks_before_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:
             host, calls = self.native_fixture(directory, fedora_tags=("0.7.2-unstable.65535",))
@@ -422,6 +663,11 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn("build-backend", host.events)
         self.assertNotIn("backup", host.events)
 
+    def test_usage_ledger_migration_is_registered_with_its_exact_bytes(self):
+        name = "20270101024443_AddModelUsage"
+        path = Path(__file__).resolve().parents[1] / f"backend/src/Aegis.Infrastructure/Migrations/{name}.cs"
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), dev.SAFE_MIGRATIONS[name])
+
     def test_migration_review_binds_exact_bytes_not_name_or_keyword(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -435,6 +681,10 @@ class PublicationTests(unittest.TestCase):
                     dev.migration_policy(root, ["reviewed"])
                 with self.assertRaises(dev.Blocked):
                     dev.migration_policy(root, ["unreviewed"])
+
+    def test_sentinel_migration_matches_its_exact_reviewed_bytes(self):
+        root = Path(__file__).resolve().parents[1]
+        dev.migration_policy(root, ["20261130013109_AddSentinelInfrastructure"])
 
     def test_backup_or_restore_failure_never_migrates_and_restarts_writer(self):
         for failure in ("backup", "restore"):

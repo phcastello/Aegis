@@ -10,6 +10,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Debug
@@ -22,6 +23,7 @@ import org.json.JSONObject
 import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -32,8 +34,16 @@ object NodeHandsFree {
     private var runtime:HandsFreeRuntime?=null
     @Synchronized internal fun runtime(context:Context):HandsFreeRuntime = runtime?:HandsFreeRuntime(context.applicationContext).also{runtime=it}
     fun state(context:Context)=runtime(context).state().toString()
+    /** Never creates the runtime: no runtime means no conversation. */
+    @Synchronized internal fun conversationOpen():Boolean=runtime?.conversationOpen()==true
     fun configure(context:Context,payload:String):String {
-        val args=JSONObject(payload);return runtime(context).configure(args.getBoolean("enabled"),args.optBoolean("diagnostic",false)).toString()
+        val args=JSONObject(payload);val runtime=runtime(context)
+        val enabled=args.getBoolean("enabled");val diagnostic=args.optBoolean("diagnostic",false)
+        // Turning listening on is the only moment the detector is fetched. This runs on the UI thread with a short limit, so the
+        // download goes to the background and listening starts when the detector is installed; the screen follows modelDownloading.
+        if(!enabled)runtime.modelFetch.cancel()
+        else if(!runtime.hasModel()){runtime.modelFetch.start(diagnostic);return runtime.state().toString()}
+        return runtime.configure(enabled,diagnostic).toString()
     }
     fun manualAcquire(context:Context,payload:String):String {
         val args=JSONObject(payload);val lease=args.getString("leaseId");require(UUID.fromString(lease).toString()==lease)
@@ -123,6 +133,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     @Volatile private var enabled=prefs.getBoolean("enabled",false)
     @Volatile private var diagnostic=prefs.getBoolean("diagnostic",false)
     @Volatile private var modelReady=false
+    @Volatile private var modelDownloading=false
     @Volatile private var installedModel:HandsFreeModelIdentity?=null
     @Volatile private var modelChanging=false
     @Volatile private var captureConfirmed=false
@@ -148,10 +159,12 @@ internal class HandsFreeRuntime(private val context:Context) {
     @Volatile private var retryNotBefore=0L
     @Volatile private var retriesExhausted=false
     private var conversationId:String?=null
-    private val conversationContinuity=HandsFreeConversationContinuity{SystemClock.elapsedRealtime()}
+    private val conversationContinuity=HandsFreeConversationContinuity()
     private var continuityActivation:HandsFreeConversationContinuity.Activation?=null
     @Volatile private var sessionId:String?=null
+    @Volatile private var wakePanelLatency:Pair<String,HandsFreeWakeLatency>?=null
     internal fun activeSessionToken():String?=sessionId
+    internal fun presentationStatus():String=status
     internal fun activationNeedsWake(token:String)=sessionId==token && !sessionCancelled && !initialInteractive
     private var sessionPower:PowerManager.WakeLock?=null
     private var sessionPowerToken:String?=null
@@ -194,12 +207,12 @@ internal class HandsFreeRuntime(private val context:Context) {
                     "tts_first_audio"->setState("speaking","Aegis respondendo…")
                 }
             }
-        }, onResearchDelegated = ::watchResearchReply)
+        }, onResearchDelegated = ::watchResearchReply, preview = metrics.preview)
         return owner
     }
     private fun watchResearchReply(scope:NodeNativeSession.Session, jobId:String, voiceSessionId:String, destination:String) {
         val reply = ResearchReply(jobId, voiceSessionId, destination, NodeNativeSession.fingerprint(scope),
-            SystemClock.elapsedRealtime() + 600_000)
+            SystemClock.elapsedRealtime() + 1_500_000) // safety bound of the server job is 20 minutes
         synchronized(lock) {
             if (!enabled || diagnostic || researchReplies.size >= 8 || !acceptedResearchJobs.add(jobId)) return
             while (acceptedResearchJobs.size > 64) acceptedResearchJobs.remove(acceptedResearchJobs.first())
@@ -244,8 +257,8 @@ internal class HandsFreeRuntime(private val context:Context) {
         researchReplies.remove(reply.jobId)
         if (currentIdentity() != reply.identity) return null
         val token = UUID.randomUUID().toString()
-        continuityActivation = conversationContinuity.activate(reply.identity, now)
-        conversationId = reply.conversationId
+        continuityActivation = conversationContinuity.activate(reply.identity, reply.conversationId)
+        conversationId = continuityActivation?.conversationId
         sessionId = token
         sessionCancelled = false
         endReason = null
@@ -274,7 +287,14 @@ internal class HandsFreeRuntime(private val context:Context) {
         main.postDelayed({expire()},2000)
     }
     private val playback=HandsFreePlayback(context)
-    private val activationCue=HandsFreeActivationCue{metrics.add("beep_failures")}
+    private val activationCue=HandsFreeActivationCue { reason ->
+        metrics.add("beep_failures")
+        metrics.add(when (reason) {
+            HandsFreeCueFailure.SETUP -> "beep_failure_setup"
+            HandsFreeCueFailure.PLAYBACK -> "beep_failure_playback"
+            HandsFreeCueFailure.MARKER_TIMEOUT -> "beep_failure_marker_timeout"
+        })
+    }
     // Retain the registration for this process singleton's lifetime; no identity is persisted.
     private val identityObserver=NodeNativeSession.observeIdentity(context){identityChanged()}
     private fun currentIdentity()=NodeNativeSession.read(context)?.let{NodeNativeSession.fingerprint(it)}
@@ -316,11 +336,14 @@ internal class HandsFreeRuntime(private val context:Context) {
         metrics.identity(info.versionName?:"unknown",if(Build.VERSION.SDK_INT>=28)info.longVersionCode.toString() else @Suppress("DEPRECATION") info.versionCode.toString(),modelReady,role,permission,
             modelVersion=model?.version,modelSha256=model?.sha256)
     }
+    /** A conversation the owner is in: not just waiting for the wake word. */
+    internal fun conversationOpen():Boolean=status in setOf("capturing","processing","speaking","manual_audio","continuation")
     fun state():JSONObject {
         // Never hold the audio/control lock while a platform snapshot is in flight.
         val batteryView=batteryState()
         val mediaReference=NodeExternalPlaybackReference.state()
         val wakeDataset=dataset.snapshot()
+        val paired=NodeNativeSession.read(context)!=null
         return synchronized(lock) {
         val role=NodeHandsFree.selected(context);val permission=NodeHandsFree.permission(context)
         val info=context.packageManager.getPackageInfo(context.packageName,0)
@@ -328,7 +351,8 @@ internal class HandsFreeRuntime(private val context:Context) {
         metrics.identity(info.versionName?:"unknown",if(Build.VERSION.SDK_INT>=28)info.longVersionCode.toString() else @Suppress("DEPRECATION") info.versionCode.toString(),modelReady,role,permission,
             modelVersion=model?.version,modelSha256=model?.sha256)
         JSONObject().put("enabled",enabled).put("diagnostic",diagnostic).put("assistantSelected",role).put("permissionGranted",permission)
-            .put("modelReady",modelReady).put("status",status).put("message",message).put("captureConfirmed",captureConfirmed && SystemClock.elapsedRealtime()-lastAudioReadMs<=1500 && status in setOf("listening","capturing","continuation"))
+            .put("modelReady",modelReady).put("modelSource",if(modelReady)"installed" else if(paired)"server" else "unpaired")
+            .put("modelDownloading",modelDownloading).put("status",status).put("message",message).put("captureConfirmed",captureConfirmed && SystemClock.elapsedRealtime()-lastAudioReadMs<=1500 && status in setOf("listening","capturing","continuation"))
             .put("modelName",model?.name?:JSONObject.NULL).put("modelVersion",model?.version?:JSONObject.NULL)
             .put("modelSha256",model?.sha256?:JSONObject.NULL)
             .put("collection",collection.state())
@@ -372,6 +396,23 @@ internal class HandsFreeRuntime(private val context:Context) {
         }finally {
             if(paused){synchronized(lock){modelChanging=false};reconcile()}
         }
+    }
+    internal fun hasModel()=modelReady
+    internal val modelFetch=HandsFreeModelFetch(Executors.newSingleThreadExecutor(),{android.os.Handler(android.os.Looper.getMainLooper()).post(it)},
+        {modelDownloading=true;setState("model_downloading","Baixando o detector do seu servidor...")},::fetchModel,{diagnostic->configure(true,diagnostic)})
+    /** Background only. True when a detector is installed at the end; a failure leaves a sentence on the screen and listening off. */
+    private fun fetchModel():Boolean {
+        try {
+            if(modelReady)return true
+            val session=NodeNativeSession.read(context)
+                ?:throw HandsFreeModelDownloadException("Pareie este celular em Configurações, Dispositivos, para o detector vir do seu servidor, ou importe o arquivo.")
+            val bytes=HandsFreeModelDownload.fetch(session.origin,session.credential)
+            try{importModel(java.io.ByteArrayInputStream(bytes))}finally{bytes.fill(0)}
+            return true
+        }catch(error:Throwable) {
+            setState("model_download_failed",(error as? HandsFreeModelDownloadException)?.message?:"Não foi possível instalar o detector. Importe o arquivo.")
+            return false
+        }finally{modelDownloading=false}
     }
     internal fun importFailed(){metrics.event("model_import_failed");if(!modelReady)setState("model_invalid","Modelo ausente, corrompido ou incompatível. Importe o arquivo privado selecionado na PoC.")}
     internal fun recoverFromSystem(){failures=0;retryNotBefore=0;retriesExhausted=false;reconcile()}
@@ -423,10 +464,40 @@ internal class HandsFreeRuntime(private val context:Context) {
         val startup=batteryCaptureStartup
         return if(startup?.audioEpoch==generation)startup.failure()==null else !batteryChanging
     }
-    private fun setState(value:String,text:String) {
-        status=value;message=text;metrics.state(value)
+    @Volatile private var volumeHeld=false
+    /** Open while an answer is in flight; the panel window uses it to take the volume keys itself. */
+    @Volatile private var answerVolumeKeys:HandsFreeVolumeKeys?=null
+    /** Content-free snapshot at hold, at each change while held, and at release. */
+    private fun volumeMetric(kind:String,reason:String?) {
+        val manager=context.getSystemService(AudioManager::class.java)
+        val details=JSONObject().put("kind",kind).put("audioMode",manager.mode)
+        try {
+            details.put("mediaIndex",manager.getStreamVolume(AudioManager.STREAM_MUSIC))
+                .put("callIndex",manager.getStreamVolume(AudioManager.STREAM_VOICE_CALL))
+                .put("muted",manager.isStreamMute(AudioManager.STREAM_MUSIC))
+        } catch (_:Exception) {}
+        if(reason!=null)details.put("reason",reason)
+        metrics.event("output_volume_hold_"+kind,details)
+    }
+    internal fun volumeKeysActive():Boolean=answerVolumeKeys?.active==true
+    // The motor's buzz must not be taken for her interruption; see docs/v0.8.0/android-vibration-barge-in.md.
+    @Volatile private var vibrationSuppressUntil=0L
+    private fun vibrationSuppressed()=SystemClock.elapsedRealtime()<vibrationSuppressUntil
+    /** True while the current answer is held because the output volume reads zero. */
+    internal fun outputHeld():Boolean=volumeHeld
+    private fun setOutputHeld(held:Boolean) {
+        volumeHeld=held
+        // The hold can start before the first sound, while the status is still "processing".
+        main.post{handsFreeHoldRefreshStatus(status)?.let{NodeVoiceInteractionSession.current?.refresh(it)}}
+    }
+    /** Why the answer stopped, shown under the visualizer when the panel closes. */
+    @Volatile private var panelReason:String?=null
+    private fun explain(text:String){panelReason=text}
+    private fun setState(value:String,text:String, recordMetrics:Boolean=true) {
+        status=value;message=text
+        if(recordMetrics)metrics.state(value,persistNow=value!="processing" && value!="speaking")
         val generation=epoch
-        main.post{if(epoch==generation && status==value && message==text){NodeVoiceInteractionSession.current?.refresh(value,text);service?.updateNotification(text)}}
+        main.post{if(epoch==generation && status==value && message==text){NodeVoiceInteractionSession.current?.refresh(value);service?.updateNotification(text)}}
     }
     private fun stop(value:String,text:String) {
         val stoppedEpoch=synchronized(lock) {
@@ -463,7 +534,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             if(manualLease!=lease)return false
             leaseTimeout?.let{main.removeCallbacks(it)}
             val timeout=Runnable{manualRelease(lease)};leaseTimeout=timeout
-            main.postDelayed(timeout,if(kind=="playback")600000 else 300000)
+            main.postDelayed(timeout,if(kind=="playback" || kind=="music_test")600000 else 300000)
         }
         setState("manual_audio","Áudio em uso pelo chat.")
         return true
@@ -500,10 +571,9 @@ internal class HandsFreeRuntime(private val context:Context) {
         if(!enabled || modelChanging || manualLease!=null || service==null)return null
         if(pendingActivation)return sessionId
         if(status=="listening") {
-            val activatedAt=SystemClock.elapsedRealtime()
             val token=UUID.randomUUID().toString();sessionId=token;sessionCancelled=false;endReason=null
             if(!diagnostic) {
-                continuityActivation=conversationContinuity.activate(currentIdentity(),activatedAt)
+                continuityActivation=conversationContinuity.activate(currentIdentity())
                 conversationId=continuityActivation?.conversationId
             }
             pendingActivationAt=HandsFreeTurnLatency.now();snapshotActivationScreen()
@@ -788,10 +858,64 @@ internal class HandsFreeRuntime(private val context:Context) {
         .put("batteryDiagnostics",batteryDiagnostics.export().put("suspensionPersisted",batterySuspended)
             .put("powerMonitors",powerMonitors.state()).put("automation",batteryAutomation.export().takeUnless{a->a.optString("status")=="idle"}?:JSONObject.NULL)).toString()
 
-    private fun showSession() {
+    internal fun noteWakePanelPresented(token:String,elapsedMs:Long) {
+        wakePanelLatency?.takeIf{it.first==token}?.second?.mark("panel_first_draw",elapsedMs)
+    }
+    private fun showSession(wakeLatency:HandsFreeWakeLatency?=null) {
         val token=sessionId?:return
+        if(wakeLatency!=null)wakePanelLatency=token to wakeLatency
         val generation=epoch
-        main.post{if(epoch==generation && manualLease==null && sessionId==token && !sessionCancelled)try{service?.showHandsFreeSession(token,!initialInteractive)}catch(_:Exception){metrics.add("presentation_failures")}}
+        wakeLatency?.mark("panel_requested")
+        main.post {
+            val dropped=if(epoch!=generation)"dropped_epoch" else if(manualLease!=null)"dropped_lease" else if(sessionId!=token)"dropped_session" else if(sessionCancelled)"dropped_cancelled" else null
+            if(dropped!=null) {
+                wakeLatency?.mark("panel_request_cancelled")
+                noteResearchPanel(token,dropped)
+                return@post
+            }
+            try {
+                wakeLatency?.mark("panel_dispatched")
+                val sent=service?.showHandsFreeSession(token,!initialInteractive)
+                noteResearchPanel(token,if(sent==true)"dispatched" else if(sent==null)"no_service" else "service_not_ready")
+            }catch(_:Exception){
+                wakeLatency?.mark("panel_dispatch_failed")
+                metrics.add("presentation_failures")
+                noteResearchPanel(token,"dispatch_failed")
+            }
+        }
+    }
+    private val researchPanel=ResearchPanelRequests()
+    /** Why the panel of a spoken research result did or did not appear: one short code per step, never content. */
+    internal fun noteResearchPanel(token:String?,code:String,attempt:Int?=null) {
+        if(token==null || !researchPanel.isCurrent(token))return
+        if(code=="drawn")researchPanel.drawn(token)
+        metrics.event("research_panel",JSONObject().put("code",code).apply{if(attempt!=null)put("attempt",attempt)})
+    }
+    /** A researched answer has no wake word: show the same panel as after a call, once sound is about to start. */
+    private fun presentResearchSpeech(generation:Int,token:String) {
+        synchronized(lock) {
+            researchPanel.begin(token)
+            if(!ownsSession(generation,token)) {noteResearchPanel(token,"not_owned");return}
+            snapshotActivationScreen()
+            if(!ResearchPanelDecision.decide(sessionCancelled,screenInteractive).show) {noteResearchPanel(token,"cancelled");return}
+            noteResearchPanel(token,if(initialInteractive)"requested_screen_on" else "requested_screen_off")
+            service?.acceptedHandsFreeActivation(token)
+            showSession()
+            checkResearchPanel(generation,token)
+        }
+    }
+    private fun checkResearchPanel(generation:Int,token:String) {
+        main.postDelayed({
+            synchronized(lock) {
+                val attempt=researchPanel.next(token,cancelled=!ownsSession(generation,token),
+                    speaking=status in setOf("speaking","processing"),screenTurnedOff=service?.screenTurnedOff(token)==true)
+                if(attempt!=null) {
+                    noteResearchPanel(token,"requested_again",attempt)
+                    showSession()
+                    checkResearchPanel(generation,token)
+                }
+            }
+        },ResearchPanelRequests.CHECK_MS)
     }
     private fun snapshotActivationScreen() {
         screenInteractive=context.getSystemService(PowerManager::class.java).isInteractive
@@ -832,10 +956,26 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         collection.finish(id,finalState,reason,transcription)
     }
-    private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed)}}}
-    private fun beep():HandsFreeCueCompletion {
+    /** Best effort and off the turn: the server stores the answer after the stream ends, so a miss is retried. */
+    private fun recordUnheard(owner:NodeHandsFreeBackend?,position:HandsFreePlaybackInterruption?) {
+        if(owner==null || position==null)return
+        Thread({
+            val recorded=sendUnheardWithRetry(position,owner::recordUnheard)
+            metrics.event(if(recorded)"unheard_recorded" else "unheard_record_failed")
+        },"AegisUnheard").apply{isDaemon=true;start()}
+    }
+    private fun closePanel(token:String?,immediate:Boolean=false,failed:Boolean=false){if(token!=null){releaseSessionPower(token);val why=panelReason;panelReason=null;main.post{NodeVoiceInteractionSession.current?.finishIfSession(token,immediate,failed,why)}}}
+    private fun beep(wakeLatency:HandsFreeWakeLatency?=null):HandsFreeCueCompletion {
         val identity=metrics.identityToken()
-        return activationCue.play{delay->metrics.timing("activation_cue_enqueue_to_play",delay,identity)}
+        return activationCue.play(
+            wakeLatency=wakeLatency,
+            onFirstHead = { delay ->
+                metrics.timing("activation_cue_enqueue_to_first_head",delay,identity)
+            },
+            onStarted = { delay ->
+                metrics.timing("activation_cue_enqueue_to_play",delay,identity)
+            },
+        )
     }
 
     private class MicrophoneUnavailable:Exception()
@@ -870,12 +1010,13 @@ internal class HandsFreeRuntime(private val context:Context) {
         context.assets.open(HandsFreeDoubleTalkDetector.ASSET).use { HandsFreeDoubleTalkDetector.Model.load(it) }
     }
 
-    private class ResponseBargeIn(val voiceSessionId:String,val researchJobId:String?,val sustainedSpeechFloor:Double?) {
+    private class ResponseBargeIn(val voiceSessionId:String,val researchJobId:String?,val sustainedSpeechFloor:Double?,val protectedFrames:Long=0) {
         val echo = HandsFreeBargeInEcho()
         var model: HandsFreeDoubleTalkDetector.Model? = null
         @Volatile var native: HandsFreeConversationAudio? = null
         @Volatile var nativeFailed = false
         @Volatile var playing = false
+        @Volatile var drained = false
         @Volatile var processing = false
         @Volatile var processingStartup:CountDownLatch?=null
         @Volatile var processingReleaseFailed=false
@@ -883,6 +1024,32 @@ internal class HandsFreeRuntime(private val context:Context) {
         @Volatile var listener: HandsFreeBargeInCapture? = null
         @Volatile var provisional: CountDownLatch? = null
         @Volatile var replacement: BargeInCommand? = null
+    }
+
+    /** A voice-like sound only lowers her and opens a transcription; a real word pauses her (docs/v0.10.0/hands-free-palavras.md). */
+    // One memory for the whole controller: a pause rebuilds the check, not what it learned about the network.
+    private val wordUnavailableUntil=java.util.concurrent.atomic.AtomicLong(0)
+    private fun longSpeechHostFor(owner:NodeHandsFreeBackend,session:String)=object:HandsFreeLongSpeechHost {
+        override fun transcribe(wav:ByteArray)=owner.transcribePiece(wav)
+        override fun judge(tail:String,before:String)=owner.judgeDirection(tail,conversationId,before)
+        override fun warn(){main.post{NodeVoiceInteractionSession.current?.showNotice(session,HandsFreeLongSpeech.WARNING)}}
+    }
+    private fun wordCheckFor(owner:NodeHandsFreeBackend,sink:HandsFreePcmSink,spokenNow:(()->String)?)=HandsFreeRealtimeWordCheck(
+        clock={SystemClock.elapsedRealtime()},
+        open={onText->owner.openWordSource(onText)},
+        spoken=spokenNow?:{""},
+        duck={sink.setDuck(it)},
+        record={reason,firstTextMs,decisionMs->
+            metrics.add("word_check_"+reason)
+            metrics.event("word_check",JSONObject().put("reason",reason).put("firstTextMs",firstTextMs).put("decisionMs",decisionMs))
+        },
+        unavailableUntil=wordUnavailableUntil)
+
+    /** One per interruption, no text: why she stopped, ms from his first sound to the stop, and whether audio from before the deciding check was recovered. */
+    private fun recordBargeInStop(reason:String,firstSoundToStopMs:Long,recoveredMs:Long) {
+        metrics.add("barge_in_stop_"+reason)
+        metrics.event("barge_in_stop",JSONObject().put("reason",reason).put("firstSoundToStopMs",firstSoundToStopMs)
+            .put("recoveredMs",recoveredMs).put("recovered",recoveredMs>0))
     }
 
     private fun resolveVoiceInterruption(
@@ -896,80 +1063,98 @@ internal class HandsFreeRuntime(private val context:Context) {
         val playback: HandsFreePlaybackInterruption?
         synchronized(lock) {
             if (!ownsTurn(generation,session,owner) || responseCapture!==listener ||
-                response.provisional!=null || !sink.pausePlayback()) return false
+                response.provisional!=null || !sink.pausePlayback() && !(response.drained && listener.closeAfterCheck)) return false
             response.provisional=ready
             playback=owner.playbackInterruption(clock?.invoke() ?: observedHead)
             transcriptionStatus="not_started"
             setState("capturing",HANDSFREE_BARGE_IN_LISTENING)
         }
         try {
-            Thread({
-                var captured: BargeInCommand? = null
-                var replacement: PreparedVoiceInterruption? = null
-                var decision = VoiceInterruptionDisposition.RESUME
-                var rearm = false
-                try {
-                    captured=listener.awaitCommand()
-                    if (captured!=null && ownsTurn(generation,session,owner)) {
-                        val result = owner.classifyInterruption(captured.wav) {
-                            // Keep the original request while its first STT resolves. The
-                            // classifier sees the new utterance and the prior text separately.
-                            val awaitOriginal=playback==null && response.researchJobId==null
-                            if (awaitOriginal && !owner.awaitOriginalTranscription() || !ownsTurn(generation,session,owner)) null
-                            else VoiceInterruptionContext(response.voiceSessionId,
-                                response.destination?:playback?.conversationId?:conversationId,
-                                if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
-                        }
-                        decision=result.disposition
-                        replacement=result.replacement
-                    }
-                } catch (_: Exception) {
-                    // A failed provisional decision has no authority to change the current turn.
-                } finally {
+            val metricsEnd = { outcome: String, why: String ->
+                metrics.event("barge_in_disposition",JSONObject().put("outcome",outcome).put("reason",why))
+            }
+            val capture = object : PauseCapture {
+                override fun isComplete() = listener.isComplete()
+                override fun lastVoiceAt() = listener.lastActiveAt
+                override fun take() = listener.awaitCommand()
+                override fun guardMs() = listener.commandWaitMs
+                override fun release(): Boolean {
                     listener.close()
                     val released = listener.awaitClosed(1500)
-                    try {
-                        synchronized(lock) {
-                            if (response.provisional===ready && ownsTurn(generation,session,owner)) {
-                                if (released) {
-                                    if (responseCapture===listener) responseCapture=null
-                                    if (response.listener===listener) response.listener=null
-                                }
-                                when (decision) {
-                                    VoiceInterruptionDisposition.REPLACE -> {
-                                        val prepared=checkNotNull(replacement)
-                                        response.replacement=checkNotNull(captured).copy(preparedInterruption=prepared)
-                                        captured=null
-                                        conversationId=prepared.context.conversationId
-                                        backend=null
-                                        owner.requestCancellation()
-                                        finishEvent("interrupted","barge_in_replaced")
-                                    }
-                                    VoiceInterruptionDisposition.STOP -> {
-                                        owner.stopReading()
-                                        setState("processing","Concluindo resposta…")
-                                    }
-                                    VoiceInterruptionDisposition.RESUME -> {
-                                        sink.resumePlayback()
-                                        transcriptionStatus="final"
-                                        if (response.playing) setState("speaking","Aegis respondendo…")
-                                        else setState("processing","Processando pedido…")
-                                        rearm=released
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        captured?.wav?.fill(0)
-                        synchronized(lock) { if(response.provisional===ready)response.provisional=null }
-                        ready.countDown()
+                    if (released) synchronized(lock) {
+                        if (responseCapture===listener) responseCapture=null
+                        if (response.listener===listener) response.listener=null
                     }
-                    metrics.event("barge_in_disposition",JSONObject().put("outcome",decision.name.lowercase()))
-                    if (rearm) {
-                        if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
-                        else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
-                    }
+                    return released
                 }
+            }
+            val host = object : PauseHost {
+                override fun owns() = ownsTurn(generation,session,owner)
+                override fun resume(released: Boolean, reason: String): Boolean {
+                    var resumed = false
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return false
+                        transcriptionStatus="final"
+                        resumed = sink.resumePlayback()
+                        if (!resumed) setState("session_failed","Não consegui continuar a resposta. Ela está na conversa.")
+                        else if (response.playing) setState("speaking",HANDSFREE_BARGE_IN_RESUMING)
+                        else setState("processing","Processando pedido…")
+                    }
+                    metricsEnd("resume",if (resumed) reason else "resume_failed")
+                    return resumed
+                }
+                override fun stop(reason: String) {
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return
+                        owner.stopReading()
+                        explain(HANDSFREE_REASON_STOPPED)
+                        setState("processing",HANDSFREE_REASON_STOPPED)
+                    }
+                    metricsEnd("stop",reason)
+                }
+                override fun replace(command: BargeInCommand, prepared: PreparedVoiceInterruption) {
+                    synchronized(lock) {
+                        if (response.provisional!==ready || !ownsTurn(generation,session,owner)) return
+                        response.replacement=command.copy(preparedInterruption=prepared)
+                        conversationId=prepared.context.conversationId
+                        backend=null
+                        owner.requestCancellation()
+                        finishEvent("interrupted","barge_in_replaced")
+                    }
+                    metricsEnd("replace","replaced")
+                }
+                override fun record(outcome: String, reason: String) = metricsEnd(outcome,reason)
+                override fun answerEnded() = response.drained
+                override fun end() {
+                    synchronized(lock) { if(response.provisional===ready)response.provisional=null }
+                    ready.countDown()
+                }
+                override fun rearm() {
+                    if (clock==null) startProcessingCapture(response,generation,session,owner,sink,rearming=true)
+                    else startResponseCapture(response,generation,session,owner,sink,clock,rearming=true)
+                }
+            }
+            val classify = { heard: BargeInCommand ->
+                CompletableFuture<VoiceInterruptionDecision?>().also { result ->
+                    Thread({
+                        try {
+                            result.complete(if (!ownsTurn(generation,session,owner)) null else owner.classifyInterruption(heard.wav) {
+                                // Keep the original request while its first STT resolves. The
+                                // classifier sees the new utterance and the prior text separately.
+                                val awaitOriginal=playback==null && response.researchJobId==null
+                                if (awaitOriginal && !owner.awaitOriginalTranscription() || !ownsTurn(generation,session,owner)) null
+                                else VoiceInterruptionContext(response.voiceSessionId,
+                                    response.destination?:playback?.conversationId?:conversationId,
+                                    if (awaitOriginal) owner.generationInterruption() else null,playback,response.researchJobId)
+                            })
+                        } catch (error: Throwable) { result.completeExceptionally(error) }
+                    },"AegisBargeInClassify").apply{isDaemon=true;start()}
+                }
+            }
+            Thread({
+                try {
+                    HandsFreePauseDecision({ HandsFreeTurnLatency.now() },{ Thread.sleep(it) },capture,classify,host).run()
+                } finally { capture.release() }
             },"AegisBargeInDecision").apply{isDaemon=true;start()}
         } catch (_: Exception) {
             synchronized(lock) {
@@ -1002,9 +1187,13 @@ internal class HandsFreeRuntime(private val context:Context) {
                     }
                     lateinit var listener:HandsFreeBargeInCapture
                     listener=try{HandsFreeBargeInCapture(audio,
+                        turnMarkLimit=metrics.turnMarkLimit,
                         stillCurrent={ownsSession(generation,session) && responseCapture===listener},
                         inputUsable={!microphoneBlocked()},
                         sustainedSpeechFloor=response.sustainedSpeechFloor,
+                        speechVeto=::vibrationSuppressed,
+                        wordCheck=wordCheckFor(owner,sink,null),
+                        onStop=::recordBargeInStop,longHost=longSpeechHostFor(owner,session),
                         onSpeech={
                             val eligible=synchronized(lock) {
                                 val activation=continuityActivation
@@ -1067,14 +1256,19 @@ internal class HandsFreeRuntime(private val context:Context) {
      * must never start. If playback won, the listener can no longer accept. */
     private fun retireProcessingCapture(response:ResponseBargeIn,generation:Int,session:String,owner:NodeHandsFreeBackend) {
         var startup: CountDownLatch?
+        val checkUntil=SystemClock.elapsedRealtime()+HandsFreeWordGate.NO_WORD_MS
         while (true) {
+            var checking=false
             val candidate=synchronized(lock) {
                 if(!ownsTurn(generation,session,owner))throw CancellationException()
                 val pending=response.provisional
-                if(pending==null)response.processing=false
+                // A word being checked may still become the interruption: keep the listener eligible meanwhile.
+                checking=pending==null && response.listener?.checkRunning==true && SystemClock.elapsedRealtime()<checkUntil
+                if(pending==null && !checking)response.processing=false
                 startup=response.processingStartup
                 pending
             }
+            if(checking){response.listener?.awaitCheckEnd(checkUntil-SystemClock.elapsedRealtime());continue}
             if(candidate==null)break
             candidate.await()
         }
@@ -1104,7 +1298,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         rearming: Boolean = false
     ) {
         if (!ownsTurn(generation,session,owner) || response.destination==null || diagnostic ||
-            (rearming && !response.playing)) return
+            (rearming && !response.playing && !volumeHeld)) return
         val model = response.model ?: return
         val native = response.native
         fun nativeUsable(): Boolean {
@@ -1137,10 +1331,11 @@ internal class HandsFreeRuntime(private val context:Context) {
             val accepted = synchronized(lock) {
                 val destination = response.destination
                 val activation = continuityActivation
-                val head = if (destination == null || activation == null || !response.playing ||
+                // Held by zero volume she is not playing, but he can still speak over her.
+                val head = if (destination == null || activation == null || !(response.playing || volumeHeld) ||
                     !ownsTurn(generation,session,owner) || responseCapture !== listener ||
                     activation.identity != currentIdentity() || !nativeUsable() ||
-                    microphoneBlocked(native?.isOwnedMode() == true)) null else playedFrames()
+                    microphoneBlocked(native?.isOwnedMode() == true)) null else playedFrames() ?: 0L
                 head != null && resolveVoiceInterruption(response,generation,session,owner,sink,listener,
                     head,playedFrames)
             }
@@ -1151,8 +1346,9 @@ internal class HandsFreeRuntime(private val context:Context) {
         }
         listener = HandsFreeBargeInCapture(
             audio, processor, playedFrames,
+            turnMarkLimit = metrics.turnMarkLimit,
             mediaVolume = ::outputVolume,
-            sustainedSpeechFloor = response.sustainedSpeechFloor,
+            sustainedSpeechFloor = response.sustainedSpeechFloor, protectedFrames = response.protectedFrames,
             inputUsable = ::nativeUsable,
             // A paused response owns the native recorder/AEC until it resolves.
             // A false candidate can rearm the same routing lease.
@@ -1164,6 +1360,10 @@ internal class HandsFreeRuntime(private val context:Context) {
             },
             stillCurrent = { ownsSession(generation,session) && responseCapture===listener },
             onSpeech = ::acceptInterruption,
+            wordCheck = wordCheckFor(owner,sink){ owner.spokenNear(playedFrames() ?: 0L) },
+            onStop = ::recordBargeInStop, longHost = longSpeechHostFor(owner,session),
+            outputHeld = { volumeHeld },
+            speechVeto = ::vibrationSuppressed,
             onProbeResult = { outcome, floorRms, peakRms ->
                 metrics.event("barge_in_detection", JSONObject()
                     .put("outcome", outcome)
@@ -1222,6 +1422,7 @@ internal class HandsFreeRuntime(private val context:Context) {
 
     private fun run(generation:Int,startup:HandsFreeCaptureStartup?=null) {
         var nextCommand: BargeInCommand? = null
+        var recoveryNext: HandsFreeRecovery? = null
         var detector=0L
         var modelPackage:HandsFreeModelPackage?=null
         var wakeVerifier:HandsFreeWakeVerifier?=null
@@ -1281,8 +1482,11 @@ internal class HandsFreeRuntime(private val context:Context) {
             while(current(generation)) {
                 val interrupted = nextCommand
                 nextCommand = null
+                val recover = recoveryNext
+                recoveryNext = null
                 var researchReply: ResearchReply? = null
                 val command=if(batteryMode=="capture_only")captureOnly(generation,startup,::measureBlock){profileWorker()}
+                    else if(recover!=null)ByteArray(0)
                     else interrupted?.wav ?: capture(generation,detector,continuation,wakeVerifier,batteryMode=="detection",startup,::measureBlock,
                         takeResearchReply = {
                             researchReply = beginResearchReply(generation)
@@ -1291,7 +1495,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val research = researchReply
                 if(command==null)break
                 if(!current(generation)){command.fill(0);break}
-                if(command.isEmpty() && research==null){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
+                if(command.isEmpty() && research==null && recover==null){synchronized(lock){finishEvent(if(sessionCancelled)"cancelled" else "empty",endReason?:if(continuation)"continuation_timeout" else "no_speech")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 if(sessionCancelled){command.fill(0);synchronized(lock){finishEvent("cancelled",endReason?:"operation_cancelled")};continuation=false;endConversationSession(sessionId);if(!MicroWakeWordNative.reset(detector))error("detector_reset");continue}
                 val session=sessionId?:UUID.randomUUID().toString().also{sessionId=it}
                 val turnIdentity=metrics.identityToken()
@@ -1299,34 +1503,78 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val prepared = interrupted?.preparedInterruption
                 val response = if (batteryMode==null && !diagnostic) ResponseBargeIn(
                     research?.voiceSessionId ?: prepared?.context?.voiceSessionId ?: session,research?.jobId,
-                    if(research==null)capturedSpeechFloor else null) else null
+                    if(research==null)capturedSpeechFloor else null,
+                    // Her own return (a research result): the first 3 s she is heard cannot be interrupted, see HandsFreeBargeInCapture.
+                    if(research==null)0L else HANDSFREE_OWN_RETURN_PROTECTED_FRAMES) else null
                 var turnOutcome="failed"
+                var answerHeard=false
+                // Where the volume hold gave up; told to the server once the turn has settled, so the answer is stored.
+                var unheardAt:HandsFreePlaybackInterruption?=null
+                var turnBackend:NodeHandsFreeBackend?=null
+                // Ends the volume poll on every exit of this turn; the backend is shared across turns of a session.
+                val volumeOver=java.util.concurrent.atomic.AtomicBoolean(false)
+                // Panel keys cover the whole answer; the media session opens only while the zero-volume hold is on.
+                val volumeKeys=HandsFreeVolumeKeys(HandsFreeMediaSessionPort(context)).also{answerVolumeKeys=it;main.post{it.begin()}}
                 try {
                     val active=synchronized(lock){
                         check(current(generation) && !sessionCancelled)
+                        panelReason=null
                         setState("processing","Processando pedido…")
-                        backend?:newBackend(generation,session).also{backend=it}
+                        (backend?:newBackend(generation,session).also{backend=it}).also{turnBackend=it}
                     }
                     var playbackCompletedAt:Long?=null
+                    var playedClock:HandsFreePlaybackClock?=null
                     lateinit var sink: HandsFreePcmSink
+                    // Zero output holds her speech; the notice and the hold end with this answer.
+                    val volumeHold = HandsFreeOutputHold(
+                        readLevel = { HandsFreeVolumeZero.read(context.getSystemService(AudioManager::class.java), AudioManager.STREAM_MUSIC) },
+                        onVolume = { kind, _ -> volumeMetric(kind, if(kind=="release")"media_volume_up" else null) },
+                        now = { SystemClock.elapsedRealtime() },
+                        onHeld = { held -> volumeKeys.hold(held); sink.setVolumeHold(held); setOutputHeld(held) },
+                        onVibrate = {
+                            vibrationSuppressUntil=SystemClock.elapsedRealtime()+HANDSFREE_VIBRATION_SUPPRESS_MS
+                            HandsFreeHaptics.twoStrongPulses(context)
+                        },
+                        onGaveUp = {
+                            metrics.event("output_volume_hold_gave_up")
+                            volumeMetric("release","gave_up")
+                            unheardAt=active.playbackInterruption(playedClock?.invoke() ?: 0L)
+                            explain(HANDSFREE_REASON_NO_VOLUME)
+                            setState("processing",HANDSFREE_REASON_NO_VOLUME)
+                            active.stopReading()
+                        }
+                    )
+                    val volumePoll = object : Runnable {
+                        override fun run() {
+                            if (volumeOver.get() || volumeHold.isOver || !ownsTurn(generation,session,active)) {
+                                if (volumeHold.isHeld) { setOutputHeld(false); volumeMetric("release","answer_over") }
+                                return
+                            }
+                            volumeHold.sample()
+                            main.postDelayed(this, HANDSFREE_VOLUME_POLL_MS)
+                        }
+                    }
                     sink=playback.openStream(
                         stillCurrent = { ownsTurn(generation,session,active) },
                         onPlaybackEvent = { event ->
                             trace?.mark(event)
                             when(event) {
-                                "player_play_called" -> response?.playing = true
+                                "player_play_called" -> {response?.playing = true;answerHeard=true}
                                 "player_drained" -> {
+                                    volumeOver.set(true)
+                                    response?.drained=true
                                     playbackCompletedAt=SystemClock.elapsedRealtime()
                                     if (response!=null) synchronized(lock) {
                                         response.playing = false
-                                        if (response.provisional==null) response.listener?.close()
+                                        // A check over her last second may still be a word: let it end first.
+                                        if (response.provisional==null) response.listener?.closeWhenIdle()
                                     }
                                 }
                             }
                         },
                         echo = response?.echo,
                         prepareCommunication = {
-                            if(response!=null)retireProcessingCapture(response,generation,session,active)
+                            if(response!=null){retireProcessingCapture(response,generation,session,active);trace?.mark("playback_processing_retired")}
                             if (response == null || !ownsTurn(generation,session,active) || response.destination == null) false
                             else {
                                 response.model = try { bargeInDetectorModel } catch (_: Exception) {
@@ -1341,7 +1589,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     }
                                     if (!preparing) false else try {
                                         response.native = HandsFreeConversationAudio.tryOpen(context, ::microphoneBlocked,
-                                            ::registerOwnedAudioSession) { reason ->
+                                            ::registerOwnedAudioSession, { trace?.mark(it) }) { reason ->
                                             response.nativeFailed = true
                                             metrics.event("barge_in_audio_path", JSONObject().put("outcome",reason))
                                         }
@@ -1361,6 +1609,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                             }
                         },
                         onPlaybackReady = { head ->
+                            playedClock = head
                             if (response!=null) startResponseCapture(response,generation,session,active,sink,head)
                         },
                         spectrumSession = if (response == null) null else session,
@@ -1376,33 +1625,41 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 }
                             }
                         },
-                        maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong()
+                        maximumFrames = if (research == null) 24000L * 180 else Int.MAX_VALUE.toLong(),
+                        onPlaybackStage = { trace?.mark(it) },
+                        // The first sound is checked synchronously so a silent device never starts.
+                        beforeFirstSound = { volumeHold.sample(firstSound = true); main.post(volumePoll); if (research != null) presentResearchSpeech(generation, session) }
                     )
                     val startProcessing: () -> Unit = {
-                        if (response != null) startProcessingCapture(response,generation,session,active,sink)
+                        if (response != null && opensProcessingCapture(research?.jobId)) startProcessingCapture(response,generation,session,active,sink)
                     }
                     val turn = if (research != null) {
                         response?.destination = research.conversationId
                         val played=active.speakResearch(research.jobId,research.voiceSessionId,sink,onProcessing = startProcessing)
-                        HandsFreeTurn(research.conversationId,played,false,readingStopped=!played)
+                        if(played) NodeAnswerStatus.heard(context,research.jobId,research.conversationId)
+                        HandsFreeTurn(research.conversationId,played,true,readingStopped=!played)
+                    } else if (recover != null) {
+                        response?.destination = conversationId
+                        active.speakExisting(UUID.randomUUID().toString(),recover.assistantMessageId,UUID.randomUUID().toString(),sink)
+                        HandsFreeTurn(conversationId,true,false)
                     } else active.execute(command,session,conversationId,sink,trace,incremental=true,
                         onProcessing=startProcessing,
                         preparedInterruption=prepared) { destination ->
                         response?.destination = destination
                     }
+                    response?.listener?.awaitCheckEnd(HandsFreeWordGate.NO_WORD_MS)
                     response?.provisional?.await()
                     synchronized(lock) {
                         if(!ownsTurn(generation,session,active))throw CancellationException()
-                        conversationId=turn.conversationId
-                        // Commit only a fully successful response, anchored at the actual drain,
-                        // before AudioTrack.close or bookkeeping can move the deadline.
-                        if(turn.playedAudio) {
+                        conversationId=if(turn.playedAudio) checkNotNull(turn.conversationId) else turn.conversationId
+                        val completedAt=if(turn.playedAudio) {
                             val activation=continuityActivation?:throw java.util.concurrent.CancellationException()
-                            if(!conversationContinuity.playbackCompleted(activation,checkNotNull(turn.conversationId),currentIdentity(),checkNotNull(playbackCompletedAt)))
+                            if(!conversationContinuity.canCompletePlayback(activation,currentIdentity()))
                                 throw NodeNativeSession.IdentityUnavailable()
-                        }
+                            checkNotNull(playbackCompletedAt)
+                        } else playbackCompletedAt
                         continuation=turn.continueListening && turn.playedAudio
-                        continuationDeadline=(playbackCompletedAt?:SystemClock.elapsedRealtime())+2000
+                        continuationDeadline=(completedAt?:SystemClock.elapsedRealtime())+2000
                         turnOutcome=when {
                             turn.readingStopped -> "stopped"
                             turn.ignored -> "ignored"
@@ -1414,7 +1671,11 @@ internal class HandsFreeRuntime(private val context:Context) {
                             dataset.finishCommand(epoch, event, disposition)
                             heldDatasetCommand = null
                         }
-                        if(!continuation){
+                        recoveryNext=HandsFreeReplacementRecovery.after(prepared,turn,false,false)
+                        if(recoveryNext!=null) {
+                            metrics.event("barge_in_replacement_empty",JSONObject().put("reason",recoveryNext!!.reason))
+                            setState("processing","Não consegui entender o novo pedido. Continuando a resposta.")
+                        } else if(!continuation){
                             val reason=when {
                                 turn.readingStopped -> "barge_in_stop"
                                 turn.ignored -> "not_addressed"
@@ -1438,16 +1699,28 @@ internal class HandsFreeRuntime(private val context:Context) {
                                 endConversationSession(session,releaseMediaFocus=false)
                             }
                         }
+                    } else if (HandsFreeReplacementRecovery.after(prepared,null,true,!current(generation) || sessionCancelled || error is CancellationException,
+                            answerBegan=answerHeard || turnBackend?.answerBegan==true)
+                        .also { recoveryNext = it } != null) {
+                        turnOutcome="failed"
+                        metrics.event("barge_in_replacement_empty",JSONObject().put("reason","error"))
+                        cancelBackend()
+                        setState("processing","Não consegui entender o novo pedido. Continuando a resposta.")
                     } else {
                         val cancelled=!current(generation) || sessionCancelled || error is CancellationException
+                        // The new answer had begun and then failed: say so, never read the old one.
+                        if(!cancelled && prepared!=null)explain(HANDSFREE_REASON_FAILED)
                         turnOutcome=if(cancelled)"cancelled" else "failed"
                         synchronized(lock){finishEvent(turnOutcome,endReason?:if(cancelled)"operation_cancelled" else if(transcriptionStatus=="in_progress")"transcription_failed" else "session_processing_failed")}
                         metrics.addForIdentity(if(cancelled)"turns_cancelled" else "sessions_failed",1,turnIdentity);cancelBackend();endConversationSession(session,false,releaseMediaFocus=false)
-                        if(current(generation) && !cancelled)setState("session_failed","Não foi possível concluir o pedido. Diga Aegis para tentar novamente.")
+                        if(current(generation) && !cancelled)setState("session_failed",if(recover!=null)"Não consegui retomar a resposta. Ela está na conversa." else "Não foi possível concluir o pedido. Diga Aegis para tentar novamente.")
                         closePanel(session,failed=!cancelled)
                     }
                 }finally {
                     command.fill(0)
+                    recordUnheard(turnBackend,unheardAt)
+                    volumeOver.set(true); setOutputHeld(false)
+                    main.post{volumeKeys.end();if(answerVolumeKeys===volumeKeys)answerVolumeKeys=null}
                     response?.playing = false
                     try {
                         if(response!=null) {
@@ -1581,20 +1854,38 @@ internal class HandsFreeRuntime(private val context:Context) {
         val ring=HandsFreeRing(if(candidateWorker)HandsFreeWakeCandidate.RING_CAPACITY else 40000)
         var wakeCandidate:HandsFreeWakeCandidate?=null
         var pendingVerification:HandsFreePendingWakeVerification?=null
+        var wakePrefix:HandsFreeWakePrefixVerification<HandsFreeWakeVerifier.Replay>?=null
+        var wakeElection:HandsFreeWakeElection?=null
         var verificationStartedAt=0L
         var candidateObservedAt=0L
         var candidateDecisionEstimatedAt=0L
         var candidateDeadline=0L
         var candidateEpoch=0
+        var wakeLatency:HandsFreeWakeLatency?=null
+        var cueRequested=false
+        var verifierScoreObserved:Float?=null
+        fun finishWakeLatency(outcome:String) {
+            wakeLatency?.let{
+                if(it.diagnostics) {
+                    it.verifierScore(verifierScoreObserved)
+                    // On a granted activation this read runs after the cue and the panel were already requested; keep the activation_requested call after the cue request.
+                    // A granted activation reads the screen state snapshotted before its panel; other records read it now.
+                    it.device(HandsFreeDeviceState.read(context,if(cueRequested)initialInteractive else null,if(cueRequested)initialLocked else null))
+                }
+                metrics.retainWakeActivation(it,outcome)
+            }
+            wakeLatency=null
+        }
         val verificationExecutor=if(candidateWorker)java.util.concurrent.ThreadPoolExecutor(
             0,1,30,java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.LinkedBlockingQueue<Runnable>(1)
         ) else null
         val command=ShortArray(320000) // At most 20s, exclusively at/after activation.
-        var detectorSamples=0L;var streamSamples=0L
+        var detectorSamples=0L;var streamSamples=0L;var framesRead=0L
         val recordingGroup=UUID.randomUUID().toString()
         recordingGroupId=recordingGroup
         var commandStarted=0L;var captured=false
         var realtime:HandsFreeRealtimeTranscription?=null
+        var longSpeech:HandsFreeLongSpeech?=null;var longNotice=false
         var capturedSuccessfully=false
         var trace:HandsFreeTurnLatency?=null
         var classifier:NativeHandsFreeSpeechClassifier?=null
@@ -1657,7 +1948,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val waitingForElection=electWake && !pendingActivation && (wakeCandidate!=null || pendingVerification!=null)
                 val readSize=handsFreePendingWakeReadSamples(buffer.size,waitingForElection,waitingForElection && NodeExternalPlaybackReference.active())
                 val consentBeforeRead = dataset.epoch
+                val wakeReadStartedAt=if(electWake && !captured)SystemClock.elapsedRealtime() else 0L
                 val count=audio.read(buffer,0,readSize,AudioRecord.READ_BLOCKING)
+                if(count>0)framesRead+=count
                 val readReturnedAtMs=HandsFreeTurnLatency.now()
                 if(!current(generation)){retainCancellationPrefix(count,readReturnedAtMs);return null}
                 val now=SystemClock.elapsedRealtime()
@@ -1696,7 +1989,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                 val diagnosticCancelled=diagnosticCancelGeneration!=cancellationGeneration
                 diagnosticCancelGeneration=cancellationGeneration
                 if(diagnosticCancelled) {
-                    closePendingVerification();wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
+                    wakeLatency?.coordinator(wakeElection);wakeElection?.close();wakeElection=null
+                    finishWakeLatency("candidate_cancelled")
                 }
                 while(pendingDiagnostics.hasNext()) {
                     val item=pendingDiagnostics.next()
@@ -1718,30 +2013,47 @@ internal class HandsFreeRuntime(private val context:Context) {
                         cueCompletion=null
                         trace?.markAt("activation_cue_observed_completed",readReturnedAtMs)
                     }
-                    val ended=commandState.append(buffer,count,
+                    val endedByLength=commandState.append(buffer,count,
                         activationCueCompleted=cueReady,readReturnedAtMs=readReturnedAtMs)
+                    // Near 15 s the text so far is judged in silence; the capture and the recording go on meanwhile.
+                    val longStep=longSpeech?.step(commandState.length,commandState.quietSamples,realtime?.supportsLongSpeech()==true)
+                    longSpeech?.let{commandState.extendLimit(it.limit)}
+                    val ended=endedByLength || longStep==HandsFreeLongSpeech.Step.END
                     val accepted=commandState.length-before
                     // Persistence sees the identical bounded PCM even when VAD rejects it.
                     collection.appendPost(captureEvent,buffer,0,accepted)
                     val margin=minOf(accepted,contextMarginRemaining)
                     collection.appendContext(captureEvent,buffer,0,margin);contextMarginRemaining-=margin
                     realtime?.append(buffer,accepted)
+                    if(longStep==HandsFreeLongSpeech.Step.DISCARD) {
+                        // Not for her (a TV, a call): nothing is sent, answered or kept.
+                        collection.finishCapture(captureEvent)
+                        metrics.add("commands_not_for_her");captureExit="not_for_her"
+                        return ByteArray(0)
+                    }
+                    if(!longNotice && longSpeech?.warning(commandState.length)==true) {
+                        longNotice=true
+                        sessionId?.let{token->main.post{NodeVoiceInteractionSession.current?.showNotice(token,HandsFreeLongSpeech.WARNING)}}
+                    }
                     val last=commandState.lastActiveEndSample
                     if(last!=null && last!=lastVadSample) {
                         lastVadSample=last
                         lastVadFrameAtMs=readReturnedAtMs-(commandState.length-last)*1000L/16000
                     }
                     if(ended) {
-                        collection.finishCapture(captureEvent)
+                        collection.finishCapture(captureEvent,longSpeech?.cutAt)
                         val endpointAt=HandsFreeTurnLatency.now()
                         metrics.add("commandCaptureMs",now-commandStarted)
                         if(!commandState.hasUsefulAudio){captureExit="no_speech";metrics.add("commands_no_speech");return ByteArray(0)}
                         val activeTrace=checkNotNull(trace)
                         lastVadFrameAtMs?.let{activeTrace.markAt("last_vad_active_frame_estimated",it)}
                         activeTrace.markAt("endpoint_completed",endpointAt)
+                        activeTrace.endpointElapsed{SystemClock.elapsedRealtime()}
+                        // What came after his accepted speech was not for her: neither the streamed text nor the audio carries it.
+                        val wavLength=handsFreeKeepAccepted(commandState,longSpeech,realtime)
                         realtime?.commit()
                         activeTrace.mark("wav_prepare_started")
-                        val wav=handsFreeWav(command,commandState.transcriptionLength,commandState.transcriptionStart)
+                        val wav=handsFreeWav(commandState.pcm,wavLength,commandState.transcriptionStart)
                         capturedSpeechFloor=commandState.sustainedSpeechFloor ?: capturedSpeechFloor
                         activeTrace.mark("wav_ready");capturedTurnLatency=activeTrace;capturedSuccessfully=true
                         return wav
@@ -1805,39 +2117,112 @@ internal class HandsFreeRuntime(private val context:Context) {
                         candidateObservedAt=SystemClock.elapsedRealtime()
                         // Sample boundary mapped from read return; not a physical wake timestamp.
                         candidateDecisionEstimatedAt=now-(streamSamples-event).coerceAtLeast(0)/16
+                        verifierScoreObserved=null
+                        if(electWake)wakeLatency=HandsFreeWakeLatency(candidateDecisionEstimatedAt,count,
+                            checkNotNull(wakeCandidate).blockOffset,System.currentTimeMillis(),
+                            diagnostics=metrics.preview,primaryScores=checkNotNull(wakeCandidate).scores).also {
+                            it.mark("candidate_read_started",wakeReadStartedAt)
+                            it.mark("candidate_read_returned",now)
+                            it.mark("primary_candidate_observed",candidateObservedAt)
+                        }
+                        // Once per candidate; a platform without a timestamp records nothing.
+                        if(electWake) try {
+                            val timestamp=AudioTimestamp()
+                            if(audio.getTimestamp(timestamp,AudioTimestamp.TIMEBASE_MONOTONIC)==AudioRecord.SUCCESS) {
+                                val nanoNow=System.nanoTime();val elapsedNow=SystemClock.elapsedRealtime()
+                                wakeLatency?.capture(HandsFreeCaptureAge.framesAheadOfRead(timestamp.framePosition,framesRead),
+                                    HandsFreeCaptureAge.ageAtReadReturnMs(nanoNow,timestamp.nanoTime,elapsedNow,now))
+                            }
+                        }catch(_:RuntimeException){}
                         candidateDeadline=now + HandsFreeWakeElection.MAX_AGE_MS - (streamSamples-event).coerceAtLeast(0)/16
                         candidateEpoch=electionEpoch.get()
+                        val expectedEpoch=candidateEpoch
+                        // Opens the claim connection during verification; closing this election before hand-off sends nothing.
+                        wakeElection=if(electWake)HandsFreeWakeElection({NodeNativeSession.read(context)},
+                            {SystemClock.elapsedRealtime()},candidateDeadline,
+                            {current(generation) && electionEpoch.get()==expectedEpoch && !pendingActivation},wakeVerifier!=null).also{it.preconnect()} else null
                         if(wakeVerifier!=null)metrics.add("wake_verifier_candidates")
+                        // Score the already captured frames while the lookahead arrives; a rejected submit only loses this head start.
+                        val prefixVerifier=wakeVerifier
+                        if(prefixVerifier!=null && !checkNotNull(wakeCandidate).ready(streamSamples)) {
+                            val prefixLatency=wakeLatency
+                            wakePrefix=runCatching{startWakePrefixVerification<HandsFreeWakeVerifier.Replay>(prefixVerifier.boundedReplay,checkNotNull(wakeCandidate),ring,streamSamples,
+                                checkNotNull(verificationExecutor),{prefix,cancelled->
+                                    prefixLatency?.mark("verification_prefix_started")
+                                    // Preview only: thread CPU of the prefix task on the same worker thread.
+                                    val previewPrefixCpu=prefixLatency?.takeIf{it.diagnostics}?.let{HandsFreeThreadCpu{Debug.threadCpuTimeNanos()}.also{c->c.start()}}
+                                    val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
+                                    val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
+                                    val replay=prefixVerifier.prepare(prefix.samples,prefix.available,prefix.samples.size,prefix.candidateSample){cancelled() || !current(generation)}
+                                    previewPrefixCpu?.let{prefixLatency?.verificationPrefixCpu(it.stop())}
+                                    if(batteryStudy) {
+                                        val end=Debug.threadCpuTimeNanos()
+                                        prefix.wallNanos=SystemClock.elapsedRealtimeNanos()-wall
+                                        prefix.cpuNanos=if(cpu>=0 && end>=cpu)end-cpu else -1L
+                                    }
+                                    if(replay!=null)prefixLatency?.mark("verification_prefix_finished")
+                                    replay
+                                })}.getOrNull()
+                        }
                     }
                     event=-1L
                     val candidate=wakeCandidate
                     if(candidate!=null && (wakeVerifier==null || candidate.ready(streamSamples))) {
-                        val expectedEpoch=candidateEpoch
-                        val election=if(electWake)HandsFreeWakeElection({NodeNativeSession.read(context)},
-                            {SystemClock.elapsedRealtime()},candidateDeadline,
-                            {current(generation) && electionEpoch.get()==expectedEpoch && !pendingActivation},wakeVerifier!=null) else null
+                        val election=wakeElection
                         verificationStartedAt=SystemClock.elapsedRealtime()
+                        val candidateLatency=wakeLatency
+                        candidateLatency?.mark("verification_preparation_started",verificationStartedAt)
+                        // A still-queued prefix is cancelled and purged, freeing the single executor slot as before.
+                        val prefix=wakePrefix?.takeIf{it.started}
+                        if(prefix==null)wakePrefix?.close()
+                        wakePrefix=null
+                        val verifier=wakeVerifier
                         pendingVerification=HandsFreePendingWakeVerification(candidate,ring,streamSamples,
                             checkNotNull(verificationExecutor),verificationStartedAt,{SystemClock.elapsedRealtime()},
                             {window,cancelled->
+                                candidateLatency?.mark("verification_worker_started")
+                                // Preview only: thread CPU of this task on its own worker thread.
+                                val previewCpu=candidateLatency?.takeIf{it.diagnostics}?.let{HandsFreeThreadCpu{Debug.threadCpuTimeNanos()}.also{c->c.start()}}
                                 val wall=if(batteryStudy)SystemClock.elapsedRealtimeNanos() else 0L
                                 val cpu=if(batteryStudy)Debug.threadCpuTimeNanos() else 0L
                                 val traced=batteryStudy && Build.VERSION.SDK_INT>=29 && android.os.Trace.isEnabled()
                                 if(traced)android.os.Trace.beginSection("AegisWakeVerifier")
-                                try{wakeVerifier?.score(window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)} ?: 1f}
+                                try{
+                                    if(verifier==null) 1f else {
+                                        val replay=prefix?.take()
+                                        try{replay?.let{verifier.complete(it,window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)}}
+                                            ?: verifier.score(window.samples,window.samples.size,window.candidateSample){cancelled() || !current(generation)}}
+                                        finally{replay?.close()}
+                                    }
+                                }
                                 finally{
                                     if(traced)android.os.Trace.endSection()
+                                    previewCpu?.let{candidateLatency?.verificationCpu(it.stop())}
                                     if(batteryStudy) {
                                     val end=Debug.threadCpuTimeNanos()
-                                    batteryDiagnostics.component("verifier",window.samples.size,SystemClock.elapsedRealtimeNanos()-wall,if(cpu>=0 && end>=cpu)end-cpu else -1L)
+                                    // One report per verification: its prefix (already run) is included here; a discarded prefix has no verification and is not reported.
+                                    val cost=verifierCost(SystemClock.elapsedRealtimeNanos()-wall,if(cpu>=0 && end>=cpu)end-cpu else -1L,prefix?.prefix)
+                                    batteryDiagnostics.component("verifier",window.samples.size,cost.first,cost.second)
                                 }}
-                            },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null)
+                            },threshold=wakeVerifier?.threshold ?: 1f,election=election,withLookahead=wakeVerifier!=null,prefixVerification=prefix)
+                        wakeElection=null
+                        candidateLatency?.takeIf{it.diagnostics}?.verifierThreshold(pendingVerification?.threshold)
                         wakeCandidate=null
                     }
                     val pending=pendingVerification
                     if(pending!=null) {
                         val outcome=pending.poll(SystemClock.elapsedRealtime())
                         if(outcome.status!=HandsFreePendingWakeVerification.Status.WAITING) {
+                            val terminalObservedAt=SystemClock.elapsedRealtime()
+                            verifierScoreObserved=outcome.score.takeIf{wakeVerifier!=null}
+                            wakeLatency?.let {
+                                it.mark("verification_finished",outcome.verifiedAtMs)
+                                it.mark("verification_and_claim_finished",outcome.finishedAtMs)
+                                it.mark("result_observed",terminalObservedAt)
+                                it.coordinator(pending.election)
+                            }
+                            if(outcome.status!=HandsFreePendingWakeVerification.Status.ACCEPTED)
+                                finishWakeLatency(outcome.status.name.lowercase())
                             datasetClips.find { it.decision == pending.candidate.decisionSample }?.let { clip ->
                                 clip.verifierScore(outcome.score.takeIf { wakeVerifier != null })
                                 clip.groupWithEpisode(pending.election?.episodeId)
@@ -1848,7 +2233,6 @@ internal class HandsFreeRuntime(private val context:Context) {
                                     else -> "unavailable"
                                 }
                             }
-                            val terminalObservedAt=SystemClock.elapsedRealtime()
                             metrics.timing(if(electWake)"wake_verification_and_election_wait" else "wake_verifier_wait",terminalObservedAt-verificationStartedAt,metrics.identityToken())
                             when(outcome.status) {
                                 HandsFreePendingWakeVerification.Status.ACCEPTED -> {
@@ -1874,7 +2258,9 @@ internal class HandsFreeRuntime(private val context:Context) {
                         }
                     }
                 } else if(pendingVerification!=null || wakeCandidate!=null) {
-                    closePendingVerification();wakeCandidate=null
+                    closePendingVerification();wakeCandidate=null;wakePrefix?.close();wakePrefix=null
+                    wakeLatency?.coordinator(wakeElection);wakeElection?.close();wakeElection=null
+                    finishWakeLatency("candidate_displaced")
                 }
                 if(batteryStudy) {
                     // Suppress all activation side effects during the controlled comparison.
@@ -1896,17 +2282,19 @@ internal class HandsFreeRuntime(private val context:Context) {
                         if(continuation && sessionCancelled)return ByteArray(0)
                         val assistantActivation=pendingActivation;pendingActivation=false
                         if(electWake && !assistantActivation && verifiedPending?.election?.canActivate()!=true) {
+                            finishWakeLatency("grant_invalidated")
                             datasetClips.find { it.decision == event }?.disposition = "unavailable"
                             verifiedPending?.close();pendingVerification=null
                             command.fill(0,0,verifiedCommandLength)
                             continue
                         }
+                        if(assistantActivation)finishWakeLatency("candidate_displaced")
+                        wakeLatency?.mark("activation_authorized")
                         if(!continuation)metrics.add("activations")
                         if (!diagnostic && !continuation && !assistantActivation)
                             datasetClips.find { it.decision == event }?.disposition = "activated"
                         if(!continuation && !assistantActivation && !diagnostic) {
-                            val activatedAt=SystemClock.elapsedRealtime()
-                            continuityActivation=conversationContinuity.activate(verifiedPending?.election?.grantedIdentity() ?: currentIdentity(),activatedAt)
+                            continuityActivation=conversationContinuity.activate(verifiedPending?.election?.grantedIdentity() ?: currentIdentity())
                             conversationId=continuityActivation?.conversationId
                         }
                         val acceptedCandidate=if(assistantActivation)null else verifiedCandidate
@@ -1963,27 +2351,38 @@ internal class HandsFreeRuntime(private val context:Context) {
                             buffer.copyInto(command,0,offset,count);count-offset
                         }
                         verifiedPending?.close();if(verifiedPending!=null)pendingVerification=null
-                        wakeCandidate=null
+                        wakeCandidate=null;wakePrefix?.close();wakePrefix=null;wakeElection?.close();wakeElection=null
                         captured=true;commandStarted=now
                         HandsFreePanelSignal.capture(sessionId,buffer,count,now)
                         if(!continuation)collection.appendPost(captureEvent,command,0,length)
                         speechClassifier.reset()
-                        val speechFloor = if (continuation || assistantActivation) null else ring.sustainedSpeechFloor(length)
-                        commandCapture=HandsFreeCommandCapture(command,length,speechClassifier,waitForActivationCue=!continuation,
-                            sustainedSpeechFloor=speechFloor)
+                        commandCapture=handsFreeCommandCapture(command,length,speechClassifier,ring,
+                            if(continuation)capturedSpeechFloor else null,waitForActivationCue=!continuation)
+                        val speechFloor=commandCapture?.sustainedSpeechFloor
                         commandCapture?.lastActiveEndSample?.let{last->
                             lastVadSample=last;lastVadFrameAtMs=readReturnedAtMs-(length-last)*1000L/16000
                         }
-                        val activeTrace=HandsFreeTurnLatency().also{it.mark("wake_accepted")};trace=activeTrace
+                        val activeTrace=HandsFreeTurnLatency(kind=HandsFreeTurnKind.activation(continuation,assistantActivation),markLimit=metrics.turnMarkLimit).also{it.mark("wake_accepted")};trace=activeTrace
+                        if(!continuation && !assistantActivation)wakeLatency?.let{w->w.wakeId?.let{activeTrace.wakeActivation(it,w.decisionEstimateMs)}}
                         val session=checkNotNull(sessionId)
+                        wakeLatency?.mark("media_focus_requested")
                         if(!continuation && sessionMediaFocus.acquire(session)==HandsFreeSessionFocusResult.LOST) {
+                            wakeLatency?.mark("media_focus_returned")
+                            finishWakeLatency("audio_focus_lost")
                             cancelSession(session,"audio_focus_lost")
                             return ByteArray(0)
                         }
-                        metrics.add("sessions_started");setState("capturing","Escutando pedido…");showSession()
-                        if(!continuation) {
-                            val cueRequestedAt=SystemClock.elapsedRealtime()
-                            cueCompletion=beep()
+                        wakeLatency?.mark("media_focus_returned")
+                        metrics.add("sessions_started")
+                        setState("capturing","Escutando pedido…", recordMetrics=false)
+                        showSession(wakeLatency)
+                        val cueRequestedAt=if(continuation) null else SystemClock.elapsedRealtime()
+                        if(cueRequestedAt!=null){cueRequested=true;cueCompletion=beep(wakeLatency)}
+                        finishWakeLatency("activation_requested")
+                        // State checkpointing serializes the entire metrics history. Let the
+                        // already-authorized panel and cue start independently of that work.
+                        metrics.state("capturing")
+                        if(cueRequestedAt!=null) {
                             if(electWake && !assistantActivation)verifiedOutcome?.let { outcome ->
                                 val identity=metrics.identityToken()
                                 metrics.timing("wake_primary_read_observation_estimate",candidateObservedAt-candidateDecisionEstimatedAt,identity)
@@ -2020,13 +2419,16 @@ internal class HandsFreeRuntime(private val context:Context) {
                         val activeBackend=backend?:newBackend(generation,session).also{backend=it}
                         // Trim room speech around the command before batch STT.
                         // Realtime STT cannot retract transmitted PCM.
-                        realtime=if(speechFloor!=null)null else try{activeBackend.beginCapture(activeTrace){partial->
+                        longSpeech=null;longNotice=false
+                        realtime=if(speechFloor!=null){activeTrace.sttSkipped("speech_floor");null} else try{activeBackend.beginCapture(activeTrace,onCheckpoint={text->
+                            Thread({longSpeech?.judged(text){tail,before->activeBackend.judgeDirection(tail,conversationId,before)}},"AegisLongSpeechCheck").apply{isDaemon=true;start()}
+                        },onLook={fresh->longSpeech?.words(fresh)},onPartial={partial->
                             // The capture closure and trace gate delayed callbacks even in a continuation
                             // sharing the same session. UI-only text never enters collection or chat.
                             if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                 main.post{if(current(generation) && !sessionCancelled && sessionId==session && trace===activeTrace && !capturedSuccessfully)
                                     NodeVoiceInteractionSession.current?.showPartial(session,activeTrace.turnId,partial)}
-                        }.also{transcriptionStatus="requested";it.append(command,length)}}catch(_:Exception){null}
+                        }).also{transcriptionStatus="requested";it.append(command,length);longSpeech=HandsFreeLongSpeech({_->it.checkpoint(true)},{_->it.look()})}}catch(_:Exception){activeTrace.sttSkipped("capture_unavailable");null}
                     }
                 }
             }
@@ -2035,6 +2437,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             captureExit=if(error is MicrophoneUnavailable)"microphone_unavailable" else "capture_failure"
             throw error
         }finally {
+            finishWakeLatency(captureExit)
             collection.finishCapture(captureEvent)
             closePendingVerification()
             synchronized(lock) {
@@ -2042,7 +2445,7 @@ internal class HandsFreeRuntime(private val context:Context) {
                     val awaitCommand = clip.disposition == "activated" && capturedSuccessfully && !sessionCancelled
                     if (awaitCommand) heldDatasetCommand = clip.epoch to clip.id
                     else if (clip.disposition == "activated") clip.commandDisposition =
-                        if (sessionCancelled) "cancelled" else if (captureExit == "no_speech") "no_speech" else "unknown"
+                        if (sessionCancelled) "cancelled" else if (captureExit == "no_speech") "no_speech" else if (captureExit == "not_for_her") "ignored" else "unknown"
                     dataset.persist(clip, hold = awaitCommand)
                 }
             }
@@ -2052,8 +2455,9 @@ internal class HandsFreeRuntime(private val context:Context) {
             }
             if(!capturedSuccessfully && captureExit != "research_ready"){
                 realtime?.close();backend?.abortCapture()
-                synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout")"empty" else "failed",endReason?:captureExit)}
+                synchronized(lock){finishEvent(if(sessionCancelled)if(endReason=="explicit_cancel")"cancelled" else "interrupted" else if(captureExit=="no_speech" || captureExit=="continuation_timeout" || captureExit=="not_for_her")"empty" else "failed",endReason?:captureExit)}
             }
+            wakePrefix?.close();wakePrefix=null;wakeElection?.close();wakeElection=null
             verificationExecutor?.shutdownNow()
             trace=null
             captureConfirmed=false;recorder=null
@@ -2061,7 +2465,7 @@ internal class HandsFreeRuntime(private val context:Context) {
             mediaFilter?.close()
             try{audio.stop()}catch(_:Exception){};audio.release()
             classifier?.close()
-            buffer.fill(0);command.fill(0);ring.clear()
+            buffer.fill(0);command.fill(0);commandCapture?.pcm?.fill(0);ring.clear()
             if(recordingGroupId==recordingGroup)recordingGroupId=null
             if(batteryStudy && verificationExecutor!=null) {
                 // Future.cancel does not prove that the native callback/finally ended.

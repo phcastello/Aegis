@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
+
 using Aegis.Api.Controllers;
 using Aegis.Application.Email;
 using Aegis.Infrastructure.Email;
@@ -38,6 +40,7 @@ public sealed class EmailOAuthTests
         Assert.Equal("accounts.google.com", url.Host);
         Assert.Contains("redirect_uri=https%3A%2F%2Fapi.example.test%2Fapi%2Femail%2Foauth%2Fcallback", url.Query);
         Assert.Contains("state=", url.Query);
+        Assert.Contains(Uri.EscapeDataString(Aegis.Application.Google.GoogleScopes.CalendarAcl), url.Query);
     }
 
     [Fact]
