@@ -78,10 +78,9 @@ const callRecordOpen = ref(false);
 /** Clips of "Gravar chamadas" waiting for review live in the collection's folder: turning the collection off deletes them. */
 const keptWaiting = ref(0);
 async function refreshKept(): Promise<void> {
-  if (props.platform !== 'android') return;
   try { keptWaiting.value = (await callRecordState()).kept; } catch { keptWaiting.value = 0; }
 }
-watch(() => [state.value?.collection?.enabled, state.value?.collection?.bytes, callRecordOpen.value], () => { void refreshKept(); }, { immediate: true });
+watch(() => [state.value?.collection?.enabled, state.value?.collection?.bytes, state.value?.wakeSync?.enabled, state.value?.wakeSync?.pendingBytes, callRecordOpen.value], () => { void refreshKept(); }, { immediate: true });
 let stopVoiceEvents: UnlistenFn | undefined;
 let mounted = false;
 onMounted(async () => {
@@ -164,8 +163,9 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
       <p v-if="diagnosticCode" class="settings-muted">Código: {{ diagnosticCode }}</p>
     </div>
     <template v-if="state">
-      <div v-if="props.platform === 'android'" class="settings-group" role="group" aria-labelledby="hf-music-title">
-        <h4 id="hf-music-title" class="settings-group-title">Música tocando</h4>
+      <div class="settings-group" role="group" aria-labelledby="hf-music-title">
+        <h4 id="hf-music-title" class="settings-group-title">{{ props.platform === 'android' ? 'Música tocando' : 'Treinar a palavra' }}</h4>
+        <template v-if="props.platform === 'android'">
         <div class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="mic" /></span>
           <div class="settings-row-text">
@@ -175,6 +175,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
           <SettingsIcon :name="musicTestOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
         </div>
         <MusicTestScreen v-if="musicTestOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="musicTestOpen = false" />
+        </template>
         <div class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="mic" /></span>
           <div class="settings-row-text">
@@ -183,7 +184,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
           </div>
           <SettingsIcon :name="callRecordOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
         </div>
-        <CallRecordScreen v-if="callRecordOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="callRecordOpen = false" />
+        <CallRecordScreen v-if="callRecordOpen" :platform="props.platform" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="callRecordOpen = false" />
       </div>
       <details v-if="state.wakeSync || state.collection || props.platform === 'android'" class="settings-expander">
         <summary>
@@ -200,6 +201,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             </div>
             <input id="hf-sync" type="checkbox" class="settings-switch" :checked="state.wakeSync.enabled" :disabled="!canConfigure" @change="run('collectionSync', ($event.target as HTMLInputElement).checked)" />
           </div>
+          <p v-if="keptWaiting > 0" class="settings-muted hf-kept-warning" role="status"><strong>{{ keptWaiting }} {{ keptWaiting === 1 ? 'gravação de chamada espera' : 'gravações de chamadas esperam' }} revisão.</strong> Se você desligar a coleta, {{ keptWaiting === 1 ? 'ela será apagada' : 'elas serão apagadas' }} sem ser {{ keptWaiting === 1 ? 'enviada' : 'enviadas' }}. Revise e envie antes, em “Gravar chamadas”.</p>
           <p v-if="state.wakeSync.enabled && state.wakeSync.pendingEvents !== undefined" class="settings-muted">
             {{ state.wakeSync.pendingEvents }} aguardando envio · {{ state.wakeSync.rejectedEvents ?? 0 }} recusadas ·
             {{ measured((state.wakeSync.pendingBytes ?? 0) / 1048576, 'MiB') }} de

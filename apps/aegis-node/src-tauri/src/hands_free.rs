@@ -41,7 +41,6 @@ fn music_test_control(operation: &str, answer: Option<&str>) -> Result<Option<(&
 }
 
 /// Closed controls of the "Gravar chamadas" screen. Only fixed words and one id ever reach the phone.
-#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 fn call_record_control(operation: &str, arg: Option<&str>) -> Result<Option<(&'static str, Value)>, HandsFreeError> {
     let bad = || HandsFreeError::new("invalid_request");
     let id = |value: Option<&str>| -> Result<String, HandsFreeError> {
@@ -225,8 +224,12 @@ pub async fn node_hands_free(
 ) -> Result<Value, HandsFreeError> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer, call_arg);
+        let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer);
         return tauri::async_runtime::spawn_blocking(move || {
+            if operation.starts_with("callRecord") {
+                let (method, payload) = call_record_control(&operation, call_arg.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?;
+                return crate::desktop_call_record::operate(&app, method, &payload).map_err(HandsFreeError::new);
+            }
             use tauri::Manager;
             #[cfg(windows)]
             let control = app.state::<crate::windows_hands_free::WindowsHandsFree>();

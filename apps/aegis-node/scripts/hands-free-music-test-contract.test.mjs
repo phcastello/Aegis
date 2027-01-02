@@ -55,7 +55,8 @@ test('the test never writes or sends audio: no file, log, upload or JSON path ta
 
 test('the screen is reachable only from the Android hands-free settings and never starts by itself', () => {
   const settings = source('src/components/HandsFreeSettings.vue');
-  assert.match(settings, /v-if="props\.platform === 'android'"[^>]*aria-labelledby="hf-music-title"/);
+  // The group also holds "Gravar chamadas" on computers; the music test rows sit inside an Android-only template.
+  assert.match(settings, /aria-labelledby="hf-music-title">\s*<h4[^>]*>[^<]*<\/h4>\s*<template v-if="props\.platform === 'android'">\s*<div class="settings-row">[\s\S]*?<MusicTestScreen v-if="musicTestOpen"[^>]*\/>\s*<\/template>/);
   assert.match(settings, /<MusicTestScreen v-if="musicTestOpen"/);
   const screen = source('src/components/MusicTestScreen.vue').split('</script>')[0];
   assert.equal([...screen.matchAll(/call\('musicTestStart'\)/g)].length, 1);

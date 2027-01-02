@@ -382,7 +382,11 @@ impl WindowsHandsFree {
             .wake_history
             .export("windows", &self.0.app.package_info().version.to_string())
     }
+    pub(crate) fn wake_queue(&self) -> Arc<Queue> {
+        self.0.wake_queue.clone()
+    }
     pub fn shutdown(&self) {
+        crate::desktop_call_record::shutdown();
         self.0.wake_queue.stop();
         let mut s = self.0.state.lock().unwrap();
         s.exiting = true;
