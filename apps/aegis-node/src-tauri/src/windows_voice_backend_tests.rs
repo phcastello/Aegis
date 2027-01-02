@@ -1564,3 +1564,32 @@ fn unheard_answer_is_told_to_its_own_conversation_and_retried_until_stored() {
     assert_eq!(sent["playback"]["assistantMessageId"], json!(assistant));
     assert_eq!(sent["playback"]["playedFramesInSegment"], 0);
 }
+
+fn wake_model_reply(status: &'static str, body: Vec<u8>) -> Result<Vec<u8>> {
+    let (backend, server) = fixture();
+    let handle = thread::spawn(move || {
+        let (mut socket, _) = request_with_method(&server, "GET", "/api/nodes/wake-model");
+        write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+        let _ = socket.write_all(&body);
+    });
+    let result = backend.wake_model();
+    handle.join().unwrap();
+    result
+}
+
+#[test]
+fn wake_model_returns_the_served_bytes() {
+    assert_eq!(wake_model_reply("200 OK", b"fake bundle".to_vec()).unwrap(), b"fake bundle");
+}
+
+#[test]
+fn wake_model_maps_a_missing_file_and_a_refused_credential() {
+    assert_eq!(wake_model_reply("404 Not Found", vec![]), Err("wake_model_missing"));
+    assert_eq!(wake_model_reply("401 Unauthorized", vec![]), Err("pairing_required"));
+    assert_eq!(wake_model_reply("500 Internal Server Error", vec![]), Err("backend_unavailable"));
+}
+
+#[test]
+fn wake_model_refuses_more_than_four_mebibytes() {
+    assert_eq!(wake_model_reply("200 OK", vec![0; WAKE_MODEL_LIMIT + 1]), Err("model_invalid"));
+}

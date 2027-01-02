@@ -33,10 +33,11 @@ empacotada usa HTTPS para acessar o backend. [Secret Service](https://specificat
 
 ## Palavra de ativação
 
-Em **Configurações → Áudio e voz**, importe o modelo privado **Stream Open v2**
-e ative a escuta. O mesmo pacote do Windows pode ser importado no Fedora. O
-RPM inclui a dependência de áudio. O arquivo de modelo é distribuído
-separadamente e o aplicativo verifica seus bytes antes de usá-lo.
+Em **Configurações → Áudio e voz**, ative a escuta. Com o computador pareado, o
+aplicativo baixa o detector privado **Stream Open v2** do seu servidor nessa hora
+(veja [como o detector chega](detector-do-servidor.md)). Também dá para importar o
+arquivo, o mesmo pacote do Windows. O RPM inclui a dependência de áudio. O
+arquivo do modelo não vai no RPM e o aplicativo verifica seus bytes antes de usá-lo.
 
 A detecção de **Aegis** usa a CPU local com o microfone padrão da sessão
 PipeWire e o ONNX Runtime. Depois da detecção, o Node usa a autorização do dispositivo

@@ -56,6 +56,7 @@ struct State {
     generation: u64,
     lease: Option<Uuid>,
     importing: bool,
+    downloading: bool,
     research: Vec<PendingResearch>,
     worker: Option<CancellationToken>,
     exiting: bool,
@@ -290,14 +291,39 @@ impl Shared {
             );
         }
     }
+    /// Brings the detector from the paired server. An installed valid model is never touched on failure.
+    fn fetch_model(&self) -> Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.importing {
+                return Err("audio_busy");
+            }
+            state.importing = true;
+            state.downloading = true;
+        }
+        let result = crate::windows_voice_backend::download_wake_model(&self.app)
+            .and_then(|bytes| windows_wakeword::install(&self.dir, &bytes));
+        let mut state = self.state.lock().unwrap();
+        state.importing = false;
+        state.downloading = false;
+        result
+    }
     fn view(&self) -> Value {
         let installed = windows_wakeword::installed(&self.dir);
+        let source = if installed {
+            "installed"
+        } else if crate::windows_voice_backend::paired(&self.app) {
+            "server"
+        } else {
+            "unpaired"
+        };
         let wake_sync = self.wake_queue.state();
         let state = self.state.lock().unwrap();
         json!({"enabled":state.settings.enabled,"diagnostic":state.settings.diagnostic,
             "assistantSelected":true,"permissionGranted":!matches!(state.status,"microphone_unavailable"|"microphone_disconnected"|"device_unavailable"),
             "captureConfirmed":matches!(state.status,"listening"|"capturing"|"processing"|"speaking"|"volume_held"|"continuation"),
             "modelReady":installed,"modelName":installed.then_some("Aegis Open v2"),
+            "modelSource":source,"modelDownloading":state.downloading,
             "status":state.status,"message":message(state.status),"generation":state.generation,
             "wakeSync":wake_sync})
     }
@@ -333,6 +359,7 @@ impl WindowsHandsFree {
                 generation: 0,
                 lease: None,
                 importing: false,
+                downloading: false,
                 research: Vec::new(),
                 worker: None,
                 exiting: false,
@@ -391,6 +418,9 @@ impl WindowsHandsFree {
                 core.wake_queue.configure(pairing)?;
             }
             "configure" => {
+                if enabled == Some(true) && !windows_wakeword::installed(&core.dir) {
+                    core.fetch_model()?;
+                }
                 let mut state = core.state.lock().unwrap();
                 if state.importing {
                     return Err("audio_busy");

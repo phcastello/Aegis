@@ -19,6 +19,13 @@ const ARCHIVE_LIMIT: u64 = 4 * 1024 * 1024;
 const BLOCK: usize = 1280;
 const OVERLAP: usize = 480;
 
+fn verify(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.len() as u64 > ARCHIVE_LIMIT || format!("{:x}", Sha256::digest(bytes)) != BUNDLE_DIGEST {
+        return Err("model_invalid");
+    }
+    Ok(())
+}
+
 fn read_bundle(path: &Path) -> Result<Vec<u8>, &'static str> {
     let mut bytes = Vec::new();
     File::open(path)
@@ -26,11 +33,7 @@ fn read_bundle(path: &Path) -> Result<Vec<u8>, &'static str> {
         .take(ARCHIVE_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "model_read_failed")?;
-    if bytes.len() as u64 > ARCHIVE_LIMIT
-        || format!("{:x}", Sha256::digest(&bytes)) != BUNDLE_DIGEST
-    {
-        return Err("model_invalid");
-    }
+    verify(&bytes)?;
     Ok(bytes)
 }
 
@@ -72,8 +75,13 @@ pub fn import(app: &tauri::AppHandle, dir: &Path) -> Result<(), &'static str> {
     let Some(path) = pick_bundle(app)? else {
         return Ok(());
     };
-    let bytes = read_bundle(&path)?;
-    let mut candidate = Detector::from_bundle(&bytes)?;
+    install(dir, &read_bundle(&path)?)
+}
+
+/// Verifies the pinned digest, loads the bundle and replaces the installed one atomically; any failure leaves it untouched.
+pub fn install(dir: &Path, bytes: &[u8]) -> Result<(), &'static str> {
+    verify(bytes)?;
+    let mut candidate = Detector::from_bundle(bytes)?;
     // Both the startup and steady-state mel graph shapes must be usable.
     for _ in 0..2 {
         candidate.accept(&[0; BLOCK])?;
@@ -85,7 +93,7 @@ pub fn import(app: &tauri::AppHandle, dir: &Path) -> Result<(), &'static str> {
         .map_err(|_| "model_save_failed")?;
     let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|_| "model_save_failed")?;
     staged
-        .write_all(&bytes)
+        .write_all(bytes)
         .and_then(|_| staged.as_file().sync_all())
         .map_err(|_| "model_save_failed")?;
     staged

@@ -2048,7 +2048,7 @@ button:disabled {
 .settings-group > .settings-help { padding-block: 2px; }
 .settings-group > :where(p, div, span, small):empty { display: none; }
 .settings-group > .settings-group-title + *, .settings-group > :first-child:not(.settings-group-title) { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); }
-.settings-group > :last-child { border-bottom-width: 1px; border-bottom-left-radius: var(--radius-sm); border-bottom-right-radius: var(--radius-sm); }
+.settings-group > :last-child:not(.settings-group-title) { border-bottom-width: 1px; border-bottom-left-radius: var(--radius-sm); border-bottom-right-radius: var(--radius-sm); }
 .settings-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; min-height: 56px; padding: 10px 16px; }
 .settings-row-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; color: var(--accent-strong); background: var(--settings-tint); }
 .settings-row-icon .settings-icon { width: 20px; height: 20px; }
