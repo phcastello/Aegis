@@ -255,6 +255,12 @@ try {
     await page.locator('.settings-content').evaluate(node => { node.scrollTop = node.scrollHeight; }); await page.screenshot({ path: join(shots, name + '-lista-fim.png') });
     await page.locator('.settings-content').evaluate(node => { node.scrollTop = 0; });
     const adiar = page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }); await adiar.click(); await page.screenshot({ path: join(shots, name + '-adiar.png') }); await adiar.click();
+    // The abandoned-habit question on its series card: as stored, then with the longest title the server lets through (80 characters plus the ellipsis).
+    const ask = page.locator('#series-pills .habit-ask'); await ask.scrollIntoViewIfNeeded(); await page.screenshot({ path: join(shots, name + '-habito.png') });
+    assert.equal(await ask.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+    await ask.locator('small').evaluate(node => { node.textContent = '"' + 'Tomar o remédio da manhã com água e depois anotar a pressão no caderno azul da mesa…'.slice(0, 80) + '" está há dias sem Feito. Pauso?'; });
+    await page.screenshot({ path: join(shots, name + '-habito-longo.png') }); assert.equal(await ask.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+    await page.locator('.settings-content').evaluate(node => { node.scrollTop = 0; });
     await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
     for (const id of ['rang', 'loud']) await page.locator('#reminder-' + id).getByLabel(/^Selecionar /).check();
     await page.screenshot({ path: join(shots, name + '-selecionar.png') }); await page.getByRole('button', { name: 'Sair de Selecionar' }).click();
