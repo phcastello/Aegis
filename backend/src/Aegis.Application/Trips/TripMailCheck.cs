@@ -51,6 +51,9 @@ public static class TripMailCheck
             text = StripTimes(text, out var times);
             if (!times.Contains((when.Hour, when.Minute))) throw new ArgumentException($"A hora de {name} não aparece em {name}Quote.");
         }
+        // A year written in the quote must be the year of the moment: an old booking is not the same trip a year later.
+        var years = Regex.Matches(text, @"(?<!\d)20\d{2}(?!\d)", Opt).Select(m => int.Parse(m.Value)).ToList();
+        if (years.Count > 0 && !years.Contains(when.Year)) throw new ArgumentException($"O ano de {name} não é o que está em {name}Quote.");
         var named = MonthNames[when.Month - 1].Any(n => Regex.IsMatch(text, @"(?<![a-z])" + n + @"(?![a-z])", Opt));
         if (named)
         {

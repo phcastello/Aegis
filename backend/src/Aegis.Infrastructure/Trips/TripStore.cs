@@ -29,10 +29,15 @@ public sealed class TripStore(AegisDbContext db, IReminderStore reminders, TimeP
         if (itemId is { } id) item = await db.TripItems.FirstOrDefaultAsync(i => i.Id == id, ct) ?? throw new ArgumentException("Item da viagem não encontrado. Use trip_show.");
         else if (f.Kind is not null && f.Code is not null && f.Start is { Length: >= 10 })
         {
-            // Same kind, code and start day is the same booking; a return leg with the same code is on another day.
-            var day = f.Start[..10];
-            item = await db.TripItems.FirstOrDefaultAsync(i => i.Kind == f.Kind && i.Code == f.Code && i.StartsLocal != null && i.StartsLocal.StartsWith(day), ct);
+            // Same kind, code and start day is the same booking, unless it is another leg of it (a connection the same day has the same code): same start or same title.
+            var day = f.Start[..10]; var code = f.Code.ToUpper();
+            var same = await db.TripItems.Where(i => i.Kind == f.Kind && i.Code != null && i.Code.ToUpper() == code && i.StartsLocal != null && i.StartsLocal.StartsWith(day)).ToListAsync(ct);
+            item = same.FirstOrDefault(i => i.StartsLocal == f.Start || f.Title is null || string.Equals(i.Title, f.Title, StringComparison.OrdinalIgnoreCase));
         }
+        // An older e-mail (the original booking) must not undo a newer one (the change) that was saved before.
+        if (item is { MailAt: { } saved } && source?.At is { } incoming && incoming < saved)
+            throw new ArgumentException("Este e-mail é mais antigo que o e-mail já guardado neste item. Use o mais novo.");
+        if (item is null && await db.TripItems.CountAsync(ct) >= 100) throw new ArgumentException("Limite de 100 itens de viagem. Apague os antigos antes.");
         var created = item is null;
         if (item is null) { item = new TripItem(now) { LeadMinutes = -1 }; db.TripItems.Add(item); }
         item.Trip = f.Trip ?? item.Trip; item.Kind = f.Kind ?? item.Kind; item.Title = f.Title ?? item.Title;

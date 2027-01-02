@@ -288,15 +288,44 @@ public sealed class TripTests
     }
 
     [Fact]
-    public async Task TenSimilarItemsWithOneAlreadySavedKeepOneRowEach()
+    public async Task TenSimilarItemsWithOneAlreadySavedKeepOneRowEachAndAnotherLegTheSameDayIsNotTakenForTheSame()
     {
         using var f = new Fx();
         await f.Service.SaveAsync("Lisboa", [Fx.Flight() with { EmailId = null, StartQuote = null, EndQuote = null, Code = "XY77" }], default);
         var days = Enumerable.Range(10, 10).Select(d => new TripItemArgs(Kind: "flight", Title: "Lisboa → Porto", Code: "XY77", Start: $"2027-01-{d}T09:00", StartZone: "Europe/Lisbon")).ToList();
         var result = Saved(await f.Service.SaveAsync("Lisboa", days, default));
         Assert.Equal(10, result.Split("\"saved\":true").Length - 1);
-        Assert.Equal(10, await f.Db.TripItems.CountAsync()); // the Jan 10 one updated the stored item instead of adding an eleventh
+        Assert.Equal(11, await f.Db.TripItems.CountAsync()); // the Jan 10 one is another leg (other title and hour), not a correction of the stored one
         await Assert.ThrowsAsync<ArgumentException>(() => f.Service.SaveAsync("Lisboa", [.. days, .. days[..1]], default));
+    }
+
+    [Theory]
+    [InlineData("10 de janeiro de 2026, 8h40")]
+    [InlineData("2026-01-10 08:40")]
+    [InlineData("10/01/2026 08:40")]
+    public void AYearWrittenInTheQuoteThatIsNotTheYearOfTheMomentIsRefused(string quote) =>
+        Assert.Throws<ArgumentException>(() => TripMailCheck.Verify(quote, null, null, null, "2027-01-10T08:40", quote, null, null));
+
+    [Fact]
+    public async Task AConnectionTheSameDayWithTheSameCodeIsASecondItemButTheSameLegAgainUpdates()
+    {
+        using var f = new Fx();
+        var leg2 = Fx.Flight(mail: null, code: "ABC123") with { Title = "Lisboa → Porto", Start = "2027-01-10T23:30", StartZone = "Europe/Lisbon", End = null, EndZone = null };
+        await f.Service.SaveAsync("Lisboa", [Fx.Flight(), leg2], default);
+        Assert.Equal(2, await f.Db.TripItems.CountAsync());
+        await f.Service.SaveAsync("Lisboa", [leg2 with { Code = "abc123", Details = "Voo 9" }], default);
+        Assert.Equal(2, await f.Db.TripItems.CountAsync()); // same leg, code in another case
+    }
+
+    [Fact]
+    public async Task AnOlderMailCannotUndoTheNewerMailAlreadySavedOnTheItem()
+    {
+        using var f = new Fx();
+        f.Mail.Add("new", "Companhia <reservas@airline.example>", "Reserva", Airline, "2026-12-30T10:00:00Z");
+        f.Mail.Add("old", "Companhia <reservas@airline.example>", "Reserva", Airline, "2026-12-01T10:00:00Z");
+        await f.Service.SaveAsync("Lisboa", [Fx.Flight(mail: "new")], default);
+        var result = Saved(await f.Service.SaveAsync("Lisboa", [Fx.Flight(mail: "old") with { Details = "Voo 123" }], default));
+        Assert.Contains("saved\":false", result);
     }
 
     [Fact]

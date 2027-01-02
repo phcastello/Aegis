@@ -67,8 +67,13 @@ hospedagem de 9 a 10 de janeiro"). Ela não julga "falta a volta": você pode te
 - `TripStore.SaveAsync` grava o item e ajusta os avisos numa transação só, com a mesma leitura
   `FOR UPDATE` dos lembretes, sem chamar `ReminderService` (que abre transação própria).
   Se o banco falhar no meio, nem o item nem os avisos ficam.
-- Mesmo tipo, código e dia de início atualizam o item; a volta com o mesmo localizador, em
-  outro dia, é outro item.
+- Mesmo tipo, código (sem diferenciar maiúscula) e dia de início atualizam o item só se também
+  o horário ou o título forem os mesmos: uma conexão no mesmo dia com o mesmo localizador é
+  outro item, e a volta, em outro dia, também. Mudar o horário de um item guardado pede `itemId`.
+- Um e-mail mais antigo que o já guardado no item é recusado, para o e-mail da reserva não
+  desfazer o da mudança. Um ano escrito no trecho precisa ser o do horário. No máximo 100 itens.
+- O título não tem prova literal no e-mail e vai no texto do aviso. Apagar pela conversa depende
+  de Pedro confirmar: o servidor não consegue verificar isso.
 - `ReminderWorker` chama `TripStore.CloseDueNoticesAsync` (até 20 itens por volta).
 - Migração `TripItems`: cria a tabela `trip_items` com um índice parcial e acrescenta
   `owner_preferences.TripAutoRead` (falso). Sem `DROP`, sem `UPDATE`. Fixada por SHA-256 em
