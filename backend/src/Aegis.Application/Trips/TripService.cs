@@ -46,20 +46,20 @@ public sealed class TripService(ITripStore store, IEmailService email, IEmailAtt
         return new { results, missing, warning = noDevice ? "Nenhum aparelho recebe avisos: itens guardados, mas sem aviso na hora." : null };
     }
 
-    public async Task<object> ShowAsync(string? trip, CancellationToken ct)
+    public async Task<object> ShowAsync(string? trip, CancellationToken ct, int take = 20)
     {
         var items = (await store.ListAsync(trip, ct)).OrderBy(i => i.StartsLocal ?? "~", StringComparer.Ordinal).ToList();
         var zone = TimeZoneInfo.FindSystemTimeZoneById(RuntimeContextProvider.ReferenceTimeZoneId);
         return new
         {
-            items = items.Take(20).Select(i => new
+            items = items.Take(take).Select(i => new
             {
                 itemId = i.Id, trip = i.Trip, kind = i.Kind, title = i.Title, place = i.Place, code = i.Code, details = i.Details,
                 start = i.StartsLocal, startZone = i.StartZone, end = i.EndsLocal, endZone = i.EndZone, cancelled = i.Cancelled, check = i.Check,
                 origin = i.MailId is null ? "você disse" : $"e-mail de {Domain(i.MailSender)}" + (i.MailAt is { } at ? $", {TimeZoneInfo.ConvertTime(at, zone).Day:00}/{TimeZoneInfo.ConvertTime(at, zone).Month:00}" : ""),
                 link = i.MailThread is null ? null : GmailLinks.ThreadUrl(i.MailThread)
             }),
-            hasMore = items.Count > 20,
+            hasMore = items.Count > take,
             missing = TripRules.Missing(items)
         };
     }

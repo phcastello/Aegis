@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using System.Text.Json;
+using Aegis.Api.Controllers;
 using Aegis.Application.Email;
 using Aegis.Application.Nodes;
 using Aegis.Application.Reminders;
@@ -169,6 +170,22 @@ public sealed class TripTests
         Assert.Equal("Hora de ir: trajeto Lisboa → Porto às 21h30.", go.Text);
         Assert.Contains(notices, n => n.DueAtUtc == DateTimeOffset.Parse("2027-01-08T18:00:00Z"));
         Assert.Equal(120, TripRules.DefaultLead("ground"));
+    }
+
+    // ---- the Trip screen route ----
+    [Fact]
+    public async Task TheScreenListsEveryItemWithWhatIsMissingAndDeletingOneCancelsItsNotices()
+    {
+        using var f = BusFx();
+        await f.Service.SaveAsync("Volta", [Bus()], default);
+        var controller = new TripsController(f.Service, f.Clock);
+        var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.List(default));
+        var json = JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Contains("\"code\":\"BUS4471\"", json); Assert.Contains("\"startZone\":\"Europe/Lisbon\"", json); Assert.Contains("\"generatedAt\"", json);
+        var id = (await f.Db.TripItems.SingleAsync()).Id;
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Remove(id, default));
+        Assert.Empty(await f.Db.TripItems.ToListAsync());
+        Assert.All(await f.Notices(), n => Assert.Equal(ReminderStatus.Cancelled, n.Status));
     }
 
     // ---- notices ----
