@@ -203,8 +203,9 @@ impl CallRecord {
     }
 
     fn start(&self, payload: &Value) -> Value {
-        let mut inner = self.inner.lock().unwrap();
-        if Self::running(&inner) {
+        let mut guard = self.inner.lock().unwrap();
+        let inner = &mut *guard;
+        if Self::running(inner) {
             return self.state(&inner);
         }
         // A new choice starts a new block; an empty one continues the paused block.
@@ -215,11 +216,9 @@ impl CallRecord {
             let saved = Saved { session: Uuid::new_v4(), situation: situation.into(), speaker: speaker.into(), with_call: payload["withCall"].as_bool().unwrap_or(true), target: target as u32, done: 0 };
             persist(&self.dir, &saved);
             inner.saved = Some(saved);
-        }
-        // The run that was paused knows how many calls it kept.
-        let kept = inner.run.as_ref().map(|run| run.progress.lock().unwrap().done);
-        if let (Some(saved), Some(kept)) = (inner.saved.as_mut(), kept) {
-            saved.done = saved.done.max(kept);
+        } else if let (Some(saved), Some(run)) = (inner.saved.as_mut(), inner.run.as_ref()) {
+            // Continuing: the run that was paused knows how many calls it kept.
+            saved.done = saved.done.max(run.progress.lock().unwrap().done);
         }
         let Some(saved) = inner.saved.clone() else { return self.state(&inner) };
         let progress = Arc::new(Mutex::new(Progress { status: "running", reason: None, step: ("preparing", 0), done: saved.done.min(saved.target) }));
@@ -565,6 +564,16 @@ mod tests {
         let state = settle(&rig);
         assert_eq!((state["status"].as_str(), state["reason"].as_str()), (Some("failed"), Some("busy")));
         assert_eq!(rig.host.opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_new_block_after_a_finished_one_starts_from_its_first_call() {
+        let rig = rig(FakeHost::new(), true);
+        start(&rig, 2);
+        settle(&rig);
+        start(&rig, 2);
+        let state = settle(&rig);
+        assert_eq!((state["status"].as_str(), state["kept"].as_u64(), state["record"]["done"].as_u64()), (Some("finished"), Some(4), Some(2)));
     }
 
     #[test]
