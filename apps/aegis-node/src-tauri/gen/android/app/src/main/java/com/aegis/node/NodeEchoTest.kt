@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
+import okhttp3.Call
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,11 @@ import java.util.concurrent.TimeUnit
 internal class AndroidEchoHost(private val context: Context, activity: Activity?, private val base: AndroidMusicTestHost = AndroidMusicTestHost(context, activity)) :
     EchoHost, MusicTestHost by base {
     private var track: AudioTrack? = null
+    @Volatile private var aborted = false
+    @Volatile private var call: Call? = null
+
+    /** Cancel or leaving the screen while her voice is being fetched: the download ends now, not when its timeout runs out. */
+    override fun abortReading() { aborted = true; call?.cancel() }
 
     override fun speakerOutput(): Boolean? = if (Build.VERSION.SDK_INT < 33) null else
         handsFreeMediaSpeakerAnticipated(context.getSystemService(android.media.AudioManager::class.java), handsFreeSpeechMediaAttributes())
@@ -27,10 +33,10 @@ internal class AndroidEchoHost(private val context: Context, activity: Activity?
     private fun fetch(): EchoReading? {
         val session = NodeNativeSession.read(context) ?: return null
         val client = NodeHandsFreeBackend.transport.newBuilder().callTimeout(120, TimeUnit.SECONDS).build()
-        fun part(name: String): ShortArray? = try {
+        fun part(name: String): ShortArray? = if (aborted) null else try {
             val request = Request.Builder().url(session.origin.trimEnd('/') + "/api/nodes/me/echo-tests/reading/" + name)
                 .header("Authorization", "AegisNode ${session.credential}").build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { call = it; if (aborted) it.cancel() }.execute().use { response ->
                 val bytes = response.body?.bytes()
                 if (response.code != 200 || bytes == null || bytes.size < 2 || bytes.size % 2 != 0 || bytes.size > 24_000 * 2 * 180 || response.header("X-Aegis-Sample-Rate") != "24000") null
                 else {

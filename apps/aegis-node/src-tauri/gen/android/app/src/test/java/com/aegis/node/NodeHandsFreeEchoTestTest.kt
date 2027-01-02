@@ -7,6 +7,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class NodeHandsFreeEchoTestTest {
     private class Phone : EchoHost {
@@ -35,7 +37,10 @@ class NodeHandsFreeEchoTestTest {
                 routed = { 7 }, effectActive = { true }, silenced = { false }, release = {}))
         }
         override fun speakerOutput() = speaker
-        override fun reading() = voice
+        var readingHook: (() -> EchoReading?)? = null
+        var onAbort: () -> Unit = {}
+        override fun reading() = readingHook?.invoke() ?: if (readingHook != null) null else voice
+        override fun abortReading() = onAbort()
         override fun play(pcm: ShortArray) { events.add("play@$read:${pcm.size}") }
         override fun stopPlaying() { events.add("stop") }
     }
@@ -119,6 +124,19 @@ class NodeHandsFreeEchoTestTest {
         assertEquals(listOf(1), stages) // only the alone stretch is done; the phrases start again
         assertTrue(saved.size in 5..6 && saved[0].part == "alone")
         assertEquals("stop", phone.events.last()); assertEquals(1, phone.releases); assertFalse(phone.screenOn)
+    }
+
+    @Test fun cancellingWhileHerVoiceIsBeingFetchedEndsTheTestAtOnceAndGivesTheListeningBack() {
+        val phone = Phone(); val fetching = CountDownLatch(1); val gate = CountDownLatch(1); val saved = mutableListOf<EchoClip>()
+        phone.readingHook = { fetching.countDown(); gate.await(5, TimeUnit.SECONDS); null } // a slow server: without the abort this waits the full 5 s
+        phone.onAbort = { gate.countDown() }
+        val e = engine(phone, saved)
+        val thread = Thread(e::run).apply { start() }
+        assertTrue(fetching.await(2, TimeUnit.SECONDS))
+        val from = System.nanoTime(); e.cancel("paused"); thread.join(2000)
+        assertFalse(thread.isAlive); assertTrue(System.nanoTime() - from < 2_000_000_000L)
+        assertEquals("stopped", e.status); assertEquals("paused", e.reason)
+        assertEquals(1, phone.releases); assertFalse(phone.screenOn); assertTrue(phone.opened.isEmpty() && saved.isEmpty())
     }
 
     @Test fun aWayStartedAgainGetsANewSessionSoItsClipIdsAreNewAndAContinuationKeepsThem() {

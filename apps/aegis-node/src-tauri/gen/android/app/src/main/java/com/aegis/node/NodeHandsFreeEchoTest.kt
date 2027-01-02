@@ -33,6 +33,8 @@ internal interface EchoHost : MusicTestHost {
     /** Starts playing at once and returns; the reading is played to its end unless [stopPlaying] comes first. */
     fun play(pcm: ShortArray)
     fun stopPlaying()
+    /** Ends a [reading] that is still being fetched (it then returns null). Called from another thread, on cancel. */
+    fun abortReading() {}
 }
 
 /** 24 kHz to 16 kHz by linear interpolation; plenty for a reference that is only compared with a 16 kHz microphone. */
@@ -89,7 +91,7 @@ internal class HandsFreeEchoTest(
     @Volatile private var stepIndex = 0
     @Volatile private var cancelReason: String? = null
 
-    fun cancel(why: String) { if (cancelReason == null) cancelReason = why }
+    fun cancel(why: String) { if (cancelReason == null) cancelReason = why; host.abortReading() }
 
     private fun checkCancelled() {
         cancelReason?.let { throw MusicStopped(it) }
@@ -112,7 +114,8 @@ internal class HandsFreeEchoTest(
             host.keepScreenOn(true)
             if (!host.acquireListening()) { why = "busy"; return }
             listening = true
-            val reading = host.reading() ?: run { why = "reading_unavailable"; return }
+            checkCancelled()
+            val reading = host.reading() ?: run { checkCancelled(); why = "reading_unavailable"; return }
             when (val open = host.open(way.capture)) {
                 is MusicOpen.Unavailable -> why = open.reason
                 is MusicOpen.Ready -> {
