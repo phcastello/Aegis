@@ -20,7 +20,7 @@ Um bloco "Lista de compras" no topo de Lembretes, quando há itens: caixas grand
 
 ## Rota
 
-`POST /api/nodes/reminders/shopping` com `{"action":"tick","items":["leite"]}` devolve `{say, reminder}`. O aplicativo nativo (Tauri) usa `remindersApi('shopping', …)`. O widget do Android pode reaproveitar a mesma rota e `applyShopping` (`src/services/shoppingQueue.ts`), que repete as regras do servidor.
+`POST /api/nodes/reminders/shopping` com `{"action":"tick","items":["leite"]}` devolve `{say, reminder}`. O aplicativo nativo (Tauri) usa `remindersApi('shopping', …)`. O widget do Android usa a mesma rota, com o texto inteiro do item, e guarda a própria fila no celular (veja [widget](widget.md), "A lista de compras no mercado"). `applyShopping` (`src/services/shoppingQueue.ts`) repete as regras do servidor para a tela.
 
 ## Decisões e limites
 

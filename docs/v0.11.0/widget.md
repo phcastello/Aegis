@@ -1,4 +1,4 @@
-# Widget da tela inicial do Android (v0.11.0, entregas W1a e W1b)
+# Widget da tela inicial do Android (v0.11.0, entregas W1a, W1b e W2)
 
 Um widget só, na tela inicial, que mostra **uma coisa por vez**: a que importa agora.
 Ele troca sozinho, funciona sem internet com a última cópia e tem o microfone sempre
@@ -12,16 +12,16 @@ botão **Feito**, **+10 min**, a pílula **+2** e o rodapé discreto com o que v
 
 | Já está | Fica para depois |
 |---|---|
-| Lembretes (urgente, comum, que não chegou, próximo nas 24 horas) | Lista de compras e o mercado (W2) |
+| Lembretes (urgente, comum, que não chegou, próximo nas 24 horas) | Vigiar o mercado sem que exista uma regra de lugar (veja "O que a lista de compras precisa") |
 | Aviso importante não lido, com toque que abre a conversa | |
 | As 72 frases dela, quando não há nada | |
 | Microfone, os três tamanhos e a cópia sem internet | |
 | A janelinha do **+N** | |
 | **W1b:** a passagem (ônibus, trem ou voo) com saída, plataforma, poltrona e a hora de ir | |
 | **W1b:** compromissos da agenda, uma hora antes | |
+| **W2:** a lista de compras, com caixas para marcar quando você está num mercado, mesmo sem internet | |
 
-A rota, a cópia e a ordem de escolha já têm lugar para as compras: ela entra como uma
-fonte a mais, sem mexer no resto.
+A lista de compras entrou como uma fonte a mais (`WidgetShoppingSource`), sem mexer no resto.
 
 ## O que aparece, em ordem
 
@@ -29,11 +29,12 @@ O celular percorre as faixas de cima para baixo e mostra a primeira que tiver al
 
 1. **Agora**: lembrete **urgente** que tocou. Fica aqui até você responder ou até 3 horas depois do primeiro toque. No mesmo lugar, depois dele, vem a **Hora de ir** da passagem: do horário de ir (a antecedência guardada no item, 2 horas num ônibus) até 30 minutos depois da partida.
 2. **Compromisso**: da agenda, de 60 minutos antes até 10 minutos depois de começar.
-3. **Dia da viagem**: a passagem de hoje (ônibus, trem ou voo), da meia-noite do dia da partida, no fuso do lugar de saída, até virar **Hora de ir**.
-4. **Aviso**: o último aviso importante que você ainda não viu. Some quando você abre a conversa ou 6 horas depois.
-5. **Lembrete**: lembrete comum que tocou, ou o urgente que passou das 3 horas. Fica até 12 horas depois do primeiro toque. Se não chegou ao aparelho, o rótulo é **Não chegou**.
-6. **Hoje** ou **Amanhã**: o que vier primeiro nas próximas 24 horas (lembrete agendado, compromisso ou item de viagem com hora).
-7. **A frase dela**: quando nada acima existe.
+3. **Compras**: a lista de compras, só enquanto o geofence diz que você está num mercado e ainda falta algum item. Vem depois do lembrete urgente, da hora de ir e do compromisso da próxima hora; passa na frente de tudo o que é mais calmo. Veja "A lista de compras no mercado".
+4. **Dia da viagem**: a passagem de hoje (ônibus, trem ou voo), da meia-noite do dia da partida, no fuso do lugar de saída, até virar **Hora de ir**.
+5. **Aviso**: o último aviso importante que você ainda não viu. Some quando você abre a conversa ou 6 horas depois.
+6. **Lembrete**: lembrete comum que tocou, ou o urgente que passou das 3 horas. Fica até 12 horas depois do primeiro toque. Se não chegou ao aparelho, o rótulo é **Não chegou**.
+7. **Hoje** ou **Amanhã**: o que vier primeiro nas próximas 24 horas (lembrete agendado, compromisso ou item de viagem com hora).
+8. **A frase dela**: quando nada acima existe.
 
 Desempate: o lembrete urgente vem antes da passagem (um toque resolve, e o ônibus continua lá);
 entre passagens, a partida mais cedo; entre compromissos e o resto, a hora mais próxima; entre
@@ -70,6 +71,7 @@ horas" são sempre iguais, porque vêm da mesma conta.
 | Urgente que tocou | AGORA (dourado) | o texto | "Insistindo desde 21:10" ou "tocou às 14:05" | Feito, +10 min |
 | Lembrete comum | LEMBRETE | o texto | "tocou às 09:00" | Feito, +10 min |
 | Lembrete que não chegou | NÃO CHEGOU | o texto | "era às 09:00" | Feito |
+| Lista de compras, no mercado | COMPRAS · FALTAM 4 (verde) | "Faltam 4 itens" (na faixa; nos outros tamanhos, a lista de caixas) | "Leite, Café, ..." (só na faixa) | a caixa de cada item; sem Feito; o toque no resto abre a lista |
 | Aviso | AVISO · 12:04 (lilás) | o título do aviso | o corpo | nenhum; rodapé "Toque para abrir a conversa" |
 | Passagem, hora de ir | HORA DE IR (dourado) | "Ônibus às 14:30" | "Plataforma 7 · Poltrona 12 · Rodoviária do Tietê" | **Feito**, só se o aviso tocou e espera resposta; senão rodapé "Sair até as 12:30" |
 | Passagem, mais cedo no dia | HOJE | "Ônibus às 14:30" | o mesmo | nenhum; rodapé com o segundo da fila |
@@ -94,6 +96,29 @@ horas" são sempre iguais, porque vêm da mesma conta.
 - A notificação do lembrete sai da bandeja, e a próxima coisa aparece na mesma hora.
 - Esses toques não postam a notificação "ação pendente". O widget mostra "1 para enviar" no rodapé.
 - **Vi** e **Feito** dados na notificação, ou em outro aparelho, tiram o item do widget.
+
+## A lista de compras no mercado
+
+É a mesma lista do chat e da tela Lembretes (veja [lista de compras](lista-de-compras.md)), lida no mesmo `GET /api/nodes/widget`.
+
+**Quando aparece.** Todas as três coisas ao mesmo tempo: a lista tem item sem marcar; o geofence do celular diz que você está **dentro** de um lugar que é mercado; e a prova de que você está lá tem menos de 3 horas. Fora disso a lista não aparece (ela continua no "+N" só quando é a segunda coisa da fila). Quando você sai, o geofence grava a saída e o widget troca na hora, sem nenhuma busca.
+
+**O que é um mercado.** Os tipos de lugar são genéricos (casa, ambiente, ao ar livre, outro), então o que decide são as palavras no **nome ou nos apelidos** do lugar: mercado, supermercado, hipermercado, minimercado, mercadinho, atacadão, atacarejo, sacolão, hortifruti e mercearia (sem maiúscula nem acento; palavra inteira, então "Mercadológico" não vale). Quem não tem uma dessas palavras no nome pode ganhar um apelido ("mercado do bairro").
+
+**O desenho** é o do esboço: rótulo verde "COMPRAS · FALTAM 4", caixa vazia azul e o nome; o item marcado vira caixa cheia, riscado e cinza, e vai para o fim. No largo cabem 6 itens em duas colunas; no médio, 4 em uma coluna ("COMPRAS · 4"); na faixa, "Faltam 4 itens" e os nomes embaixo, sem caixas (na faixa não dá para acertar um item). Com mais itens do que cabem, aparecem os primeiros e o rótulo diz quantos faltam; o toque no resto do widget abre a lista no aplicativo. O "N para enviar" e a idade da cópia passam para o rótulo, porque a lista usa a altura toda.
+
+**Marcar.** Tocar na caixa marca (ou desmarca) e o item muda na hora. O toque só vale na tela em que foi desenhado, como o **Feito**.
+
+**Sem internet.** O toque é gravado primeiro, num arquivo privado fora do backup (`widget-shopping-queue-v1.json`), e só depois o widget é redesenhado. Sai sozinho quando há rede, do mais antigo para o mais novo, pela mesma rota da tela e do chat, `POST /api/nodes/reminders/shopping` com `{"action":"tick","items":["2 leites"]}`. Regras:
+
+- Vai o **texto inteiro e exato** do item, como o servidor o mandou, nunca a posição e nunca um pedaço. "leite" não marca "2 leites". Se o texto mudou no servidor, o toque não acha nada e some.
+- Um item tem no máximo uma entrada: marcar e desmarcar deixa o último que você quis. Repetir é seguro.
+- Uma recusa do servidor (texto inválido, 4xx) descarta só aquele toque; rede ruim, servidor ocupado ou falta de rede mantêm o toque e tentam de novo (a espera cresce, começando em 30 segundos). Se o servidor recusar a credencial (401), a fila espera e fica até você abrir a Aegis; ela é tentada de novo ao abrir o aplicativo e ao desbloquear o celular.
+- Sair da conta ou trocar a identidade apaga a fila. Nada mais apaga.
+- A resposta da rota traz a lista já alterada; o widget a usa e descarta uma busca mais antiga que ainda esteja no ar.
+- A fila do widget é separada da fila da tela (`shoppingQueue.ts`, na WebView), que continua como estava: as duas mandam por texto, então se repetem sem conflito.
+
+**O que a lista de compras precisa.** O geofence do Android só vigia os lugares que alguma regra de lugar usa (por exemplo "quando eu chegar no mercado, me lembra de..."). Para o widget saber que você está num mercado, o mercado precisa estar numa regra de lugar ativa. Hoje nada cria essa regra sozinho por causa da lista. Sem regra, a lista não aparece no mercado (ela segue no aplicativo e no chat). Vigiar o mercado só por causa da lista é um passo a parte, que pede uma regra nova no servidor e a sua aprovação.
 
 ## Os três tamanhos
 
@@ -159,7 +184,7 @@ menos de 80 buscas num dia normal.
 - `trips`: itens de viagem não cancelados, **com hora**, que começam de 1 hora atrás até 36 horas à frente, no máximo 30: `id`, `kind`, `title`, `place`, `details`, `startsLocal`, `startZone`, `startsAt`, `leadMinutes`, `check`. Sem código de reserva e sem nada do e-mail.
 - `events`: compromissos da agenda no mesmo intervalo, já filtrados (só com hora, aceitos, ocupando a agenda, comuns), no máximo 30: `id`, `title`, `start`, `end`, `location`, `link`, `fromGmail`. A descrição do evento nunca sai. `null` quer dizer que o servidor ainda não tem uma cópia da agenda, ou o Google falhou, e o celular **mantém** os que tinha; lista vazia quer dizer que não há nenhum (inclusive agenda não conectada). `eventsAt` é a hora da cópia.
 - `notice`: a mensagem proativa mais nova, de conversa não lida, das últimas 6 horas, com o mesmo título e corpo da notificação.
-- `shopping`: no formato final, mas nulo. W2 o preenche.
+- `shopping`: `{"id":"...","items":[{"text":"2 leites","done":false}]}` com os itens como a lista os guarda (marcados no fim), até 60. `null` enquanto não existe lista. A lista **não** vem também em `reminders`. O texto de cada item é o que o celular manda de volta para marcar.
 
 ### A agenda nunca segura nem martela o Google
 
@@ -196,6 +221,7 @@ nada sobre ela estar olhando. Você não cortou nenhuma. Se quiser cortar, diga 
 | Arquivo | O que faz |
 |---|---|
 | `NodeWidgetState.kt` | A escolha, pura: recebe cópia, fila pendente, hora e fuso; devolve a tela, o "+N", as janelas e **o instante da próxima troca**. Cada fonte é um `WidgetSource` na lista `sources` (viagem, agenda, lembretes, avisos; as compras entram aqui) |
+| `NodeWidgetShopping.kt` | A fonte das compras, a regra de "está num mercado" (`WidgetMarket`, pura, lê o manifesto e os estados do geofence), a fila de toques (regras puras, arquivo, envio por `WorkManager`) |
 | `NodeWidgetTrips.kt` | As fontes da viagem e da agenda: as faixas da passagem, o detalhe (plataforma, poltrona), a contagem "Em 40 min" e os instantes de troca |
 | `NodeWidgetCopy.kt` | A cópia, as regras que a mudam e o arquivo |
 | `NodeWidgetLines.kt` | As 72 frases |
@@ -229,3 +255,6 @@ Falta, no celular:
 6. Se você gosta das frases.
 7. A passagem no dia da volta, com VPN fraca e 4G ruim: hora, plataforma e poltrona **sem internet**, e o Feito do aviso "Hora de ir".
 8. Um compromisso de verdade entrando uma hora antes, com a agenda conectada; e, com ela desconectada, nenhum compromisso e nenhum erro.
+9. Num mercado de verdade, com uma regra de lugar ativa para ele: a lista aparecer em até alguns minutos depois de entrar (o geofence confirma a entrada, em geral em menos de 2 a 3 minutos) e sumir depois de sair.
+10. Marcar itens com a rede desligada, fechar tudo, ligar a rede e ver os itens marcados na lista do chat ("o que falta comprar?").
+11. Se as linhas da lista (altura de 1/3 do widget no largo) são fáceis de acertar com uma mão no tamanho real da sua grade. No mínimo de 130 dp elas têm uns 25 dp, menos do que os 48 dp do resto; em 2 linhas de célula da Samsung costumam ficar maiores.
