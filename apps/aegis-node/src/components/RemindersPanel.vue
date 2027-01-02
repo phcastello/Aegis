@@ -13,7 +13,7 @@ import { mergeActionSettings } from '../services/reminderActions';
 import { placeAreaLabel, proximityLabel } from '../services/monitoringEnvelope';
 import type { Platform } from '../services/runtime';
 import { useLocationPermissionRefresh } from '../composables/useLocationPermissionRefresh';
-import { reminderEditorSnapshot } from '../services/reminderEditor';
+import { itemLines, itemsError, reminderEditorSnapshot } from '../services/reminderEditor';
 import { phaseOf, isOpenPhase, phaseLabels, reminderSections } from '../services/reminderPhase';
 import { currentGeofenceDiagnostic, geofenceMonitoringStatus, geofencePresenceReason, geofenceDiagnosticHistory } from '../services/geofenceMonitoring';
 const props = defineProps<{ platform: Platform; focusedReminderId?: string | null }>();
@@ -38,7 +38,7 @@ const feedbackTarget = ref('panel');
 let returnFocus: HTMLElement | null = null; let returnScroll: { element: HTMLElement; top: number; left: number }[] = [];
 const editingReminder = ref<Reminder | null>(null); const editingSeries = ref<ReminderSeries | null>(null); const editingGeofence = ref<Geofence | null>(null);
 const text = ref(''); const due = ref(''); const timezone = ref(Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo');
-const policy = ref<DeliveryPolicy>('allEligible'); const urgent = ref(false);
+const policy = ref<DeliveryPolicy>('allEligible'); const urgent = ref(false); const itemsText = ref('');
 const rule = ref<RecurrenceRule>({ frequency: 'daily', interval: 1, localTime: '08:00', startDate: new Date().toLocaleDateString('en-CA'), weekdays: [1], monthDay: 1, lastDay: false });
 const ending = ref<'never' | 'date' | 'count'>('never'); const untilDate = ref(''); const count = ref(10);
 const placeIds = ref<string[]>([]); const observer = ref(''); const transition = ref<'enter' | 'exit'>('exit'); const repeat = ref(false); const starts = ref(''); const ends = ref('');
@@ -47,7 +47,7 @@ const reminderGroups = computed(() => reminderSections(reminders.value, showHist
 const activeReminders = computed(() => reminderGroups.value.flatMap(group => group.items));
 const activeSeries = computed(() => series.value.filter(item => showHistory.value || !['cancelled', 'completed'].includes(item.status.toLowerCase())));
 const activeGeofences = computed(() => geofences.value.filter(item => showHistory.value || (item.status === 'cancelled' && item.syncStatus === 'pending_sync') || !['cancelled', 'completed'].includes(item.status.toLowerCase())));
-function snapshot() { return editor.value ? reminderEditorSnapshot({ kind: editor.value, text: text.value, due: due.value, timezone: timezone.value, policy: policy.value, urgent: urgent.value, rule: rule.value, ending: ending.value, untilDate: untilDate.value, count: count.value, placeIds: placeIds.value, observer: observer.value, transition: transition.value, repeat: repeat.value, starts: starts.value, ends: ends.value }) : ''; }
+function snapshot() { return editor.value ? reminderEditorSnapshot({ kind: editor.value, text: text.value, due: due.value, timezone: timezone.value, policy: policy.value, urgent: urgent.value, items: itemsText.value, rule: rule.value, ending: ending.value, untilDate: untilDate.value, count: count.value, placeIds: placeIds.value, observer: observer.value, transition: transition.value, repeat: repeat.value, starts: starts.value, ends: ends.value }) : ''; }
 const isDirty = computed(() => editor.value !== null && snapshot() !== editorBaseline.value);
 watch(isDirty, value => emit('dirty', value), { immediate: true });
 const statusLabels: Record<string, string> = { scheduled: 'Agendado', processing: 'Em entrega', triggered: 'Entrega aceita', acknowledged: 'Reconhecido', cancelled: 'Cancelado', failed: 'Falhou', paused: 'Pausado', active: 'Ativo', completed: 'Concluído', skipped: 'Pulado', snoozed: 'Adiado' };
@@ -160,13 +160,13 @@ function openEditor(kind: 'one' | 'series' | 'geographic') {
   editingReminder.value = null; editingSeries.value = null; editingGeofence.value = null;
   timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo';
   rule.value = {frequency:'daily',interval:1,localTime:'08:00',startDate:new Date().toLocaleDateString('en-CA'),weekdays:[1],monthDay:1,lastDay:false}; ending.value = 'never'; untilDate.value = ''; count.value = 10;
-  editor.value = kind; text.value = ''; due.value = ''; policy.value = 'allEligible'; urgent.value = false; placeIds.value = []; starts.value = ''; ends.value = ''; repeat.value = false; transition.value = 'exit'; observer.value = location.value?.sourceNodeId ?? ''; error.value = null; notice.value = null; feedbackTarget.value = 'editor'; discardEditor.value = false;
+  editor.value = kind; text.value = ''; due.value = ''; policy.value = 'allEligible'; urgent.value = false; itemsText.value = ''; placeIds.value = []; starts.value = ''; ends.value = ''; repeat.value = false; transition.value = 'exit'; observer.value = location.value?.sourceNodeId ?? ''; error.value = null; notice.value = null; feedbackTarget.value = 'editor'; discardEditor.value = false;
   editorBaseline.value = snapshot();
   void nextTick(() => { editorHeading.value?.focus({ preventScroll: true }); editorForm.value?.scrollIntoView({ block: 'start', behavior: 'instant' }); });
 }
-function editReminder(item: Reminder) { openEditor('one'); editingReminder.value = item; text.value = item.text; due.value = phaseOf(item) === 'scheduled' && item.dueAt ? localInput(item.dueAt) : ''; timezone.value = item.timeZoneId; policy.value = item.deliveryPolicy; urgent.value = !!item.urgent; editorBaseline.value = snapshot(); }
+function editReminder(item: Reminder) { openEditor('one'); editingReminder.value = item; text.value = item.text; due.value = phaseOf(item) === 'scheduled' && item.dueAt ? localInput(item.dueAt) : ''; timezone.value = item.timeZoneId; policy.value = item.deliveryPolicy; urgent.value = !!item.urgent; itemsText.value = (item.items ?? []).map(entry => entry.text).join('\n'); editorBaseline.value = snapshot(); }
 function rescheduleReminder(item: Reminder) { openEditor('one'); text.value=item.text; editorBaseline.value=snapshot(); }
-function editSeries(item: ReminderSeries) { openEditor('series'); editingSeries.value = item; text.value = item.text; timezone.value = item.timeZoneId; policy.value = item.deliveryPolicy; urgent.value = !!item.urgent; rule.value = { ...item.rule, ...(item.rule.weekdays ? { weekdays: [...item.rule.weekdays] } : {}) }; ending.value = item.rule.untilDate ? 'date' : item.rule.count ? 'count' : 'never'; untilDate.value = item.rule.untilDate ?? ''; count.value = item.rule.count ?? 10; editorBaseline.value = snapshot(); }
+function editSeries(item: ReminderSeries) { openEditor('series'); editingSeries.value = item; text.value = item.text; timezone.value = item.timeZoneId; policy.value = item.deliveryPolicy; urgent.value = !!item.urgent; itemsText.value = (item.items ?? []).map(entry => entry.text).join('\n'); rule.value = { ...item.rule, ...(item.rule.weekdays ? { weekdays: [...item.rule.weekdays] } : {}) }; ending.value = item.rule.untilDate ? 'date' : item.rule.count ? 'count' : 'never'; untilDate.value = item.rule.untilDate ?? ''; count.value = item.rule.count ?? 10; editorBaseline.value = snapshot(); }
 function editGeofence(item: Geofence) { openEditor('geographic'); editingGeofence.value = item; text.value = item.text; placeIds.value = [...item.placeIds]; observer.value = item.observerNodeId; transition.value = item.transition; repeat.value = item.repeat; timezone.value = item.timeZoneId ?? 'America/Sao_Paulo'; starts.value = item.startsAt ? localInput(item.startsAt) : ''; ends.value = item.endsAt ? localInput(item.endsAt) : ''; editorBaseline.value = snapshot(); }
 async function finishEditor() {
   editor.value = null; discardEditor.value = false;
@@ -181,14 +181,16 @@ function toggleDay(day: number, checked: boolean) { rule.value.weekdays = checke
 async function submit() {
   if (!editor.value || !text.value.trim()) return;
   feedbackTarget.value = 'editor';
+  const items = itemLines(itemsText.value); const itemProblem = editor.value === 'geographic' ? null : itemsError(items);
+  if (itemProblem) { error.value = itemProblem; return; }
   if (editor.value === 'series' && rule.value.frequency === 'weekly' && !rule.value.weekdays?.length) { error.value = 'Escolha pelo menos um dia da semana.'; return; }
   await operation(async () => {
     if (editor.value === 'one') {
-      const payload = { text: text.value.trim(), ...(due.value ? { dueAt: new Date(due.value).toISOString(), timeZoneId: timezone.value } : {}), urgent: urgent.value, ...(editingReminder.value ? { expectedRevision: editingReminder.value.revision } : { timeZoneId: timezone.value, deliveryPolicy: policy.value }) };
+      const payload = { text: text.value.trim(), ...(due.value ? { dueAt: new Date(due.value).toISOString(), timeZoneId: timezone.value } : {}), urgent: urgent.value, items, ...(editingReminder.value ? { expectedRevision: editingReminder.value.revision } : { timeZoneId: timezone.value, deliveryPolicy: policy.value }) };
       await remindersApi(editingReminder.value ? 'update' : 'create', payload, editingReminder.value?.reminderId);
     } else if (editor.value === 'series') {
       const structuredRule: RecurrenceRule = { frequency: rule.value.frequency, interval: rule.value.interval, localTime: rule.value.localTime, startDate: rule.value.startDate, ...(rule.value.frequency === 'weekly' ? { weekdays: rule.value.weekdays } : {}), ...(rule.value.frequency === 'monthly' ? rule.value.lastDay ? { lastDay: true } : { monthDay: rule.value.monthDay } : {}), ...(ending.value === 'date' ? { untilDate: untilDate.value } : ending.value === 'count' ? { count: count.value } : {}) };
-      const payload = { text: text.value.trim(), rule: structuredRule, deliveryPolicy: policy.value, urgent: urgent.value, ...(editingSeries.value ? { expectedRevision: editingSeries.value.revision } : {timeZoneId:timezone.value}) };
+      const payload = { text: text.value.trim(), rule: structuredRule, deliveryPolicy: policy.value, urgent: urgent.value, items, ...(editingSeries.value ? { expectedRevision: editingSeries.value.revision } : {timeZoneId:timezone.value}) };
       await remindersApi(editingSeries.value ? 'seriesUpdate' : 'seriesCreate', payload, editingSeries.value?.seriesId);
     } else {
       if (!placeIds.value.length || !observer.value) { error.value='Escolha o lugar e o celular que acompanhará a transição.'; return false; }
@@ -201,6 +203,13 @@ async function submit() {
   if (!editor.value) { await finishEditor(); await revealFeedback(); }
 }
 function sendAction(item: Reminder, action: string, extra: object = {}) { return remindersApi<{applied:boolean; conflict:boolean;pending?:boolean}>('action', { actionId: crypto.randomUUID(), expectedRevision: item.revision, generation: item.generation, action, ...extra }, item.reminderId); }
+// One item at a time; the server closes the task when the last one is ticked.
+async function tickItem(item: Reminder, number: number, done: boolean) {
+  await operation(async () => {
+    const result = await sendAction(item, done ? 'tick' : 'untick', { items: [number] });
+    notice.value = !result.applied ? 'Esta tarefa mudou em outro dispositivo. Sua ação não foi aplicada. Confira o estado atualizado na lista.' : done ? 'Item marcado.' : 'Item desmarcado.';
+  });
+}
 async function action(item: Reminder, action: 'done' | 'acknowledge' | 'snooze' | 'reopen', extra: object = { snoozeMinutes: 10 }) {
   await operation(async () => {
     const result = await sendAction(item, action, action === 'snooze' ? extra : {});
@@ -261,6 +270,7 @@ async function requestLocation(background: boolean) { await operation(async () =
       <h3 id="reminder-editor-title" ref="editorHeading" tabindex="-1">{{ editor === 'series' ? editingSeries ? 'Editar série' : 'Lembrete recorrente' : editor === 'geographic' ? 'Aviso por lugar' : editingReminder ? 'Editar esta ocorrência' : 'Novo lembrete' }}</h3>
       <div class="settings-group"><h4 class="settings-group-title">Lembrete</h4>
         <label>O que lembrar<textarea v-model="text" rows="2" required maxlength="2000" :disabled="busy" /></label>
+        <label v-if="editor !== 'geographic'">Itens<textarea v-model="itemsText" rows="3" :disabled="busy" /><small>Um por linha. Marque um a um; o último marcado fecha a tarefa.</small></label>
       </div>
       <div v-if="editor === 'one'" class="settings-group"><h4 class="settings-group-title">Quando</h4>
         <label>Quando — horário deste dispositivo<input v-model="due" type="datetime-local" :disabled="busy" /><small>Deixe vazio para guardar sem horário.</small></label>
@@ -311,7 +321,7 @@ async function requestLocation(background: boolean) { await operation(async () =
     <div v-if="loaded && !activeReminders.length && !activeSeries.length && !activeGeofences.length && !editor" class="settings-empty"><SettingsIcon name="bell" />Seus próximos lembretes aparecerão aqui. Crie um pela interface ou peça no chat.</div>
     <div v-for="group in reminderGroups" :key="group.key" class="settings-group" :data-section="group.key"><h3 class="settings-group-title">{{ group.title }}</h3>
     <article v-for="item in group.items" :key="item.reminderId" :id="`reminder-${item.reminderId}`" tabindex="-1" class="settings-card reminder-item">
-      <div class="settings-row reminder-head"><span class="settings-row-icon"><SettingsIcon :name="['done', 'acknowledged'].includes(phaseOf(item)) ? 'check' : phaseOf(item) === 'seen' ? 'eye' : item.status.toLowerCase() === 'failed' ? 'alert' : item.seriesId ? 'repeat' : 'bell'" /></span><div class="settings-row-text"><h3 class="settings-row-title">{{ item.text }}</h3><span class="settings-row-subtitle">{{ dueLabel(item) }}</span><span><span class="settings-badge"><span class="settings-dot" :class="rowDot(item)" aria-hidden="true"></span>{{ rowLabel(item) }}</span><span v-if="item.urgent && ['rang', 'scheduled', 'untimed', 'failed'].includes(phaseOf(item))" class="settings-badge">Insiste</span></span><small v-if="item.status.toLowerCase() === 'failed'">A entrega não foi confirmada dentro do prazo. Confira as permissões e as rotas dos dispositivos.</small><small v-if="phaseOf(item) === 'rang' && item.returnAt">volta às {{ hourLabel(item.returnAt) }}</small><small v-if="phaseOf(item) === 'seen'">Vista em {{ dateLabel(item.seenAt ?? item.acknowledgedAt) }}.</small><small v-if="phaseOf(item) === 'done'">Feita em {{ dateLabel(item.doneAt) }}</small><small v-if="phaseOf(item) === 'acknowledged'">Reconhecido em {{ dateLabel(item.acknowledgedAt) }}</small></div><button v-if="moreAvailable(item)" type="button" class="settings-icon-button reminder-toggle" title="Mais opções" :aria-expanded="moreOpen(`occurrence:${item.reminderId}`) ? 'true' : 'false'" :aria-controls="`reminder-${item.reminderId}-more`" :aria-label="moreLabel(`occurrence:${item.reminderId}`, item.text)" @click="toggleMore(`occurrence:${item.reminderId}`)"><SettingsIcon name="chevron-down" /></button></div>
+      <div class="settings-row reminder-head"><span class="settings-row-icon"><SettingsIcon :name="['done', 'acknowledged'].includes(phaseOf(item)) ? 'check' : phaseOf(item) === 'seen' ? 'eye' : item.status.toLowerCase() === 'failed' ? 'alert' : item.seriesId ? 'repeat' : 'bell'" /></span><div class="settings-row-text"><h3 class="settings-row-title">{{ item.text }}</h3><span class="settings-row-subtitle">{{ dueLabel(item) }}</span><ul v-if="item.items?.length" class="reminder-items"><li v-for="entry in item.items" :key="entry.number"><label><input type="checkbox" :checked="entry.done" :disabled="busy || selecting || !editable(item)" @change="tickItem(item, entry.number, ($event.target as HTMLInputElement).checked)" />{{ entry.text }}</label></li></ul><span><span class="settings-badge"><span class="settings-dot" :class="rowDot(item)" aria-hidden="true"></span>{{ rowLabel(item) }}</span><span v-if="item.urgent && ['rang', 'scheduled', 'untimed', 'failed'].includes(phaseOf(item))" class="settings-badge">Insiste</span></span><small v-if="item.status.toLowerCase() === 'failed'">A entrega não foi confirmada dentro do prazo. Confira as permissões e as rotas dos dispositivos.</small><small v-if="phaseOf(item) === 'rang' && item.returnAt">volta às {{ hourLabel(item.returnAt) }}</small><small v-if="phaseOf(item) === 'seen'">Vista em {{ dateLabel(item.seenAt ?? item.acknowledgedAt) }}.</small><small v-if="phaseOf(item) === 'done'">Feita em {{ dateLabel(item.doneAt) }}</small><small v-if="phaseOf(item) === 'acknowledged'">Reconhecido em {{ dateLabel(item.acknowledgedAt) }}</small></div><button v-if="moreAvailable(item)" type="button" class="settings-icon-button reminder-toggle" title="Mais opções" :aria-expanded="moreOpen(`occurrence:${item.reminderId}`) ? 'true' : 'false'" :aria-controls="`reminder-${item.reminderId}-more`" :aria-label="moreLabel(`occurrence:${item.reminderId}`, item.text)" @click="toggleMore(`occurrence:${item.reminderId}`)"><SettingsIcon name="chevron-down" /></button></div>
       <div v-if="editable(item) && !selecting" class="reminder-actions"><button type="button" class="settings-primary reminder-done" :disabled="busy" @click="action(item, 'done')"><SettingsIcon name="check" />Feito</button><button v-if="phaseOf(item) === 'rang'" type="button" class="settings-icon-button" aria-label="Vi" title="Vi" :disabled="busy" @click="action(item, 'acknowledge')"><SettingsIcon name="eye" /></button><button v-if="['rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Adiar" title="Adiar" :aria-expanded="snoozeOpen === item.reminderId ? 'true' : 'false'" :disabled="busy" @click="toggleSnooze(item.reminderId)"><SettingsIcon name="clock" /></button><button v-if="phaseOf(item) === 'failed'" type="button" class="settings-icon-button" aria-label="Agendar novamente" title="Agendar novamente" :disabled="busy || editor !== null" @click="rescheduleReminder(item)"><SettingsIcon name="refresh" /></button><button v-if="['scheduled', 'untimed', 'rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Editar ocorrência" title="Editar ocorrência" :disabled="busy || editor !== null" @click="editReminder(item)"><SettingsIcon name="pencil" /></button></div><div v-else-if="editable(item)" class="reminder-actions"><label class="reminder-select"><input type="checkbox" :checked="selected.has(item.reminderId)" :aria-label="`Selecionar ${item.text}`" @change="toggleSelected(item.reminderId, ($event.target as HTMLInputElement).checked)" />Selecionar</label></div><div v-else-if="phaseOf(item) === 'done'" class="reminder-actions"><button type="button" class="settings-icon-button" aria-label="Desfazer" title="Desfazer" :disabled="busy" @click="action(item, 'reopen')"><SettingsIcon name="refresh" /></button></div>
       <ReminderSnoozeMenu v-if="snoozeOpen === item.reminderId" :disabled="busy" @pick="option => snoozeRow(item, option)" />
       <p data-operation-feedback v-if="feedbackTarget === `reminder-${item.reminderId}` && notice" class="settings-status" role="status">{{ notice }}</p>
@@ -363,6 +373,8 @@ async function requestLocation(background: boolean) { await operation(async () =
 .reminder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 10px; }
 .reminder-selection { position: sticky; top: -28px; z-index: 2; margin-bottom: 12px; background: var(--surface, inherit); }
 @media (max-width: 620px) { .reminder-selection { top: -16px; } }
+.reminder-items { list-style: none; margin: 6px 0; padding: 0; }
+.reminder-items label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .reminder-select { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .reminder-actions .reminder-done { margin-right: auto; }
 .reminder-actions .settings-icon-button { width: 44px; height: 44px; min-height: 44px; }

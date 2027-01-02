@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { reminderEditorSnapshot } from '../.test-build/services/reminderEditor.js';
+import { itemLines, itemsError, reminderEditorSnapshot } from '../.test-build/services/reminderEditor.js';
 
 const form = { kind:'geographic', text:'Ao sair', due:'2026-10-20T08:00', timezone:'America/Sao_Paulo', policy:'allEligible', rule:{frequency:'daily',interval:1,localTime:'08:00',startDate:'2026-10-20',weekdays:[1],monthDay:1,lastDay:false}, ending:'never', untilDate:'', count:10, placeIds:['one','two'], observer:'phone', transition:'exit', repeat:false, starts:'', ends:'' };
 test('geographic dirty state follows saved fields and clears when values are reverted', () => {
@@ -24,4 +24,13 @@ test('single and recurring dirty snapshots include editable schedule and deliver
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,rule:{...weekly.rule,weekdays:[1]}}));
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,ending:'count'}));
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,policy:'bestAvailable'}));
+});
+test('items are one per line, limited like the server, and part of the saved fields of single and recurring reminders', () => {
+  assert.deepEqual(itemLines(' dar sachê \n\n estender as roupas\n'), ['dar sachê', 'estender as roupas']);
+  assert.equal(itemsError(itemLines('a\nb')), null);
+  assert.ok(itemsError(Array.from({ length: 21 }, (_, i) => `item ${i}`)));
+  assert.ok(itemsError(['x'.repeat(81)]));
+  for (const kind of ['one', 'series']) assert.notEqual(reminderEditorSnapshot({ ...form, kind, items: 'a' }), reminderEditorSnapshot({ ...form, kind, items: 'a\nb' }));
+  assert.equal(reminderEditorSnapshot({ ...form, kind: 'one', items: 'a\n\n b ' }), reminderEditorSnapshot({ ...form, kind: 'one', items: 'a\nb' }));
+  assert.equal(reminderEditorSnapshot({ ...form, items: 'a' }), reminderEditorSnapshot({ ...form, items: 'b' }));
 });

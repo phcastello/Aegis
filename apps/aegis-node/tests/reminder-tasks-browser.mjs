@@ -27,7 +27,8 @@ const rows = [
   { ...base, reminderId: 'silent', text: 'Regar a horta', dueAt: '2027-01-02T10:30:00Z', status: 'Triggered', phase: 'rang', triggeredAt: '2027-01-02T10:30:00Z', urgent: false, returns: 1, returnAt: null },
   { ...base, reminderId: 'seen', text: 'Regar as plantas', dueAt: '2027-01-02T11:00:00Z', status: 'Triggered', phase: 'seen', triggeredAt: '2027-01-02T11:00:00Z', acknowledgedAt: '2027-01-02T11:05:00Z', seenAt: '2027-01-02T11:05:00Z' },
   { ...base, reminderId: 'none', text: 'Pagar o boleto', dueAt: null, status: 'Scheduled', phase: 'untimed' },
-  { ...base, reminderId: 'next', text: 'Ligar para o dentista', dueAt: '2027-01-05T12:00:00Z', status: 'Scheduled', phase: 'scheduled' },
+  { ...base, reminderId: 'next', text: 'Ligar para o dentista', dueAt: '2027-01-05T12:00:00Z', status: 'Scheduled', phase: 'scheduled',
+    items: [{ number: 1, text: 'Pegar o número', done: true }, { number: 2, text: 'Confirmar o horário', done: false }] },
   { ...base, reminderId: 'done', text: 'Levar o lixo', dueAt: '2027-01-01T12:00:00Z', status: 'Triggered', phase: 'done', triggeredAt: '2027-01-01T12:00:00Z', acknowledgedAt: '2027-01-01T12:01:00Z', doneAt: '2027-01-01T12:01:00Z' },
 ];
 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
@@ -112,6 +113,14 @@ try {
   await page.locator('#reminder-rang').getByRole('button', { name: 'Vi', exact: true }).click();
   await page.locator('.settings-status').filter({ hasText: 'Vista. O aviso ficou quieto' }).waitFor();
   action = await lastAction(); assert.equal(action.payload.action, 'acknowledge');
+  // Items are boxes on the row: a tick sends the number of the item, unticking sends untick.
+  assert.deepEqual(await page.locator('#reminder-next .reminder-items label').allInnerTexts(), ['Pegar o número', 'Confirmar o horário']);
+  await page.locator('#reminder-next .reminder-items input').nth(1).click();
+  await page.locator('.settings-status').filter({ hasText: 'Item marcado.' }).waitFor();
+  action = await lastAction(); assert.deepEqual([action.id, action.payload.action, action.payload.items, action.payload.expectedRevision], ['next', 'tick', [2], 3]);
+  await page.locator('#reminder-next .reminder-items input').nth(0).click();
+  await page.locator('.settings-status').filter({ hasText: 'Item desmarcado.' }).waitFor();
+  action = await lastAction(); assert.deepEqual([action.payload.action, action.payload.items], ['untick', [1]]);
   // Adiar opens a menu with the day and hour of each option. At 19:59 "Hoje à noite" (20:00) is offered; at 20:01 it is gone.
   const menu = id => page.locator('#reminder-' + id + ' .reminder-snooze');
   await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
@@ -195,6 +204,20 @@ try {
   await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.locator('.reminder-editor').waitFor({ state: 'hidden' });
   assert.equal((await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload.urgent, true);
+  assert.deepEqual((await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload.items, []);
+  await page.getByRole('button', { name: 'Novo lembrete', exact: true }).click();
+  await page.locator('.reminder-editor').getByLabel('O que lembrar').fill('Tarefas de casa');
+  await page.locator('.reminder-editor').getByLabel('Itens').fill('Dar sachê pras gatas\n\nEstender as roupas\nDar uma geral');
+  await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
+  await page.locator('.reminder-editor').waitFor({ state: 'hidden' });
+  assert.deepEqual((await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload.items, ['Dar sachê pras gatas', 'Estender as roupas', 'Dar uma geral']);
+  await page.getByRole('button', { name: 'Novo lembrete', exact: true }).click();
+  await page.locator('.reminder-editor').getByLabel('O que lembrar').fill('Lista grande');
+  await page.locator('.reminder-editor').getByLabel('Itens').fill(Array.from({ length: 21 }, (_, i) => 'item ' + i).join('\n'));
+  await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
+  await page.getByText('Use até 20 itens, de até 80 caracteres cada.').waitFor();
+  await page.locator('.reminder-editor').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: /Descartar/ }).click();
   // Screenshots (AEGIS_SHOTS=<folder>) inside the real settings dialog, dark theme, at the widths the owner uses.
   if (shots) { await page.reload(); await page.getByText('Tirar a cerveja do freezer', { exact: true }).waitFor(); }
   if (shots) for (const [name, width, height] of [['celular-360', 360, 800], ['celular-390', 390, 844], ['desktop-1280', 1280, 900]]) {

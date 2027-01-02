@@ -302,6 +302,8 @@ mod tests {
         }
         for refused in [
             json!({"action":"reopen"}),
+            json!({"action":"tick","items":[1]}),
+            json!({"action":"untick","items":[1]}),
             json!({"action":"snooze","snoozeMinutes":30}),
             json!({"action":"snooze","until":"2027-01-02T20:00:00-03:00"}),
             json!({"action":"snooze","snoozeMinutes":10,"until":"2027-01-02T20:00:00-03:00"}),
