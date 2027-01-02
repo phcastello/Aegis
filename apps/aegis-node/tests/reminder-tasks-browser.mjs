@@ -35,7 +35,7 @@ window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
   args = JSON.parse(JSON.stringify(args ?? {})); window.__calls.push({ command, args });
   if (command === 'node_reminders') {
     if (args.operation === 'list') return structuredClone({ reminders: rows, series: [{ seriesId: 'daily', text: 'Tomar vitamina', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'daily', interval: 1, localTime: '08:00', startDate: '2026-12-01' }, nextDueAt: '2027-01-03T08:00:00Z' },
-    { seriesId: 'pills', text: 'Tomar o remédio', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'yearly', interval: 1, localTime: '08:00', moreTimes: ['14:00', '20:00'], month: 3, monthDay: 12, startDate: '2026-12-01' }, nextDueAt: '2027-03-12T08:00:00Z' }], hasMore: false, deliveries: [] });
+    { seriesId: 'pills', text: 'Tomar o remédio', habitAskedAt: '2027-01-02T10:00:00Z', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'yearly', interval: 1, localTime: '08:00', moreTimes: ['14:00', '20:00'], month: 3, monthDay: 12, startDate: '2026-12-01' }, nextDueAt: '2027-03-12T08:00:00Z' }], hasMore: false, deliveries: [] });
     if (args.operation === 'action' && window.__offline) return { pending: true, applied: false };
     if (args.operation === 'action' && args.id === 'silent') return { applied: false, conflict: true };
     return { applied: true, conflict: false };
@@ -78,6 +78,11 @@ try {
   const open = page.locator('[data-section="open"]');
   assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Tomar o remédio', 'Regar a horta', 'Regar as plantas', 'Pagar o boleto']);
   assert.equal(await page.locator('[data-section="scheduled"] article').count(), 1);
+  // Abandoned habit: the question sits on the series card beside Pausar, and only there.
+  const habit = page.locator('#series-pills .habit-ask');
+  assert.equal(await habit.locator('small').innerText(), '"Tomar o remédio" está há dias sem Feito. Pauso?');
+  assert.equal(await habit.getByRole('button', { name: 'Pausar' }).count(), 1);
+  assert.equal(await page.locator('#series-daily .habit-ask').count(), 0);
   assert.equal(await page.getByText('Levar o lixo').count(), 0, 'done tasks are in the history only');
   const badge = id => page.locator('#reminder-' + id + ' .settings-badge').first().innerText();
   assert.equal((await badge('rang')).trim(), 'Tocou'); assert.equal((await badge('seen')).trim(), 'Vista'); assert.equal((await badge('none')).trim(), 'Sem horário');
