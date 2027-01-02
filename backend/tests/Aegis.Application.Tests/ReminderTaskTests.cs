@@ -138,6 +138,27 @@ public sealed class ReminderTaskTests
     }
 
     [Fact]
+    public async Task ASecondViOrAStaleOneIsNotAppliedAndChangesNothing()
+    {
+        using var f = new Fixture(); var r = await f.Create(); f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
+        var rang = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+        Assert.True((await f.Actions.ApplyAsync(r.Id, Ask(rang, "acknowledge"), default)).Applied);
+        var seen = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+        Assert.False((await f.Actions.ApplyAsync(r.Id, Ask(rang, "acknowledge"), default)).Applied);
+        Assert.Equal(seen.Revision, (await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id)).Revision);
+    }
+
+    [Fact]
+    public async Task ChangingTheTimeOfARungTaskIsASnoozeThatWithdrawsTheOldCopy()
+    {
+        using var f = new Fixture(); var r = await f.Create(); f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
+        var posted = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id); var later = f.Clock.GetUtcNow().AddHours(2);
+        await f.Store.LockedAsync(r.Id, x => { x.Update(null, later, f.Clock.GetUtcNow()); return Task.FromResult(true); }, default);
+        var moved = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+        Assert.Equal(posted.Generation + 1, moved.Generation); Assert.Equal("scheduled", moved.Phase); Assert.Null(moved.TriggeredAt); Assert.Equal(later, moved.DueAtUtc);
+    }
+
+    [Fact]
     public async Task ARungTaskCanBeCancelledAndADoneOneCannot()
     {
         using var f = new Fixture(); var r = await f.Create(); f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
