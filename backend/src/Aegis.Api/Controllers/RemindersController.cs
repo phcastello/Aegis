@@ -28,8 +28,8 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         if (v < 2) all = all.Where(r => r.DueAtUtc != Reminder.NoDue);
         var rows = await (v >= 2
             // Rang, seen, not delivered, waiting, untimed; then scheduled by time; then the history.
-            ? all.OrderBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null)
-                    ? (r.DueAtUtc == Reminder.NoDue ? (r.WaitRuleId != null ? 3 : 4) : r.Status == ReminderStatus.Failed ? 2 : r.AcknowledgedAt != null ? 1 : r.TriggeredAt != null ? 0 : 5) : 6)
+            ? all.OrderBy(Reminder.WithListedOpen<int>((r, open) => open
+                    ? (r.DueAtUtc == Reminder.NoDue ? (r.WaitRuleId != null ? 3 : 4) : r.Status == ReminderStatus.Failed ? 2 : r.AcknowledgedAt != null ? 1 : r.TriggeredAt != null ? 0 : 5) : 6))
                 .ThenBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && r.AcknowledgedAt == null && r.TriggeredAt == null && r.DueAtUtc != Reminder.NoDue && r.Status != ReminderStatus.Failed ? (DateTimeOffset?)r.DueAtUtc : null)
             : all.OrderBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? 0 : 1)
                 .ThenBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? (DateTimeOffset?)r.DueAtUtc : null))

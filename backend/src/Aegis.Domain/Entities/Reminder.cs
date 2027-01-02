@@ -67,7 +67,20 @@ public sealed class Reminder : AuditableEntity
         r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null);
     private static readonly Func<Reminder, bool> OpenFunc = OpenExpression.Compile();
     public bool IsOpen => OpenFunc(this);
-    public string Phase => DoneAt is not null ? "done" : ExpiredAt is not null ? "expired" : Status == ReminderStatus.Cancelled ? "cancelled" :
+    // When tasks began. A row that fired (or failed) before this and was never answered is old history, not "open": it shows in the history and can still be marked done.
+    public static readonly DateTimeOffset TasksBegan = new(2027, 1, 2, 3, 0, 0, TimeSpan.Zero);
+    public static readonly Expression<Func<Reminder, bool>> BacklogExpression = r => (r.Status == ReminderStatus.Triggered || r.Status == ReminderStatus.Failed) &&
+        r.AcknowledgedAt == null && r.DueAtUtc < TasksBegan;
+    private static readonly Func<Reminder, bool> BacklogFunc = BacklogExpression.Compile();
+    public bool IsBacklog => BacklogFunc(this);
+    // "Open" for every list and context: what still has to be done, without the backlog. Actions keep using OpenExpression, so a backlog row can still be marked done.
+    public static readonly Expression<Func<Reminder, bool>> ListedOpenExpression = Expression.Lambda<Func<Reminder, bool>>(
+        Expression.AndAlso(OpenExpression.Body, Expression.Not(new Swap(BacklogExpression.Parameters[0], OpenExpression.Parameters[0]).Visit(BacklogExpression.Body)!)), OpenExpression.Parameters[0]);
+    // Lets a query written as (row, open) => ... use the one rule above without repeating it.
+    public static Expression<Func<Reminder, T>> WithListedOpen<T>(Expression<Func<Reminder, bool, T>> query) => Expression.Lambda<Func<Reminder, T>>(
+        new Swap(query.Parameters[1], new Swap(ListedOpenExpression.Parameters[0], query.Parameters[0]).Visit(ListedOpenExpression.Body)!).Visit(query.Body)!, query.Parameters[0]);
+    private sealed class Swap(Expression from, Expression to) : ExpressionVisitor { public override Expression? Visit(Expression? node) => node == from ? to : base.Visit(node); }
+    public string Phase => DoneAt is not null ? "done" : ExpiredAt is not null ? "expired" : Status == ReminderStatus.Cancelled ? "cancelled" : IsBacklog ? "acknowledged" :
         AcknowledgedAt is not null ? (SeenAt is not null ? "seen" : "acknowledged") : Status == ReminderStatus.Paused ? "paused" :
         Status == ReminderStatus.Failed ? "failed" : WaitRuleId is not null ? "waiting" : DueAtUtc == NoDue ? "untimed" :
         TriggeredAt is not null ? "rang" : "scheduled";

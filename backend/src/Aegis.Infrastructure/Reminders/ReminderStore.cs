@@ -30,7 +30,8 @@ public sealed class ReminderStore(AegisDbContext db) : IReminderStore
         var stale = now.AddDays(-7);
         var query = state == "scheduled"
             ? db.Reminders.Where(r => r.AcknowledgedAt == null && r.DueAtUtc != Reminder.NoDue && r.WaitRuleId == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing || r.Status == ReminderStatus.Triggered))
-            : db.Reminders.Where(Reminder.OpenExpression).Where(r => r.Status != ReminderStatus.Paused && (r.Status != ReminderStatus.Failed || r.DueAtUtc > stale));
+            : db.Reminders.Where(Reminder.ListedOpenExpression).Where(r => r.Status != ReminderStatus.Paused && (r.Status != ReminderStatus.Failed || r.DueAtUtc > stale));
+        query = query.Where(Reminder.NotShoppingExpression);
         if (from is not null) query = query.Where(r => r.DueAtUtc >= from && r.DueAtUtc != Reminder.NoDue);
         if (to is not null) query = query.Where(r => r.DueAtUtc < to);
         return await query.OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id).Take(limit).ToListAsync(ct);

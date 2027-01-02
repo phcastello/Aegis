@@ -43,7 +43,8 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 - A notificação do Android e do Windows tem agora três botões: **Feito**, **Vi** e **Adiar 10 min**. No Android ela continua fixa até você responder. Tocar no corpo abre a tela no lembrete.
 - O aplicativo antigo (.52 e v0.10.0) mostra **OK** e **Adiar 10 min**. O **OK** dele vale como **Vi**.
 - Uma tarefa **sem horário** nunca toca. Ela fica guardada na seção "Em aberto" até você dar Feito ou marcar um horário. Na tela, "Novo lembrete" aceita o horário vazio ("Deixe vazio para guardar sem horário").
-- **Desfazer** (no histórico, em tarefas feitas) reabre a tarefa como vista e calada.
+- **Desfazer** (no histórico, em tarefas feitas) reabre a tarefa como vista e calada. Se o horário dela ainda não chegou, ela volta agendada no mesmo horário e toca nele (com uma versão nova do aviso); o mesmo vale para a ocorrência de uma série. Uma espera por lugar ou um retorno que existia antes do Feito não volta: o Feito já os desfez.
+- **Lembretes antigos sem resposta.** Os que tocaram (ou não chegaram) antes de 2027-01-02 03:00 UTC, quando as tarefas começaram, e nunca foram respondidos não contam como "Em aberto": aparecem no Histórico como "Reconhecido" e fora da lista de abertos da conversa. Ainda dá para dar Feito neles. Lembretes ainda agendados, tarefas sem horário e séries não mudam.
 - Depois que o lembrete tocou você pode **editar o texto** e **cancelar**. Os botões da notificação que já estava na barra continuam valendo depois da edição.
 
 ### A tela
@@ -60,7 +61,7 @@ acrescenta o **Histórico**: feitas, sem resposta, canceladas e reconhecidas ant
 | Agendado | o horário ainda não chegou |
 | Não chegou | o aviso não foi entregue |
 | Feita | você deu Feito |
-| Reconhecido | OK de antes da v0.11.0; fica fechado |
+| Reconhecido | OK de antes da v0.11.0, ou lembrete antigo que tocou antes de 2027-01-02 03:00 UTC e ficou sem resposta; fica no histórico |
 
 Sem internet, **Feito**, **Vi** e **Adiar 10 min** ficam guardados no aparelho e são
 enviados quando a conexão volta ("Resposta salva neste dispositivo e aguardando
