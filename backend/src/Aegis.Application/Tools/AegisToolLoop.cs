@@ -872,6 +872,7 @@ public sealed class AegisToolLoop(
         "trip_save" => ("reminder", "Guardando viagem…", "Viagem guardada"),
         "trip_show" => ("reminder", "Consultando viagem…", "Viagem consultada"),
         "trip_remove" => ("reminder", "Apagando da viagem…", "Viagem atualizada"),
+        "shopping_list" => ("reminder", "Mexendo na lista de compras…", "Lista de compras atualizada"),
         "reminder_create" => ("reminder", "Criando lembrete…", "Lembrete criado"),
         "reminder_list" => ("reminder", "Consultando lembretes…", "Lembretes consultados"),
         "reminder_update" => ("reminder", "Alterando lembrete…", "Lembrete alterado"),
