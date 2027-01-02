@@ -419,6 +419,7 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(20);
         }).RemoveAllLoggers();
         services.AddScoped<IMemoryStore, MemoryStore>();
+        services.AddScoped<Aegis.Application.Chat.IConversationSearch, Aegis.Infrastructure.Chat.ConversationSearch>();
         services.AddScoped<MemoryClaimStore>();
         services.AddScoped<IMemoryClaimStore>(sp => sp.GetRequiredService<MemoryClaimStore>());
         services.AddScoped<IMemoryActivityStore, MemoryActivityStore>();

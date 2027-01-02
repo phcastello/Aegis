@@ -862,6 +862,7 @@ public sealed class AegisToolLoop(
         PythonScriptTool.ToolName => ("python", "Executando Python…", "Python executado"),
         "memory_remember" => ("memory", "Guardando memória…", "Memória guardada"),
         "memory_search" => ("memory", "Consultando memória…", "Memória consultada"),
+        "conversation_search" => ("memory", "Procurando nas conversas…", "Conversas consultadas"),
         "memory_update" => ("memory", "Corrigindo memória…", "Memória corrigida"),
         "memory_forget" => ("memory", "Apagando memória…", "Memória apagada"),
         "reminder_series_create" or "geographic_reminder_create" => ("reminder", "Salvando lembrete…", "Lembrete salvo; confira ativação"),
