@@ -156,7 +156,8 @@ public sealed class Reminder : AuditableEntity
     }
     public void SetItems(IEnumerable<string> texts) => ReplaceItems(texts, Text);
     // Shopping list edits by item text, so a tick queued offline on the phone never hits the wrong line. Ticked items go to the end.
-    public ShoppingOutcome ApplyShopping(string action, IReadOnlyList<string> texts, DateTimeOffset now)
+    // The screen always sends the whole text, so it asks for exact matching; the chat tool may give part of a name.
+    public ShoppingOutcome ApplyShopping(string action, IReadOnlyList<string> texts, DateTimeOffset now, bool exact = false)
     {
         if (!IsShopping) throw new ArgumentException("Esta tarefa não é a lista de compras.");
         RequireOpen();
@@ -167,7 +168,7 @@ public sealed class Reminder : AuditableEntity
         if (action is not ("show" or "clear_done") && asked.Count == 0) throw new ArgumentException("Informe os itens.");
         foreach (var t in asked)
         {
-            var at = ReminderItems.Find(items, t, exactOnly: action == "add");
+            var at = ReminderItems.Find(items, t, exactOnly: exact || action == "add");
             switch (action)
             {
                 case "add" when at < 0:

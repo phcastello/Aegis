@@ -83,7 +83,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     // The screen and its offline queue: by item text, so repeating a tick later never conflicts.
     [HttpPost("shopping")] public async Task<IActionResult> Shopping(ShoppingRequest request, [FromServices] ReminderService reminders, CancellationToken ct)
     {
-        try { var (list, say) = await reminders.ShoppingAsync(null, request.Action, request.Items ?? [], ct); return Ok(new { say, reminder = list is null ? null : ReminderService.View(list) }); }
+        try { var (list, say) = await reminders.ShoppingAsync(null, request.Action, request.Items ?? [], ct, exact: true); return Ok(new { say, reminder = list is null ? null : ReminderService.View(list) }); }
         catch (ArgumentException e) { return BadRequest(new { code = "invalid_shopping", error = e.Message }); }
     }
     [HttpPost("{id:guid}/actions")] public async Task<IActionResult> Action(Guid id, ReminderActionRequest request, CancellationToken ct)

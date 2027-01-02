@@ -97,4 +97,14 @@ public sealed partial class ReminderTaskTests
         list.Tick([1], true, f.Clock.GetUtcNow());
         Assert.True(list.IsOpen); Assert.Null(list.DoneAt);
     }
+    [Fact]
+    public async Task ATickFromTheScreenMatchesTheWholeTextOnlyButTheChatMayGiveAPartOfAName()
+    {
+        using var f = new Fixture(withNode: false);
+        await Shop(f, "add", "leite condensado");
+        var (screen, say) = await f.Service.ShoppingAsync(null, "tick", ["leite"], default, exact: true);
+        Assert.False(screen!.Items.Single().Done); Assert.Contains("Não achei leite", say);
+        Assert.Equal("Marquei leite condensado.", await Shop(f, "tick", "leite")); // the chat may say part of the name
+        Assert.True((await TheList(f)).Items.Single().Done);
+    }
 }

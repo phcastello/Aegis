@@ -28,12 +28,12 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
     }
     // The shopping list: finds or creates the one open task without a time called "Lista de compras", applies the change by item text and answers in one short sentence.
     private static readonly SemaphoreSlim ShoppingGate = new(1, 1); // two first adds at once must not make two lists (one server process; a unique index would need a migration)
-    public async Task<(Reminder? List, string Say)> ShoppingAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct)
+    public async Task<(Reminder? List, string Say)> ShoppingAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct, bool exact = false)
     {
         await ShoppingGate.WaitAsync(ct);
-        try { return await ShoppingLockedAsync(conversationId, action, texts, ct); } finally { ShoppingGate.Release(); }
+        try { return await ShoppingLockedAsync(conversationId, action, texts, exact, ct); } finally { ShoppingGate.Release(); }
     }
-    private async Task<(Reminder? List, string Say)> ShoppingLockedAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct)
+    private async Task<(Reminder? List, string Say)> ShoppingLockedAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, bool exact, CancellationToken ct)
     {
         var id = await store.FindShoppingListAsync(ct);
         if (id is null && action != "add") return (null, "A lista de compras está vazia.");
@@ -42,10 +42,10 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         if (id is null)
         {
             list = Reminder.Untimed(Reminder.ShoppingTitle, RuntimeContextProvider.ReferenceTimeZoneId, conversationId, clock.GetUtcNow());
-            outcome = list.ApplyShopping(action, texts, clock.GetUtcNow());
+            outcome = list.ApplyShopping(action, texts, clock.GetUtcNow(), exact);
             await store.AddAsync(list, ct);
         }
-        else list = await store.LockedAsync(id.Value, r => { outcome = r.ApplyShopping(action, texts, clock.GetUtcNow()); return Task.FromResult(r); }, ct);
+        else list = await store.LockedAsync(id.Value, r => { outcome = r.ApplyShopping(action, texts, clock.GetUtcNow(), exact); return Task.FromResult(r); }, ct);
         return (list, ShoppingSay(action, outcome));
     }
     private static string Join(IReadOnlyList<string> l) => l.Count <= 1 ? string.Concat(l) : string.Join(", ", l.Take(l.Count - 1)) + " e " + l[^1];
