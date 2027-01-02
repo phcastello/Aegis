@@ -14,13 +14,18 @@ public sealed record WakeSample(int SchemaVersion, DateTimeOffset ActivatedAt, G
     double? InstantaneousScore, double? DecisionScore, double? VerifierScore, string Sha256, byte[] Wav,
     string Disposition = "candidate", string? PostSha256 = null, byte[]? PostWav = null, string? CommandDisposition = null,
     int? Block = null, int? Distance = null, string? MusicKind = null, double? Level = null, bool? WithCall = null,
-    string? Situation = null, string? Speaker = null);
+    string? Situation = null, string? Speaker = null,
+    string? EchoWay = null, string? EchoPart = null, string? Phrase = null, int? MomentMs = null, string? ReferenceSha256 = null, byte[]? ReferenceWav = null);
 
 public sealed partial class WakeDatasetStore(IConfiguration configuration)
 {
     public const int MaximumWav = 44 + 35200 * 2;
     /// <summary>Guided calls keep about 1 s around the word: up to 4 s.</summary>
     public const int MaximumGuidedWav = 44 + 64000 * 2;
+    /// <summary>"Teste de eco" keeps whole stretches of up to 64 s, and the reference she played beside each one.</summary>
+    /// <summary>Every other sample is far below 1 MiB; only an echo recording (two WAVs in base64) needs the room.</summary>
+    public const int MaximumRequestBytes = 8 * 1024 * 1024;
+    public const int MaximumEchoWav = 44 + 16000 * 64 * 2;
     private readonly string root = configuration["WakeDataset:Directory"] ?? "/var/lib/aegis/wake-dataset";
     private readonly long quota = configuration.GetValue<long>("WakeDataset:MaximumBytes", 1024L * 1024 * 1024);
     private readonly SemaphoreSlim writer = new(1);
@@ -36,13 +41,13 @@ public sealed partial class WakeDatasetStore(IConfiguration configuration)
     public async Task SaveAsync(Guid node, Guid eventId, WakeSample sample, CancellationToken ct)
     {
         if (node == Guid.Empty || eventId == Guid.Empty || sample.SchemaVersion != 1 ||
-            sample.GroupId == Guid.Empty || sample.ActivatedAt == default || sample.Origin is not ("wake_word" or "diagnostic" or "music_aec" or "guided_call") || !ValidMusicLabels(sample) || !ValidGuidedLabels(sample) ||
+            sample.GroupId == Guid.Empty || sample.ActivatedAt == default || sample.Origin is not ("wake_word" or "diagnostic" or "music_aec" or "guided_call" or "echo_test") || !ValidMusicLabels(sample) || !ValidGuidedLabels(sample) || !ValidEchoLabels(sample) ||
             sample.AppVersion?.Length > 96 || sample.ModelVersion?.Length > 160 || sample.Build is < 0 ||
             sample.ModelSha256 is { } hash && (hash.Length != 64 || !hash.All(Uri.IsHexDigit)) ||
             !Score(sample.InstantaneousScore) || !Score(sample.DecisionScore) || !Score(sample.VerifierScore) ||
             sample.Disposition is not ("activated" or "election_lost" or "verifier_rejected" or "unavailable" or "candidate") ||
             sample.CommandDisposition is not (null or "accepted" or "ignored" or "no_speech" or "cancelled" or "unknown") ||
-            !ValidAudio(sample.Wav, sample.Sha256, sample.Origin == "guided_call" ? MaximumGuidedWav : MaximumWav) ||
+            !ValidAudio(sample.Wav, sample.Sha256, sample.Origin == "guided_call" ? MaximumGuidedWav : sample.Origin == "echo_test" ? MaximumEchoWav : MaximumWav) ||
             (sample.PostWav is null ? sample.PostSha256 is not null : !ValidAudio(sample.PostWav, sample.PostSha256, 44 + 320000 * 2)))
             throw new NodeException("invalid_wake_sample", "A amostra de ativação é inválida.");
 
@@ -106,6 +111,18 @@ public sealed partial class WakeDatasetStore(IConfiguration configuration)
           s.WithCall is not null && s.Disposition == "candidate" && s.PostWav is null &&
           s.Block is null && s.Distance is null && s.MusicKind is null && s.Level is null
         : s.Situation is null && s.Speaker is null;
+
+    public static readonly string[] EchoWays = ["speaker_builtin", "speaker_own", "headphones"];
+    public static readonly string[] EchoParts = ["alone", "phrase", "tv"];
+    public static readonly string[] EchoPhrases = ["aham", "hum", "nossa_que_legal", "serio", "para", "espera", "nao_e_terca", "nao_e_quarta", "e_amanha", "e_depois"];
+
+    /// <summary>An echo recording carries its way, its part and, for a phrase, the phrase and the moment it was asked; the reference she played has the same length, so sample i of each is the same instant.</summary>
+    private static bool ValidEchoLabels(WakeSample s) => s.Origin == "echo_test"
+        ? s.EchoWay is { } way && EchoWays.Contains(way) && s.EchoPart is { } part && EchoParts.Contains(part) &&
+          (part == "phrase" ? s.Phrase is { } phrase && EchoPhrases.Contains(phrase) && s.MomentMs is >= 0 and <= 10000 : s.Phrase is null && s.MomentMs is null) &&
+          s.Disposition == "candidate" && s.PostWav is null && s.Situation is null && s.Speaker is null &&
+          ValidAudio(s.ReferenceWav, s.ReferenceSha256, MaximumEchoWav) && s.ReferenceWav!.Length == s.Wav.Length
+        : s.EchoWay is null && s.EchoPart is null && s.Phrase is null && s.MomentMs is null && s.ReferenceWav is null && s.ReferenceSha256 is null;
 
     private static bool ValidAudio(byte[]? data, string? hash, int maximum)
     {

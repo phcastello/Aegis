@@ -49,6 +49,47 @@ public sealed class WakeDatasetTests : IDisposable
             await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
     }
 
+    private static WakeSample Echo(int samples, string part = "phrase")
+    {
+        var audio = Long(samples, Sample());
+        var reference = Long(samples, Sample() with { });
+        return audio with
+        {
+            Origin = "echo_test", Disposition = "candidate", CommandDisposition = null, EchoWay = "speaker_own", EchoPart = part,
+            Phrase = part == "phrase" ? "nao_e_terca" : null, MomentMs = part == "phrase" ? 500 : null,
+            ReferenceWav = reference.Wav, ReferenceSha256 = reference.Sha256
+        };
+    }
+
+    [Fact]
+    public async Task EchoTestStretchesAreKeptWithTheirReferenceAndOnlyThoseLabelsAreAccepted()
+    {
+        var store = Store(20_000_000);
+        // A whole 60 s stretch and its reference: far more than any other sample, and the same length.
+        await store.SaveAsync(node, id, Echo(16000 * 60, "alone"), default);
+        await store.SaveAsync(node, Guid.NewGuid(), Echo(16000 * 3), default);
+        Assert.Equal(2, (await store.ReviewAsync(null, null, 0, default)).Samples.Count(row => row.Origin == "echo_test"));
+
+        var good = Echo(48000);
+        foreach (var wrong in new[] {
+            good with { EchoWay = "loudspeaker" }, good with { EchoPart = "music" }, good with { Phrase = "a song title" }, good with { Phrase = null },
+            good with { MomentMs = -1 }, good with { MomentMs = 20000 }, Echo(48000, "alone") with { Phrase = "para" }, Echo(48000, "tv") with { MomentMs = 1 },
+            good with { ReferenceWav = null, ReferenceSha256 = null }, good with { ReferenceWav = Long(16000, Sample()).Wav, ReferenceSha256 = Long(16000, Sample()).Sha256 },
+            good with { ReferenceSha256 = new string('0', 64) }, good with { PostWav = good.Wav, PostSha256 = good.Sha256 }, good with { Situation = "near" },
+            Echo(16000 * 65, "alone"), Sample() with { EchoWay = "headphones" }, Sample() with { ReferenceWav = good.ReferenceWav, ReferenceSha256 = good.ReferenceSha256 },
+            good with { Disposition = "activated" } })
+            await Assert.ThrowsAsync<NodeException>(() => store.SaveAsync(node, Guid.NewGuid(), wrong, default));
+    }
+
+    [Fact]
+    public void AnEchoRecordingFitsTheRequestLimitAndNothingElseNeedsMoreThanOneMebibyte()
+    {
+        // 64 s of audio and 64 s of reference, in base64 inside the JSON, must pass the limit of the upload controller.
+        var bytes = 2 * WakeDatasetStore.MaximumEchoWav * 4 / 3 + 1024;
+        Assert.True(bytes < WakeDatasetStore.MaximumRequestBytes);
+        Assert.True(WakeDatasetStore.MaximumRequestBytes <= 8 * 1024 * 1024);
+    }
+
     private static WakeSample Long(int samples, WakeSample template)
     {
         using var buffer = new MemoryStream();
