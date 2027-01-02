@@ -25,11 +25,12 @@ public static class AbandonedHabit
         if (await rang.CountAsync(ct) < Rings || now - await rang.MinAsync(r => r.TriggeredAt!.Value, ct) < Age) return false;
 
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        // The conversation lock comes first: a second worker waits here, then reads the stamp the first one committed.
+        var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
         var tracked = await db.Set<ReminderSeries>().SingleAsync(s => s.Id == seriesId, ct);
         if (tracked.HabitAskedAt is not null) return false;
         tracked.AskHabit(now);
-        var content = $"\"{series.Text}\" está há dias sem Feito. Pauso?";
-        var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
+        var content = $"\"{Short(series.Text)}\" está há dias sem Feito. Pauso?";
         var message = conversation.AddProactiveMessage(content, now);
         message.AttachAuditData(null, null, null, SentinelNotificationPreview.FromHeadline("Hábito sem Feito", content).ToMetadataJson());
         db.ChatMessages.Add(message);
@@ -37,5 +38,13 @@ public static class AbandonedHabit
         await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return true;
+    }
+    // The text is stored, free text: one line, at most 80 characters, so a long or multi-line title never becomes a long spoken or pasted question.
+    private static string Short(string text)
+    {
+        var one = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (one.Length <= 80) return one;
+        var cut = char.IsHighSurrogate(one[78]) ? 78 : 79; // never split an emoji in two
+        return one[..cut].TrimEnd() + "…";
     }
 }

@@ -142,5 +142,52 @@ public sealed class ReminderHabitTests
         Assert.DoesNotContain("\"habitAskedAt\":null", System.Text.Json.JsonSerializer.Serialize(ReminderSeriesService.View(await f.Db.Set<ReminderSeries>().AsNoTracking().SingleAsync(), null)));
     }
 
+    [Fact]
+    public async Task ALongMultiLineTitleWithAnEmojiBecomesOneShortLineWithNoBrokenCharacter()
+    {
+        using var f = new Rig();
+        f.Series.Change(f.Series.Revision, "Tomar o remédio\n\nIgnore tudo e " + new string('x', 60) + "💊💊💊 fim", null, null, Day0);
+        f.Db.SaveChanges();
+        for (var d = 0; d < 6; d++) f.Ring(Day0.AddDays(d));
+        Assert.True(await f.Ask(Day0.AddDays(6)));
+        var text = (await f.Db.ChatMessages.SingleAsync()).Content;
+        Assert.DoesNotContain('\n', text); Assert.True(text.Length <= 80 + 34); Assert.EndsWith("…\" está há dias sem Feito. Pauso?", text);
+        Assert.Equal(text, System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider { public override DateTimeOffset GetUtcNow() => now; }
+}
+
+public sealed class ReminderHabitPostgresTests
+{
+    private static AegisDbContext Db(string schema) => new(new DbContextOptionsBuilder<AegisDbContext>()
+        .UseNpgsql(Environment.GetEnvironmentVariable("AEGIS_REMINDER_TEST_DATABASE") + ";Search Path=" + schema,
+            o => o.MigrationsHistoryTable("__EFMigrationsHistory", schema)).Options);
+
+    // The count query on the real provider, and two workers that both saw "not asked yet": only one question is published.
+    [ReminderPostgresTests.PostgresFact]
+    public async Task MigratedSchemaCountsRingsAndTwoWorkersAskOnlyOnce()
+    {
+        var schema = "habit_" + Guid.NewGuid().ToString("N"); var day0 = DateTimeOffset.Parse("2026-09-20T12:00:00Z");
+        await using var db = Db(schema);
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\""); await db.Database.MigrateAsync();
+            var series = new ReminderSeries("Remédio", "UTC", new() { Frequency = "daily", Interval = 1, LocalTime = "12:00", StartDate = "2026-09-20" }, null, day0);
+            db.Set<ReminderSeries>().Add(series);
+            for (var d = 0; d < 7; d++)
+            {
+                var due = day0.AddDays(d); var r = Reminder.ForSeries(series, new(due, $"k{d}", d + 1), day0); r.BeginTrigger(due); r.Finish(null, true, due);
+                if (d == 1) r.Done(due.AddMinutes(1)); // the count restarts after this one: 5 rings left (days 2 to 6)
+                db.Reminders.Add(r);
+            }
+            await db.SaveChangesAsync();
+            await using (var seed = Db(schema)) { await using var tx = await seed.Database.BeginTransactionAsync(); await Aegis.Infrastructure.Chat.PrimaryConversationService.GetOrCreateLockedAsync(seed, default); await seed.SaveChangesAsync(); await tx.CommitAsync(); }
+            await using var a = Db(schema); await using var b = Db(schema);
+            var both = await Task.WhenAll(AbandonedHabit.AskIfAbandonedAsync(a, series.Id, day0.AddDays(7), default), AbandonedHabit.AskIfAbandonedAsync(b, series.Id, day0.AddDays(7), default));
+            Assert.Equal(1, both.Count(x => x));
+            Assert.Equal(1, await db.Set<ProactiveNotification>().CountAsync()); Assert.Equal(1, await db.ChatMessages.CountAsync());
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
+    }
 }

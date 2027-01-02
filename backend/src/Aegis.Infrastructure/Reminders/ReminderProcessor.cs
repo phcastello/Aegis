@@ -149,7 +149,7 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
         // After the first ring of a series occurrence, in its own transaction; a failure here never undoes the delivery.
         if (habitSeries is { } watched)
             try { await AbandonedHabit.AskIfAbandonedAsync(db, watched, clock.GetUtcNow(), ct); }
-            catch (Exception e) when (e is DbUpdateException or InvalidOperationException) { db.ChangeTracker.Clear(); }
+            catch (Exception e) when (e is not OperationCanceledException) { db.ChangeTracker.Clear(); }
         return true;
     }
     private async Task<ReminderRecipient> FreshRecipient(Guid id, CancellationToken ct)
