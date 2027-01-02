@@ -218,6 +218,8 @@ Hoje, quando o Android avisa uma chegada sem posição e a última posição tem
 - **Não verificado**: o modelo pedir `delayMinutes`, `notBefore` e `place` sozinho (exige chamadas pagas).
 ## Entrega 7: hábito abandonado
 
+Se a pergunta falhar, o toque que já aconteceu continua valendo e o servidor registra um aviso no log com o identificador da série (nunca o texto).
+
 - **Quando pergunta.** Logo depois do primeiro toque de uma ocorrência de série, o servidor conta os toques da série desde o último respondido com **Feito** (ou com um OK de antes da v0.11.0). Só **Vi** não conta como resposta, e a ocorrência que foi trocada pela do dia seguinte ("Sem resposta") conta como sem Feito. O que você cancelou não conta. Se são **5 ou mais** e o mais antigo tocou há **5 dias ou mais**, ela pergunta, uma vez, no chat: `"Remédio" está há dias sem Feito. Pauso?`. A frase é fixa, sem modelo, e chega como aviso proativo.
 - **Cinco toques em dois dias** (série de 3 por dia) não perguntam. Série pausada ou cancelada não pergunta.
 - **Não repete.** O servidor grava o carimbo `HabitAskedAt` na série na mesma transação da mensagem, então a 6ª vez, outro reinício ou outro toque ficam em silêncio. Um **Feito** em qualquer ocorrência da série limpa o carimbo; só um novo abandono pergunta de novo.

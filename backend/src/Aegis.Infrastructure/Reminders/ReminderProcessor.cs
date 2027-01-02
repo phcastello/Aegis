@@ -5,6 +5,7 @@ using Aegis.Application.Observability;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Aegis.Application.Reminders;
 
 namespace Aegis.Infrastructure.Reminders;
@@ -12,7 +13,7 @@ namespace Aegis.Infrastructure.Reminders;
 // One durable occurrence, independent recipients and command identity per presentation generation.
 public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, INodeTargetResolver resolver,
     INodeNotificationDispatcher dispatcher, TimeProvider clock, AegisMetrics metrics, INodeRegistry? registry = null,
-    IReminderActionTokens? actionTokens = null)
+    IReminderActionTokens? actionTokens = null, ILogger<ReminderProcessor>? logger = null)
 {
     private static readonly int[] Backoff = [10, 30, 120, 300];
     public async Task<bool> ProcessNextAsync(CancellationToken ct = default)
@@ -149,7 +150,11 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
         // After the first ring of a series occurrence, in its own transaction; a failure here never undoes the delivery.
         if (habitSeries is { } watched)
             try { await AbandonedHabit.AskIfAbandonedAsync(db, watched, clock.GetUtcNow(), ct); }
-            catch (Exception e) when (e is not OperationCanceledException) { db.ChangeTracker.Clear(); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                db.ChangeTracker.Clear();
+                logger?.LogWarning("Abandoned-habit question failed for series {SeriesId} ({ExceptionType}).", watched, e.GetType().Name); // ids only, never the text
+            }
         return true;
     }
     private async Task<ReminderRecipient> FreshRecipient(Guid id, CancellationToken ct)

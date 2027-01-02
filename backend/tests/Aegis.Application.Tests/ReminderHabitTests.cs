@@ -6,6 +6,7 @@ using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Proactivity;
 using Aegis.Infrastructure.Reminders;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 namespace Aegis.Application.Tests;
 
@@ -16,10 +17,15 @@ public sealed class ReminderHabitTests
 
     private sealed class Rig : IDisposable
     {
-        public AegisDbContext Db = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        public AegisDbContext Db;
         public ReminderSeries Series = new("Remédio", "UTC", new() { Frequency = "daily", Interval = 1, LocalTime = "12:00", StartDate = "2026-09-20" }, null, Day0);
         int n;
-        public Rig() { Db.Set<ReminderSeries>().Add(Series); Db.SaveChanges(); }
+        public Rig(Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
+        {
+            var options = new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString());
+            if (interceptor is not null) options.AddInterceptors(interceptor);
+            Db = new(options.Options); Db.Set<ReminderSeries>().Add(Series); Db.SaveChanges();
+        }
         // An occurrence of the series that rang at `due`; `how` answers it.
         public Reminder Ring(DateTimeOffset due, string? how = null)
         {
@@ -129,6 +135,36 @@ public sealed class ReminderHabitTests
         await processor.ProcessNextAsync();
         Assert.Equal(1, f.Asked);
         await processor.ProcessNextAsync(); Assert.Equal(1, f.Asked);
+        metrics.Dispose();
+    }
+
+    private sealed class FailOnQuestion : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, InterceptionResult<int> result, CancellationToken ct = default) =>
+            eventData.Context!.ChangeTracker.Entries<ProactiveNotification>().Any(e => e.State == EntityState.Added) ? throw new InvalidOperationException("Remédio secreto") : base.SavingChangesAsync(eventData, result, ct);
+    }
+    private sealed class CapturedLog : Microsoft.Extensions.Logging.ILogger<ReminderProcessor>
+    {
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Text)> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id, TState state, Exception? error, Func<TState, Exception?, string> format) => Lines.Add((level, format(state, error)));
+    }
+
+    [Fact]
+    public async Task AFailureAskingTheQuestionIsLoggedAsAWarningWithIdsOnlyAndTheRingStands()
+    {
+        using var f = new Rig(new FailOnQuestion()); var clock = new ReminderTests.TestClock(); var log = new CapturedLog();
+        for (var d = 0; d < 5; d++) f.Ring(Day0.AddDays(d));
+        var due = Day0.AddDays(5); f.Db.Reminders.Add(Reminder.ForSeries(f.Series, new(due, "kx", 99), Day0)); await f.Db.SaveChangesAsync();
+        var metrics = new Aegis.Application.Observability.AegisMetrics(); var store = new ReminderStore(f.Db);
+        var live = new ReminderTests.LiveConnections(); var background = new ReminderTests.BackgroundRoutes(); var native = new ReminderTests.NativeDelivery();
+        var registry = new Aegis.Infrastructure.Nodes.NodeRegistry(f.Db, clock, live, background); var resolver = new Aegis.Application.Nodes.NodeTargetResolver(registry, live, background);
+        var processor = new ReminderProcessor(f.Db, store, resolver, new Aegis.Application.Nodes.NodeNotificationDispatcher(registry, resolver, live, native, native, background, clock), clock, metrics, registry, logger: log);
+        clock.Advance(due - clock.GetUtcNow());
+        Assert.True(await processor.ProcessNextAsync());
+        var line = Assert.Single(log.Lines); Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.Contains(f.Series.Id.ToString(), line.Text); Assert.DoesNotContain("Remédio", line.Text); Assert.Equal(0, f.Asked);
         metrics.Dispose();
     }
 
