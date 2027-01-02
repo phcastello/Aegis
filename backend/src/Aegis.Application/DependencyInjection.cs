@@ -110,6 +110,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, EmailSearchTool>();
         services.AddScoped<IAegisTool, EmailReadTool>();
         services.AddScoped<IAegisTool, EmailReadThreadTool>();
+        services.AddScoped<IAegisTool, EmailReadAttachmentTool>();
         services.AddScoped<IAegisTool, EmailMarkReadTool>();
         services.AddScoped<IAegisTool, EmailMarkUnreadTool>();
         services.AddScoped<IAegisTool, EmailStarTool>();

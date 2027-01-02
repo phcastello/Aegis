@@ -272,6 +272,7 @@ public static class DependencyInjection
         services.AddHttpClient<IEmailConnectionService, GmailConnectionService>();
         services.AddHttpClient<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
         services.AddHttpClient<IEmailService, GmailService>();
+        services.AddHttpClient<Aegis.Application.Email.IEmailAttachmentReader, GmailService>();
         services.AddHttpClient<Aegis.Application.Sentinels.ISentinelSource, GmailService>();
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.ITechnologyNewsFeedReader, Aegis.Infrastructure.Sentinels.TechnologyNewsFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });

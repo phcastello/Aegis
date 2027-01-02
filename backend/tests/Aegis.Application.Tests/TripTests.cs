@@ -45,11 +45,18 @@ public sealed class TripTests
         public Task<EmailModificationResult> MarkSpamAsync(IReadOnlyList<string> emailIds, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<EmailModificationResult> UnmarkImportantAsync(IReadOnlyList<string> emailIds, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }
+    private sealed class PdfShelf : IEmailAttachmentReader
+    {
+        public Dictionary<string, string> Texts { get; } = [];
+        public Task<string> ReadPdfTextAsync(string emailId, string attachment, CancellationToken cancellationToken = default) =>
+            Texts.TryGetValue(emailId + "/" + attachment, out var t) ? Task.FromResult(t) : throw new ArgumentException("Esse anexo não está nesse e-mail.");
+    }
     private sealed class Fx : IDisposable
     {
         public Clock Clock { get; } = new();
         public AegisDbContext Db { get; } = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         public Mailbox Mail { get; } = new();
+        public PdfShelf Pdfs { get; } = new();
         public TripStore Store { get; }
         public TripService Service { get; }
         public Fx(bool device = true)
@@ -59,7 +66,7 @@ public sealed class TripTests
                 var node = new AegisNode(Guid.NewGuid(), "fixture", NodePlatform.Windows, "0.7.0-unstable.11", 1, Clock.GetUtcNow());
                 Db.Nodes.Add(node); Db.NodeCapabilities.Add(new(node.Id, "notification.show", 1)); Db.SaveChanges();
             }
-            Store = new(Db, new ReminderStore(Db), Clock); Service = new(Store, Mail);
+            Store = new(Db, new ReminderStore(Db), Clock); Service = new(Store, Mail, Pdfs);
             Mail.Add("m1", "Companhia Aérea <reservas@airline.example>", "Sua reserva ABC123", Airline, "2026-12-28T15:00:00Z");
             Mail.Add("m2", "Hotel Aurora <booking@hotel.example>", "Confirmação", Hotel, "2026-12-29T15:00:00Z");
             Mail.Add("m3", "Companhia Aérea <reservas@airline.example>", "Sua reserva ABC123", Back, "2026-12-28T15:00:00Z");
@@ -115,6 +122,53 @@ public sealed class TripTests
         Assert.Throws<ArgumentException>(() => TripMailCheck.Verify(Airline, "XYZ999", null, null, null, null, null, null));
         Assert.Throws<ArgumentException>(() => TripMailCheck.Verify(Airline, null, "Aeroporto de Faro", null, null, null, null, null));
         Assert.Throws<ArgumentException>(() => TripMailCheck.Verify(Airline, null, null, "Voo 999, assento 14C", null, null, null, null));
+    }
+
+    // ---- bus ticket in a PDF ----
+    private const string BusPdf = "Passagem de ônibus. Localizador BUS4471. Viação Exemplo. Rodoviária de Lisboa, plataforma 12, poltrona 14. Saída: 9 de janeiro de 2027, 21:30. Chegada: 10 de janeiro de 2027, 06:15.";
+    private static TripItemArgs Bus(string? attachment = "passagem.pdf", string? start = "2027-01-09T21:30") =>
+        new(Kind: "ground", Title: "Lisboa → Porto", Code: "BUS4471", Place: "Rodoviária de Lisboa, plataforma 12", Details: "poltrona 14", Start: start, StartZone: "Europe/Lisbon",
+            StartQuote: "Saída: 9 de janeiro de 2027, 21:30", EmailId: "m4", AttachmentId: attachment);
+    private static Fx BusFx(bool device = true)
+    {
+        var f = new Fx(device);
+        f.Mail.Add("m4", "Viação <vendas@bus.example>", "Sua passagem", "Segue a passagem em anexo.", "2027-01-02T10:00:00Z");
+        f.Pdfs.Texts["m4/passagem.pdf"] = BusPdf; return f;
+    }
+
+    [Fact]
+    public async Task ABusTicketThatIsOnlyInThePdfIsSavedAndItsFactsAreCheckedAgainstThePdf()
+    {
+        using var f = BusFx();
+        var result = Saved(await f.Service.SaveAsync("Volta", [Bus()], default));
+        Assert.Contains("\"saved\":true", result);
+        var item = await f.Db.TripItems.SingleAsync();
+        Assert.Equal("BUS4471", item.Code); Assert.Equal("m4", item.MailId); Assert.False(item.OwnerEdited);
+        // The same facts without the PDF text are not in the mail body: refused.
+        Assert.Contains("\"saved\":false", Saved(await f.Service.SaveAsync("Volta", [Bus(attachment: null) with { Code = "BUS4472" }], default)));
+        Assert.Contains("\"saved\":false", Saved(await f.Service.SaveAsync("Volta", [Bus(start: "2027-01-09T21:45") with { StartQuote = "Saída: 9 de janeiro de 2027, 21:45" }], default)));
+    }
+
+    [Fact]
+    public async Task APdfThatIsNotInThatMailOrAnAttachmentWithoutItsMailIsRefused()
+    {
+        using var f = BusFx();
+        Assert.Contains("\"saved\":false", Saved(await f.Service.SaveAsync("Volta", [Bus(attachment: "outro.pdf")], default)));
+        Assert.Contains("emailId", Saved(await f.Service.SaveAsync("Volta", [Bus() with { EmailId = null }], default)));
+        Assert.Empty(await f.Db.TripItems.ToListAsync());
+    }
+
+    [Fact]
+    public async Task TheBusWarnsTwoHoursBeforeAndInsistsAndTheEveningBefore()
+    {
+        using var f = BusFx();
+        await f.Service.SaveAsync("Volta", [Bus()], default);
+        var notices = await f.Notices();
+        var go = Assert.Single(notices, n => n.Text.StartsWith("Hora de ir"));
+        Assert.Equal(DateTimeOffset.Parse("2027-01-09T19:30:00Z"), go.DueAtUtc); // 21:30 in Lisbon (UTC+0) minus 2 h
+        Assert.Equal("Hora de ir: trajeto Lisboa → Porto às 21h30.", go.Text);
+        Assert.Contains(notices, n => n.DueAtUtc == DateTimeOffset.Parse("2027-01-08T18:00:00Z"));
+        Assert.Equal(120, TripRules.DefaultLead("ground"));
     }
 
     // ---- notices ----

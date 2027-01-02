@@ -896,7 +896,7 @@ public sealed class AegisToolLoop(
         "calendar_confirm_pending_action" => ("calendar", "Atualizando agenda…", "Ação na agenda concluída"),
         "calendar_cancel_pending_action" => ("calendar", "Cancelando ação pendente…", "Ação pendente cancelada"),
         "email_search" => ("gmail", "Buscando e-mails…", "Busca concluída"),
-        "email_read" or "email_read_thread" => ("gmail", "Lendo e-mail…", "E-mail lido"),
+        "email_read" or "email_read_thread" or "email_read_attachment" => ("gmail", "Lendo e-mail…", "E-mail lido"),
         "email_confirm_pending_action" => ("gmail", "Verificando alteração…", "Alteração concluída"),
         _ => ("gmail", "Verificando alteração…", "Etapa concluída")
     };

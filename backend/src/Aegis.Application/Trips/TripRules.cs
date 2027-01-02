@@ -11,7 +11,7 @@ public sealed record TripNotice(string Kind, DateTimeOffset Due, DateTimeOffset 
 public static class TripRules
 {
     public static readonly string[] Kinds = ["flight", "ground", "lodging", "other"];
-    public static int DefaultLead(string kind) => kind switch { "flight" => 180, "lodging" => 120, _ => 60 };
+    public static int DefaultLead(string kind) => kind switch { "flight" => 180, "lodging" or "ground" => 120, _ => 60 };
 
     public static void Validate(TripItem i)
     {

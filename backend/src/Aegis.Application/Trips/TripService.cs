@@ -9,9 +9,9 @@ namespace Aegis.Application.Trips;
 
 public sealed record TripItemArgs(Guid? ItemId = null, string? Kind = null, string? Title = null, string? Place = null, string? Code = null,
     string? Details = null, string? Start = null, string? StartZone = null, string? StartQuote = null, string? End = null, string? EndZone = null,
-    string? EndQuote = null, int? LeadMinutes = null, string? EmailId = null, bool? Cancelled = null);
+    string? EndQuote = null, int? LeadMinutes = null, string? EmailId = null, bool? Cancelled = null, string? AttachmentId = null);
 
-public sealed class TripService(ITripStore store, IEmailService email)
+public sealed class TripService(ITripStore store, IEmailService email, IEmailAttachmentReader attachments)
 {
     public async Task<object> SaveAsync(string? trip, IReadOnlyList<TripItemArgs> items, CancellationToken ct)
     {
@@ -22,10 +22,13 @@ public sealed class TripService(ITripStore store, IEmailService email)
             try
             {
                 TripSource? source = null; string? check = null;
+                if (a.AttachmentId is not null && a.EmailId is null) throw new ArgumentException("attachmentId pede o emailId do e-mail que tem o anexo.");
                 if (a.EmailId is not null)
                 {
                     if (!mails.TryGetValue(a.EmailId, out var mail)) mails[a.EmailId] = mail = await email.ReadEmailAsync(a.EmailId, EmailBodyReadPurpose.Full, ct);
-                    check = TripMailCheck.Verify(mail.Subject + "\n" + mail.BodyText, a.Code, a.Place, a.Details, a.Start, a.StartQuote, a.End, a.EndQuote);
+                    var text = mail.Subject + "\n" + mail.BodyText;
+                    if (a.AttachmentId is not null) text += "\n" + await attachments.ReadPdfTextAsync(a.EmailId, a.AttachmentId, ct);
+                    check = TripMailCheck.Verify(text, a.Code, a.Place, a.Details, a.Start, a.StartQuote, a.End, a.EndQuote);
                     source = new(mail.Id, mail.ThreadId, Address(mail.From), mail.ReceivedAt);
                 }
                 var fields = new TripFields(trip, a.Kind, a.Title, a.Place, a.Code, a.Details, a.Start, a.StartZone, a.End, a.EndZone, a.LeadMinutes, a.Cancelled);
