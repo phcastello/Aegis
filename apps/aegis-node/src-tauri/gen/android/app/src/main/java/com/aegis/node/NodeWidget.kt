@@ -153,7 +153,12 @@ object NodeWidget {
     render(c)
   }
   /** Signed out or revoked: nothing private stays on the home screen or in the copy, with or without a network. */
-  fun refresh(c: Context) = guarded(c) {
+  fun refresh(c: Context) {
+    // With no widget placed nothing else runs, so the files of whoever signed out are erased here too.
+    if (!hasWidgets(c.applicationContext)) runCatching { if (NodeNativeSession.read(c) == null) { NodeWidgetStore.erase(c); NodeWidgetShoppingStore.erase(c) } }
+    refreshPlaced(c)
+  }
+  private fun refreshPlaced(c: Context) = guarded(c) {
     val nodeId = NodeNativeSession.read(c)?.nodeId
     if (nodeId == null) { NodeWidgetStore.erase(c); NodeWidgetShoppingStore.erase(c) }
     else if (NodeWidgetShoppingStore.read(c, nodeId).isNotEmpty()) NodeWidgetShopping.requestFlush(c, replace = true)
