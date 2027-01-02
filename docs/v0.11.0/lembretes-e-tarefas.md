@@ -29,7 +29,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 | 3 | Adiar do seu jeito e mudar vários | Pronta, neste registro |
 | 4 | Vários itens em um lembrete | Pronta, neste registro |
 | 5 | Repetição anual e vários horários | Pronta, neste registro |
-| 6 | Lugar com tempo e adiar para um lugar | Depois |
+| 6 | Lugar com tempo e adiar para um lugar | Pronta, neste registro (falta o teste no celular) |
 | 7 | Hábito abandonado | Depois |
 | 8 | Responder na notificação do Fedora | Pronta, neste registro |
 
@@ -180,6 +180,42 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 - Android: teste unitário dos três botões e da fila. Windows: o pacote de notificação foi alterado, **não testado em aparelho**.
 - Os testes de instrumentação do Android (`notificationFrameworkTest`) foram atualizados para os três botões, mas só o GitHub os executa.
 
+## Entrega 6: lugar com tempo e adiar para um lugar
+
+### Como você vê
+
+- **"15 minutos depois de eu chegar em casa"**, **"uma hora depois de eu sair da faculdade"**: a tarefa fica em "Esperando: chegar em Casa" e só toca quando a espera acaba **e o celular não mostra que você já foi embora**. Se você sair antes, não toca na rua, e a contagem recomeça quando você voltar.
+- **"Quando eu chegar em casa depois das 18h"**: chegando às 17:30, toca às 18:00 se você ainda estiver lá. Chegando depois das 18h, toca na hora.
+- **Urgente e itens por lugar**: uma regra de lugar aceita "insistir" e uma lista de itens, como o lembrete comum.
+- **Adiar para um lugar**: no menu Adiar, "Quando eu chegar" lista seus lugares; por voz, `reminder_action` com `snooze` e `place`. Vale a **próxima** chegada. Se você já está no lugar, só depois de sair e voltar; a resposta diz isso. A regra criada para isso não aparece em "Por lugar": aparece na própria tarefa, como "Esperando: chegar em Casa". Feito, cancelar ou adiar a tarefa encerra a regra.
+- **"Quando eu chegar" simples não muda**: continua avisado pelo próprio celular, inclusive sem internet.
+
+### Como funciona
+
+- Só vale o caminho novo quando a regra tem espera, horário mínimo, itens, insistência ou nasceu de um adiar. O celular só informa a chegada ou a saída; a tarefa espera no servidor e o trabalhador de lembretes decide.
+- A hora do toque é o maior entre (momento da chegada + espera) e o horário mínimo. Chegar de novo antes do toque **recomeça a contagem**. Sem espera pendente e com a chegada de menos de 5 minutos, toca na hora.
+- Quando a hora chega, o servidor olha a última posição do celular, de até 2 minutos. Se ela mostra que você **não está** no lugar (numa regra de chegada) ou que você **está** nele (numa regra de saída), não toca e espera a próxima chegada. Se confirma, ou se a posição é incerta, toca. Sem posição recente, pede uma ao celular e tenta de novo a cada minuto, até 30 vezes; depois espera a próxima chegada. A tarefa continua visível como "Esperando".
+- A regra de uma vez só termina sozinha depois que a tarefa acaba (tocou, ficou Feita ou foi cancelada). Uma regra "toda vez" continua.
+- Para o celular não parar de vigiar, o servidor manda essas regras como repetidas. Por isso o celular precisa da versão nova (`geofence.monitor` versão 2): com um celular antigo, criar a regra é recusado com "Atualize a Aegis no celular para usar espera, horário mínimo, itens ou insistência por lugar", e nada é criado.
+- Limites: espera de 1 a 1440 minutos; horário mínimo só em regra de uma vez, no futuro.
+- Voltar o servidor à imagem anterior não é seguro com regra desse tipo ativa: cancele-as antes.
+
+### A regra dos 30 minutos no celular (decisão)
+
+Hoje, quando o Android avisa uma chegada sem posição e a última posição tem mais de 30 minutos, o celular pede uma confirmação rápida (12 segundos). Sem posição nesse tempo, a chegada é descartada. **Deixei como está.** Motivo: amolecer a regra, guardando a chegada sem confirmação para o servidor conferir depois, faria o servidor tocar com base numa posição "incerta" (o passo acima toca quando a posição é incerta), o que pode tocar na rua. Fazer certo pede um evento marcado como "não confirmado" e o servidor exigindo posição **dentro** do lugar, nos dois lados (celular e servidor). Isso é uma mudança de protocolo maior que esta entrega. O teste do emulador "Native ENTER creates one durable occurrence" continua imprimindo a decisão registrada; não mexi nessa mensagem.
+
+### Aplicativos antigos
+
+- Tela antiga: a tarefa em espera não tem horário, e editar só o texto mantém a espera (testado no servidor). Escolher um horário novo troca a espera por esse horário. Não conferi por execução como a tela .52 mostra essa tarefa.
+- Celular antigo: continua com as regras simples de sempre.
+
+## Como foi verificado (entrega 6)
+
+- Servidor (banco de memória e PostgreSQL): ficou o tempo e toca; saiu antes e não toca, e a contagem recomeça; horário mínimo; "saiu há 1 hora" avisado com atraso; saída com o celular de volta no lugar; sem posição (pede de novo, desiste em 30); urgente e itens tocam na hora; chegada antiga ainda arma; evento repetido e fora de ordem; Feito encerra a regra de uma vez e não a repetida; regra cancelada solta a tarefa; celular antigo recusa; o manifesto manda regra quieta como repetida; adiar para lugar (regra escondida, próxima chegada toca, fora do ciclo não cria regra, celular antigo não cria nada); duas conexões ao mesmo tempo fazem uma só tarefa.
+- Kotlin: a regra quieta cria o evento sem postar nada e continua armada. Rust: adiar com lugar não vai para a fila sem internet. Tela: caixas de espera e horário, menu "Quando eu chegar" e rótulo "Esperando: chegar em Casa" (navegador).
+- **Não testado em aparelho**: chegar e ficar; chegar, sair antes e voltar. O caminho real do Android (evento nativo, manifesto com versão 2, rearme ao sair) só foi verificado por leitura e por testes de lógica.
+- **Não verificado**: o modelo pedir `delayMinutes`, `notBefore` e `place` sozinho (exige chamadas pagas).
+
 ## Entrega 8: responder na notificação do Fedora
 
 ### Como você vê
@@ -203,5 +239,6 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 ## Limites conhecidos
 
 - Emulador e navegador não provam o funcionamento no celular nem no Windows. O botão **Feito** na notificação real precisa de um teste físico.
-- O aviso de abandono e o lugar com tempo ainda não existem.
+- O aviso de abandono ainda não existe.
+- **Lugar com tempo: falta o teste no celular.** Chegar e ficar; chegar, sair antes e voltar. Emulador não prova isso.
 - Entre uma volta e a entrega dela, a tarefa aparece como "Agendado" por alguns segundos.
