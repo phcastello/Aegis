@@ -75,6 +75,13 @@ class NodeWidgetStateTest {
     assertTrue(screen(at(5, 12, 10), c).isLine)
   }
 
+  @Test fun aNoticeFromAPushWithNoMessageIdIsGoneOnceItsConversationWasOpened() {
+    val n = notice(at(5, 12, 4)).copy(messageId = null)
+    val c = copy(notice = n, fetchedAt = at(5, 12, 5))
+    assertEquals("Aviso · 12:04", screen(at(5, 12, 10), c).label)
+    assertTrue(screen(at(5, 12, 10), c.copy(seenNotices = setOf(n.conversationId))).isLine)
+  }
+
   @Test fun aNoticeBeatsTheNextThingAndItComesBeforeAnOrdinaryReminderOnlyWhenMoreRecent() {
     val r = rang("Boleto", at(5, 9))
     assertEquals("Aviso · 12:04", screen(at(5, 12, 10), copy(r, notice = notice(at(5, 12, 4)), fetchedAt = at(5, 12, 5))).label)

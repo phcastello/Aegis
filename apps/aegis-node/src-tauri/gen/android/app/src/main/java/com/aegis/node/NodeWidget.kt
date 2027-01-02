@@ -118,7 +118,7 @@ object NodeWidget {
       if (discarded && !again) requestFetch(c, 0, again = true)
       ListenableWorker.Result.success()
     } catch (error: NodeNativeSession.HttpFailure) {
-      if (error.status == 401) { prefs(c).edit().putBoolean("authFailed", true).apply(); render(c) }
+      if (error.status == 401) { prefs(c).edit().putBoolean("authFailed", true).apply(); NodeWidgetStore.erase(c); render(c) }
       if (error.status in 500..599 && attempt < 1) ListenableWorker.Result.retry() else ListenableWorker.Result.success()
     } catch (_: Exception) {
       render(c)
@@ -142,11 +142,13 @@ object NodeWidget {
     render(c); requestFetch(c)
   }
   /** He opened the conversation, from the widget or the notification: the notice goes away now. */
-  internal fun noticeOpened(c: Context, messageId: String?) = guarded(c) {
+  internal fun noticeOpened(c: Context, conversationId: String, messageId: String?) = guarded(c) {
     val nodeId = NodeNativeSession.read(c)?.nodeId ?: return@guarded
-    if (messageId != null) NodeWidgetStore.update(c, nodeId) { NodeWidgetCopyRules.noticeSeen(it, messageId, System.currentTimeMillis()) }
+    NodeWidgetStore.update(c, nodeId) { NodeWidgetCopyRules.noticeSeen(it, messageId ?: conversationId, System.currentTimeMillis()) }
     render(c)
   }
+  /** Signed out or revoked: nothing private stays on the home screen or in the copy, with or without a network. */
+  fun refresh(c: Context) = guarded(c) { if (NodeNativeSession.read(c) == null) NodeWidgetStore.erase(c); render(c) }
   internal fun onUnlock(c: Context) = guarded(c) {
     val nodeId = NodeNativeSession.read(c)?.nodeId ?: return@guarded
     val copy = NodeWidgetStore.read(c, nodeId)
@@ -177,7 +179,7 @@ object NodeWidget {
 class NodeWidgetProvider : AppWidgetProvider() {
   override fun onReceive(context: Context, intent: Intent) {
     when (intent.action) {
-      NodeWidget.ACTION_TICK, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_DATE_CHANGED -> NodeWidget.render(context)
+      NodeWidget.ACTION_TICK, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_DATE_CHANGED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> NodeWidget.render(context)
       else -> super.onReceive(context, intent)
     }
   }

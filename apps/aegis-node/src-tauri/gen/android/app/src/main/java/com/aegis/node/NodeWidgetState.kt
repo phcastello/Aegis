@@ -13,7 +13,10 @@ internal data class WidgetReminder(
   val id: String, val text: String, val dueAt: Long?, val phase: String, val urgent: Boolean,
   val revision: Long, val generation: Long, val triggeredAt: Long?, val returns: Int, val items: List<WidgetItem>,
 )
-internal data class WidgetNotice(val conversationId: String, val messageId: String?, val title: String, val body: String, val at: Long)
+internal data class WidgetNotice(val conversationId: String, val messageId: String?, val title: String, val body: String, val at: Long) {
+  /** What "he opened it" is remembered by: a push may carry no message id, and then the conversation stands for it. */
+  val key: String get() = messageId ?: conversationId
+}
 /** A Done or snooze that left the widget: hidden until a fetch that started after [at] has run. */
 internal data class WidgetAnswered(val generation: Long, val at: Long)
 internal data class WidgetCopy(
@@ -188,7 +191,7 @@ internal object WidgetReminderSource : WidgetSource {
 
 internal object WidgetNoticeSource : WidgetSource {
   const val KIND = 4
-  private fun shown(c: WidgetContext): WidgetNotice? = c.copy.notice?.takeIf { it.messageId !in c.copy.seenNotices && c.now < it.at + NodeWidgetState.NOTICE_MS && c.now >= it.at }
+  private fun shown(c: WidgetContext): WidgetNotice? = c.copy.notice?.takeIf { it.key !in c.copy.seenNotices && c.now < it.at + NodeWidgetState.NOTICE_MS && c.now >= it.at }
   override fun candidates(c: WidgetContext): List<WidgetCandidate> = listOfNotNull(shown(c)).map { n ->
     // A notice with no headline of its own (the generic "Aegis") uses the first sentence of its body.
     val generic = n.title.isBlank() || n.title == "Aegis"

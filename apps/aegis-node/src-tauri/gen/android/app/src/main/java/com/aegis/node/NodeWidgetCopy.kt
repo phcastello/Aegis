@@ -38,7 +38,7 @@ internal object NodeWidgetCopyRules {
     val base = copy?.takeIf { it.nodeId == nodeId }
     val parsed = parse(nodeId, response, now, base)
     val answered = parsed.answered.filterValues { it.at > startedAt }
-    return parsed.copy(answered = answered, seenNotices = parsed.seenNotices.filter { id -> parsed.notice?.messageId == id }.toSet()) to false
+    return parsed.copy(answered = answered, seenNotices = parsed.seenNotices.filter { id -> parsed.notice?.key == id }.toSet()) to false
   }
 
   /** A reminder that rang on this phone: shown at once from the notification, before any fetch confirms it. */

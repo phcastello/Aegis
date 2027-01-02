@@ -162,7 +162,7 @@ class MainActivity : TauriActivity() {
     intent.removeExtra("conversationId")
     intent.removeExtra("messageId")
     if (conversation != null) {
-      NodeWidget.noticeOpened(this, conversation.messageId)
+      NodeWidget.noticeOpened(this, conversation.conversationId, conversation.messageId)
       val prefs = NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen", conversation.conversationId)
       if (conversation.messageId == null) prefs.remove("pendingConversationMessageOpen")
       else prefs.putString("pendingConversationMessageOpen", conversation.messageId)
@@ -242,7 +242,7 @@ class MainActivity : TauriActivity() {
     connectivityCallback?.let{try{getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it)}catch(_:Exception){}}
     connectivityCallback=null
     NodeAnswerStatus.view(this,null,null)
-    NodeWidget.requestFetch(this)
+    NodeWidget.refresh(this); NodeWidget.requestFetch(this)
     super.onPause()
   }
 
