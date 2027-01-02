@@ -14,13 +14,16 @@ public sealed record ReminderRecurrenceRule
     public string StartDate { get; init; } = "";
     public int[]? Weekdays { get; init; }
     public int? MonthDay { get; init; }
+    public int? Month { get; init; }
+    // Extra times of the same day; the occurrence number counts rings, not days.
+    public string[]? MoreTimes { get; init; }
     public bool LastDay { get; init; }
     public string? UntilDate { get; init; }
     public int? Count { get; init; }
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     public void Validate()
     {
-        if (Frequency is not ("daily" or "weekly" or "monthly") || Interval is < 1 or > 365 ||
+        if (Frequency is not ("daily" or "weekly" or "monthly" or "yearly") || Interval is < 1 or > 365 ||
             !TimeOnly.TryParseExact(LocalTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ||
             !DateOnly.TryParseExact(StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start) ||
             UntilDate is not null && (!DateOnly.TryParseExact(UntilDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) || end < start) ||
@@ -29,9 +32,16 @@ public sealed record ReminderRecurrenceRule
         if (Frequency == "weekly" && (Weekdays is not { Length: > 0 and <= 7 } || Weekdays.Any(d => d is < 1 or > 7) || Weekdays.Distinct().Count() != Weekdays.Length) ||
             Frequency != "weekly" && Weekdays is { Length: > 0 } ||
             Frequency == "monthly" && (LastDay == MonthDay.HasValue || MonthDay is < 1 or > 31) ||
-            Frequency != "monthly" && (MonthDay.HasValue || LastDay))
-            throw new ArgumentException("Informe dias da semana para regra semanal ou dia/último dia para mensal.");
+            Frequency == "yearly" && (Month is not (>= 1 and <= 12) || MonthDay is null || LastDay || MonthDay < 1 || MonthDay > DateTime.DaysInMonth(2024, Month.Value)) ||
+            Frequency != "yearly" && Month.HasValue ||
+            Frequency is not ("monthly" or "yearly") && (MonthDay.HasValue || LastDay))
+            throw new ArgumentException("Informe dias da semana para regra semanal, dia/último dia para mensal ou mês e dia para anual.");
+        if (MoreTimes is { } more && (more.Length > 5 || more.Any(t => !TimeOnly.TryParseExact(t, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) ||
+            more.Append(LocalTime).Distinct().Count() != more.Length + 1))
+            throw new ArgumentException("Use até 5 horários a mais, no formato HH:mm e diferentes entre si.");
     }
+    // All times of one day in clock order.
+    public string[] Times() => (MoreTimes ?? []).Append(LocalTime).Order(StringComparer.Ordinal).ToArray();
 }
 
 public sealed record RecurrenceInstant(DateTimeOffset DueAt, string LocalKey, int Ordinal);
@@ -44,7 +54,7 @@ public static class ReminderCalendar
         rule.Validate(); var zone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
         var start = DateOnly.ParseExact(rule.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
         var until = rule.UntilDate is null ? DateOnly.MaxValue : DateOnly.ParseExact(rule.UntilDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var time = TimeOnly.ParseExact(rule.LocalTime, "HH:mm", CultureInfo.InvariantCulture);
+        var times = rule.Times();
         var startMonday = start.AddDays(-(((int)start.DayOfWeek + 6) % 7));
         var localAfter = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(afterExclusive, zone).DateTime);
         var scanStart = DateOnly.FromDayNumber(Math.Max(start.DayNumber, Math.Max(0, localAfter.DayNumber - 2)));
@@ -57,14 +67,18 @@ public static class ReminderCalendar
             var matches = rule.Frequency switch {
                 "daily" => days % rule.Interval == 0,
                 "weekly" => (day.DayNumber - startMonday.DayNumber) / 7 % rule.Interval == 0 && rule.Weekdays!.Contains(((int)day.DayOfWeek + 6) % 7 + 1),
+                "yearly" => (day.Year - start.Year) % rule.Interval == 0 && day.Month == rule.Month && day.Day == rule.MonthDay,
                 _ => months % rule.Interval == 0 && day.Day == (rule.LastDay ? DateTime.DaysInMonth(day.Year, day.Month) : rule.MonthDay)
             };
             if (!matches) { if (day == DateOnly.MaxValue) break; continue; }
-            var ordinal = Ordinal(rule, start, day);
-            if (ordinal > rule.Count) return null;
-            var local = day.ToDateTime(time, DateTimeKind.Unspecified);
-            var due = ResolveLocal(local, zone);
-            if (due > afterExclusive) return new(due, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T" + rule.LocalTime, ordinal);
+            var dayOrdinal = Ordinal(rule, start, day);
+            for (var i = 0; i < times.Length; i++)
+            {
+                var ordinal = (dayOrdinal - 1) * times.Length + i + 1;
+                if (ordinal > rule.Count) return null;
+                var due = ResolveLocal(day.ToDateTime(TimeOnly.ParseExact(times[i], "HH:mm", CultureInfo.InvariantCulture), DateTimeKind.Unspecified), zone);
+                if (due > afterExclusive) return new(due, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T" + times[i], ordinal);
+            }
             if (day == DateOnly.MaxValue) break;
         }
         return null;
@@ -78,6 +92,14 @@ public static class ReminderCalendar
             var week = (day.DayNumber - start.AddDays(1 - startIso).DayNumber) / 7;
             var priorActiveWeeks = (week + rule.Interval - 1) / rule.Interval;
             return priorActiveWeeks * rule.Weekdays!.Length + rule.Weekdays.Count(d => d <= iso) - rule.Weekdays.Count(d => d < startIso);
+        }
+        if (rule.Frequency == "yearly")
+        {
+            var years = 0;
+            // Feb 29 counts only the years that have it; the first year counts only if the date is not before the base date.
+            for (var year = start.Year; year <= day.Year; year += rule.Interval)
+                if (rule.MonthDay <= DateTime.DaysInMonth(year, rule.Month!.Value) && (year != start.Year || new DateOnly(year, rule.Month.Value, rule.MonthDay!.Value) >= start)) years++;
+            return years;
         }
         var lastMonth = (day.Year - start.Year) * 12 + day.Month - start.Month;
         if (rule.LastDay || rule.MonthDay <= 28)

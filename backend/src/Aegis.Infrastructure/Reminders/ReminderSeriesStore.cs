@@ -80,7 +80,8 @@ public sealed class ReminderSeriesStore(AegisDbContext db, TimeProvider clock) :
         var skipped = 0;
         for (; next is not null && skipped < 32; skipped++)
         {
-            var dateKey = ":" + next.LocalKey[..10] + "T";
+            // One ring per day keeps the date-only guard; with several times the whole key is the guard.
+            var dateKey = series.Rule().MoreTimes is { Length: > 0 } ? ":" + next.LocalKey : ":" + next.LocalKey[..10] + "T";
             if (!await db.Reminders.AnyAsync(r => r.SeriesId == series.Id && r.OccurrenceKey != null && r.OccurrenceKey.Contains(dateKey) && (r.TriggeredAt != null || r.Generation > 1 || r.IsException), ct)) break;
             series.Materialized(next, now); next = series.Next(now);
         }
