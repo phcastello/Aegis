@@ -147,6 +147,8 @@ public sealed class Reminder : AuditableEntity
     // The shopping list is the one open task without a time called "Lista de compras": up to 60 items, it never rings, so its announcement has no length limit, and ticking the last item does not close it.
     public const string ShoppingTitle = "Lista de compras";
     public bool IsShopping => Text == ShoppingTitle && SeriesId is null && DueAtUtc == NoDue && DoneAt is null;
+    public static readonly Expression<Func<Reminder, bool>> ShoppingExpression = r => r.Text == ShoppingTitle && r.SeriesId == null && r.DueAtUtc == NoDue;
+    public static readonly Expression<Func<Reminder, bool>> NotShoppingExpression = Expression.Lambda<Func<Reminder, bool>>(Expression.Not(ShoppingExpression.Body), ShoppingExpression.Parameters);
     private void ReplaceItems(IEnumerable<string> texts, string title)
     {
         var shopping = IsShopping && title == ShoppingTitle;

@@ -72,7 +72,7 @@ novo quando a internet voltar."
 
 - "Já fiz" é Feito e fecha a tarefa. "Vi" só cala o aviso.
 - "Anota que eu preciso pagar o boleto" guarda uma tarefa sem horário, sem exigir aparelho com notificação. Se ele disse "me lembra", a Aegis guarda e pergunta quando.
-- "Cancela os da faxina" e "já fiz esses dois" mexem em vários de uma vez: a Aegis lista, depois responde a todos. Um erro não desfaz os outros, e ela diz qual falhou.
+- "Cancela os da faxina" e "já fiz esses dois" mexem em vários de uma vez: a Aegis lista, depois responde a todos. Um erro não desfaz os outros, e ela diz qual falhou. A lista de compras não entra nisso: ela não aparece na lista de tarefas da conversa, e dar horário, Feito, adiar ou cancelar nela pelas ferramentas de lembrete é recusado com a indicação de usar `shopping_list`. "Cancela todos" deixa a lista como estava e diz isso no resultado.
 - O aviso falado fica registrado na conversa, então "já fiz" funciona logo depois dele, sem listar antes.
 
 ### Regras que valem para todos os aparelhos

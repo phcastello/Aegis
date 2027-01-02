@@ -65,6 +65,9 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
             say.Add(pending.Count == 0 ? "A lista está vazia." : pending.Count <= 5 ? $"{(pending.Count == 1 ? "Falta" : "Faltam")} {Join(pending)}." : $"Faltam {pending.Count} itens: {string.Join(", ", pending.Take(3))} e mais {pending.Count - 3}.");
         return string.Join(' ', say);
     }
+    // The shopping list is changed only by shopping_list: no time, no "Feito", no cancel, no snooze from the ordinary reminder tools.
+    public const string ShoppingRefusal = "Esta é a lista de compras: ela não tem horário e não se conclui, adia ou cancela por aqui. Use shopping_list.";
+    public Task<bool> IsShoppingAsync(Guid id, CancellationToken ct) => store.LockedAsync(id, r => Task.FromResult(r.IsShopping), ct);
     public async Task<IReadOnlyList<Reminder>> ListAsync(Guid conversationId, string? from, string? to, int limit, CancellationToken ct, string state = "open")
     {
         if (limit is < 1 or > 50) throw new ArgumentException("O limite deve estar entre 1 e 50.");
@@ -86,6 +89,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         var changed = true;
         var result = await store.LockedAsync(id, reminder =>
         {
+            if (reminder.IsShopping) throw new ReminderException("shopping_list", ShoppingRefusal);
             if (cancel) { changed = reminder.Status != ReminderStatus.Cancelled; reminder.Cancel(clock.GetUtcNow()); }
             else reminder.Update(text, due, clock.GetUtcNow(), zone, urgent, items);
             return Task.FromResult(reminder);
