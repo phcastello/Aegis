@@ -16,14 +16,17 @@ const visible = computed(() => shown.value.length > 0 || queue.value.length > 0)
 let flushing = false, timer: ReturnType<typeof setInterval> | null = null;
 const refused = (error: unknown) => /até \d+ itens|inválid|não é a lista/i.test(domainError(error, ''));
 async function flush() {
-  if (flushing || !queue.value.length) return; flushing = true;
+  if (flushing || !queue.value.length) return; flushing = true; let again = false;
   try {
-    const before = queue.value.length;
-    queue.value = await flushQueue(queue.value, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }), refused);
+    const sent = [...queue.value], before = sent.length;
+    const left = await flushQueue(sent, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }), refused);
+    queue.value = [...left, ...queue.value.slice(before)]; // ops added while this was sending stay
     saveQueue(queue.value);
-    notice.value = queue.value.length ? 'Sem conexão. Os itens ficam no aparelho e sobem quando a internet voltar.' : null;
-    if (queue.value.length < before) emit('changed');
+    notice.value = left.length ? 'Sem conexão. Os itens ficam no aparelho e sobem quando a internet voltar.' : null;
+    if (left.length < before) emit('changed');
+    again = left.length === 0 && queue.value.length > 0;
   } finally { flushing = false; }
+  if (again) void flush(); // an op added during the send goes now
 }
 function send(op: ShoppingOp) { queue.value = [...queue.value, op]; saveQueue(queue.value); void flush(); }
 function toggle(item: ReminderItem) { send({ action: item.done ? 'untick' : 'tick', item: item.text }); }
