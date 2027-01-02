@@ -27,7 +27,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 | 1 | Feito, Vi e tarefa sem horário | Pronta, neste registro |
 | 2 | Insistência do urgente e volta única do comum | Pronta, neste registro |
 | 3 | Adiar do seu jeito e mudar vários | Pronta, neste registro |
-| 4 | Vários itens em um lembrete | Depois |
+| 4 | Vários itens em um lembrete | Pronta, neste registro |
 | 5 | Repetição anual e vários horários | Depois |
 | 6 | Lugar com tempo e adiar para um lugar | Depois |
 | 7 | Hábito abandonado | Depois |
@@ -121,6 +121,25 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 - **Servidor**: `POST /api/nodes/reminders/{id}/actions` aceita `until` no adiar. Com `until`, `snoozeMinutes` é ignorado. A rota da notificação (com token) não aceita `until`. O adiar com `until` abre ciclo novo, como qualquer adiamento.
 - **Sem internet**, só o adiar de 10 minutos fica guardado no aparelho. Adiar para um horário escolhido pede conexão: "Sem conexão. Tente de novo quando a internet voltar."
 - **Ainda não existe** (entrega 6): "Quando eu chegar em…" no menu e `place` no adiar.
+
+## Entrega 4: vários itens em um lembrete
+
+- **Um lembrete, vários itens.** "Dá sachê pras gatas, estende as roupas e dá uma geral" vira uma tarefa, "Tarefas de casa", com 3 itens. Até 20 itens, de 1 a 80 caracteres.
+- **Marcar um a um.** Na tela, cada item é uma caixa na linha da tarefa. Por voz, "já dei o sachê" marca o item 1 (`reminder_action` com `tick` e `items`). Desmarcar é `untick`. **Marcar o último item fecha a tarefa**, como o Feito. **Feito** na notificação ou na tela fecha a lista toda; **Desfazer** devolve as marcas como estavam.
+- **O aviso cita só o que falta**: "Tarefas de casa: estender as roupas e dar uma geral". É o texto da notificação e da fala, em todos os aplicativos, antigos e novos, sem mudar o pacote da notificação. O texto inteiro tem de caber em 600 caracteres; por isso o servidor recusa, e nunca corta.
+- **Editar.** Trocar a lista mantém a marca dos itens cujo texto não mudou. Lista vazia remove os itens. Mudar só o título mantém a lista. Editar depois de tocar não quebra os botões da notificação já postada.
+- **Séries.** A série guarda só os textos; cada ocorrência nasce com tudo desmarcado. Marcar uma ocorrência não marca a série.
+- **Tela**: o editor de lembrete e o de recorrência ganham "Itens" (um por linha). Sem internet, marcar um item pede conexão: a fila do aparelho guarda só Feito, Vi e Adiar 10 min.
+- **Servidor**: `items` (lista de textos) em `POST` e `PATCH /api/nodes/reminders` e em `/api/nodes/reminder-series`. Campo ausente preserva a lista; `items: []` limpa. `tick` e `untick` só na rota da tela (`POST /api/nodes/reminders/{id}/actions`, com `items` = números a partir de 1), pedem a revisão exata, e a rota da notificação não os aceita. A visão do lembrete traz `items: [{number, text, done}]`; com o Feito, todos saem como feitos sem reescrever a lista.
+- **Ferramentas**: `items` em `reminder_create`, `reminder_update`, `reminder_series_create` e `reminder_series_change`; `tick` e `untick` em `reminder_action` (um lembrete por vez).
+- **Ainda não existe** (entrega 6): `items` na regra por lugar.
+
+## Como foi verificado (entrega 4)
+
+- Servidor: 21 itens, 81 caracteres, item vazio e anúncio acima de 600 recusados, sem criar nada; anúncio com 1, 2 e 3 itens pendentes; notificação entregue com o anúncio; marcar o último fecha e Desfazer mantém as marcas; Feito não reescreve a lista; revisão velha dá conflito; números inválidos e `items` fora de `tick` recusados; edição mantém as marcas; série nasce desmarcada e editar os itens troca os das ocorrências futuras; ferramentas e rota (cliente antigo sem `items` mantém a lista).
+- Tela: teste de navegador com as caixas (`tick` e `untick` com o número) e o editor (itens por linha, 21 itens recusados), mais teste do texto do editor.
+- Rust: `tick` e `untick` não entram na fila sem internet.
+- **Não verificado**: se o modelo separa bem as tarefas de um pedido em itens (exige chamadas pagas). Android e Windows não mudaram: a notificação só traz o texto novo. **Não testado em aparelho.**
 
 ## Como foi verificado (entrega 3)
 
