@@ -461,6 +461,27 @@ button:disabled {
   text-align: center;
 }
 
+.conversation-search {
+  width: 100%;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(157, 177, 230, 0.2));
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.search-hit {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+.search-hit small { color: var(--quiet); font-weight: normal; }
+.search-hit__snippet { color: var(--quiet); font-size: 0.72rem; overflow-wrap: anywhere; }
+.search-hit mark { background: none; color: var(--accent-strong); font-weight: 600; }
+
 .history-retry {
   justify-self: center;
   text-align: center;

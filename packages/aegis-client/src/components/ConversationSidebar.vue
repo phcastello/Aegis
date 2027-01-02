@@ -7,6 +7,8 @@ import ConversationTitle from './ConversationTitle.vue';
 import type { ConversationSummary } from '../types/chat';
 import AegisIdentityCard from './AegisIdentityCard.vue';
 import AegisMark from './AegisMark.vue';
+import { searchConversations } from '../services/aegisApi';
+import { createSearchRunner, hitTitle, minSearchLength, snippetParts, type SearchState } from '../services/conversationSearch';
 
 const props = defineProps<{
   conversations: ConversationSummary[];
@@ -32,7 +34,20 @@ const emit = defineEmits<{
   loadMore: [];
   retryHistory: [];
   openMemoryMap: [];
+  openHit: [conversationId: string, messageId?: string];
 }>();
+
+const query = ref('');
+const search = ref<SearchState>({ status: 'idle', hits: [], message: null });
+const runner = createSearchRunner(searchConversations, state => { search.value = state; });
+watch(query, value => runner.input(value));
+onBeforeUnmount(() => runner.dispose());
+const searching = computed(() => query.value.trim().length >= minSearchLength);
+const searchStatus = computed(() => search.value.status === 'loading' ? 'Buscando…'
+  : search.value.message ?? (search.value.hits.length === 1 ? '1 achado' : `${search.value.hits.length} achados`));
+function hitDate(value: string): string {
+  return new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
 
 const loadMoreSentinel = ref<HTMLElement | null>(null);
 let observer: IntersectionObserver | null = null;
@@ -144,7 +159,20 @@ onBeforeUnmount(() => {
       </svg>
     </button>
 
-    <section class="history-panel" aria-label="Histórico de conversas">
+    <input v-model="query" type="search" class="conversation-search" aria-label="Buscar nas conversas" placeholder="Buscar" maxlength="200" autocomplete="off" :disabled="disabled" />
+
+    <section v-if="searching" class="history-panel" aria-label="Resultados da busca">
+      <p class="history-loading" role="status">{{ searchStatus }}</p>
+      <div class="history-list">
+        <button v-for="(hit, position) in search.hits" :key="`${hit.conversationId}:${hit.messageId ?? position}`" type="button" class="history-item search-hit" :disabled="disabled"
+          @click="emit('openHit', hit.conversationId, hit.messageId ?? undefined)">
+          <strong>{{ hitTitle(hit) }} <small>{{ hitDate(hit.createdAt) }}</small></strong>
+          <span v-if="hit.messageId" class="search-hit__snippet"><template v-for="(part, index) in snippetParts(hit.snippet, hit.marks)" :key="index"><mark v-if="part.mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+        </button>
+      </div>
+    </section>
+
+    <section v-else class="history-panel" aria-label="Histórico de conversas">
       <header class="history-panel__header">
         <div>
           <span>Histórico</span>
