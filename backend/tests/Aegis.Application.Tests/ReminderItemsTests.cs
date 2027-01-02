@@ -106,6 +106,16 @@ public sealed partial class ReminderTaskTests
     }
 
     [Fact]
+    public void AnEditCannotLeaveAListThatOnlyFitsWhileItemsAreTicked()
+    {
+        var now = new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero); var r = new Reminder("Lista", now.AddHours(1), "UTC", null, now);
+        var texts = Enumerable.Range(1, 8).Select(i => new string((char)('a' + i), 70)).ToList(); // 8 x 70 + separators + title is under 600
+        r.SetItems(texts); r.Tick([1, 2, 3], true, now);
+        Assert.Throws<ArgumentException>(() => r.Update(null, null, now, items: [.. texts.Take(7), new string('z', 80), new string('y', 80)])); // fits only while the 3 ticked ones are left out
+        r.Tick([1], false, now); // unticking always fits
+    }
+
+    [Fact]
     public async Task EditingTheListKeepsTheMarksOfItemsWhoseTextDidNotChange()
     {
         using var f = new Fixture(); var r = await WithChores(f); var now = f.Clock.GetUtcNow();

@@ -91,7 +91,7 @@ public sealed class Reminder : AuditableEntity
     private void ReplaceItems(IEnumerable<string> texts, string title)
     {
         var items = ReminderItems.Replace(Items, texts);
-        ValidateText(ReminderItems.Announcement(title, items));
+        ValidateText(ReminderItems.Announcement(title, [.. items.Select(i => i with { Done = false })])); // the longest form, so an untick can never fail
         ItemsJson = ReminderItems.Serialize(items);
     }
     public void SetItems(IEnumerable<string> texts) => ReplaceItems(texts, Text);
