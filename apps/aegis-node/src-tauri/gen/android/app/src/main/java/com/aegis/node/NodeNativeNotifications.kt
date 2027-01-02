@@ -96,6 +96,12 @@ object NodeNativeNotifications {
         if (scope != null) NodeHomeNetwork.enqueue(context, scope, reminder)
         if (scope != null && result.status == "success") NodeSpokenReminder.begin(context, scope, reminder.id)
       }
+      // The widget shows what just rang or arrived before any fetch, so it works with the VPN down.
+      if (result.status == "success") runCatching {
+        val scope = expectedScope ?: NodeNativeSession.read(context)?.nodeId
+        if (scope != null && reminder != null) NodeWidget.onNotified(context, scope, reminder.id, input.getString("body"), reminder.revision, reminder.generation)
+        if (scope != null && conversation != null) NodeWidget.onNotice(context, scope, conversation.conversationId, conversation.messageId, input.getString("title"), input.getString("body"))
+      }
       result
     }
   } catch (error: NotificationPhaseFailure) { NodeNotificationResult("failed", error.diagnostic) }

@@ -1,0 +1,7 @@
+<resources>
+    <string name="widget_description">O que importa agora, e a Aegis a um toque</string>
+    <string name="widget_mic_description">Falar com a Aegis</string>
+    <dimen name="widget_radius">24dp</dimen>
+    <!-- The widget is registered only where the size map exists (Android 12 and newer); values-v31 turns it on. -->
+    <bool name="widget_enabled">false</bool>
+</resources>

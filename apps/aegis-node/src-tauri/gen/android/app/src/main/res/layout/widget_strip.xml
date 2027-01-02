@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 5x1: title 16sp on one line, label and detail together underneath, "+N", Feito, mic. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:gravity="center_vertical"
+  android:background="@drawable/widget_bg" android:paddingStart="12dp" android:paddingEnd="6dp">
+    <FrameLayout android:layout_width="30dp" android:layout_height="30dp" android:background="@drawable/widget_shield_bg">
+      <ImageView android:layout_width="14dp" android:layout_height="18dp" android:layout_gravity="center" android:src="@drawable/ic_widget_shield" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="10dp" android:orientation="vertical">
+      <TextView android:id="@+id/w_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="16sp" android:textStyle="bold" android:textColor="#EEF2FB" android:singleLine="true" android:ellipsize="end" />
+      <TextView android:id="@+id/w_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" android:textColor="#B4C0DA" android:singleLine="true" android:ellipsize="end" />
+    </LinearLayout>
+    <TextView android:id="@+id/w_more" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center_vertical" android:layout_marginEnd="6dp" android:minWidth="32dp" android:gravity="center"
+        android:background="@drawable/widget_pill_ghost" android:paddingStart="10dp" android:paddingEnd="10dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:textSize="12sp" android:textColor="#DCE5FB" android:visibility="gone" />
+    <LinearLayout android:id="@+id/w_done" android:layout_width="wrap_content" android:layout_height="44dp" android:gravity="center" android:visibility="gone" android:layout_marginEnd="8dp">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/widget_pill" android:paddingStart="18dp" android:paddingEnd="18dp" android:paddingTop="8dp" android:paddingBottom="8dp"
+          android:text="Feito" android:textSize="12sp" android:textStyle="bold" android:textColor="#18223A" />
+      </LinearLayout>
+    <FrameLayout android:id="@+id/w_mic" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="@string/widget_mic_description">
+      <FrameLayout android:layout_width="40dp" android:layout_height="40dp" android:layout_gravity="center" android:background="@drawable/widget_mic_bg">
+        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center" android:src="@drawable/ic_widget_mic" android:importantForAccessibility="no" />
+      </FrameLayout>
+    </FrameLayout>
+</LinearLayout>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 16 lets a widget show on the lock screen unless it says no. The owner asked for the home screen only. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="290dp" android:minHeight="110dp" android:minResizeWidth="170dp" android:minResizeHeight="40dp"
+    android:targetCellWidth="5" android:targetCellHeight="2" android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0" android:widgetCategory="home_screen|not_keyguard"
+    android:initialLayout="@layout/widget_wide" android:previewLayout="@layout/widget_preview"
+    android:description="@string/widget_description" />

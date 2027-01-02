@@ -153,10 +153,16 @@ class MainActivity : TauriActivity() {
   }
   private fun openReminder(intent:android.content.Intent?) {
     if (intent == null) return
+    // The widget's microphone when hands-free cannot answer: the open app starts recording, as its own button does.
+    if (intent.getBooleanExtra("widgetVoice", false)) {
+      intent.removeExtra("widgetVoice")
+      currentWebView?.post { currentWebView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('aegis-widget-voice'))", null) }
+    }
     val conversation = NodeConversationNotificationDestination.parse(intent.getStringExtra("conversationId"), intent.getStringExtra("messageId"))
     intent.removeExtra("conversationId")
     intent.removeExtra("messageId")
     if (conversation != null) {
+      NodeWidget.noticeOpened(this, conversation.messageId)
       val prefs = NodeNativeNotifications.prefs(this).edit().putString("pendingConversationOpen", conversation.conversationId)
       if (conversation.messageId == null) prefs.remove("pendingConversationMessageOpen")
       else prefs.putString("pendingConversationMessageOpen", conversation.messageId)
@@ -236,6 +242,7 @@ class MainActivity : TauriActivity() {
     connectivityCallback?.let{try{getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it)}catch(_:Exception){}}
     connectivityCallback=null
     NodeAnswerStatus.view(this,null,null)
+    NodeWidget.requestFetch(this)
     super.onPause()
   }
 

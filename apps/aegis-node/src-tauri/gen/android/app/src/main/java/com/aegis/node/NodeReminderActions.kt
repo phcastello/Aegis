@@ -194,6 +194,8 @@ object NodeReminderActions {
   }
   fun withdraw(context: Context, id: String, generation: Long) { synchronized(NodeNotificationGate.lock) {
     require(UUID.fromString(id).toString()==id && id!="00000000-0000-0000-0000-000000000000" && generation>=0)
+    // The home-screen widget drops what left the shade, whoever answered it: this phone's button, the widget, or another device.
+    NodeWidget.onWithdrawn(context,id,generation)
     Store(context).use { store ->
       val previous=store.readableDatabase.rawQuery("SELECT generation FROM withdrawals WHERE id=?",arrayOf(id)).use { if(it.moveToFirst()) it.getLong(0) else -1L }
       check(store.writableDatabase.insertWithOnConflict("withdrawals",null,ContentValues().apply{put("id",id);put("generation",maxOf(previous,generation));put("expires",System.currentTimeMillis()+TimeUnit.DAYS.toMillis(7))},SQLiteDatabase.CONFLICT_REPLACE)>=0)
@@ -274,7 +276,8 @@ object NodeReminderActions {
     }
     }finally{receiptFlushing.set(false)}
   }
-  fun enqueueUi(context:Context,id:String,body:JSONObject,expectedScope:String):JSONObject {
+  /** [notice] false keeps the "pending action" notification away: the widget taps often and shows the pending count itself. */
+  fun enqueueUi(context:Context,id:String,body:JSONObject,expectedScope:String,notice:Boolean=true):JSONObject {
     synchronized(NodeNotificationGate.lock) {
       require(NodeNativeSession.read(context)?.nodeId==expectedScope)
       bindIdentity(context,expectedScope)
@@ -290,7 +293,7 @@ object NodeReminderActions {
         db.insertOrThrow("actions",null,ContentValues().apply{put("actionId",actionId);put("reminderId",id);put("revision",revision);put("generation",generation);put("action",action);putNull("token");put("created",System.currentTimeMillis())})
         db.setTransactionSuccessful()
       }finally{db.endTransaction()}}
-      withdraw(context,id,generation);pendingNotice(context,action);NodeBackgroundWork.enqueue(context);NodeBackgroundWork.foregroundActions(context)
+      withdraw(context,id,generation);if(notice)pendingNotice(context,action);NodeBackgroundWork.enqueue(context);NodeBackgroundWork.foregroundActions(context)
       return JSONObject().put("pending",true).put("applied",false)
     }
   }
@@ -376,6 +379,7 @@ object NodeReminderActions {
         }
       }
       if(pending(context)==0)NotificationManagerCompat.from(context).cancel("aegis-action-pending",709)
+      if(requests>0)NodeWidget.requestFetch(context)
       return pending(context)>0
     }finally{actionFlushing.set(false)}
   }
@@ -398,7 +402,7 @@ object NodeReminderActions {
         failed++;if(rows.length()<100)rows.put(JSONObject().put("type",cursor.getString(0)).put("ageSeconds",maxOf(0,(now-cursor.getLong(1))/1000)).put("attempts",cursor.getInt(2)).put("lastAttemptAt",if(cursor.isNull(3))JSONObject.NULL else cursor.getLong(3)).put("lastResult",cursor.getString(4)).put("state","failed").put("retryScheduled",false))
       }}
     }
-    return JSONObject().put("pendingActions",pending).put("failedActions",failed).put("actionDiagnostics",rows).put("actionSyncState",when{actionFlushing.get()->"syncing";temporary->"temporarily_unavailable";pending>0->"pending";failed>0->"permanent_failure";else->"idle"})
+    return JSONObject().put("pendingActions",pending).put("failedActions",failed).put("actionDiagnostics",rows).put("widgetFetchesToday",NodeWidget.fetchesToday(context)).put("actionSyncState",when{actionFlushing.get()->"syncing";temporary->"temporarily_unavailable";pending>0->"pending";failed>0->"permanent_failure";else->"idle"})
   }
   private fun pendingNotice(context:Context,action:String) {
     if(!NodeNativeNotifications.granted(context))return
@@ -408,6 +412,8 @@ object NodeReminderActions {
       .setSmallIcon(R.drawable.ic_node_notification).setContentTitle("Aegis · ação pendente").setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
       .setSilent(true).setContentIntent(click).setAutoCancel(true).build())
   }
+  /** Reminders with an answer waiting to be sent: the widget hides them so a fetch cannot bring them back. */
+  fun pendingReminderIds(context: Context): Set<String> = Store(context).use { store -> store.readableDatabase.rawQuery("SELECT reminderId FROM actions",null).use { rows -> buildSet { while(rows.moveToNext()) add(rows.getString(0)) } } }
   fun pending(context: Context): Int = Store(context).use { store -> store.readableDatabase.rawQuery("SELECT COUNT(*) FROM actions",null).use { it.moveToFirst();it.getInt(0) } }
 }
 class NodeReminderActionReceiver : BroadcastReceiver() {

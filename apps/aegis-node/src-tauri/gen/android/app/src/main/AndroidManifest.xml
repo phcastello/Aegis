@@ -95,6 +95,21 @@
         <service android:name=".NodeSpokenReminderService" android:exported="false" android:foregroundServiceType="mediaPlayback" android:stopWithTask="false" />
         <activity android:name=".NodeSpokenReminderActivity" android:exported="false" android:showWhenLocked="true" android:turnScreenOn="true"
           android:excludeFromRecents="true" android:launchMode="singleTask" android:taskAffinity="" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <!-- Home-screen widget (Android 12+ only, by the bool in values-v31). Not exported: only the system and the app's own PendingIntents reach them. -->
+        <receiver android:name=".NodeWidgetProvider" android:exported="false" android:enabled="@bool/widget_enabled" android:label="@string/app_name">
+          <intent-filter>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            <action android:name="android.intent.action.TIME_SET" />
+            <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            <action android:name="android.intent.action.DATE_CHANGED" />
+          </intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/aegis_widget_info" />
+        </receiver>
+        <receiver android:name=".NodeWidgetActionReceiver" android:exported="false" />
+        <activity android:name=".NodeWidgetListActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTask" android:taskAffinity=""
+          android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
+        <activity android:name=".NodeWidgetVoiceActivity" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTask" android:taskAffinity=""
+          android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".NodeMessagingService" android:exported="false">
           <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>

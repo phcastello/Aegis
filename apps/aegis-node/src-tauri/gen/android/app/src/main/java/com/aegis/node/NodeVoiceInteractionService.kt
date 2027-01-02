@@ -46,6 +46,7 @@ class NodeVoiceInteractionService:VoiceInteractionService() {
 
         private val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_USER_PRESENT) NodeWidget.onUnlock(context)
                 if (!active) return
                 if (intent.action == ACTION_STOP) {
                     runtime.configure(false, false)
@@ -214,6 +215,8 @@ class NodeVoiceInteractionService:VoiceInteractionService() {
         return true
     }
     override fun onLaunchVoiceAssistFromKeyguard(){if(ready)showSession(Bundle(),0)}
+    /** The widget's microphone: the same panel the lock-screen assistant gesture opens, listening without the wake word. False while the service is not ready. */
+    internal fun launchFromWidget():Boolean { if(!ready)return false; showSession(Bundle(),0); return true }
     override fun onShutdown(){if(lifecycle.onShutdown())tearDown();super.onShutdown()}
     override fun onDestroy(){if(lifecycle.onDestroy())tearDown();super.onDestroy()}
     private fun tearDown() {
