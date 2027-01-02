@@ -3,9 +3,9 @@
 import { invoke } from '@tauri-apps/api/core';
 export interface RecurrenceRule { frequency: 'daily' | 'weekly' | 'monthly'; interval: number; localTime: string; startDate: string; weekdays?: number[]; monthDay?: number; lastDay?: boolean; untilDate?: string; count?: number }
 export type DeliveryPolicy = 'allEligible' | 'bestAvailable';
-export interface Reminder { reminderId: string; text: string; dueAt: string | null; phase?: string; seenAt?: string | null; doneAt?: string | null; timeZoneId: string; status: string; seriesId: string | null; revision: number; generation: number; deliveryPolicy: DeliveryPolicy; acknowledgedAt?: string | null; openedAt?: string | null; triggeredAt?: string | null }
+export interface Reminder { reminderId: string; text: string; dueAt: string | null; phase?: string; seenAt?: string | null; doneAt?: string | null; urgent?: boolean; returnAt?: string | null; returns?: number; timeZoneId: string; status: string; seriesId: string | null; revision: number; generation: number; deliveryPolicy: DeliveryPolicy; acknowledgedAt?: string | null; openedAt?: string | null; triggeredAt?: string | null }
 export interface ReminderDelivery { reminderId: string; generation: number; nodeId: string | null; status: string; providerAcceptedAt: string | null; postedAt: string | null; withdrawnAt: string | null }
-export interface ReminderSeries { seriesId: string; text: string; timeZoneId: string; rule: RecurrenceRule; status: string; revision: number; deliveryPolicy: DeliveryPolicy; nextDueAt?: string | null }
+export interface ReminderSeries { seriesId: string; text: string; timeZoneId: string; rule: RecurrenceRule; status: string; revision: number; deliveryPolicy: DeliveryPolicy; urgent?: boolean; nextDueAt?: string | null }
 export interface ReminderPage { reminders: Reminder[]; series: ReminderSeries[]; deliveries?: ReminderDelivery[]; hasMoreDeliveries?: boolean; hasMore?: boolean; nextOffset?: number | null; seriesHasMore?: boolean; nextSeriesOffset?: number | null; focusedReminder?: Reminder | null }
 export interface Circle { id: string; latitude: number; longitude: number; radiusMeters: number }
 export interface MonitoringEnvelope { enabled: boolean; revision: number; paddingMeters: number; approvedAt: string | null; approvalRequired: boolean; circles: Circle[] }

@@ -11,6 +11,10 @@ test('geographic dirty state follows saved fields and clears when values are rev
   for(const change of [{text:'Changed'},{placeIds:['one']},{observer:'other'},{transition:'enter'},{repeat:true},{starts:'2026-11-01T08:00'},{ends:'2026-11-10T08:00'}])assert.notEqual(initial,reminderEditorSnapshot({...form,...change}));
   assert.equal(initial,reminderEditorSnapshot(structuredClone(form)));
 });
+test('urgency is a saved field of single and recurring reminders, not of place rules', () => {
+  for (const kind of ['one', 'series']) assert.notEqual(reminderEditorSnapshot({ ...form, kind, urgent: false }), reminderEditorSnapshot({ ...form, kind, urgent: true }));
+  assert.equal(reminderEditorSnapshot({ ...form, urgent: false }), reminderEditorSnapshot({ ...form, urgent: true }));
+});
 test('single and recurring dirty snapshots include editable schedule and delivery fields', () => {
   const one={...form,kind:'one'};
   assert.notEqual(reminderEditorSnapshot(one),reminderEditorSnapshot({...one,due:'2026-10-21T08:00'}));

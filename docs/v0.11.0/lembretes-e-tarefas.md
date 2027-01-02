@@ -25,7 +25,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 | Entrega | O que traz | Situação |
 |---|---|---|
 | 1 | Feito, Vi e tarefa sem horário | Pronta, neste registro |
-| 2 | Insistência do urgente e volta única do comum | Depois |
+| 2 | Insistência do urgente e volta única do comum | Pronta, neste registro |
 | 3 | Adiar do seu jeito e mudar vários | Depois |
 | 4 | Vários itens em um lembrete | Depois |
 | 5 | Repetição anual e vários horários | Depois |
@@ -98,6 +98,28 @@ só a entrega 1 as usa (`SeenAt`, `DoneAt` e o estado do ciclo).
 
 Voltar o servidor para a imagem anterior é seguro nesta entrega: só entram colunas novas.
 
+## Entrega 2: insistência
+
+O que você não responde volta, e só o que não pode esperar insiste.
+
+- **Urgente** (cerveja no freezer, remédio, buscar alguém) volta até 12 vezes: a cada 5 minutos nas 6 primeiras e a cada 15 minutos nas 6 seguintes, duas horas ao todo. Volta também de madrugada. A fala noturna continua exigindo fone.
+- **O resto** volta uma vez, 30 minutos depois. Se isso cair entre 22h e 7h, volta às 7h. O primeiro toque nunca espera o silêncio.
+- **Qualquer resposta encerra**: Feito, Vi, adiar ou cancelar. Se não houver resposta, a tarefa fica aberta e calada, com o selo "Sem resposta".
+- **Quem decide** é a Aegis, ao criar: só marca urgente se você pedir insistência ou se esquecer causar prejuízo em poucas horas. Na dúvida, não marca. Você muda por voz ("agora é urgente") ou no interruptor **Insistir até eu responder**, no lembrete e na série. A tela mostra o selo "Insiste".
+- **Volta de verdade**: o servidor adia a tarefa para o mesmo instante, com um número de apresentação novo. A notificação antiga sai e entra a nova, e a fala segue as regras de sempre (casa, silêncio, fone). Se o celular estava desligado e a entrega falhou, a volta acontece do mesmo jeito.
+- **Resposta sem internet**: um Feito dado no celular antes da volta chega depois com o número antigo. Ele vale, porque a volta faz parte do mesmo ciclo, e encerra a tarefa ao sincronizar. Só um adiamento abre ciclo novo e torna a resposta antiga um conflito.
+- **Série**: quando o aviso de hoje toca pela primeira vez, o de ontem que ficou sem resposta sai da barra e vai para o histórico como "Sem resposta". Isso só acontece quando o de hoje **toca**, não quando é criado. Ocorrência adiada que ainda não tocou fica como está.
+
+Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma notificação nova no lugar da anterior, com OK e Adiar 10 min.
+
+## Como foi verificado (entrega 2)
+
+- Servidor, com relógio falso: 12 voltas nos intervalos certos e parada; 1 volta do comum; 22:30 vira 7h; servidor parado durante a noite; cada resposta encerra; resposta antiga dentro do ciclo vale e depois de um adiamento não; entrega que falhou ainda volta; ligar e desligar o urgente depois do toque; expiração na série só quando a próxima toca.
+- Ferramentas: `urgent` em criar, alterar lembrete e criar série, e a frase do prompt.
+- Tela: teste de navegador com o interruptor, o selo "Insiste" e o selo "Sem resposta".
+- **Não verificado**: se o modelo classifica bem "cerveja no freezer", "remédio", "regar as plantas" e "ligar pro João". Isso exige chamadas pagas ao modelo, que não foram feitas. Só o critério escrito no prompt e na ferramenta foi conferido.
+- Android e Windows não mudaram nesta entrega: a notificação nova de cada volta já substitui a anterior pelo número de apresentação. **Não testado em aparelho.**
+
 ## Como foi verificado (entrega 1)
 
 - Servidor: testes de estado, ciclo, ações, ferramentas de chat e lista, e uma prova em PostgreSQL descartável (a migração, a ordem da lista e a reivindicação do trabalhador).
@@ -108,4 +130,5 @@ Voltar o servidor para a imagem anterior é seguro nesta entrega: só entram col
 ## Limites conhecidos
 
 - Emulador e navegador não provam o funcionamento no celular nem no Windows. O botão **Feito** na notificação real precisa de um teste físico.
-- O aviso de abandono, a insistência e o lugar com tempo ainda não existem.
+- O aviso de abandono e o lugar com tempo ainda não existem.
+- Entre uma volta e a entrega dela, a tarefa aparece como "Agendado" por alguns segundos.

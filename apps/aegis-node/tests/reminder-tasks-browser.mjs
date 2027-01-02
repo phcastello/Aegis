@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
-// v0.11.0 delivery 1 on the real RemindersPanel: Feito, Vi, tasks without a time, sections and undo. Isolated IPC fixture, no backend.
+// v0.11.0 deliveries 1 and 2 on the real RemindersPanel: Feito, Vi, tasks without a time, sections, undo, and insistence (switch, badges). Isolated IPC fixture, no backend.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -21,6 +21,8 @@ window.__calls = []; window.__offline = false;
 const base = { revision: 3, generation: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', seriesId: null };
 const rows = [
   { ...base, reminderId: 'rang', text: 'Tirar a cerveja do freezer', dueAt: '2027-01-02T12:00:00Z', status: 'Triggered', phase: 'rang', triggeredAt: '2027-01-02T12:00:00Z' },
+  { ...base, reminderId: 'loud', text: 'Tomar o remédio', dueAt: '2027-01-02T12:30:00Z', status: 'Triggered', phase: 'rang', triggeredAt: '2027-01-02T12:30:00Z', urgent: true, returns: 3, returnAt: '2027-01-02T12:45:00Z' },
+  { ...base, reminderId: 'silent', text: 'Regar a horta', dueAt: '2027-01-02T10:30:00Z', status: 'Triggered', phase: 'rang', triggeredAt: '2027-01-02T10:30:00Z', urgent: false, returns: 1, returnAt: null },
   { ...base, reminderId: 'seen', text: 'Regar as plantas', dueAt: '2027-01-02T11:00:00Z', status: 'Triggered', phase: 'seen', triggeredAt: '2027-01-02T11:00:00Z', acknowledgedAt: '2027-01-02T11:05:00Z', seenAt: '2027-01-02T11:05:00Z' },
   { ...base, reminderId: 'none', text: 'Pagar o boleto', dueAt: null, status: 'Scheduled', phase: 'untimed' },
   { ...base, reminderId: 'next', text: 'Ligar para o dentista', dueAt: '2027-01-05T12:00:00Z', status: 'Scheduled', phase: 'scheduled' },
@@ -67,11 +69,14 @@ try {
   const titles = await page.locator('h3.settings-group-title').allTextContents();
   assert.deepEqual(titles.filter(title => ['Em aberto', 'Agendados', 'Histórico'].includes(title)), ['Em aberto', 'Agendados']);
   const open = page.locator('[data-section="open"]');
-  assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Regar as plantas', 'Pagar o boleto']);
+  assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Tomar o remédio', 'Regar a horta', 'Regar as plantas', 'Pagar o boleto']);
   assert.equal(await page.locator('[data-section="scheduled"] article').count(), 1);
   assert.equal(await page.getByText('Levar o lixo').count(), 0, 'done tasks are in the history only');
-  const badge = id => page.locator('#reminder-' + id + ' .settings-badge').innerText();
+  const badge = id => page.locator('#reminder-' + id + ' .settings-badge').first().innerText();
   assert.equal((await badge('rang')).trim(), 'Tocou'); assert.equal((await badge('seen')).trim(), 'Vista'); assert.equal((await badge('none')).trim(), 'Sem horário');
+  // Insistence: urgent tasks say so; a task that ran out of returns says it got no answer but stays open.
+  assert.match(await page.locator('#reminder-loud .settings-badge').last().innerText(), /Insiste/); assert.equal(await page.locator('#reminder-rang .settings-badge', { hasText: 'Insiste' }).count(), 0);
+  assert.equal((await badge('silent')).trim(), 'Sem resposta'); assert.equal((await badge('loud')).trim(), 'Tocou');
   assert.match(await page.locator('#reminder-none .settings-row-subtitle').first().innerText(), /Sem horário/);
 
   // Buttons: Feito on every open task, Vi only while it rings, Adiar on rang and seen, never Vi on a seen one.
@@ -116,7 +121,13 @@ try {
   await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.locator('.reminder-editor').waitFor({ state: 'hidden' });
   const created = (await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload;
-  assert.equal(created.text, 'Comprar pilhas'); assert.equal('dueAt' in created, false); assert.equal(created.deliveryPolicy, 'allEligible');
+  assert.equal(created.text, 'Comprar pilhas'); assert.equal('dueAt' in created, false); assert.equal(created.deliveryPolicy, 'allEligible'); assert.equal(created.urgent, false);
+  await page.getByRole('button', { name: 'Novo lembrete', exact: true }).click();
+  await page.locator('.reminder-editor').getByLabel('O que lembrar').fill('Tirar a cerveja do freezer em 20 minutos');
+  await page.locator('.reminder-editor').getByLabel('Insistir até eu responder').check();
+  await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
+  await page.locator('.reminder-editor').waitFor({ state: 'hidden' });
+  assert.equal((await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload.urgent, true);
   assert.deepEqual(pageErrors, []);
   console.log(JSON.stringify({ passed: 1, pageErrors }));
 } finally { await browser?.close(); await server.close(); }
