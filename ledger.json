@@ -4066,12 +4066,12 @@
     }
   ],
   "recommended": {
-    "version": "0.10.0",
-    "versionCode": 10000999,
-    "sha256": "d8d37566ec1aaee38c3fdecb39eebf85d935d99fa2c8c1b43f94352175e0a507"
+    "version": "0.11.0-unstable.2",
+    "versionCode": 11000002,
+    "sha256": "5e7a73da5fcb8f40129abbee1e506210352a2e8c7df3a2f8f3873f8939b5216e"
   },
   "fedoraRecommended": {
-    "version": "0.10.0",
-    "sha256": "5101ff3c10eef2998d7452ed4a0610a7f4ffc5b93d3762291ed96bba1fc50ede"
+    "version": "0.11.0-unstable.2",
+    "sha256": "0eba13b620ac6f9a92b2a71d73a9787e700db65aa0b5c9aae98810fc3ca89825"
   }
 }
