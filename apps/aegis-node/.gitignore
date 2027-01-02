@@ -28,6 +28,7 @@ src-tauri/target/
 src-tauri/gen/schemas/
 .test-build/
 release-assets/
+widget-shots/
 
 # Release signing identities belong outside the repository.
 *.key

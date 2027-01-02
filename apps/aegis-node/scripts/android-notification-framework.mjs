@@ -3,7 +3,7 @@
 // Only a disposable emulator/test APK is supported. This never operates on a physical Node.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {safeAndroidCrashTypes,safeAndroidCrashSummaries} from './android-safe-crash.mjs';
 import {captureLegacyLocation,enableLegacyLocation,restoreLegacyLocation,safeLegacyLocation} from './android-legacy-location.mjs';
@@ -142,6 +142,15 @@ try {
   instrumentation('NodeNotificationFrameworkTest');
   permission(false);
   instrumentation('NodeNotificationPermissionDeniedTest');
+  // The widget exists from Android 12, and its test reads the app's own classes, so only the debug instrumentation APK has it.
+  // Its PNGs are pulled even when it fails; the workflow uploads them for a person to look at.
+  if (buildType === 'debug' && api >= 31) {
+    try { instrumentation('NodeWidgetFrameworkTest'); }
+    finally {
+      try { const shots = resolve(import.meta.dirname, '../widget-shots'); mkdirSync(shots, {recursive:true}); run(['pull', '/sdcard/Android/data/com.aegis.node/files/widget-shots/.', shots], 60000); }
+      catch { console.log('phase=widget_shots reason=unavailable'); }
+    }
+  }
   if (bootstrap) {
     permission(true);
     run(['reverse', 'tcp:18104', 'tcp:18104']);

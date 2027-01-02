@@ -442,6 +442,14 @@ jobs:
           working-directory: apps/aegis-node
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048
           script: node ../../scripts/node-transport-probe/android-native.mjs debug
+      - name: Upload widget screenshots
+        if: ${{ !cancelled() && matrix.api == 35 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Aegis-widget-shots-api${{ matrix.api }}
+          path: apps/aegis-node/widget-shots/*.png
+          if-no-files-found: warn
+          retention-days: 7
       - name: Build minified release APK and instrumentation
         id: release_build
         if: ${{ !cancelled() && steps.debug_test.outcome == 'success' }}
