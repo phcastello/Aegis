@@ -43,9 +43,9 @@ window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
   }
   if (command === 'node_notification_settings') return { granted: true, pushConfigured: true, autostart: false, pendingActions: 0, failedActions: 0, actionDiagnostics: [], actionSyncState: 'idle' };
   if (command === 'node_places') return [{ id: 'home', name: 'Casa', type: 'property', parentId: null, revision: 1, aliases: [], circles: [{ id: 'c', latitude: 0, longitude: 0, radiusMeters: 65 }] }];
-  if (command === 'node_geofences') return [{ id: 'g1', text: 'Comprar pão', placeIds: ['home'], observerNodeId: 'phone', transition: 'enter', repeat: false, status: 'active', syncStatus: 'installed', revision: 1 }];
+  if (command === 'node_geofences') return [{ id: 'g1', text: 'Comprar pão', placeIds: ['home'], observerNodeId: 'phone', transition: 'enter', repeat: false, status: 'active', syncStatus: 'installed', revision: 1 }, { id: 'g2', text: 'Tirar a roupa da máquina', placeIds: ['home'], observerNodeId: 'phone', transition: 'enter', repeat: false, status: 'active', syncStatus: 'installed', revision: 1, delayMinutes: 15, notBefore: '2027-01-02T21:00:00Z', urgent: true, items: ['Roupas', 'Sachê'] }];
   if (command === 'node_location') return { sourceNodeId: null, nodes: [], latest: null };
-  if (command === 'node_list') return [];
+  if (command === 'node_list') return [{ id: 'phone', name: 'Celular', platform: 'android', enabled: true, revokedAt: null }];
   if (command === 'node_status') return { state: 'paired', node: null, error: null };
   throw Error('Unexpected fixture IPC: ' + command);
 } };
@@ -260,7 +260,18 @@ try {
     await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
     for (const id of ['rang', 'loud']) await page.locator('#reminder-' + id).getByLabel(/^Selecionar /).check();
     await page.screenshot({ path: join(shots, name + '-selecionar.png') }); await page.getByRole('button', { name: 'Sair de Selecionar' }).click();
+    // The place editor with the wait and the hour (delivery 6), and the place rule it makes.
+    await page.getByRole('button', { name: 'Por lugar', exact: true }).first().click();
+    await page.locator('.reminder-editor').getByLabel('O que lembrar').fill('Tirar a roupa da máquina');
+    await page.locator('.reminder-editor').locator('select').first().selectOption('enter'); await page.locator('.reminder-editor').getByLabel('Casa', { exact: true }).check();
+    await page.locator('.reminder-editor').getByLabel(/^Esperar/).fill('15');
+    await page.locator('.reminder-editor').getByLabel(/^Esperar/).scrollIntoViewIfNeeded(); await page.screenshot({ path: join(shots, name + '-lugar-editor.png') });
+    await page.locator('.reminder-editor').getByLabel('Insistir até eu responder').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(shots, name + '-lugar-editor-fim.png') });
+    await page.locator('.reminder-editor').getByRole('button', { name: 'Cancelar', exact: true }).click(); await page.getByRole('button', { name: /Descartar/ }).click();
+    await page.locator('#geofence-g2').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(shots, name + '-lugar-lista.png') });
   }
+  // The place rule says what it adds to the plain arrival.
+assert.match(await page.locator('#geofence-g2').innerText(), /Espera 15 min depois de chegar · só depois de \d\d\/\d\d[^\n]* · insiste · 2 itens/i); assert.doesNotMatch(await page.locator('#geofence-g1').innerText(), /Espera|insiste|itens/i);
   // Four controls fit in a row at 360 px without overflowing the card.
   await page.setViewportSize({ width: 360, height: 800 });
   assert.equal(await page.locator('#reminder-rang').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
