@@ -22,3 +22,7 @@
   .update-notice-actions:empty { display: none; }
   .update-notice-actions button { flex: 1 0 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 }
+
+/* Extra time of a repeating reminder: the field and its remove button on one line. */
+.reminder-extra-time { display: flex; align-items: flex-end; gap: 8px; }
+.reminder-extra-time label { flex: 1; min-width: 0; }

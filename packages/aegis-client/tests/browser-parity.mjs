@@ -355,7 +355,7 @@ try {
      await back();await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor();await page.keyboard.press('Escape');await panel.getByRole('alertdialog',{name:'Descartar alterações?'}).waitFor({state:'hidden'});
      assert.equal(await panel.getByLabel('O que lembrar').inputValue(),'Recorrência sintética');
      await panel.getByRole('combobox',{name:/Repetição/}).selectOption('weekly');
-     await panel.getByLabel('Intervalo',{exact:true}).fill('2');
+     await panel.getByLabel(/^A cada quantos/).fill('2');
      await panel.getByLabel('Qua',{exact:true}).check();
      await panel.getByRole('button',{name:'Salvar',exact:true}).click();
      await panel.getByText('Recorrência sintética',{exact:true}).waitFor();

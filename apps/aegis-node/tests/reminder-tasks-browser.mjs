@@ -34,7 +34,8 @@ const rows = [
 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
   args = JSON.parse(JSON.stringify(args ?? {})); window.__calls.push({ command, args });
   if (command === 'node_reminders') {
-    if (args.operation === 'list') return structuredClone({ reminders: rows, series: [{ seriesId: 'daily', text: 'Tomar vitamina', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'daily', interval: 1, localTime: '08:00', startDate: '2026-12-01' }, nextDueAt: '2027-01-03T08:00:00Z' }], hasMore: false, deliveries: [] });
+    if (args.operation === 'list') return structuredClone({ reminders: rows, series: [{ seriesId: 'daily', text: 'Tomar vitamina', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'daily', interval: 1, localTime: '08:00', startDate: '2026-12-01' }, nextDueAt: '2027-01-03T08:00:00Z' },
+    { seriesId: 'pills', text: 'Tomar o remédio', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'yearly', interval: 1, localTime: '08:00', moreTimes: ['14:00', '20:00'], month: 3, monthDay: 12, startDate: '2026-12-01' }, nextDueAt: '2027-03-12T08:00:00Z' }], hasMore: false, deliveries: [] });
     if (args.operation === 'action' && window.__offline) return { pending: true, applied: false };
     if (args.operation === 'action' && args.id === 'silent') return { applied: false, conflict: true };
     return { applied: true, conflict: false };
@@ -61,7 +62,7 @@ try {
   await server.listen(); const address = server.httpServer.address();
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
   const shots = process.env.AEGIS_SHOTS; if (shots) mkdirSync(shots, { recursive: true });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, timezoneId: 'America/Sao_Paulo' });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
   await context.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
   const page = await context.newPage(); await page.clock.setFixedTime(new Date('2027-01-02T22:59:00Z')); // 19:59 in Sao Paulo
    page.setDefaultTimeout(10000); page.on('pageerror', error => pageErrors.push(error.message));
@@ -218,6 +219,29 @@ try {
   await page.getByText('Use até 20 itens, de até 80 caracteres cada.').waitFor();
   await page.locator('.reminder-editor').getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: /Descartar/ }).click();
+  // Yearly repetition and several times of the day in the series editor (delivery 5).
+  const series = () => page.locator('.reminder-editor'); const field = label => series().locator('label').filter({ hasText: new RegExp('^' + label) }).locator('select, input').first();
+  await page.getByRole('button', { name: 'Nova recorrência', exact: true }).click();
+  await series().getByLabel('O que lembrar').fill('Aniversário da vó');
+  await field('Repetição').selectOption('yearly');
+  await field('Mês').selectOption('3'); await field('Dia').fill('12');
+  await series().getByRole('button', { name: 'Adicionar horário' }).click(); await series().getByRole('button', { name: 'Adicionar horário' }).click();
+  await field('Horário 2').fill('14:00'); await field('Horário 3').fill('20:00');
+  if (shots) for (const [name, width, height] of [['celular-360', 360, 800], ['celular-390', 390, 844], ['desktop-1280', 1280, 900]]) {
+    await page.setViewportSize({ width, height }); await field('Horário 3').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(shots, name + '-anual-horarios.png') });
+    await field('Dia').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(shots, name + '-anual-repeticao.png') });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await series().getByRole('button', { name: 'Remover horário' }).last().click();
+  await series().getByRole('button', { name: 'Salvar', exact: true }).click(); await series().waitFor({ state: 'hidden' });
+  assert.deepEqual((await calls()).filter(call => call.args.operation === 'seriesCreate').at(-1).args.payload.rule,
+    { frequency: 'yearly', interval: 1, localTime: '08:00', startDate: (await calls()).filter(call => call.args.operation === 'seriesCreate').at(-1).args.payload.rule.startDate, moreTimes: ['14:00'], month: 3, monthDay: 12 });
+  // A series saved before this delivery has no month: switching it to yearly still offers a month and a day.
+  await page.locator('#series-daily').getByRole('button', { name: /^Editar série/ }).click();
+  await field('Repetição').selectOption('yearly');
+  assert.equal(await field('Mês').inputValue(), '1'); assert.equal(await field('Dia').inputValue(), '1');
+  await series().getByRole('button', { name: 'Cancelar', exact: true }).click(); await page.getByRole('button', { name: /Descartar/ }).click();
   // Screenshots (AEGIS_SHOTS=<folder>) inside the real settings dialog, dark theme, at the widths the owner uses.
   if (shots) { await page.reload(); await page.getByText('Tirar a cerveja do freezer', { exact: true }).waitFor(); }
   if (shots) for (const [name, width, height] of [['celular-360', 360, 800], ['celular-390', 390, 844], ['desktop-1280', 1280, 900]]) {
