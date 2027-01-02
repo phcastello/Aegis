@@ -327,12 +327,20 @@ public sealed class Reminder : AuditableEntity
         if (DueAtUtc == NoDue) NextAttemptAt = DueAtUtc = now;
         Revision++; Touch(now);
     }
-    // "Desfazer": the task comes back open but silent.
+    // "Desfazer": the task comes back open but silent, unless its time has not come yet: then it is scheduled again and rings then.
+    // A place or return wait that existed before "Feito" was cleared by it and is not restored.
     public void Reopen(DateTimeOffset now)
     {
         if (DoneAt is null) throw new ArgumentException("Esta tarefa não está feita.");
-        DoneAt = null; SeenAt = now; AcknowledgedAt ??= now;
-        Revision++; Touch(now);
+        DoneAt = null; Revision++;
+        if (DueAtUtc > now && DueAtUtc != NoDue)
+        {
+            NextAttemptAt = DueAtUtc; DeliveryUntil = DueAtUtc.AddMinutes(10);
+            Generation++; Status = ReminderStatus.Scheduled; TriggeredAt = null; AcknowledgedAt = null; SeenAt = null; OpenedAt = null; Returns = 0;
+            LeaseId = null; LeaseExpiresAt = null; ProcessingStartedAt = null; ObserverPostedAt = null;
+        }
+        else { SeenAt = now; AcknowledgedAt ??= now; }
+        Touch(now);
     }
     public void Open(DateTimeOffset now)
     {
