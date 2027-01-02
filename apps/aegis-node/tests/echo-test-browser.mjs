@@ -209,6 +209,11 @@ try {
     await button('Enviar tudo (2)').tap();
     await page.waitForFunction(() => window.sim.calls.some(c => c.operation === 'echoTestSend'));
     await page.getByText('Nenhuma gravação esperando.', { exact: true }).waitFor();
+    // The upload ends later, on the phone: the screen learns it by itself and never says "sent" for a refused clip.
+    await page.getByText('Esperando conexão ou enviando.', { exact: true }).waitFor();
+    await sim({ sendStatus: 'rejected', waiting: 0 });
+    await page.getByText('O servidor recusou uma das gravações.', { exact: true }).waitFor({ timeout: 8000 });
+    assert.equal(await page.getByText('Tudo enviado', { exact: false }).count(), 0);
     await button('Voltar').tap();
     assert.deepEqual(await page.evaluate(() => window.sim.violations), [], 'the real content security policy refused nothing');
 

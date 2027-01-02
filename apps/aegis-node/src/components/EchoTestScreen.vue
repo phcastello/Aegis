@@ -103,7 +103,9 @@ function leaveWhenHidden(): void { if (document.visibilityState !== 'visible' &&
 
 onMounted(() => {
   void refresh().then(() => { if ((state.value?.kept ?? 0) > 0 || running.value || state.value?.echo) accepted.value = true; });
-  timer = setInterval(() => { if (running.value) void refresh(); }, 250);
+  // While a run is on, often; after "Enviar tudo", every 3 s until the phone says how the upload ended (sent, refused, server full).
+  let ticks = 0;
+  timer = setInterval(() => { ticks++; if (running.value || (state.value?.sendStatus === 'waiting' && ticks % 12 === 0)) void refresh(); }, 250);
   document.addEventListener('visibilitychange', leaveWhenHidden);
 });
 onBeforeUnmount(() => {

@@ -146,6 +146,14 @@ class NodeHandsFreeEchoTestTest {
         assertEquals(again, NodeEchoTest.sessionFor(false, again)) // continuing a paused way keeps the session
     }
 
+    @Test fun theUploadIsNeverCalledSentWhileAClipWaitsOrWasRefused() {
+        assertEquals("sent", NodeEchoTest.sendStatus("sent", 0, 0))
+        assertEquals("waiting", NodeEchoTest.sendStatus("sent", 3, 0)) // one clip went, others have not
+        assertEquals("rejected", NodeEchoTest.sendStatus("sent", 0, 1)) // a later 204 does not hide the gateway's 413
+        assertEquals("rejected", NodeEchoTest.sendStatus("waiting", 2, 1))
+        assertEquals("server_full", NodeEchoTest.sendStatus("server_full", 2, 0))
+    }
+
     @Test fun nothingIsRecordedWithoutTheCollectionTheServerVoiceOrTheMicrophoneAndTheListeningIsAlwaysGivenBack() {
         var phone = Phone(); var e = engine(phone, mutableListOf(), on = false).also { it.run() }
         assertEquals("no_collection", e.reason); assertTrue(phone.opened.isEmpty())

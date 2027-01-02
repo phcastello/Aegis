@@ -79,6 +79,10 @@ internal object NodeEchoTest {
     internal fun sessionFor(startingWay: Boolean, current: String?, fresh: () -> String = { UUID.randomUUID().toString() }) =
         if (startingWay || current == null) fresh() else current
 
+    /** What the screen may say about the upload. The last answer alone is not enough: a later 204 must not hide a refused clip, nor "sent" stand while clips still wait. */
+    internal fun sendStatus(status: String, pending: Int, rejected: Int) =
+        if (rejected > 0) "rejected" else if (status == "sent" && pending > 0) "waiting" else status
+
     fun alive() = run?.thread?.isAlive == true
     fun cancel(why: String) { run?.engine?.cancel(why) }
     fun join() { run?.let { if (it.thread !== Thread.currentThread()) it.thread.join(4000) } }
@@ -90,12 +94,14 @@ internal object NodeEchoTest {
     fun state(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val dataset = NodeWakeDataset.get(context)
+        val queue = dataset.snapshot()
         val out = run?.engine?.progress() ?: JSONObject().put("status", "idle").put("reason", JSONObject.NULL)
         if (!out.has("echo")) EchoWay.of(prefs.getString("way", null))?.let {
             out.put("echo", JSONObject().put("way", it.id).put("stage", prefs.getInt("stages_" + it.id, 0)))
         }
         return out.put("stages", stages(prefs)).put("collection", dataset.epoch != null).put("kept", dataset.kept(true).size)
-            .put("waiting", dataset.snapshot().optInt("pendingEvents")).put("sendStatus", dataset.snapshot().optString("status")).toString()
+            .put("waiting", queue.optInt("pendingEvents"))
+            .put("sendStatus", sendStatus(queue.optString("status"), queue.optInt("pendingEvents"), queue.optInt("rejectedEvents"))).toString()
     }
 
     /** Starts [payload]'s way from its first stage, or continues the paused way (empty payload). */
