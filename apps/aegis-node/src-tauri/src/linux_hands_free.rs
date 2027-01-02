@@ -9,6 +9,7 @@ use crate::{
         claim_skip_outcome, turn_outcome, TurnPath, TurnRecorder, WakeAttempt, WakeHistory,
     },
     linux_voice_audio::{play_cue, Input, Output},
+    windows_wake_dataset::Queue,
     linux_wakeword::{self, Detector},
     windows_voice_backend::{
         Backend, Interruption, Result, SttRoute, TurnInspection, TurnObserver, VoiceTurnRequest,
@@ -55,6 +56,7 @@ struct State {
 struct Shared {
     app: AppHandle,
     dir: PathBuf,
+    wake_queue: Arc<Queue>,
     wake_history: WakeHistory,
     state: Mutex<State>,
     changed: Condvar,
@@ -116,6 +118,7 @@ impl Shared {
 
     fn view(&self) -> Value {
         let installed = linux_wakeword::installed(&self.dir);
+        let wake_sync = self.wake_queue.state();
         let state = self.state.lock().unwrap();
         json!({
             "enabled": state.settings.enabled,
@@ -128,6 +131,7 @@ impl Shared {
             "status": state.status,
             "message": message(state.status),
             "generation": state.generation,
+            "wakeSync": wake_sync,
         })
     }
 }
@@ -141,6 +145,7 @@ impl LinuxHandsFree {
             .unwrap_or_default();
         let shared = Arc::new(Shared {
             app: app.clone(),
+            wake_queue: Queue::start(&dir, app.clone())?,
             dir,
             wake_history: WakeHistory::default(),
             state: Mutex::new(State {
@@ -168,7 +173,13 @@ impl LinuxHandsFree {
         })
     }
 
+    pub(crate) fn wake_queue(&self) -> Arc<Queue> {
+        self.shared.wake_queue.clone()
+    }
+
     pub fn shutdown(&self) {
+        crate::desktop_call_record::shutdown();
+        self.shared.wake_queue.stop();
         {
             let mut state = self.shared.state.lock().unwrap();
             state.exiting = true;
@@ -199,6 +210,14 @@ impl LinuxHandsFree {
         let shared = &self.shared;
         match operation {
             "state" => {}
+            "collectionSync" => {
+                let pairing = if enabled.ok_or("invalid_request")? {
+                    Some(Backend::open(&shared.app, &reqwest::Client::new(), &CancellationToken::new())?.scope_key())
+                } else {
+                    None
+                };
+                shared.wake_queue.configure(pairing)?;
+            }
             "configure" => {
                 let mut state = shared.state.lock().unwrap();
                 if state.importing {

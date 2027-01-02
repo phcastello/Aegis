@@ -71,8 +71,11 @@ mod windows_voice_audio;
 mod windows_voice_backend;
 #[cfg(any(test, all(feature = "native-runtime", any(windows, target_os = "linux"))))]
 mod windows_voice_signal;
-#[cfg(all(feature = "native-runtime", windows))]
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod windows_wake_dataset;
+#[cfg(all(feature = "native-runtime", any(windows, target_os = "linux")))]
+mod desktop_call_record;
 #[cfg(all(feature = "native-runtime", windows))]
 mod windows_wakeword;
 
