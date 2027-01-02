@@ -62,6 +62,17 @@ public sealed class ReminderYearlyAndTimesTests
         Assert.Equal(new[] { "2027-01-04T08:00Z", "2027-01-04T09:00Z", "2027-01-11T08:00Z" }.Select(At), items.Select(i => i.DueAt));
         Assert.Equal(new[] { 1, 2, 3 }, items.Select(i => i.Ordinal));
     }
+    [Fact] public void SeveralTimesFollowTheSeriesZoneAndItsDaylightChange()
+    {
+        var rule = new ReminderRecurrenceRule { Frequency = "daily", StartDate = "2027-03-13", LocalTime = "08:00", MoreTimes = ["02:30"] };
+        var items = new List<RecurrenceInstant>(); var after = At("2027-03-13T00:00Z");
+        while (items.Count < 4 && ReminderCalendar.Next(rule, "America/New_York", after) is { } n) { items.Add(n); after = n.DueAt; }
+        // 13 Mar is EST (UTC-5); 14 Mar 02:30 does not exist and moves to 03:00 EDT (UTC-4), 08:00 is then UTC-4.
+        Assert.Equal(new[] { "2027-03-13T07:30Z", "2027-03-13T13:00Z", "2027-03-14T07:00Z", "2027-03-14T12:00Z" }.Select(At), items.Select(i => i.DueAt));
+        Assert.Equal(new[] { 1, 2, 3, 4 }, items.Select(i => i.Ordinal));
+    }
+    [Fact] public void YearlyUsesTheSeriesZoneDate() =>
+        Assert.Equal(At("2028-03-12T12:00Z"), ReminderCalendar.Next(Yearly("2027-01-01", 3, 12) with { LocalTime = "09:00" }, "America/Sao_Paulo", At("2027-06-01T00:00Z"))!.DueAt);
     [Theory]
     [InlineData("yearly", null, 12, null)]
     [InlineData("yearly", 2, 30, null)]
