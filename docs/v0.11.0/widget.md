@@ -1,4 +1,4 @@
-# Widget da tela inicial do Android (v0.11.0, entrega W1a)
+# Widget da tela inicial do Android (v0.11.0, entregas W1a e W1b)
 
 Um widget só, na tela inicial, que mostra **uma coisa por vez**: a que importa agora.
 Ele troca sozinho, funciona sem internet com a última cópia e tem o microfone sempre
@@ -8,31 +8,46 @@ O visual é o do esboço que você aprovou ("Curti. Entraria no lugar do Spotify
 fundo azul-marinho em degradê, escudo, rótulo colorido com bolinha, título grande,
 botão **Feito**, **+10 min**, a pílula **+2** e o rodapé discreto com o que vem depois.
 
-## O que esta entrega traz (W1a)
+## O que as entregas trazem
 
 | Já está | Fica para depois |
 |---|---|
-| Lembretes (urgente, comum, que não chegou, próximo nas 24 horas) | Viagem e agenda (W1b) |
-| Aviso importante não lido, com toque que abre a conversa | Lista de compras e o mercado (W2) |
+| Lembretes (urgente, comum, que não chegou, próximo nas 24 horas) | Lista de compras e o mercado (W2) |
+| Aviso importante não lido, com toque que abre a conversa | |
 | As 72 frases dela, quando não há nada | |
 | Microfone, os três tamanhos e a cópia sem internet | |
 | A janelinha do **+N** | |
+| **W1b:** a passagem (ônibus, trem ou voo) com saída, plataforma, poltrona e a hora de ir | |
+| **W1b:** compromissos da agenda, uma hora antes | |
 
-A rota, a cópia e a ordem de escolha já têm lugar para viagem, agenda e compras: cada
-uma entra como uma fonte a mais, sem mexer no resto.
+A rota, a cópia e a ordem de escolha já têm lugar para as compras: ela entra como uma
+fonte a mais, sem mexer no resto.
 
 ## O que aparece, em ordem
 
 O celular percorre as faixas de cima para baixo e mostra a primeira que tiver algo.
 
-1. **Agora**: lembrete **urgente** que tocou. Fica aqui até você responder ou até 3 horas depois do primeiro toque.
-2. **Aviso**: o último aviso importante que você ainda não viu. Some quando você abre a conversa ou 6 horas depois.
-3. **Lembrete**: lembrete comum que tocou, ou o urgente que passou das 3 horas. Fica até 12 horas depois do primeiro toque. Se não chegou ao aparelho, o rótulo é **Não chegou**.
-4. **Hoje** ou **Amanhã**: o que vier primeiro nas próximas 24 horas.
-5. **A frase dela**: quando nada acima existe.
+1. **Agora**: lembrete **urgente** que tocou. Fica aqui até você responder ou até 3 horas depois do primeiro toque. No mesmo lugar, depois dele, vem a **Hora de ir** da passagem: do horário de ir (a antecedência guardada no item, 2 horas num ônibus) até 30 minutos depois da partida.
+2. **Compromisso**: da agenda, de 60 minutos antes até 10 minutos depois de começar.
+3. **Dia da viagem**: a passagem de hoje (ônibus, trem ou voo), da meia-noite do dia da partida, no fuso do lugar de saída, até virar **Hora de ir**.
+4. **Aviso**: o último aviso importante que você ainda não viu. Some quando você abre a conversa ou 6 horas depois.
+5. **Lembrete**: lembrete comum que tocou, ou o urgente que passou das 3 horas. Fica até 12 horas depois do primeiro toque. Se não chegou ao aparelho, o rótulo é **Não chegou**.
+6. **Hoje** ou **Amanhã**: o que vier primeiro nas próximas 24 horas (lembrete agendado, compromisso ou item de viagem com hora).
+7. **A frase dela**: quando nada acima existe.
 
-Desempate: entre urgentes, o que tocou primeiro; entre avisos e lembretes já tocados, o
-mais recente; depois o identificador. A tela nunca fica alternando.
+Desempate: o lembrete urgente vem antes da passagem (um toque resolve, e o ônibus continua lá);
+entre passagens, a partida mais cedo; entre compromissos e o resto, a hora mais próxima; entre
+urgentes, o que tocou primeiro; entre avisos e lembretes já tocados, o mais recente; no mesmo
+instante, viagem, agenda, lembrete e aviso, nessa ordem; depois o identificador. A tela nunca fica alternando.
+
+### Um assunto aparece uma vez só
+
+- Os avisos que a viagem cria ("Hora de ir...", "amanhã às...", "saída do hotel") **não viram linha**:
+  fazem parte da passagem. Se o aviso "Hora de ir" tocou e espera resposta, o **Feito** da passagem
+  responde a ele. Depois do Feito a passagem continua na tela, sem botão. Os outros avisos da viagem não dão Feito.
+- Compromisso que o Google criou a partir de um e-mail (`fromGmail`) some se houver um item de viagem guardado a menos de 30 minutos dele.
+- Compromisso e lembrete com o mesmo texto (sem maiúscula, acento e pontuação) e o mesmo minuto: fica o compromisso. Se o lembrete já tocou, fica o lembrete.
+- Evento de dia inteiro, recusado, marcado como livre, aniversário, feriado, cancelado, foco e fora do escritório **nunca aparecem**. O servidor já não os manda.
 
 O "primeiro toque" é guardado no celular. Cada volta do lembrete muda a hora dele no
 servidor, e isso não pode empurrar o lembrete de volta para a frente da fila.
@@ -56,9 +71,16 @@ horas" são sempre iguais, porque vêm da mesma conta.
 | Lembrete comum | LEMBRETE | o texto | "tocou às 09:00" | Feito, +10 min |
 | Lembrete que não chegou | NÃO CHEGOU | o texto | "era às 09:00" | Feito |
 | Aviso | AVISO · 12:04 (lilás) | o título do aviso | o corpo | nenhum; rodapé "Toque para abrir a conversa" |
+| Passagem, hora de ir | HORA DE IR (dourado) | "Ônibus às 14:30" | "Plataforma 7 · Poltrona 12 · Rodoviária do Tietê" | **Feito**, só se o aviso tocou e espera resposta; senão rodapé "Sair até as 12:30" |
+| Passagem, mais cedo no dia | HOJE | "Ônibus às 14:30" | o mesmo | nenhum; rodapé com o segundo da fila |
+| Compromisso | EM 40 MIN | "Dentista" | "15:00 · Rua das Flores, 120" | nenhum; rodapé com o segundo da fila; o toque abre o evento no calendário |
 | Próxima coisa | HOJE ou AMANHÃ | o texto | "Hoje às 20:00" | nenhum; rodapé com o segundo da fila |
 | Frase dela | AEGIS (cinza) | a frase | | nenhum |
 
+- **Passagem:** o nome é "Ônibus" se o título, o lugar ou os detalhes falarem de ônibus ou rodoviária, "Trem" se falarem de trem, "Voo" pelo tipo e, senão, "Saída". Plataforma, portão, poltrona e assento são procurados no lugar e nos detalhes, **nessa ordem**. **O que não estiver guardado não aparece.** Sem nenhum dos quatro, o detalhe é o trajeto ("São Paulo → Campinas"). O lugar vem depois, e "confira" no fim quando o item tem algo a conferir. Código de reserva e dados do e-mail nunca chegam ao celular.
+- A hora da passagem é a **do lugar**. Se o celular está em outro fuso, o título diz "Ônibus às 00:30 (hora do lugar)". O resto segue o celular.
+- **"Em 40 min"** arredonda para baixo e muda de 5 em 5. Nos últimos 5 minutos diz "Já vai começar"; depois do início, "Começou". A hora exata está sempre no detalhe.
+- Tocar na passagem abre o aplicativo (a tela Viagem ainda não tem atalho direto).
 - Lembrete com itens: o detalhe é o que falta ("estender as roupas, dar uma geral").
 - Aviso sem título próprio (o genérico "Aegis") usa a primeira frase do corpo.
 - O rodapé "Depois: **20:00** Água da Kali" mostra o segundo da fila que tem horário. Se for amanhã: "Amanhã, **10:00**: comprar a passagem".
@@ -101,8 +123,8 @@ O que se vê é a cópia, mais o que chegou por notificação, menos o que você
 |---|---|
 | até 2 horas | nada de diferente |
 | de 2 a 24 horas | "atualizado às 14:10", pequeno, no lugar do "Depois" |
-| mais de 24 horas | "sem conexão desde ontem, 14:10". Avisos somem; lembretes continuam, porque a hora deles ainda serve |
-| mais de 72 horas | "Sem conexão desde sexta. Toque para abrir." |
+| mais de 24 horas | "sem conexão desde ontem, 14:10". Avisos somem; lembretes, compromissos e viagem continuam, porque a hora deles ainda serve |
+| mais de 72 horas | só a viagem, com "sem conexão desde sexta"; sem viagem, "Sem conexão desde sexta. Toque para abrir." |
 | cópia com mais de 2 horas e nada para mostrar | "Sem conexão. O que eu sei é das 14:10." **Nunca a frase dela**: pareceria que está tudo em dia |
 
 Um lembrete agendado que passou da hora numa cópia velha mostra "era às 09:00", sem dizer que tocou.
@@ -133,9 +155,21 @@ menos de 80 buscas num dia normal.
 {"now":"...","reminders":[],"shopping":null,"trips":[],"events":[],"eventsAt":null,"notice":null}
 ```
 
-- `reminders`: os abertos que não esperam um lugar, agendados até 36 horas à frente, no máximo 60. Tocados e que falharam primeiro, depois por horário; sem horário por último. Usa o mesmo formato da tela Lembretes.
+- `reminders`: os abertos que não esperam um lugar, agendados até 36 horas à frente, no máximo 60. Tocados e que falharam primeiro, depois por horário; sem horário por último. Usa o mesmo formato da tela Lembretes. Os avisos que uma viagem criou trazem também `tripItemId` (o item) e `tripNotice` (`eve`, `go` ou `out`): é assim que o celular junta o aviso à passagem.
+- `trips`: itens de viagem não cancelados, **com hora**, que começam de 1 hora atrás até 36 horas à frente, no máximo 30: `id`, `kind`, `title`, `place`, `details`, `startsLocal`, `startZone`, `startsAt`, `leadMinutes`, `check`. Sem código de reserva e sem nada do e-mail.
+- `events`: compromissos da agenda no mesmo intervalo, já filtrados (só com hora, aceitos, ocupando a agenda, comuns), no máximo 30: `id`, `title`, `start`, `end`, `location`, `link`, `fromGmail`. A descrição do evento nunca sai. `null` quer dizer que o servidor ainda não tem uma cópia da agenda, ou o Google falhou, e o celular **mantém** os que tinha; lista vazia quer dizer que não há nenhum (inclusive agenda não conectada). `eventsAt` é a hora da cópia.
 - `notice`: a mensagem proativa mais nova, de conversa não lida, das últimas 6 horas, com o mesmo título e corpo da notificação.
-- `shopping`, `trips`, `events` e `eventsAt`: no formato final, mas vazios. W1b e W2 os preenchem.
+- `shopping`: no formato final, mas nulo. W2 o preenche.
+
+### A agenda nunca segura nem martela o Google
+
+O widget não lê o Google. O servidor tem **uma cópia em memória** (`NodeWidgetCalendar`), lida no máximo
+**uma vez a cada 15 minutos**, por uma leitura só, compartilhada por todos os pedidos e feita fora do pedido.
+Um pedido espera no máximo 2 segundos por uma primeira cópia; se ela não vier, responde com `events: null`
+e a cópia chega no pedido seguinte. Depois dos 15 minutos o pedido recebe a cópia que existe **na hora** e a
+leitura nova acontece atrás dele. Se o Google falhar, a cópia velha continua valendo e uma nova tentativa só
+acontece depois de 5 minutos. Agenda não conectada (ou sem autorização) não é falha: a resposta é lista vazia e a
+próxima olhada é daqui a 15 minutos. Uma falha da agenda nunca derruba as outras partes da resposta.
 - Nenhuma migração.
 
 ## O microfone
@@ -161,7 +195,8 @@ nada sobre ela estar olhando. Você não cortou nenhuma. Se quiser cortar, diga 
 
 | Arquivo | O que faz |
 |---|---|
-| `NodeWidgetState.kt` | A escolha, pura: recebe cópia, fila pendente, hora e fuso; devolve a tela, o "+N", as janelas e **o instante da próxima troca**. Cada fonte é um `WidgetSource`; viagem, agenda e compras entram na lista `sources` |
+| `NodeWidgetState.kt` | A escolha, pura: recebe cópia, fila pendente, hora e fuso; devolve a tela, o "+N", as janelas e **o instante da próxima troca**. Cada fonte é um `WidgetSource` na lista `sources` (viagem, agenda, lembretes, avisos; as compras entram aqui) |
+| `NodeWidgetTrips.kt` | As fontes da viagem e da agenda: as faixas da passagem, o detalhe (plataforma, poltrona), a contagem "Em 40 min" e os instantes de troca |
 | `NodeWidgetCopy.kt` | A cópia, as regras que a mudam e o arquivo |
 | `NodeWidgetLines.kt` | As 72 frases |
 | `NodeWidget.kt` | Provedor, alarme, busca, toques e o desenho (`RemoteViews`) |
@@ -192,3 +227,5 @@ Falta, no celular:
 4. Medir um dia: o contador de buscas e o consumo antes e depois.
 5. A frase dela em peso normal (o esboço usa peso normal; aqui ela é pedida por um estilo de fonte, que só se vê no aparelho).
 6. Se você gosta das frases.
+7. A passagem no dia da volta, com VPN fraca e 4G ruim: hora, plataforma e poltrona **sem internet**, e o Feito do aviso "Hora de ir".
+8. Um compromisso de verdade entrando uma hora antes, com a agenda conectada; e, com ela desconectada, nenhum compromisso e nenhum erro.
