@@ -69,6 +69,10 @@ internal object NodeEchoTest {
     /** Her voice is fetched once per process: the three ways read the same words. */
     @Volatile var reading: EchoReading? = null
 
+    /** Starting a way (first time or "Refazer") is a new recording session: the clip ids come from it, and the server refuses an id it already has. */
+    internal fun sessionFor(startingWay: Boolean, current: String?, fresh: () -> String = { UUID.randomUUID().toString() }) =
+        if (startingWay || current == null) fresh() else current
+
     fun alive() = run?.thread?.isAlive == true
     fun cancel(why: String) { run?.engine?.cancel(why) }
     fun join() { run?.let { if (it.thread !== Thread.currentThread()) it.thread.join(4000) } }
@@ -97,11 +101,11 @@ internal object NodeEchoTest {
         if (given.has("way")) {
             val chosen = EchoWay.of(given.optString("way")) ?: return state(context)
             val edit = prefs.edit().putString("way", chosen.id).putInt("stages_" + chosen.id, 0)
-            if (prefs.getString("session", null) == null) edit.putString("session", UUID.randomUUID().toString())
+            edit.putString("session", sessionFor(true, prefs.getString("session", null)))
             edit.apply()
         }
         val way = EchoWay.of(prefs.getString("way", null)) ?: return state(context)
-        val session = prefs.getString("session", null) ?: return state(context)
+        val session = sessionFor(false, prefs.getString("session", null))
         val dataset = NodeWakeDataset.get(context)
         val epoch = dataset.epoch
         val engine = HandsFreeEchoTest(AndroidEchoHost(context, activity), session, way, prefs.getInt("stages_" + way.id, 0),

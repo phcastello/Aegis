@@ -3,6 +3,7 @@ package com.aegis.node
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,6 +119,13 @@ class NodeHandsFreeEchoTestTest {
         assertEquals(listOf(1), stages) // only the alone stretch is done; the phrases start again
         assertTrue(saved.size in 5..6 && saved[0].part == "alone")
         assertEquals("stop", phone.events.last()); assertEquals(1, phone.releases); assertFalse(phone.screenOn)
+    }
+
+    @Test fun aWayStartedAgainGetsANewSessionSoItsClipIdsAreNewAndAContinuationKeepsThem() {
+        val first = NodeEchoTest.sessionFor(true, null); val again = NodeEchoTest.sessionFor(true, first)
+        assertNotEquals(first, again)
+        assertNotEquals(HandsFreeEchoTest.clipId(first, "speaker_own", "alone", 0), HandsFreeEchoTest.clipId(again, "speaker_own", "alone", 0))
+        assertEquals(again, NodeEchoTest.sessionFor(false, again)) // continuing a paused way keeps the session
     }
 
     @Test fun nothingIsRecordedWithoutTheCollectionTheServerVoiceOrTheMicrophoneAndTheListeningIsAlwaysGivenBack() {
