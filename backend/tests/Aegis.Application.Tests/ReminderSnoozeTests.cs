@@ -59,6 +59,17 @@ public sealed partial class ReminderTaskTests
     }
 
     [Fact]
+    public async Task RetryingAnAppliedSnoozeAfterItsMomentPassedReplaysTheReceipt()
+    {
+        using var f = new Fixture(); var now = f.Clock.GetUtcNow(); var r = await f.Create(); r.BeginTrigger(now); await f.Db.SaveChangesAsync();
+        var ask = new ReminderActionRequest(Guid.NewGuid(), r.Revision, r.Generation, "snooze", 10, now.AddMinutes(5));
+        Assert.True((await f.Actions.ApplyAsync(r.Id, ask, default)).Applied);
+        f.Clock.Advance(TimeSpan.FromMinutes(6));
+        var again = await f.Actions.ApplyAsync(r.Id, ask, default);
+        Assert.True(again.Replayed); Assert.True(again.Applied);
+    }
+
+    [Fact]
     public async Task TheToolTakesExactlyOneOfMinutesAndUntilAndManyIdsAtOnce()
     {
         using var f = new Fixture(); var context = new ToolExecutionContext(f.Conversation, Guid.NewGuid(), "adia");

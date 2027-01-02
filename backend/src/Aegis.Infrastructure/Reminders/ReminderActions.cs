@@ -39,7 +39,6 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
     {
         // Revision 0 is only sent by the chat tool, which answers about the row as it is now.
         if (request.ExpectedRevision == 0) request = request with { ExpectedRevision = reminder.Revision, Generation = reminder.Generation };
-        if (request.Until is { } asked && (asked <= clock.GetUtcNow() || asked > clock.GetUtcNow().AddDays(366))) throw new ArgumentException("Horário de adiamento inválido.");
         var old = await db.Set<ReminderActionReceipt>().AsNoTracking().SingleOrDefaultAsync(a => a.Id == request.ActionId, ct);
         if (old is not null)
         {
@@ -47,6 +46,8 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
                 throw new ReminderException("action_id_conflict", "Identificador de ação já utilizado com outros parâmetros.");
             return new ReminderActionResult(old.Applied, true, !old.Applied, JsonSerializer.Deserialize<JsonElement>(old.ResponseJson));
         }
+        // A retry of a snooze that already applied is answered from the receipt above, even if the moment has passed since.
+        if (request.Until is { } asked && (asked <= clock.GetUtcNow() || asked > clock.GetUtcNow().AddDays(366))) throw new ArgumentException("Horário de adiamento inválido.");
         var valid = Accepts(reminder, request);
         if (valid)
         {
