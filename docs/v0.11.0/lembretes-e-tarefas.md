@@ -215,6 +215,21 @@ Hoje, quando o Android avisa uma chegada sem posição e a última posição tem
 - Kotlin: a regra quieta cria o evento sem postar nada e continua armada. Rust: adiar com lugar não vai para a fila sem internet. Tela: caixas de espera e horário, menu "Quando eu chegar" e rótulo "Esperando: chegar em Casa" (navegador).
 - **Não testado em aparelho**: chegar e ficar; chegar, sair antes e voltar. O caminho real do Android (evento nativo, manifesto com versão 2, rearme ao sair) só foi verificado por leitura e por testes de lógica.
 - **Não verificado**: o modelo pedir `delayMinutes`, `notBefore` e `place` sozinho (exige chamadas pagas).
+## Entrega 7: hábito abandonado
+
+- **Quando pergunta.** Logo depois do primeiro toque de uma ocorrência de série, o servidor conta os toques da série desde o último respondido com **Feito** (ou com um OK de antes da v0.11.0). Só **Vi** não conta como resposta, e a ocorrência que foi trocada pela do dia seguinte ("Sem resposta") conta como sem Feito. O que você cancelou não conta. Se são **5 ou mais** e o mais antigo tocou há **5 dias ou mais**, ela pergunta, uma vez, no chat: `"Remédio" está há dias sem Feito. Pauso?`. A frase é fixa, sem modelo, e chega como aviso proativo.
+- **Cinco toques em dois dias** (série de 3 por dia) não perguntam. Série pausada ou cancelada não pergunta.
+- **Não repete.** O servidor grava o carimbo `HabitAskedAt` na série na mesma transação da mensagem, então a 6ª vez, outro reinício ou outro toque ficam em silêncio. Um **Feito** em qualquer ocorrência da série limpa o carimbo; só um novo abandono pergunta de novo.
+- **"Sim"** usa as ferramentas que já existem (`reminder_series_list` e `reminder_series_change`) para pausar.
+- **Tela**: enquanto o carimbo está gravado e a série está ativa, o cartão da série mostra a mesma frase com o botão **Pausar** ao lado. O campo `habitAskedAt` vem na lista de séries.
+- **Sem migração.** A coluna `HabitAskedAt` nasceu na entrega 1.
+- **Se a pergunta falhar**, o toque já entregue não é desfeito; a pergunta é tentada de novo no próximo primeiro toque.
+
+### Como foi verificado (entrega 7)
+
+- Servidor (`ReminderHabitTests`, 9 testes): 4 toques não perguntam; 5 em 5 dias perguntam uma vez e o 6º fica em silêncio; 5 toques em 2 dias não perguntam; Feito no meio zera a contagem; OK antigo conta como resposta e só Vi não; cancelado por você não conta; série pausada não pergunta; Feito limpa o carimbo e um novo abandono pergunta de novo; o primeiro toque pelo processador real pergunta e um segundo passo não repete. Desligados o limpar do carimbo e o "expirado conta", dois testes falham.
+- Tela: `tests/reminder-tasks-browser.mjs` confere a frase e o botão Pausar só na série com carimbo.
+- **Não verificado**: a pergunta chegando no celular e na voz em aparelho real.
 
 ## Entrega 8: responder na notificação do Fedora
 
@@ -241,4 +256,5 @@ Hoje, quando o Android avisa uma chegada sem posição e a última posição tem
 - Emulador e navegador não provam o funcionamento no celular nem no Windows. O botão **Feito** na notificação real precisa de um teste físico.
 - O aviso de abandono ainda não existe.
 - **Lugar com tempo: falta o teste no celular.** Chegar e ficar; chegar, sair antes e voltar. Emulador não prova isso.
+- O lugar com tempo ainda não existe.
 - Entre uma volta e a entrega dela, a tarefa aparece como "Agendado" por alguns segundos.
