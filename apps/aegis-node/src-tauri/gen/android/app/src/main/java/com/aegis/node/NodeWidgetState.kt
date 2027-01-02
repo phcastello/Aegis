@@ -12,7 +12,13 @@ internal data class WidgetItem(val text: String, val done: Boolean)
 internal data class WidgetReminder(
   val id: String, val text: String, val dueAt: Long?, val phase: String, val urgent: Boolean,
   val revision: Long, val generation: Long, val triggeredAt: Long?, val returns: Int, val items: List<WidgetItem>,
+  /** Set when the reminder is a notice a trip made ("Hora de ir..."): it is part of the trip card, never a line of its own. */
+  val tripItemId: String? = null, val tripNotice: String? = null,
 )
+/** A trip item with an hour, as the server sent it. [zone] is the place's own: the hour shown is that place's wall clock. */
+internal data class WidgetTrip(val id: String, val kind: String, val title: String, val place: String?, val details: String?, val startsAt: Long, val zone: String, val leadMinutes: Int, val check: String?)
+/** A timed appointment that may stand alone. [link] is already checked: https on a google.com host, or null. */
+internal data class WidgetEvent(val id: String, val title: String, val start: Long, val location: String?, val link: String?, val fromGmail: Boolean)
 internal data class WidgetNotice(val conversationId: String, val messageId: String?, val title: String, val body: String, val at: Long) {
   /** What "he opened it" is remembered by: a push may carry no message id, and then the conversation stands for it. */
   val key: String get() = messageId ?: conversationId
@@ -27,6 +33,9 @@ internal data class WidgetCopy(
   val seenNotices: Set<String> = emptySet(),
   /** Last change made by a notification or a tap: a fetch that started before it is stale. */
   val localChangeAt: Long = 0,
+  val trips: List<WidgetTrip> = emptyList(),
+  /** Kept when a fetch could not read the calendar (the server says null): the phone then shows the ones it had. */
+  val events: List<WidgetEvent> = emptyList(),
 )
 
 internal enum class WidgetTone { GOLD, ACCENT, GREEN, VIOLET, GRAY }
@@ -34,6 +43,8 @@ internal sealed interface WidgetTap {
   object App : WidgetTap
   data class Reminder(val id: String) : WidgetTap
   data class Conversation(val conversationId: String, val messageId: String?) : WidgetTap
+  /** The event in the calendar app; the address was checked when the copy was read. */
+  data class Link(val url: String) : WidgetTap
 }
 /** What one tap on "Feito" (or "+10 min") acts on: always the thing that was drawn. */
 internal data class WidgetAnswer(val id: String, val revision: Long, val generation: Long)
@@ -43,6 +54,10 @@ internal data class WidgetRow(val title: String, val detail: String, val answer:
 internal data class WidgetCandidate(
   val band: Int, val order: Long, val kind: Int, val id: String, val clock: Long?, val label: String, val tone: WidgetTone,
   val title: String, val detail: String, val hint: String? = null, val answer: WidgetAnswer? = null, val snooze: Boolean = false, val tap: WidgetTap = WidgetTap.App,
+  /** A footer of its own ("Sair até as 12:30"), and the short name used when this is the "Depois" of another screen. */
+  val footer: WidgetFooter? = null, val short: String? = null,
+  /** Same text at the same minute: an appointment and a reminder about it are one thing. */
+  val twin: String? = null,
 )
 
 internal data class WidgetScreen(
@@ -84,7 +99,7 @@ internal object NodeWidgetState {
 
   fun hhmm(t: Long, zone: ZoneId): String = hour.format(Instant.ofEpochMilli(t).atZone(zone))
 
-  val sources: List<WidgetSource> = listOf(WidgetReminderSource, WidgetNoticeSource)
+  val sources: List<WidgetSource> = listOf(WidgetTripSource, WidgetEventSource, WidgetReminderSource, WidgetNoticeSource)
 
   private fun order(a: WidgetCandidate, b: WidgetCandidate): Int =
     compareValuesBy(a, b, { it.band }, { it.order }, { it.kind }, { it.id })
@@ -95,9 +110,11 @@ internal object NodeWidgetState {
     val c = WidgetContext(now, zone, copy, pending)
     val boundaries = listOf(copy.fetchedAt + FRESH_MS, copy.fetchedAt + OFFLINE_MS, copy.fetchedAt + ONLY_TRIPS_MS, c.nextMidnight())
     val transitions = boundaries + sources.flatMap { it.transitions(c) }
-    if (c.age > ONLY_TRIPS_MS)
+    // Past 72 hours only the trip is still worth showing: its hour does not depend on anything that changed since.
+    val all = withoutTwins(sources.flatMap { it.candidates(c) }.filter { c.age <= ONLY_TRIPS_MS || it.kind == WidgetTripSource.KIND }
+      .filter { !(c.age > OFFLINE_MS && it.band == 5 && it.kind == WidgetNoticeSource.KIND) }).sortedWith(::order)
+    if (c.age > ONLY_TRIPS_MS && all.isEmpty())
       return message("old", "Sem conexão desde ${since(c)}. Toque para abrir.", "", now, zone, transitions)
-    val all = sources.flatMap { it.candidates(c) }.filter { !(c.age > OFFLINE_MS && it.band == 5 && it.kind == WidgetNoticeSource.KIND) }.sortedWith(::order)
     val untimed = untimedRows(c)
     val main = all.firstOrNull()
     val staleText = when { c.age > OFFLINE_MS -> "sem conexão desde ${since(c)}"; c.age > FRESH_MS -> "atualizado às ${c.clock(copy.fetchedAt)}"; else -> null }
@@ -111,7 +128,7 @@ internal object NodeWidgetState {
     }
     // "Depois": the next thing with a time of its own (bands 3, 4 and 6), never a notice or a reminder that already rang.
     val next = others.firstOrNull { it.clock != null && it.band in setOf(3, 4, 6) }
-    val footer = if (main.answer != null || main.hint != null || next == null) null else footerOf(c, next)
+    val footer = main.footer ?: if (main.answer != null || main.hint != null || next == null) null else footerOf(c, next)
     return WidgetScreen(
       key = "${main.kind}:${main.id}:${main.answer?.generation}", label = main.label, tone = main.tone, title = main.title, detail = main.detail,
       hint = main.hint, footer = if (staleText != null) null else footer, stale = staleText, answer = main.answer, snooze = main.snooze,
@@ -122,8 +139,22 @@ internal object NodeWidgetState {
 
   private fun footerOf(c: WidgetContext, next: WidgetCandidate): WidgetFooter {
     val tomorrow = c.dayOf(next.clock!!) != c.dayOf(c.now)
-    return if (tomorrow) WidgetFooter("Amanhã, ", c.clock(next.clock), ": ${next.title}") else WidgetFooter("Depois: ", c.clock(next.clock), " ${next.title}")
+    val name = next.short ?: next.title
+    return if (tomorrow) WidgetFooter("Amanhã, ", c.clock(next.clock), ": $name") else WidgetFooter("Depois: ", c.clock(next.clock), " $name")
   }
+
+  /** One thing shows once: an appointment and a reminder with the same text at the same minute. The reminder that already rang wins; otherwise the appointment. */
+  private fun withoutTwins(all: List<WidgetCandidate>): List<WidgetCandidate> {
+    val drop = all.filter { it.twin != null }.groupBy { it.twin }.values.flatMap { group ->
+      val events = group.filter { it.kind == WidgetEventSource.KIND }; val reminders = group.filter { it.kind == WidgetReminderSource.KIND_REMINDER }
+      if (events.isEmpty() || reminders.isEmpty()) emptyList() else if (reminders.any { it.band < 6 }) events else reminders
+    }.toSet()
+    return all.filter { it !in drop }
+  }
+
+  /** The text without case, accents or punctuation: what "the same text" means. */
+  fun plain(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase(pt).replace(Regex("[^a-z0-9]+"), " ").trim()
+  fun twin(text: String, at: Long): String = "${plain(text)}@${at / 60_000L}"
 
   private fun message(key: String, title: String, detail: String, now: Long, zone: ZoneId, transitions: List<Long>, untimed: List<WidgetRow> = emptyList()) =
     WidgetScreen("msg:$key", "Aegis", WidgetTone.GRAY, title, detail, untimed = untimed, nextChangeAt = future(now, transitions))
@@ -139,7 +170,7 @@ internal object NodeWidgetState {
 
   /** Tasks with no time and the ones he only saw: never alone on the widget, always in the small window. */
   private fun untimedRows(c: WidgetContext): List<WidgetRow> = c.copy.reminders
-    .filter { (it.phase == "untimed" || it.phase == "seen") && !c.hidden(it.id, it.generation) }
+    .filter { (it.phase == "untimed" || it.phase == "seen") && it.tripItemId == null && !c.hidden(it.id, it.generation) }
     .take(MAX_UNTIMED).map { WidgetRow(it.text, missing(it) ?: "", WidgetAnswer(it.id, it.revision, it.generation), WidgetTap.Reminder(it.id)) }
 
   /** "estender as roupas e dar uma geral": what is still missing of an item list. */
@@ -147,8 +178,9 @@ internal object NodeWidgetState {
 }
 
 internal object WidgetReminderSource : WidgetSource {
+  private fun twin(r: WidgetReminder): String? = r.dueAt?.let { NodeWidgetState.twin(r.text, it) }
   private fun rang(c: WidgetContext, r: WidgetReminder): Long = c.copy.firstRang[r.id] ?: r.triggeredAt ?: c.copy.fetchedAt
-  override fun candidates(c: WidgetContext): List<WidgetCandidate> = c.copy.reminders.filter { !c.hidden(it.id, it.generation) }.mapNotNull { r ->
+  override fun candidates(c: WidgetContext): List<WidgetCandidate> = c.copy.reminders.filter { it.tripItemId == null && !c.hidden(it.id, it.generation) }.mapNotNull { r ->
     val tap = WidgetTap.Reminder(r.id); val answer = WidgetAnswer(r.id, r.revision, r.generation)
     when (r.phase) {
       "rang", "failed" -> {
@@ -162,7 +194,7 @@ internal object WidgetReminderSource : WidgetSource {
         }
         WidgetCandidate(if (urgent) 1 else 5, if (urgent) at else -at, KIND_REMINDER, r.id, at,
           if (urgent) "Agora" else if (r.phase == "failed") "Não chegou" else "Lembrete", if (urgent) WidgetTone.GOLD else WidgetTone.ACCENT,
-          r.text, detail, answer = answer, snooze = r.phase == "rang", tap = tap)
+          r.text, detail, answer = answer, snooze = r.phase == "rang", tap = tap, twin = twin(r))
       }
       "scheduled" -> {
         val due = r.dueAt ?: return@mapNotNull null
@@ -170,10 +202,10 @@ internal object WidgetReminderSource : WidgetSource {
           if (due > c.now + NodeWidgetState.AHEAD_MS) return@mapNotNull null
           val today = c.dayOf(due) == c.dayOf(c.now)
           WidgetCandidate(6, due, KIND_REMINDER, r.id, due, if (today) "Hoje" else "Amanhã", WidgetTone.ACCENT, r.text,
-            "${if (today) "Hoje" else "Amanhã"} às ${c.clock(due)}", tap = tap)
+            "${if (today) "Hoje" else "Amanhã"} às ${c.clock(due)}", tap = tap, twin = twin(r))
         } else if (c.now < due + NodeWidgetState.ORDINARY_MS) {
           // The copy is old and the time passed: it may have rung, and nobody here knows. Say only the hour.
-          WidgetCandidate(5, -due, KIND_REMINDER, r.id, due, "Lembrete", WidgetTone.ACCENT, r.text, NodeWidgetState.missing(r) ?: "era às ${c.clock(due)}", answer = answer, tap = tap)
+          WidgetCandidate(5, -due, KIND_REMINDER, r.id, due, "Lembrete", WidgetTone.ACCENT, r.text, NodeWidgetState.missing(r) ?: "era às ${c.clock(due)}", answer = answer, tap = tap, twin = twin(r))
         } else null
       }
       else -> null

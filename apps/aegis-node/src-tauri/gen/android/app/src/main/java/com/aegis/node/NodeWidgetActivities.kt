@@ -52,6 +52,10 @@ class NodeWidgetListActivity : Activity() {
           })
         }
         line.setOnClickListener {
+          (row.tap as? WidgetTap.Link)?.let { link ->
+            try { startActivity(NodeWidgetView.viewIntent(link.url)) } catch (_: android.content.ActivityNotFoundException) { /* nothing opens it here */ }
+            finish(); return@setOnClickListener
+          }
           val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
           (row.tap as? WidgetTap.Reminder)?.let { open.putExtra("reminderId", it.id) }
           (row.tap as? WidgetTap.Conversation)?.let { open.putExtra("conversationId", it.conversationId); it.messageId?.let { m -> open.putExtra("messageId", m) } }

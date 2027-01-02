@@ -232,10 +232,14 @@ internal object NodeWidgetView {
     return parts.joinToString(" · ").ifBlank { s.label }
   }
 
+  /** An appointment in the calendar app. The address was checked when the copy was read; a phone with nothing to open it simply does nothing. */
+  internal fun viewIntent(url: String): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
   private fun open(c: Context, tap: WidgetTap): PendingIntent {
+    if (tap is WidgetTap.Link) return PendingIntent.getActivity(c, 0, viewIntent(tap.url), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val intent = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     when (tap) {
-      is WidgetTap.App -> intent.setAction("com.aegis.node.widget.open")
+      is WidgetTap.App, is WidgetTap.Link -> intent.setAction("com.aegis.node.widget.open")
       is WidgetTap.Reminder -> intent.setAction("com.aegis.node.open.${tap.id}").putExtra("reminderId", tap.id)
       is WidgetTap.Conversation -> { intent.setAction("com.aegis.node.conversation.widget.${tap.messageId ?: tap.conversationId}").putExtra("conversationId", tap.conversationId); tap.messageId?.let { intent.putExtra("messageId", it) } }
     }

@@ -8,6 +8,7 @@ import java.time.Instant
 internal object NodeWidgetCopyRules {
   const val MAX_BYTES = 262_144
   private const val MAX_TEXT = 600
+  private const val MAX_LIST = 30
 
   /** Unknown or broken input is refused whole: the copy the widget already has stays. */
   fun parse(nodeId: String, response: JSONObject, now: Long, previous: WidgetCopy?): WidgetCopy {
@@ -15,16 +16,39 @@ internal object NodeWidgetCopyRules {
     val notice = response.optJSONObject("notice")?.let { n ->
       WidgetNotice(n.getString("conversationId"), n.optString("messageId").ifEmpty { null }, n.getString("title").take(120), n.getString("body").take(MAX_TEXT), instant(n.getString("at")))
     }
+    val trips = response.optJSONArray("trips")?.let { list -> (0 until minOf(list.length(), MAX_LIST)).map { trip(list.getJSONObject(it)) } }.orEmpty()
+    // null (or missing) means the server could not read the calendar this time: the phone keeps the appointments it had.
+    val events = if (response.isNull("events")) previous?.events.orEmpty()
+      else response.getJSONArray("events").let { list -> (0 until minOf(list.length(), MAX_LIST)).map { event(list.getJSONObject(it)) } }
     val firstRang = reminders.filter { it.phase == "rang" || it.phase == "failed" }
       .associate { it.id to (previous?.firstRang?.get(it.id) ?: it.triggeredAt ?: now) }
-    return WidgetCopy(nodeId, now, reminders, notice, firstRang, previous?.answered.orEmpty(), previous?.seenNotices.orEmpty(), previous?.localChangeAt ?: 0)
+    return WidgetCopy(nodeId, now, reminders, notice, firstRang, previous?.answered.orEmpty(), previous?.seenNotices.orEmpty(), previous?.localChangeAt ?: 0, trips, events)
   }
 
   private fun reminder(o: JSONObject): WidgetReminder {
     val id = o.getString("reminderId"); require(java.util.UUID.fromString(id).toString() == id)
     val items = o.optJSONArray("items")?.let { l -> (0 until l.length()).map { l.getJSONObject(it).let { i -> WidgetItem(i.getString("text").take(MAX_TEXT), i.getBoolean("done")) } } }.orEmpty()
     return WidgetReminder(id, o.getString("text").take(MAX_TEXT), if (o.isNull("dueAt")) null else instant(o.getString("dueAt")), o.getString("phase"), o.optBoolean("urgent"),
-      o.getLong("revision"), o.getLong("generation"), if (o.isNull("triggeredAt")) null else instant(o.getString("triggeredAt")), o.optInt("returns"), items)
+      o.getLong("revision"), o.getLong("generation"), if (o.isNull("triggeredAt")) null else instant(o.getString("triggeredAt")), o.optInt("returns"), items,
+      text(o, "tripItemId", 36)?.also { require(java.util.UUID.fromString(it).toString() == it) }, text(o, "tripNotice", 8))
+  }
+
+  /** A text that may be JSON null (org.json on Android would turn null into the word "null"). */
+  private fun text(o: JSONObject, key: String, max: Int): String? = if (o.isNull(key)) null else o.getString(key).take(max).ifBlank { null }
+
+  private fun trip(o: JSONObject): WidgetTrip {
+    val id = o.getString("id"); require(java.util.UUID.fromString(id).toString() == id)
+    val zone = o.getString("startZone"); java.time.ZoneId.of(zone)
+    return WidgetTrip(id, o.getString("kind").take(12), o.getString("title").take(120), text(o, "place", 300), text(o, "details", 300), instant(o.getString("startsAt")), zone,
+      o.optInt("leadMinutes").coerceIn(0, 1440), text(o, "check", 120))
+  }
+
+  private fun event(o: JSONObject): WidgetEvent =
+    WidgetEvent(o.getString("id").take(200), o.getString("title").take(120), instant(o.getString("start")), text(o, "location", 120), safeLink(text(o, "link", 600)), o.optBoolean("fromGmail"))
+
+  /** Tapping an appointment opens it in the calendar: only an https address on google.com leaves the app. */
+  fun safeLink(url: String?): String? = url?.takeIf { it.startsWith("https://") }?.takeIf {
+    runCatching { java.net.URI(it).host }.getOrNull()?.let { h -> h == "google.com" || h.endsWith(".google.com") } == true
   }
 
   private fun instant(text: String): Long = Instant.parse(text).toEpochMilli()
@@ -46,7 +70,7 @@ internal object NodeWidgetCopyRules {
     val base = copy?.takeIf { it.nodeId == nodeId } ?: WidgetCopy(nodeId, now, emptyList(), null)
     val known = base.reminders.firstOrNull { it.id == id }
     val clean = text.removePrefix("Lembrete: ").take(MAX_TEXT)
-    val entry = WidgetReminder(id, known?.text ?: clean, known?.dueAt, "rang", known?.urgent ?: false, revision, generation, now, known?.returns ?: 0, known?.items.orEmpty())
+    val entry = WidgetReminder(id, known?.text ?: clean, known?.dueAt, "rang", known?.urgent ?: false, revision, generation, now, known?.returns ?: 0, known?.items.orEmpty(), known?.tripItemId, known?.tripNotice)
     val answered = base.answered.filterValues { it.generation >= generation }.filterKeys { it != id || (base.answered[id]?.generation ?: 0) >= generation }
     return base.copy(reminders = base.reminders.filter { it.id != id } + entry, firstRang = base.firstRang + (id to (base.firstRang[id] ?: now)), answered = answered, localChangeAt = now)
   }
@@ -69,7 +93,15 @@ internal object NodeWidgetCopyRules {
     .put("reminders", JSONArray(c.reminders.map { r ->
       JSONObject().put("id", r.id).put("text", r.text).put("dueAt", r.dueAt ?: JSONObject.NULL).put("phase", r.phase).put("urgent", r.urgent).put("revision", r.revision)
         .put("generation", r.generation).put("triggeredAt", r.triggeredAt ?: JSONObject.NULL).put("returns", r.returns)
+        .put("tripItemId", r.tripItemId ?: JSONObject.NULL).put("tripNotice", r.tripNotice ?: JSONObject.NULL)
         .put("items", JSONArray(r.items.map { JSONObject().put("text", it.text).put("done", it.done) }))
+    }))
+    .put("trips", JSONArray(c.trips.map { t ->
+      JSONObject().put("id", t.id).put("kind", t.kind).put("title", t.title).put("place", t.place ?: JSONObject.NULL).put("details", t.details ?: JSONObject.NULL)
+        .put("startsAt", t.startsAt).put("zone", t.zone).put("leadMinutes", t.leadMinutes).put("check", t.check ?: JSONObject.NULL)
+    }))
+    .put("events", JSONArray(c.events.map { e ->
+      JSONObject().put("id", e.id).put("title", e.title).put("start", e.start).put("location", e.location ?: JSONObject.NULL).put("link", e.link ?: JSONObject.NULL).put("fromGmail", e.fromGmail)
     }))
     .put("notice", c.notice?.let { JSONObject().put("conversationId", it.conversationId).put("messageId", it.messageId ?: JSONObject.NULL).put("title", it.title).put("body", it.body).put("at", it.at) } ?: JSONObject.NULL)
     .put("firstRang", JSONObject(c.firstRang.mapValues { it.value }))
@@ -83,15 +115,22 @@ internal object NodeWidgetCopyRules {
       val r = list.getJSONObject(i)
       WidgetReminder(r.getString("id"), r.getString("text"), if (r.isNull("dueAt")) null else r.getLong("dueAt"), r.getString("phase"), r.getBoolean("urgent"), r.getLong("revision"),
         r.getLong("generation"), if (r.isNull("triggeredAt")) null else r.getLong("triggeredAt"), r.getInt("returns"),
-        r.getJSONArray("items").let { l -> (0 until l.length()).map { WidgetItem(l.getJSONObject(it).getString("text"), l.getJSONObject(it).getBoolean("done")) } })
+        r.getJSONArray("items").let { l -> (0 until l.length()).map { WidgetItem(l.getJSONObject(it).getString("text"), l.getJSONObject(it).getBoolean("done")) } },
+        text(r, "tripItemId", 36), text(r, "tripNotice", 8))
     }
+    // Files written before trips and the calendar joined have neither list: they read as empty.
+    val tripList = o.optJSONArray("trips") ?: JSONArray(); val eventList = o.optJSONArray("events") ?: JSONArray()
+    val trips = (0 until tripList.length()).map { i -> tripList.getJSONObject(i).let { t ->
+      WidgetTrip(t.getString("id"), t.getString("kind"), t.getString("title"), text(t, "place", 300), text(t, "details", 300), t.getLong("startsAt"), t.getString("zone"), t.getInt("leadMinutes"), text(t, "check", 120)) } }
+    val events = (0 until eventList.length()).map { i -> eventList.getJSONObject(i).let { e ->
+      WidgetEvent(e.getString("id"), e.getString("title"), e.getLong("start"), text(e, "location", 120), safeLink(text(e, "link", 600)), e.getBoolean("fromGmail")) } }
     val n = o.optJSONObject("notice")
     val rang = o.getJSONObject("firstRang"); val ans = o.getJSONObject("answered"); val seen = o.getJSONArray("seenNotices")
     return WidgetCopy(o.getString("nodeId"), o.getLong("fetchedAt"), reminders,
       n?.let { WidgetNotice(it.getString("conversationId"), if (it.isNull("messageId")) null else it.getString("messageId"), it.getString("title"), it.getString("body"), it.getLong("at")) },
       rang.keys().asSequence().associateWith { rang.getLong(it) },
       ans.keys().asSequence().associateWith { WidgetAnswered(ans.getJSONObject(it).getLong("generation"), ans.getJSONObject(it).getLong("at")) },
-      (0 until seen.length()).map { seen.getString(it) }.toSet(), o.getLong("localChangeAt"))
+      (0 until seen.length()).map { seen.getString(it) }.toSet(), o.getLong("localChangeAt"), trips, events)
   }
 }
 
