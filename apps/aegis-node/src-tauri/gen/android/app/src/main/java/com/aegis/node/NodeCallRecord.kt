@@ -36,7 +36,7 @@ internal object NodeCallRecord {
         plan(prefs)?.let { if (!out.has("record")) out.put("record", JSONObject().put("done", prefs.getInt("done", 0)).put("target", it.target)
             .put("situation", it.situation).put("speaker", it.speaker).put("withCall", it.withCall)) }
         val queue = dataset.snapshot()
-        return out.put("collection", dataset.epoch != null).put("kept", dataset.kept().size)
+        return out.put("collection", dataset.epoch != null).put("kept", dataset.kept(false).size)
             .put("waiting", queue.optInt("pendingEvents")).put("sendStatus", queue.optString("status")).toString()
     }
 

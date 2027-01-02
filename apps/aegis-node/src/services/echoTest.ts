@@ -13,8 +13,8 @@ export type EchoTestStatus = 'idle' | 'ready' | 'running' | 'waiting' | 'finishe
 export type EchoPart = 'alone' | 'phrase' | 'tv';
 
 export const WAYS: readonly { id: EchoWayId; label: string; how: string }[] = [
-  { id: 'speaker_builtin', label: 'Alto-falante, cancelador do celular', how: 'Sem fone. Deixe o celular onde você o usa para conversar, com o volume de sempre.' },
-  { id: 'speaker_own', label: 'Alto-falante, cancelador da Aegis', how: 'Sem fone, no mesmo lugar e com o mesmo volume da anterior.' },
+  { id: 'speaker_builtin', label: 'Alto-falante, cancelador do celular', how: 'Sem fone. O celular tira sozinho o eco da voz dela. Deixe-o onde você conversa, com o volume de sempre.' },
+  { id: 'speaker_own', label: 'Alto-falante, cancelador da Aegis', how: 'Sem fone, no mesmo lugar e volume da anterior. Aqui quem tira o eco é a Aegis, numa conta feita depois.' },
   { id: 'headphones', label: 'Fone', how: 'Coloque o fone e deixe o microfone do celular como sempre.' }
 ];
 export const wayLabel = (id: string): string => WAYS.find(way => way.id === id)?.label ?? id;

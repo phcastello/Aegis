@@ -123,7 +123,9 @@ class Ways(unittest.TestCase):
 
     def test_one_sound_is_allowed_and_ten_lines_are_not_enough(self):
         self.assertTrue(analyze.way_report(scene("headphones", 0.0, 60, door_bangs=1))["passes"])
-        self.assertFalse(analyze.way_report(scene("headphones", 0.0, 60, user_loudness=9000, lines=10))["passes"])
+
+    def test_a_way_with_lines_missing_is_incomplete_and_never_a_failure(self):
+        self.assertIsNone(analyze.way_report(scene("headphones", 0.0, 60, lines=10)))
 
     def test_eleven_of_twelve_is_the_least_that_passes(self):
         clips = copy.deepcopy(scene("headphones", 0.0, 60))
@@ -177,7 +179,7 @@ class Report(unittest.TestCase):
 
     def test_the_speaker_passing_is_said_in_plain_words_and_only_echo_samples_are_read(self):
         folder = self.folder({("speaker_builtin", "g1", "2027-01-02T10:00:00Z"): scene("speaker_builtin", 0.04, 80),
-                              ("speaker_own", "g2", "2027-01-02T10:05:00Z"): scene("speaker_own", 0.45, 80, lines=10),
+                              ("speaker_own", "g2", "2027-01-02T10:05:00Z"): scene("speaker_own", 0.45, 80, user_loudness=0),
                               ("headphones", "g3", "2027-01-02T10:10:00Z"): scene("headphones", 0.0, 60, door_bangs=2)})
         code, out, _ = self.run_main(folder)
         self.assertEqual(code, 0)
@@ -196,9 +198,15 @@ class Report(unittest.TestCase):
         _, out, _ = self.run_main(self.folder(bad))
         self.assertTrue(out.splitlines()[-1].startswith("Nem o fone passa"), out)
 
+    def test_a_way_with_lines_missing_is_never_told_as_a_failure(self):
+        folder = self.folder({("headphones", "g", "2027-01-02T10:00:00Z"): scene("headphones", 0.0, 60, lines=10)})
+        _, out, _ = self.run_main(folder)
+        self.assertNotIn("Nem o fone passa", out)
+        self.assertTrue(out.splitlines()[-1].startswith("Faltam gravações completas"))
+
     def test_a_missing_way_is_named_and_an_empty_folder_is_an_error(self):
         _, out, _ = self.run_main(self.folder({("headphones", "g3", "2027-01-02T10:10:00Z"): scene("headphones", 0.0, 60)}))
-        self.assertIn("- Alto-falante, cancelador do celular: sem gravação.", out)
+        self.assertIn("- Alto-falante, cancelador do celular: gravação incompleta ou ausente.", out)
         self.assertTrue(out.splitlines()[-1].startswith("Faltam gravações completas"))
         code, _, err = self.run_main(tempfile.mkdtemp())
         self.assertEqual(code, 1); self.assertIn("Nenhuma gravação", err)

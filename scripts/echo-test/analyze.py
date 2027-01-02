@@ -135,10 +135,10 @@ class Way:
 
 
 def way_report(clips):
-    """The numbers of one way from its clips, or None when the 'alone' stretch is missing."""
+    """The numbers of one way from its clips, or None when its 'alone' stretch or any of its 12 lines is missing (never a fail for lack of data)."""
     by = lambda part: [c for c in clips if c["part"] == part]
     alone = by("alone")
-    if not alone:
+    if not alone or len(by("phrase")) != LINES:
         return None
     model = Way(clips[0]["way"], alone[0]["mic"], alone[0]["ref"])
     false_alarms = len(model.sounds(alone[0]["mic"], alone[0]["ref"]))
@@ -149,7 +149,7 @@ def way_report(clips):
     tv_sounds = len(model.sounds(tv[0]["mic"], tv[0]["ref"])) if tv else None
     return {"lines": len(phrases), "perceived": perceived, "false_alarms": false_alarms, "tv_sounds": tv_sounds,
             "delay_ms": round(model.lag * 1000 / RATE), "leak_db": round(model.leak, 1),
-            "passes": len(phrases) == LINES and perceived >= NEED_PERCEIVED and false_alarms <= MAX_FALSE_ALARMS}
+            "passes": perceived >= NEED_PERCEIVED and false_alarms <= MAX_FALSE_ALARMS}
 
 
 def load(folder):
@@ -176,7 +176,7 @@ def load(folder):
 def verdict(reports):
     missing = [name for way, name in WAYS if reports.get(way) is None]
     if missing:
-        return "Faltam gravações completas (o trecho só dela) em: " + ", ".join(missing) + ". Grave e rode de novo."
+        return "Faltam gravações completas (o trecho só dela e as 12 frases) em: " + ", ".join(missing) + ". Grave e rode de novo."
     speaker = any(reports[w]["passes"] for w in ("speaker_builtin", "speaker_own"))
     if speaker:
         return "O alto-falante passa: construir o modo completo, com e sem fone."
@@ -191,7 +191,7 @@ def report_text(clips_by_way):
     for way, name in WAYS:
         r = reports[way]
         if r is None:
-            lines.append(f"- {name}: sem gravação.")
+            lines.append(f"- {name}: gravação incompleta ou ausente.")
             continue
         tv = "sem TV" if r["tv_sounds"] is None else f"{r['tv_sounds']} som(ns) de TV percebidos"
         lines.append(f"- {name}: {r['perceived']} de {r['lines']} frases percebidas, {r['false_alarms']} alarme(s) falso(s), {tv} "

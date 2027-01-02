@@ -8,7 +8,7 @@ import { createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
 
 // UI integration only. The native side is a script here; this proves the screen, not the microphone.
-// AEGIS_ECHO_TEST_SHOTS=<directory> also saves a screenshot of each state at 360 px.
+// AEGIS_ECHO_TEST_SHOTS=<directory> also saves a screenshot of each state at 360 and 390 px.
 // The page is served with the app's real content security policy, played with the real Audio element, and every button gets a real touch.
 const shots = process.env.AEGIS_ECHO_TEST_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -45,7 +45,7 @@ const ID = n => `00000000-0000-4000-8000-00000000000${n}`;
 const clip = (n, block, withCall = true, level = -28) => ({ id: ID(n), situation: 'shower', speaker: 'woman', withCall, at: Date.UTC(2026, 11, 31, 12, n), level, block });
 
 try {
-  for (const width of [320, 360]) {
+  for (const width of [320, 360, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 780 }, hasTouch: true });
     await context.route(origin + '/', async route => { const response = await route.fetch(); await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } }); });
     await context.route('**/api/**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{}' }));
@@ -110,7 +110,7 @@ try {
     const sim = value => page.evaluate(next => { window.sim.echo = { ...window.sim.echo, ...next }; }, value);
     const button = (name, exact = true) => page.locator('.echo-test').getByRole('button', { name, exact });
     const shot = async name => {
-      if (!shots || width !== 360) return;
+      if (!shots || width < 360) return;
       await page.locator('.echo-test').evaluate(element => element.scrollIntoView({ block: 'start' }));
       await page.screenshot({ path: join(shots, `echo-${name}-${width}.png`) });
     };
