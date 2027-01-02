@@ -20,7 +20,7 @@ fn reminder_list_path(payload: &Value) -> Result<String, String> {
     let fields = payload.as_object().ok_or("Dados de página inválidos.")?;
     if fields
         .keys()
-        .any(|key| !matches!(key.as_str(), "offset" | "seriesOffset" | "focusId"))
+        .any(|key| !matches!(key.as_str(), "offset" | "seriesOffset" | "focusId" | "v"))
     {
         return Err("Dados de página inválidos.".into());
     }
@@ -34,6 +34,13 @@ fn reminder_list_path(payload: &Value) -> Result<String, String> {
             query.append_pair(field, &offset.to_string());
         }
     }
+    if let Some(value) = fields.get("v") {
+        let version = value
+            .as_u64()
+            .filter(|value| (1..=2).contains(value))
+            .ok_or("Página inválida.")?;
+        query.append_pair("v", &version.to_string());
+    }
     if let Some(value) = fields.get("focusId") {
         let identifier = id(Some(
             value.as_str().ok_or("Identificador inválido.")?.into(),
@@ -46,6 +53,15 @@ fn reminder_list_path(payload: &Value) -> Result<String, String> {
     } else {
         format!("/reminders?{query}")
     })
+}
+
+// The offline queue keeps Feito, Vi and the ten-minute snooze, the three buttons of a notification.
+pub(crate) fn answer_waits_offline(body: &Value) -> bool {
+    match body["action"].as_str() {
+        Some("done" | "acknowledge") => true,
+        Some("snooze") => body.get("snoozeMinutes").and_then(Value::as_u64).unwrap_or(10) == 10,
+        _ => false,
+    }
 }
 
 fn valid_spoken_claim(payload: &Value) -> bool {
@@ -264,6 +280,33 @@ mod tests {
             format!("/reminders?offset=200&seriesOffset=100&focusId={identifier}")
         );
         assert!(route("reminders", "list", None, &mut json!({"offset":1_000_000})).is_ok());
+        // The task view asks for every row with v=2; anything else is refused.
+        assert_eq!(
+            route("reminders", "list", None, &mut json!({"v":2})).unwrap(),
+            (reqwest::Method::GET, "/reminders?v=2".into())
+        );
+        for version in [json!(0), json!(3), json!("2"), json!(null)] {
+            assert!(route("reminders", "list", None, &mut json!({ "v": version })).is_err());
+        }
+    }
+    #[test]
+    fn only_the_three_notification_answers_wait_offline() {
+        for waits in [
+            json!({"action":"done"}),
+            json!({"action":"acknowledge"}),
+            json!({"action":"snooze"}),
+            json!({"action":"snooze","snoozeMinutes":10}),
+        ] {
+            assert!(answer_waits_offline(&waits), "{waits}");
+        }
+        for refused in [
+            json!({"action":"reopen"}),
+            json!({"action":"snooze","snoozeMinutes":30}),
+            json!({"action":"wait"}),
+            json!({}),
+        ] {
+            assert!(!answer_waits_offline(&refused), "{refused}");
+        }
     }
     #[test]
     fn reminder_pages_reject_arbitrary_queries_and_invalid_offsets_or_focus_ids() {

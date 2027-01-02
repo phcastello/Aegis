@@ -42,11 +42,11 @@ const results: Readonly<Record<string, string>> = {
 export function actionDiagnosticRows(settings: NotificationSettings | null | undefined) {
   if (!Array.isArray(settings?.actionDiagnostics)) return [];
   return settings.actionDiagnostics.slice(0, 30).flatMap(item => {
-    if (!item || !['acknowledge', 'snooze'].includes(item.type)) return [];
+    if (!item || !['done', 'acknowledge', 'snooze'].includes(item.type)) return [];
     const age = Number.isFinite(item.ageSeconds) && item.ageSeconds >= 0 ? Math.floor(item.ageSeconds / 60) : null;
     const attempted = typeof item.lastAttemptAt === 'number' ? new Date(item.lastAttemptAt) : typeof item.lastAttemptAt === 'string' ? new Date(item.lastAttemptAt) : null;
     return [{
-      type: item.type === 'snooze' ? 'Adiamento' : 'Reconhecimento',
+      type: item.type === 'snooze' ? 'Adiamento' : item.type === 'done' ? 'Feito' : 'Vi',
       age: age === null ? 'Idade indisponível' : age < 60 ? `${age} min` : `${Math.floor(age / 60)} h`,
       attempts: Number.isSafeInteger(item.attempts) && item.attempts >= 0 ? item.attempts : 0,
       lastAttempt: attempted && Number.isFinite(attempted.getTime()) ? attempted.toLocaleString('pt-BR') : 'Ainda não tentada',

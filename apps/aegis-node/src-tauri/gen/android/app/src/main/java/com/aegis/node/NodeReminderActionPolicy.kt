@@ -8,4 +8,8 @@ internal object NodeReminderActionPolicy {
   }
   fun permanent(result:String):Boolean=result.startsWith("rejected_")
   fun retryWorker(attempt:Int,pending:Boolean):Boolean=pending && attempt<8
+  /** The buttons of a reminder notification, in order: "Feito" closes the task, "Vi" only silences it. Older servers read "acknowledge" as before. */
+  val buttons:List<Pair<String,String>> = listOf("done" to "Feito", "acknowledge" to "Vi", "snooze" to "Adiar 10 min")
+  /** What a button, or the screen while offline, may queue; the other answers need the server at once. */
+  val queueable:Set<String> = buttons.map{it.first}.toSet()
 }

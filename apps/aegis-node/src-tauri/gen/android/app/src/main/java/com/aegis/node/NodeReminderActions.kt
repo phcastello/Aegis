@@ -121,7 +121,7 @@ object NodeReminderActions {
         .putExtra("scopeNodeId",scope).putExtra("reminderId",presentation.id).putExtra("revision",presentation.revision)
         .putExtra("generation",presentation.generation).putExtra("action",RESTORE).putExtra("title",title).putExtra("body",body),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-    for ((action,label) in listOf("acknowledge" to "OK", "snooze" to "Adiar 10 min")) {
+    for ((action,label) in NodeReminderActionPolicy.buttons) {
       val intent = Intent(context, NodeReminderActionReceiver::class.java)
         .setAction("com.aegis.node.reminder.${scope?:"unbound"}.$action.${presentation.id}.${presentation.generation}")
         .putExtra("scopeNodeId",scope)
@@ -162,7 +162,7 @@ object NodeReminderActions {
     val id=intent.getStringExtra("reminderId") ?: return false
     val revision=intent.getLongExtra("revision",-1); val generation=intent.getLongExtra("generation",-1)
     val action=intent.getStringExtra("action") ?: return false
-    if(action !in setOf("acknowledge","snooze")) return false
+    if(action !in NodeReminderActionPolicy.queueable) return false
     Store(context).use { store ->
       val db=store.writableDatabase
       db.beginTransaction()
@@ -281,7 +281,7 @@ object NodeReminderActions {
       require(UUID.fromString(id).toString()==id)
       val actionId=body.getString("actionId");require(UUID.fromString(actionId).toString()==actionId)
       val revision=body.getLong("expectedRevision");val generation=body.getLong("generation");val action=body.getString("action")
-      require(revision>0&&generation>=0&&action in setOf("acknowledge","snooze")&&body.optInt("snoozeMinutes",10)==10)
+      require(revision>0&&generation>=0&&action in NodeReminderActionPolicy.queueable&&body.optInt("snoozeMinutes",10)==10)
       Store(context).use{store->val db=store.writableDatabase;db.beginTransaction();try {
         db.rawQuery("SELECT actionId FROM actions WHERE reminderId=? AND revision=? AND generation=?",arrayOf(id,revision.toString(),generation.toString())).use{
           if(it.moveToFirst())return JSONObject().put("pending",true).put("applied",false)
@@ -403,7 +403,7 @@ object NodeReminderActions {
   private fun pendingNotice(context:Context,action:String) {
     if(!NodeNativeNotifications.granted(context))return
     val click=PendingIntent.getActivity(context,709,Intent(context,MainActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val message=if(action=="snooze") "Adiamento salvo no aparelho; o novo horário será confirmado ao sincronizar." else "Reconhecimento salvo no aparelho; aguardando sincronização."
+    val message=if(action=="snooze") "Adiamento salvo no aparelho; o novo horário será confirmado ao sincronizar." else "Resposta salva no aparelho; aguardando conexão."
     NotificationManagerCompat.from(context).notify("aegis-action-pending",709,NotificationCompat.Builder(context,NodeNativeNotifications.CHANNEL)
       .setSmallIcon(R.drawable.ic_node_notification).setContentTitle("Aegis · ação pendente").setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
       .setSilent(true).setContentIntent(click).setAutoCancel(true).build())

@@ -146,6 +146,10 @@ pub async fn node_reminders(
             Ok(value) => return Ok(value),
             Err((message, false)) => return Err(message),
             Err((message, true)) => {
+                // Only the answers a notification can give wait offline; the rest needs the server now.
+                if !crate::node_domain_routes::answer_waits_offline(&body) {
+                    return Err("Sem conexão. Tente de novo quando a internet voltar.".into());
+                }
                 #[cfg(target_os = "android")]
                 {
                     let result: Result<Value, _> = app

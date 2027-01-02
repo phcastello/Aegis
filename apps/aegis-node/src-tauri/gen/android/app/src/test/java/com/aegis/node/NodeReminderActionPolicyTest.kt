@@ -17,4 +17,11 @@ class NodeReminderActionPolicyTest {
   assertFalse(NodeReminderActionPolicy.retryWorker(8,true))
   assertFalse(NodeReminderActionPolicy.retryWorker(0,false))
  }
+ @Test fun theNotificationOffersDoneSeenAndSnoozeAndQueuesExactlyThoseThree() {
+  assertEquals(listOf("Feito","Vi","Adiar 10 min"),NodeReminderActionPolicy.buttons.map{it.second})
+  assertEquals(setOf("done","acknowledge","snooze"),NodeReminderActionPolicy.queueable)
+  // An answer queued by an older app ("acknowledge") is still accepted, and nothing else is.
+  assertTrue("acknowledge" in NodeReminderActionPolicy.queueable)
+  assertFalse("reopen" in NodeReminderActionPolicy.queueable)
+ }
 }

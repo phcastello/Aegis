@@ -139,18 +139,18 @@ class NodeReminderActionProcessRestartFrameworkTest {
    val posted=fixtureJson("reminder-command",JSONObject().put("nodeId",nodeId).put("reminderId",id).put("commandId",UUID.randomUUID().toString()))
    assertEquals("success",posted.getString("status"))
    val notification=awaitFrameworkReminder(manager,id,1)
-   assertEquals(2,notification.notification.actions.size)
+   assertEquals(3,notification.notification.actions.size)
    notification.notification.actions[actionIndex].actionIntent.send()
    return id
   }
   // Snooze is committed first, but its response is really aborted by Kestrel.
   fixtureJson("reminder-action-failure",JSONObject().put("mode","disconnect_after_apply"))
-  val lost=postAndTap(1)
+  val lost=postAndTap(2)
   await("Lost-response Snooze remains durable despite one server commit") {
    actions().any{it.getString("reminderId")==lost && it.getString("lastResult") in setOf("network_unavailable","temporary_http")} && receipts(lost).singleOrNull()?.optBoolean("applied")==true && fixtureJson("idle").optLong("reminder_action_responses_dropped",0)>0
   }
   fixtureJson("reminder-action-failure",JSONObject().put("mode","503"))
-  val acknowledged=postAndTap(0)
+  val acknowledged=postAndTap(1)
   await("Temporary HTTP failure retains the actual OK action") {actions().any{it.getString("reminderId")==acknowledged && it.getString("lastResult")=="temporary_http"}}
   assertTrue("OK was not remotely committed while unavailable",receipts(acknowledged).isEmpty())
   assertTrue(defer(true).getBoolean("workerDeferred"))

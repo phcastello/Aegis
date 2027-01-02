@@ -48,7 +48,7 @@ internal fun exerciseReminderSyncFramework(context:Context,nodeId:String,peerId:
  fun tap(id:String,index:Int) {manager.activeNotifications.single{it.tag=="reminder:$id:1"}.notification.actions[index].actionIntent.send()}
  try {
   mode("reminder-action-failure","503")
-  val temporary=post();tap(temporary,0)
+  val temporary=post();tap(temporary,1)
   await{lastResult(temporary)=="temporary_http"}
   val requests=fixtureJson("idle").optLong("reminder_action_requests",0)
   val metadata=invoke("node_notification_settings",JSONObject(),20000)
@@ -58,14 +58,14 @@ internal fun exerciseReminderSyncFramework(context:Context,nodeId:String,peerId:
   await{count(temporary)==0 && receipts(temporary).singleOrNull()?.optBoolean("applied")==true}
 
   mode("reminder-action-failure","disconnect_after_apply")
-  val lost=post();tap(lost,1)
+  val lost=post();tap(lost,2)
   await{fixtureJson("idle").optLong("reminder_action_responses_dropped",0)>0 && count(lost)==1 && lastResult(lost) in setOf("network_unavailable","temporary_http")}
   assertEquals(1,receipts(lost).size)
   mode("reminder-action-failure","none");eligibleOnReopen(lost)
   await{count(lost)==0};assertEquals(1,receipts(lost).size)
 
   mode("reminder-action-failure","400")
-  val rejected=post();tap(rejected,0)
+  val rejected=post();tap(rejected,1)
   await{count(rejected)==0 && count(rejected,"action_history")==1}
   val rejectedState=invoke("node_notification_settings",JSONObject(),20000)
   assertTrue(rejectedState.getInt("failedActions")>0)
@@ -77,7 +77,7 @@ internal fun exerciseReminderSyncFramework(context:Context,nodeId:String,peerId:
   // A one-read vault outage during token-only scope validation is temporary.
   // Native scope checks recover immediately, reproducing the old false-409 loss.
   mode("reminder-action-failure","503")
-  val unavailable=post();tap(unavailable,0)
+  val unavailable=post();tap(unavailable,1)
   await{lastResult(unavailable)=="temporary_http"}
   mode("reminder-action-failure","none")
   database{it.execSQL("UPDATE actions SET lastAttempt=?,nextAttempt=? WHERE reminderId=?",arrayOf<Any>(System.currentTimeMillis()-31000,System.currentTimeMillis()+3600000,unavailable))}

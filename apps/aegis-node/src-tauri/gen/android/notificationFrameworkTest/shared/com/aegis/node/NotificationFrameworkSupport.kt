@@ -37,7 +37,7 @@ internal fun exerciseReminderNotificationActions(render:(String)->org.json.JSONO
     org.junit.Assert.assertTrue(manager.activeNotifications.none{it.tag=="reminder:$withdrawn:1"})
     org.junit.Assert.assertEquals("success",render(notify(id,1)).getString("status"))
     val first=awaitFrameworkReminder(manager,id,1).notification
-    org.junit.Assert.assertEquals(listOf("OK","Adiar 10 min"),first.actions.map{it.title.toString()})
+    org.junit.Assert.assertEquals(listOf("Feito","Vi","Adiar 10 min"),first.actions.map{it.title.toString()})
     org.junit.Assert.assertNotNull(first.contentIntent)
     org.junit.Assert.assertEquals("success",render(notify(id,2)).getString("status"))
     // Advancing the generation retires its predecessor before any delayed
@@ -47,7 +47,7 @@ internal fun exerciseReminderNotificationActions(render:(String)->org.json.JSONO
     awaitFrameworkReminder(manager,id,2)
     awaitFrameworkReminderWithdrawal(manager,id,1)
     // A stale button cannot acknowledge the new generation. The receiver is native, no WebView.
-    first.actions[0].actionIntent.send()
+    first.actions[1].actionIntent.send()
     android.os.SystemClock.sleep(200)
     val database=android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("aegis-native-reminders-v1.db").path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
     database.use{db->db.rawQuery("SELECT COUNT(*) FROM actions WHERE reminderId=?",arrayOf(id)).use{it.moveToFirst();org.junit.Assert.assertEquals(0,it.getInt(0))}}
@@ -60,7 +60,7 @@ internal fun exerciseReminderNotificationActions(render:(String)->org.json.JSONO
     awaitFrameworkReminderWithdrawal(manager,id,2)
     org.junit.Assert.assertEquals("success",render(notify(id,2)).getString("status"))
     val current=awaitFrameworkReminder(manager,id,2).notification
-    current.actions[1].actionIntent.send()
+    current.actions[2].actionIntent.send()
     val deadline=android.os.SystemClock.elapsedRealtime()+5000
     var count=0
     while(count==0&&android.os.SystemClock.elapsedRealtime()<deadline){

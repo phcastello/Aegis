@@ -470,13 +470,13 @@ pub fn show(app: &AppHandle, command: &NotificationCommand) -> NotificationResul
                 .map_err(|_| ())?;
             tx.execute("INSERT OR REPLACE INTO presentations(id,revision,generation,token,expires) VALUES(?,?,?,?,?)",params![input.reminder_id.to_string(),input.revision,input.generation,input.interaction_token,now+604800]).map_err(|_|())?;
             let mut ids = Vec::new();
-            for action in ["open", "acknowledge", "snooze"] {
+            for action in ["open", "done", "acknowledge", "snooze"] {
                 let id = uuid::Uuid::new_v4().to_string();
                 tx.execute("INSERT INTO actions(id,reminderId,revision,generation,action,token,created) VALUES(?,?,?,?,?,?,?)",params![id,input.reminder_id.to_string(),input.revision,input.generation,action,input.interaction_token,now]).map_err(|_|())?;
                 ids.push(format!("aegis-reminder://action/{id}"));
             }
             tx.commit().map_err(|_| ())?;
-            let buttons=format!("<actions><action content=\"OK\" activationType=\"protocol\" arguments=\"{}\"/><action content=\"Adiar 10 min\" activationType=\"protocol\" arguments=\"{}\"/></actions>",ids[1],ids[2]);
+            let buttons=format!("<actions><action content=\"Feito\" activationType=\"protocol\" arguments=\"{}\"/><action content=\"Vi\" activationType=\"protocol\" arguments=\"{}\"/><action content=\"Adiar 10 min\" activationType=\"protocol\" arguments=\"{}\"/></actions>",ids[1],ids[2],ids[3]);
             (
                 input.title,
                 input.body,
@@ -1034,7 +1034,7 @@ pub fn enqueue_ui(
     let generation = body["generation"].as_u64().ok_or_else(invalid)?;
     let action = body["action"]
         .as_str()
-        .filter(|a| matches!(*a, "acknowledge" | "snooze"))
+        .filter(|a| matches!(*a, "done" | "acknowledge" | "snooze"))
         .ok_or_else(invalid)?;
     if body
         .get("snoozeMinutes")

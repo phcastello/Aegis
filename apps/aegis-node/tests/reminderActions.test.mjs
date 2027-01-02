@@ -38,13 +38,15 @@ test('bounded diagnostic retains outcome and retry without exposing arbitrary da
   const rows = actionDiagnosticRows({ actionDiagnostics: [
     { type: 'snooze', ageSeconds: 3600, attempts: 3, lastAttemptAt: '2026-10-19T12:00:00Z', lastResult: 'http_temporary', state: 'pending', retryScheduled: true },
     { type: 'acknowledge', ageSeconds: 60, attempts: 1, lastResult: 'rejected', state: 'permanent_failure', retryScheduled: false },
+    { type: 'done', ageSeconds: 60, attempts: 0, state: 'pending' },
     { type: 'acknowledge', ageSeconds: NaN, attempts: -1, lastAttemptAt: sensitive, lastResult: sensitive, state: sensitive, retryScheduled: sensitive },
     { type: sensitive, ageSeconds: 60, attempts: 1, lastResult: sensitive, state: 'pending' },
   ] });
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(row => row.type).slice(0, 3), ['Adiamento', 'Vi', 'Feito']);
   assert.equal(rows[0].type, 'Adiamento'); assert.equal(rows[0].age, '1 h'); assert.equal(rows[0].retryScheduled, true);
   assert.equal(rows[1].state, 'Falha permanente'); assert.equal(rows[1].lastResult, 'Rejeitada definitivamente');
-  assert.equal(rows[2].lastAttempt, 'Ainda não tentada');
+  assert.equal(rows[3].lastAttempt, 'Ainda não tentada');
   assert.doesNotMatch(JSON.stringify(rows), /token-secret|private|identifier/);
   assert.equal(actionDiagnosticRows({ actionDiagnostics: Array.from({ length: 100 }, () => ({ type: 'snooze', ageSeconds: 1, attempts: 0, state: 'pending' })) }).length, 30);
 });

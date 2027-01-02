@@ -44,7 +44,7 @@ internal fun exerciseGeographicActionForegroundDependency(context:Context,nodeId
   check(preferences.edit().putString("installedConfiguration",configuration.toString()).putString("installedRevision",manifest.getString("revision")).putBoolean("needsInstall",false).putBoolean("hasRegions",true).putLong("installedUntil",now+3600000).putLong("ruleRevision:$ruleId",rule.getLong("revision")).putBoolean("armed:$ruleId",true).putLong("notBefore:$placeId",now-120000).putLong("confirmedAt:$placeId",now-60000).putString("state:$placeId",JSONObject().put("confirmed","outside").put("candidate","unknown").put("candidateAt",0).put("lastCapturedAt",now-60000).toString()).remove("nativeSeen").remove("hybridFix:$placeId").commit())
   NodeGeofenceReceiverFrameworkTest().callback(1,listOf(region),longitude=0.0)
   await{events().size==1};occurrence=events().single()
-  awaitFrameworkReminder(manager,occurrence!!,1).notification.actions[0].actionIntent.send()
+  awaitFrameworkReminder(manager,occurrence!!,1).notification.actions[1].actionIntent.send()
   await{pendingAction()}
   await{invoke("node_notification_settings",JSONObject(),20000).optString("actionSyncState")!="syncing"}
   assertEquals(1,events().size)
