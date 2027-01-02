@@ -19,7 +19,7 @@ function item(value: unknown): TripItem | null {
   const v = value as Record<string, unknown> | null;
   if (!v || typeof v !== 'object' || !text(v.itemId, 64) || !text(v.trip, 80) || !kinds.includes(v.kind as string) || !text(v.title, 120)
     || !maybe(v.place, 300) || !maybe(v.code, 40) || !maybe(v.details, 300) || !moment(v.start) || !moment(v.end)
-    || !maybe(v.startZone, 64) || !maybe(v.endZone, 64) || !maybe(v.check, 200) || !text(v.origin, 200) || !maybe(v.link, 600)) return null;
+    || !maybe(v.startZone, 64) || !maybe(v.endZone, 64) || !maybe(v.check, 200) || !text(v.origin, 400) || !maybe(v.link, 600)) return null;
   return { itemId: v.itemId as string, trip: v.trip as string, kind: v.kind as TripItem['kind'], title: v.title as string, place: orNull(v.place), code: orNull(v.code), details: orNull(v.details),
     start: orNull(v.start), startZone: orNull(v.startZone), end: orNull(v.end), endZone: orNull(v.endZone), cancelled: v.cancelled === true, check: orNull(v.check), origin: v.origin as string,
     link: typeof v.link === 'string' && v.link.startsWith('https://') ? v.link : null };
@@ -35,14 +35,15 @@ export function parseTripAnswer(value: unknown): TripAnswer | null {
   return { generatedAt: v.generatedAt, trip: { items: items as TripItem[], hasMore: v.trip.hasMore === true, missing: missing as string[] } };
 }
 
-export function loadTripCopy(nodeId: string, storage: Pick<Storage, 'getItem' | 'removeItem'> = localStorage): TripCopy | null {
+// `nodeId` null reads whatever copy is there (the identity is still being checked); the caller drops it if the device turns out to be another one.
+export function loadTripCopy(nodeId: string | null, storage: Pick<Storage, 'getItem' | 'removeItem'> = localStorage): TripCopy | null {
   try {
     const raw = storage.getItem(TRIP_COPY_KEY);
     if (!raw) return null;
     const value = JSON.parse(raw) as { nodeId?: unknown; savedAt?: unknown; answer?: unknown };
     const answer = parseTripAnswer(value.answer);
-    if (value.nodeId === nodeId && answer && typeof value.savedAt === 'string' && !Number.isNaN(Date.parse(value.savedAt))) return { nodeId, savedAt: value.savedAt, answer };
-    storage.removeItem(TRIP_COPY_KEY); // another device, or a damaged copy
+    if (typeof value.nodeId === 'string' && (nodeId === null || value.nodeId === nodeId) && answer && typeof value.savedAt === 'string' && !Number.isNaN(Date.parse(value.savedAt))) return { nodeId: value.nodeId, savedAt: value.savedAt, answer };
+    if (nodeId !== null || !answer) storage.removeItem(TRIP_COPY_KEY); // another device, or a damaged copy
   } catch { try { storage.removeItem(TRIP_COPY_KEY); } catch { /* storage unavailable */ } }
   return null;
 }

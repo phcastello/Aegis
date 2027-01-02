@@ -379,7 +379,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <UsageSettings v-else-if="section === 'usage'" />
     <InitiativeSettings v-else-if="section === 'initiative'" />
-    <TripPanel v-else-if="section === 'trips'" :node-id="pairedNodeId" />
+    <TripPanel v-else-if="section === 'trips'" :node-id="pairedNodeId" :loading="identity === null" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event">
       <template v-if="runtime.platform !== 'unsupported'" #preferences>
         <section class="settings-group" aria-labelledby="spoken-reminders-title">

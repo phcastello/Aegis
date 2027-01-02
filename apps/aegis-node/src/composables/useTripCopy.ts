@@ -13,8 +13,12 @@ let running: Promise<void> | null = null;
 
 export function useTripCopy() {
   function load(nodeId: string) { if (copy.value?.nodeId !== nodeId) copy.value = loadTripCopy(nodeId); }
-  function refresh(nodeId: string): Promise<void> {
+  // The device is not known yet (cold start, weak signal): show what is kept, if anything.
+  function preview() { if (!copy.value) copy.value = loadTripCopy(null); }
+  // `after` is for a change just made (a delete): a list already on its way may predate it, so wait for it and ask again.
+  async function refresh(nodeId: string, after = false): Promise<void> {
     load(nodeId);
+    if (after && running) await running;
     running ??= (async () => {
       busy.value = true;
       try {
@@ -27,5 +31,5 @@ export function useTripCopy() {
   }
   // Another device or no device: nothing of the trip stays on this one.
   function forget() { copy.value = null; failed.value = false; clearTripCopy(); }
-  return { copy, failed, busy, load, refresh, forget };
+  return { copy, failed, busy, load, preview, refresh, forget };
 }

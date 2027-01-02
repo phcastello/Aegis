@@ -68,3 +68,20 @@ test('items are grouped by day in time order and the ones without a date go last
   assert.deepEqual(days.map(d => [d.day, d.items.map(i => i.title)]), [['2027-01-09', ['D', 'Lisboa → Porto']], ['2027-01-10', ['B']], [null, ['C']]]);
   assert.match(savedLabel('2027-01-02T17:11:00Z'), /^\d\d\/\d\d, \d\d:\d\d$/);
 });
+
+test('a long sender domain does not blank the whole screen, and the copy can be previewed before the device is known', () => {
+  const long = { ...bus, origin: `e-mail de ${'a'.repeat(320)}, 02/01` };
+  assert.equal(parseTripAnswer({ ...answer, trip: { ...answer.trip, items: [long] } })?.trip.items.length, 1);
+  const storage = memory(); saveTripCopy('node-a', answer, new Date('2027-01-02T17:11:00Z'), storage);
+  assert.equal(loadTripCopy(null, storage).nodeId, 'node-a'); assert.equal(storage.data.has(TRIP_COPY_KEY), true); // kept: the device may still be this one
+  assert.equal(loadTripCopy('node-b', storage), null); assert.equal(storage.data.has(TRIP_COPY_KEY), false);
+});
+test('a refresh asked after a delete waits for the list already on its way and then asks again', async () => {
+  globalThis.window = {}; globalThis.localStorage = memory();
+  const { copy, refresh, forget } = useTripCopy(); forget();
+  let release; const gate = new Promise(resolve => { release = resolve; }); let calls = 0;
+  mockIPC(async () => { calls += 1; if (calls === 1) { await gate; return answer; } return { ...answer, trip: { ...answer.trip, items: [] } }; });
+  const early = refresh('node-a'); const late = refresh('node-a', true);
+  release(); await Promise.all([early, late]);
+  assert.equal(calls, 2); assert.equal(copy.value.answer.trip.items.length, 0);
+});

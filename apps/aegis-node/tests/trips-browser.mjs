@@ -91,6 +91,9 @@ try {
   // 5. Delete asks twice, calls the server with the item id and the list is empty afterwards.
   p = await open(''); await p.locator('[data-testid=trip-code]').waitFor();
   await p.getByRole('button', { name: 'Apagar Lisboa → Porto' }).click();
+  await p.getByRole('button', { name: 'Apagar Lisboa → Porto' }).click(); // a double tap: the second one must not confirm
+  check('delete: a double tap does not delete', (await p.evaluate(() => window.calls.filter(c => c.operation === 'remove').length)) === 0);
+  await p.waitForTimeout(800);
   check('delete: first tap only asks', (await p.evaluate(() => window.calls.filter(c => c.operation === 'remove').length)) === 0 && (await p.getByRole('button', { name: 'Apagar Lisboa → Porto' }).innerText()).includes('Confirmar'));
   await p.getByRole('button', { name: 'Apagar Lisboa → Porto' }).click();
   await p.locator('[data-testid=trip-empty]').waitFor();

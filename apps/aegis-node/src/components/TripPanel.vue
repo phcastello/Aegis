@@ -7,22 +7,28 @@ import { useTripCopy } from '../composables/useTripCopy';
 import { tripsApi, domainError } from '../services/domains';
 import { dayLabel, deviceHour, groupByDay, hourLabel, kindLabels, savedLabel, zoneName, type TripItem } from '../services/trips';
 
-const props = defineProps<{ nodeId: string | null }>();
-const { copy, failed, busy, refresh } = useTripCopy();
+// `loading`: the identity check is still running, so no node id yet. The kept copy is shown meanwhile.
+const props = defineProps<{ nodeId: string | null; loading?: boolean }>();
+const { copy, failed, busy, refresh, preview } = useTripCopy();
 const error = ref('');
 const confirming = ref<string | null>(null);
+let askedAt = 0; // a double tap must not count as "ask" and "confirm"
+const deleting = ref(false);
 const copied = ref<string | null>(null);
 const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const answer = computed(() => copy.value?.answer.trip ?? null);
 const days = computed(() => groupByDay(answer.value?.items ?? []));
 
-async function load() { error.value = ''; if (props.nodeId) await refresh(props.nodeId); }
-onMounted(load);
+async function load(after = false) { error.value = ''; if (props.nodeId) await refresh(props.nodeId, after); }
+onMounted(() => { if (!props.nodeId) preview(); void load(); });
 async function remove(item: TripItem) {
-  if (confirming.value !== item.itemId) { confirming.value = item.itemId; return; }
-  confirming.value = null; error.value = '';
-  try { await tripsApi('remove', undefined, item.itemId); await load(); }
+  if (deleting.value) return;
+  if (confirming.value !== item.itemId) { confirming.value = item.itemId; askedAt = Date.now(); return; }
+  if (Date.now() - askedAt < 700) return;
+  confirming.value = null; error.value = ''; deleting.value = true;
+  try { await tripsApi('remove', undefined, item.itemId); await load(true); }
   catch (reason) { error.value = domainError(reason, 'Não foi possível apagar agora.'); }
+  finally { deleting.value = false; }
 }
 async function copyCode(item: TripItem) {
   try { await navigator.clipboard.writeText(item.code ?? ''); copied.value = item.itemId; setTimeout(() => { if (copied.value === item.itemId) copied.value = null; }, 2500); }
@@ -34,9 +40,9 @@ const when = (item: TripItem) => hourLabel(item.start);
 <template>
   <section aria-labelledby="trip-title">
     <h2 id="trip-title">Viagem</h2>
-    <p v-if="!nodeId" class="settings-muted">Este aparelho ainda não está pareado. Pareie em Dispositivos para ver a viagem.</p>
+    <p v-if="!nodeId && !loading" class="settings-muted">Este aparelho ainda não está pareado. Pareie em Dispositivos para ver a viagem.</p>
     <template v-else>
-      <p v-if="busy && !copy" class="settings-muted" role="status">Carregando…</p>
+      <p v-if="(busy || loading) && !copy" class="settings-muted" role="status">Carregando…</p>
       <p v-if="failed && copy" class="settings-muted" role="status" data-testid="trip-offline">Sem conexão. Atualizado em {{ savedLabel(copy.savedAt) }}.</p>
       <p v-else-if="failed" class="settings-error" role="alert" data-testid="trip-nocopy">Sem conexão e sem cópia guardada neste aparelho.</p>
       <p v-else-if="copy" class="settings-muted" data-testid="trip-updated">Atualizado em {{ savedLabel(copy.savedAt) }}.</p>
@@ -63,12 +69,12 @@ const when = (item: TripItem) => hourLabel(item.start);
             <span v-if="item.check" class="settings-error" role="note">Confira {{ item.check }}.</span>
             <span class="settings-row-subtitle">{{ item.origin }}<template v-if="item.link"> · <a :href="item.link" target="_blank" rel="noopener noreferrer">abrir o e-mail</a></template></span>
           </div>
-          <button type="button" :aria-label="`Apagar ${item.title}`" @click="remove(item)"><SettingsIcon name="trash" />{{ confirming === item.itemId ? 'Confirmar' : 'Apagar' }}</button>
+          <button type="button" :aria-label="`Apagar ${item.title}`" :disabled="deleting" @click="remove(item)"><SettingsIcon name="trash" />{{ confirming === item.itemId ? 'Confirmar' : 'Apagar' }}</button>
         </div>
       </div>
       <p v-if="answer?.hasMore" class="settings-muted">Mostrando os primeiros 100 itens.</p>
       <p v-if="error" class="settings-error" role="alert">{{ error }}</p>
-      <div class="settings-actions"><button type="button" :disabled="busy" @click="load"><SettingsIcon name="refresh" />Atualizar</button></div>
+      <div class="settings-actions"><button type="button" :disabled="busy || !nodeId" @click="load()"><SettingsIcon name="refresh" />Atualizar</button></div>
       <details class="settings-help">
         <summary>Saiba mais</summary>
         <p>Para corrigir ou acrescentar algo, fale com a Aegis. Hora, código e endereço ficam guardados neste aparelho e abrem sem internet. O aviso na hora sai do servidor: sem internet ou sem a VPN ele chega atrasado, então para o voo ou o ônibus vale também um alarme do próprio celular.</p>
