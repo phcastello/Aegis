@@ -26,6 +26,12 @@ public sealed partial class WakeDatasetStore(IConfiguration configuration)
     private readonly SemaphoreSlim writer = new(1);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private long? used;
+    public const int MaximumModel = 4 * 1024 * 1024;
+    private readonly string modelPath = configuration["WakeDataset:ModelPath"] ?? Path.Combine(configuration["WakeDataset:Directory"] ?? "/var/lib/aegis/wake-dataset", "model", "aegis-open-v2.zip");
+
+    /// <summary>The private detector bundle kept beside the dataset; the path comes from configuration, never from a request.</summary>
+    public string ModelFile() => File.Exists(modelPath) && new FileInfo(modelPath).Length is > 0 and <= MaximumModel
+        ? modelPath : throw new NodeException("wake_model_missing", "O servidor não tem o detector de ativação.", 404);
 
     public async Task SaveAsync(Guid node, Guid eventId, WakeSample sample, CancellationToken ct)
     {
