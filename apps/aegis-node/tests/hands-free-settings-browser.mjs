@@ -1004,6 +1004,16 @@ try {
   });
   await serverVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor();
   assert.equal(await serverVoice.getByText('Baixando o detector do seu servidor...').count(), 0);
+  // The phone answers at once and downloads in the background: the screen follows it with no further action.
+  await fromServer.evaluate(() => {
+    window.hfFixture.hold = false;
+    Object.assign(window.hfFixture.initial, { modelReady: false, modelName: null, modelSource: 'server', modelDownloading: true, enabled: false });
+    window.dispatchEvent(new Event('focus'));
+  });
+  await serverVoice.getByText('Baixando o detector do seu servidor...', { exact: true }).waitFor();
+  await fromServer.evaluate(() => { Object.assign(window.hfFixture.initial, { modelReady: true, modelName: 'Aegis Open v2', modelSource: 'installed', modelDownloading: false, enabled: true }); });
+  await serverVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor({ timeout: 4000 });
+  assert.equal(await serverToggle.isChecked(), true, 'listening shows as on when the background download ends');
 
   const unpaired = await context.newPage();
   await unpaired.goto(origin + '?linux&source=unpaired');

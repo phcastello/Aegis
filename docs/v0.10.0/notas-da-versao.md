@@ -32,7 +32,7 @@ A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de f
 
 ### Corrigido
 
-- **Detector no Windows e no Fedora**: ele vem do servidor do proprietário ao ligar a escuta, sem importar arquivo à mão. O arquivo não fica no repositório, nos instaladores nem na release. Importar o arquivo continua possível.
+- **Detector de "Aegis"** (celular, Windows e Fedora): em aparelho pareado, ele vem do servidor do proprietário ao ligar a escuta, sem importar arquivo à mão. O arquivo não fica no repositório, nos instaladores nem na release. Importar o arquivo continua possível.
 - **Tela "Dados locais"** (Áudio e voz, Windows e Fedora): sumiu o título solto, com uma borda estranha, quando não há coleta local.
 - Vários casos de silêncio no modo mãos livres (fala longa cortada, pedido perdido, resposta que nunca termina).
 - Arquivos perdidos quando várias ferramentas de uma resposta publicavam ao mesmo tempo.
@@ -66,9 +66,3 @@ Estes itens passaram nos testes automáticos e nos simulados, mas nenhum teste a
 ## Para quem vai atualizar
 
 O servidor recebe migrações compatíveis de banco (memória, lições, regras de remetente do Gmail, tarefas agendadas, modelo do chat). A publicação exige backup restaurado e verificado, como em qualquer migração ([operação privada](../operacao-privada.md)).
-
-## O detector de ativação vem do seu servidor
-
-- Ao ligar "Escutar Aegis" num aparelho pareado que ainda não tem o detector, a Aegis baixa o arquivo do seu servidor (`GET /api/nodes/wake-model`), confere a assinatura fixada no aplicativo e instala. Só então a escuta liga. Importar o arquivo à mão continua disponível.
-- O arquivo fica em `model/aegis-open-v2.zip`, dentro da pasta da coleta de ativação do servidor (limite de 4 MiB). Ele nunca vai para o repositório, para os instaladores nem para as versões publicadas. Sem o arquivo, o servidor responde `wake_model_missing` e o aplicativo pede a importação.
-- Sem internet, sem o arquivo no servidor ou com assinatura diferente: o aplicativo explica em uma frase, a escuta continua desligada e um detector já instalado não é tocado. Não há download em segundo plano.

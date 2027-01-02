@@ -2,7 +2,7 @@
 
 # Como o detector da palavra de ativação chega ao aparelho
 
-O detector foi treinado com a voz do proprietário. Por isso ele **não** fica no repositório (que é público),
+O detector é privado. Por isso ele **não** fica no repositório (que é público),
 nos instaladores nem na release. Ele mora no servidor privado e o aplicativo o busca quando precisa.
 
 ## O que o proprietário vê
