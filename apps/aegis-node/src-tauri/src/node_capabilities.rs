@@ -66,10 +66,26 @@ impl CapabilityRegistry {
                             version: 1,
                         }),
                     );
+                    #[cfg(all(feature = "native-runtime", target_os = "linux"))]
+                    capabilities.extend(Self::reminder_answers(
+                        crate::linux_notifications::reminder_actions_supported(),
+                    ));
                 }
                 capabilities
             }
         }
+    }
+    /// Fedora answers a reminder on the notification only when the shell offers buttons.
+    #[allow(dead_code)]
+    pub fn reminder_answers(actions: bool) -> Vec<NodeCapability> {
+        ["reminder.notify", "reminder.withdraw"]
+            .into_iter()
+            .filter(|_| actions)
+            .map(|name| NodeCapability {
+                name: name.into(),
+                version: 1,
+            })
+            .collect()
     }
     pub fn audio(input: bool, output: bool) -> Vec<NodeCapability> {
         [("audio.input", input), ("audio.output", output)]
@@ -109,6 +125,17 @@ mod tests {
             .contains("credential"));
     }
     #[test]
+    fn fedora_announces_reminder_buttons_only_with_actions() {
+        assert!(CapabilityRegistry::reminder_answers(false).is_empty());
+        assert_eq!(
+            CapabilityRegistry::reminder_answers(true),
+            ["reminder.notify", "reminder.withdraw"].map(|name| NodeCapability {
+                name: name.into(),
+                version: 1
+            })
+        );
+    }
+    #[test]
     fn actual_build_provider_matches_supported_runtime() {
         let mut actual: Vec<_> = CapabilityRegistry::current()
             .into_iter()
@@ -144,6 +171,10 @@ mod tests {
                         ("conversation.sync", 1),
                         (REMINDER_OPPORTUNITY, 1),
                     ]);
+                    #[cfg(all(feature = "native-runtime", target_os = "linux"))]
+                    if crate::linux_notifications::reminder_actions_supported() {
+                        capabilities.extend([("reminder.notify", 1), ("reminder.withdraw", 1)]);
+                    }
                 }
                 capabilities
             }
