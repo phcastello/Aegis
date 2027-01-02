@@ -10,7 +10,7 @@ nos instaladores nem na release. Ele mora no servidor privado e o aplicativo o b
 - **Aparelho pareado, sem detector:** o botão **Escutar “Aegis”** já pode ser ligado. Ao ligar, o aplicativo
   mostra "Baixando o detector do seu servidor...", baixa, confere e instala. Depois a escuta liga pelo caminho
   de sempre. A linha **Modelo** diz "Vem do seu servidor ao ligar a escuta" e mantém **Importar arquivo**.
-- **Aparelho não pareado:** o botão fica desligado e a linha **Modelo** explica que parear o aparelho
+- **Aparelho não pareado:** no Windows e no Fedora o botão fica desligado (no celular, tocar nele só mostra como parear) e a linha **Modelo** explica que parear o aparelho
   (Configurações → Dispositivos) traz o detector. Importar o arquivo continua funcionando.
 - **Sem conexão, detector ausente no servidor ou arquivo diferente do esperado:** uma mensagem curta, a escuta
   continua desligada e o detector já instalado não é tocado. Não há nova tentativa sozinha.
