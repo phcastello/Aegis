@@ -255,6 +255,7 @@ public sealed class AegisDbContext(
     public DbSet<ModelUsageEntry> ModelUsage => Set<ModelUsageEntry>();
 
     public DbSet<NodeMusicTest> NodeMusicTests => Set<NodeMusicTest>();
+    public DbSet<TripItem> TripItems => Set<TripItem>();
 
     public DbSet<EmailAccountConnection> EmailAccountConnections => Set<EmailAccountConnection>();
 
@@ -1017,6 +1018,30 @@ public sealed class AegisDbContext(
             entity.HasOne<Conversation>().WithMany().HasForeignKey(job => job.ConversationId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.UserMessageId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ChatMessage>().WithMany().HasForeignKey(job => job.ResultMessageId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<TripItem>(entity =>
+        {
+            entity.ToTable("trip_items");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).ValueGeneratedNever();
+            entity.Property(item => item.Trip).HasMaxLength(80).IsRequired();
+            entity.Property(item => item.Kind).HasMaxLength(16).IsRequired();
+            entity.Property(item => item.Title).HasMaxLength(120).IsRequired();
+            entity.Property(item => item.Place).HasMaxLength(300);
+            entity.Property(item => item.Code).HasMaxLength(40);
+            entity.Property(item => item.Details).HasMaxLength(300);
+            entity.Property(item => item.StartsLocal).HasMaxLength(16);
+            entity.Property(item => item.EndsLocal).HasMaxLength(16);
+            entity.Property(item => item.StartZone).HasMaxLength(64);
+            entity.Property(item => item.EndZone).HasMaxLength(64);
+            entity.Property(item => item.Check).HasMaxLength(200);
+            entity.Property(item => item.MailId).HasMaxLength(128);
+            entity.Property(item => item.MailThread).HasMaxLength(200);
+            entity.Property(item => item.MailSender).HasMaxLength(320);
+            entity.Property(item => item.PendingMailId).HasMaxLength(128);
+            entity.Property(item => item.LastNotice).HasMaxLength(400);
+            entity.HasIndex(item => item.CloseNoticesAt).HasFilter("\"CloseNoticesAt\" IS NOT NULL");
         });
 
         modelBuilder.Entity<NodeMusicTest>(entity =>
