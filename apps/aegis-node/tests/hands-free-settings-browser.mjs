@@ -1012,7 +1012,7 @@ try {
   });
   await serverVoice.getByText('Baixando o detector do seu servidor...', { exact: true }).waitFor();
   await fromServer.evaluate(() => { Object.assign(window.hfFixture.initial, { modelReady: true, modelName: 'Aegis Open v2', modelSource: 'installed', modelDownloading: false, enabled: true }); });
-  await serverVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor({ timeout: 4000 });
+  await serverVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor({ timeout: 9000 });
   assert.equal(await serverToggle.isChecked(), true, 'listening shows as on when the background download ends');
 
   const unpaired = await context.newPage();

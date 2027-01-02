@@ -18,7 +18,6 @@ export function useHandsFreeSettings(call: typeof handsFree = handsFree) {
   let disposed = false;
   let generation = 0;
   let refreshQueued = false;
-  let downloadTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function request(operation: HandsFreeOperation, options?: HandsFreeOptions): Promise<void> {
     if (disposed) return;
@@ -42,9 +41,6 @@ export function useHandsFreeSettings(call: typeof handsFree = handsFree) {
       if (owns()) {
         busy.value = false;
         if (refreshQueued) { refreshQueued = false; void request('state'); }
-        // The phone downloads the detector in the background: follow it until it is installed or has failed.
-        clearTimeout(downloadTimer);
-        if (state.value?.modelDownloading) downloadTimer = setTimeout(() => void request('state'), 1000);
       }
     }
   }
@@ -88,7 +84,7 @@ export function useHandsFreeSettings(call: typeof handsFree = handsFree) {
     if (!canAct.value || !state.value?.batteryDiagnostics || state.value.batteryDiagnostics.active || automationLive.value) return;
     await request('batteryExport');
   }
-  function dispose() { disposed = true; generation++; refreshQueued = false; clearTimeout(downloadTimer); }
+  function dispose() { disposed = true; generation++; refreshQueued = false; }
   onBeforeUnmount(dispose);
   return { state, busy, current, stale, canAct, canConfigure, batteryLocked, error, diagnosticCode, refresh, run, configureCollection, automationSupported, automationLive, canStartBattery, startBattery, finishBattery, canStartAuto, startAuto, cancelAuto, exportBattery, dispose };
 }
