@@ -55,6 +55,8 @@ builder.Services.AddScoped<ReminderStore>(); builder.Services.AddScoped<IReminde
 builder.Services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
 builder.Services.AddScoped<IReminderActionStore, ReminderActionStore>(); builder.Services.AddScoped<ReminderActionService>();
 builder.Services.AddScoped<IReminderActionTokens, ReminderActionTokens>();
+builder.Services.AddSingleton<ReminderDeliveryContext>(); builder.Services.AddScoped<ReminderInterventionStore>();
+builder.Services.AddScoped<SpokenReminderClaims>();
 builder.Services.AddSingleton(metrics); builder.Services.AddSingleton(withdrawalPump);
 builder.Services.AddScoped<ReminderWithdrawalReconciler>(p => new(p.GetRequiredService<AegisDbContext>(), p.GetRequiredService<INodeRegistry>(), new FixtureWithdrawalDispatcher(metrics), TimeProvider.System));
 builder.Services.AddHostedService<FixtureWithdrawalPump>();

@@ -19,10 +19,11 @@ function setup(t, start = 10_000) {
   const win = fakeTarget();
   let now = start;
   t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   globalThis.document = doc;
   globalThis.window = win;
   t.after(() => { delete globalThis.document; delete globalThis.window; });
-  return { doc, win, advance: ms => { now += ms; } };
+  return { doc, win, advance: ms => { now += ms; t.mock.timers.tick(ms); } };
 }
 
 test('visibility, focus and the Android visibility event reload only when the app is visible', t => {
@@ -35,12 +36,14 @@ test('visibility, focus and the Android visibility event reload only when the ap
   assert.equal(calls, 0, 'hidden app does not reload');
   doc.visibilityState = 'visible';
   doc.fire('visibilitychange');
+  assert.equal(calls, 0, 'the touch that brought the app back becomes a click first');
+  advance(1000);
   assert.equal(calls, 1);
-  advance(1000);
   win.fire('focus');
-  assert.equal(calls, 2);
   advance(1000);
+  assert.equal(calls, 2);
   win.fire('aegis-app-visibility');
+  advance(1000);
   assert.equal(calls, 3);
 });
 
@@ -51,10 +54,12 @@ test('repeats within one second are ignored, and the stop function removes every
   doc.fire('visibilitychange');
   win.fire('focus');
   win.fire('aegis-app-visibility');
-  assert.equal(calls, 1, 'events within one second collapse into one reload');
   advance(1001);
+  assert.equal(calls, 1, 'events within one second collapse into one reload');
   win.fire('focus');
+  advance(1001);
   assert.equal(calls, 2);
+  win.fire('focus');
   stop();
   advance(5000);
   doc.fire('visibilitychange');

@@ -111,7 +111,9 @@ async function revealFeedback() { await nextTick(); const output=Array.from(pane
 async function loadDiagnostics() { if(props.platform !== 'android')return; try { diagnostics.value=await geofencesApi<GeofenceDiagnostics>('diagnostics'); diagnosticCheckedAt.value=Date.now(); } catch { diagnostics.value=null; } }
 async function loadActionSettings() { try { actionSettings.value = mergeActionSettings(actionSettings.value, await notificationServices.settings()); } catch { actionSettings.value = mergeActionSettings(actionSettings.value); } }
 // Keeps loaded pages, scroll and any notice on screen; does not re-run the notification focus.
-async function reloadInPlace() { if (editor.value || busy.value) return; busy.value = true; try { await load(true); } catch (failure) { error.value ??= domainError(failure, 'Não foi possível atualizar a lista. Tente novamente ao voltar para o aplicativo.'); } finally { busy.value = false; } }
+// It leaves the buttons enabled: a tap during this background reload must work.
+let reloading = false;
+async function reloadInPlace() { if (editor.value || busy.value || reloading) return; reloading = true; try { await load(true); } catch (failure) { if (!editor.value) error.value ??= domainError(failure, 'Não foi possível atualizar a lista. Tente novamente ao voltar para o aplicativo.'); } finally { reloading = false; } }
 useForegroundReload(() => { void reloadInPlace(); });
 onMounted(() => { window.addEventListener('aegis-reminder-actions-changed', loadActionSettings); void operation(load, undefined, false); observationAgeTimer=setInterval(() => { if(document.visibilityState==='visible')diagnosticCheckedAt.value=Date.now(); },30000); });
 onUnmounted(() => { window.removeEventListener('aegis-reminder-actions-changed', loadActionSettings); if(observationAgeTimer!==null)clearInterval(observationAgeTimer); });
