@@ -219,4 +219,14 @@ public sealed class ReminderPlaceWaitTests
         await new ReminderStore(db).LockedAsync(id, r => { r.Update("Tirar a roupa e pendurar", null, clock.Now); return Task.FromResult(true); }, default);
         var line = await Line(); Assert.Equal("waiting", line.Phase); Assert.NotNull(line.WakeAt);
     }
+    [Fact] public async Task AnOldScreenEditingTheTextKeepsTheWaitTheHourTheItemsAndTheInsistence()
+    {
+        await Setup(); var hour = clock.Now.AddHours(3); var rule = await Save(delay: 20, notBefore: hour, urgent: true, items: ["sachê"]);
+        // v0.10.0 and .52 send none of the new fields.
+        var saved = await Service.SaveRuleAsync(rule.Id, new("Tirar a roupa e pendurar", [home.Id], phone.Id, "enter", false, ExpectedRevision: rule.Revision));
+        Assert.Equal(20, saved.DelayMinutes); Assert.Equal(hour, saved.NotBefore); Assert.True(saved.Urgent); Assert.Equal(["sachê"], saved.Items); Assert.True(saved.Quiet);
+        // The new screen sends the delay (even zero), so it can clear the wait.
+        var cleared = await Service.SaveRuleAsync(rule.Id, new("Tirar a roupa", [home.Id], phone.Id, "enter", false, ExpectedRevision: saved.Revision, DelayMinutes: 0));
+        Assert.Equal(0, cleared.DelayMinutes); Assert.Null(cleared.NotBefore); Assert.False(cleared.Quiet);
+    }
 }

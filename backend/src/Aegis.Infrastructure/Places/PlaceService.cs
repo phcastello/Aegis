@@ -214,8 +214,10 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
     public async Task<GeographicRuleView> SaveRuleAsync(Guid? id, GeographicRuleWrite request, Guid? conversationId = null, CancellationToken ct = default)
     {
         var result = await Locked(async () => {
-            var wait = new RuleWait(request.DelayMinutes, request.NotBefore, request.Urgent, request.Items);
-            await RequireRuleObserver(request.ObserverNodeId, ct, quiet: request.ReminderId is not null || wait.DelayMinutes > 0 || wait.NotBefore is not null || wait.Urgent || wait.Items is { Count: > 0 });
+            // A screen older than v0.11.0 does not send the wait at all (no delay field): editing must keep it, not erase it.
+            var current = id is { } existing ? await Rules.AsNoTracking().SingleOrDefaultAsync(r => r.Id == existing, ct) : null;
+            var wait = request.DelayMinutes is null && current is not null ? current.Wait : new RuleWait(request.DelayMinutes ?? 0, request.NotBefore, request.Urgent, request.Items);
+            await RequireRuleObserver(request.ObserverNodeId, ct, quiet: request.ReminderId is not null || current?.ReminderId is not null || wait.DelayMinutes > 0 || wait.NotBefore is not null || wait.Urgent || wait.Items is { Count: > 0 });
             var places = await Places.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
             RequireRulePlaces(request.PlaceIds, places);
             GeographicReminderRule rule;

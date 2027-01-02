@@ -39,8 +39,8 @@ public sealed class GeofencesController(IPlaceService places) : ControllerBase
     private Guid Actor => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
     public sealed record ActionRequest(int ExpectedRevision, string Action);
     [HttpGet] public async Task<IActionResult> List(CancellationToken ct) => Ok(await places.RulesAsync(ct));
-    [HttpPost] public async Task<IActionResult> Create(GeographicRuleWrite request, CancellationToken ct) => Ok(await places.SaveRuleAsync(null, request, ct: ct));
-    [HttpPut("{id:guid}")] public async Task<IActionResult> Update(Guid id, GeographicRuleWrite request, CancellationToken ct) => Ok(await places.SaveRuleAsync(id, request, ct: ct));
+    [HttpPost] public async Task<IActionResult> Create(GeographicRuleWrite request, CancellationToken ct) => Ok(await places.SaveRuleAsync(null, request with { ReminderId = null }, ct: ct));
+    [HttpPut("{id:guid}")] public async Task<IActionResult> Update(Guid id, GeographicRuleWrite request, CancellationToken ct) => Ok(await places.SaveRuleAsync(id, request with { ReminderId = null }, ct: ct));
     [HttpPost("{id:guid}/actions")] public async Task<IActionResult> Action(Guid id, ActionRequest request, CancellationToken ct) => Ok(await places.ActOnRuleAsync(id, request.ExpectedRevision, request.Action, ct));
     [HttpGet("manifest")] public async Task<IActionResult> Manifest(CancellationToken ct) => Ok(await places.ManifestAsync(Actor, ct));
     [HttpPost("sync-request")] public async Task<IActionResult> RequestSync(CancellationToken ct) => Ok(await places.RequestGeofenceSyncAsync(ct));
