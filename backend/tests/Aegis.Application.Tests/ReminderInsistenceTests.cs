@@ -49,7 +49,7 @@ public sealed class ReminderInsistenceTests
     [Fact]
     public async Task PlainComesBackOnceThirtyMinutesLaterAndStopsOpen()
     {
-        using var f = new Fixture(); var r = await f.Add();
+        using var f = new Fixture(); f.Clock.Advance(TimeSpan.FromDays(120)); /* after 2027-01-02, so these rows are not backlog */ var r = await f.Add();
         var rings = await RingUntilItStops(f, r.Id);
         Assert.Equal(2, rings.Count); Assert.Equal(30, (int)(rings[1] - rings[0]).TotalMinutes);
         var row = await f.Row(r.Id);
@@ -153,7 +153,7 @@ public sealed class ReminderInsistenceTests
     [Fact]
     public async Task TheNextOccurrenceOfASeriesExpiresTheUnansweredOneOnlyWhenItRings()
     {
-        using var f = new Fixture(); var now = f.Clock.GetUtcNow();
+        using var f = new Fixture(); f.Clock.Advance(TimeSpan.FromDays(120)); /* after 2027-01-02, so these rows are not backlog */ var now = f.Clock.GetUtcNow();
         var series = new ReminderSeries("Remédio", "UTC", new() { Frequency = "daily", Interval = 1, LocalTime = "09:00", StartDate = "2026-09-27" }, null, now);
         Reminder Occurrence(string day, DateTimeOffset due) { var o = Reminder.ForSeries(series, new(due, day + "T09:00", 1), now); f.Db.Reminders.Add(o); return o; }
         var yesterday = Occurrence("2026-09-27", now.AddHours(1)); var today = Occurrence("2026-09-28", now.AddHours(25)); var later = Occurrence("2026-09-29", now.AddHours(49));
@@ -206,7 +206,7 @@ public sealed class ReminderInsistenceTests
     [Fact]
     public async Task ASnoozedOccurrenceThatRingsAgainDoesNotExpireTheUnansweredOne()
     {
-        using var f = new Fixture(); var now = f.Clock.GetUtcNow();
+        using var f = new Fixture(); f.Clock.Advance(TimeSpan.FromDays(120)); /* after 2027-01-02, so these rows are not backlog */ var now = f.Clock.GetUtcNow();
         var series = new ReminderSeries("Remédio", "UTC", new() { Frequency = "daily", Interval = 1, LocalTime = "09:00", StartDate = "2026-09-27" }, null, now);
         Reminder Occurrence(string day, DateTimeOffset due) { var o = Reminder.ForSeries(series, new(due, day + "T09:00", 1), now); f.Db.Reminders.Add(o); return o; }
         var yesterday = Occurrence("2026-09-27", now.AddHours(1)); var today = Occurrence("2026-09-28", now.AddHours(25));

@@ -2,26 +2,29 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { remindersApi, domainError, type Reminder, type ReminderItem } from '../services/domains';
-import { applyShopping, flushQueue, loadQueue, saveQueue, type ShoppingOp } from '../services/shoppingQueue';
+import { remindersApi, type Reminder, type ReminderItem } from '../services/domains';
+import { applyShopping, flushQueue, loadList, loadQueue, saveList, saveQueue, type ShoppingOp } from '../services/shoppingQueue';
 // The shopping list at the top of Lembretes. Ticks are applied at once, kept on the phone and sent later; they go by item text.
-const props = defineProps<{ list: Reminder | null }>();
+// `loaded` is true once the server's answer for the whole screen is in; until then (or when it never comes) the last list kept on the phone is shown.
+const props = defineProps<{ list: Reminder | null; loaded: boolean; stale: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
 const queue = ref<ShoppingOp[]>(loadQueue());
 const draft = ref(''); const notice = ref<string | null>(null);
-const shown = computed<ReminderItem[]>(() => applyShopping(props.list?.items ?? [], queue.value));
+const kept = ref<ReminderItem[]>(loadList());
+watch(() => [props.loaded, props.list] as const, ([loaded, list]) => { if (loaded) { kept.value = list?.items ?? []; saveList(kept.value); } }, { immediate: true });
+const shown = computed<ReminderItem[]>(() => applyShopping(props.loaded ? props.list?.items ?? [] : kept.value, queue.value));
 const pending = computed(() => shown.value.filter(i => !i.done).length);
 const hasDone = computed(() => shown.value.some(i => i.done));
 const visible = computed(() => shown.value.length > 0 || queue.value.length > 0);
 let flushing = false, timer: ReturnType<typeof setInterval> | null = null;
-const refused = (error: unknown) => /até \d+ itens|inválid|não é a lista/i.test(domainError(error, ''));
 async function flush() {
   if (flushing || !queue.value.length) return; flushing = true; let again = false;
   try {
     const sent = [...queue.value], before = sent.length;
-    const left = await flushQueue(sent, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }), refused);
+    const left = await flushQueue(sent, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }));
     queue.value = [...left, ...queue.value.slice(before)]; // ops added while this was sending stay
     saveQueue(queue.value);
+    kept.value = applyShopping(kept.value, sent.slice(0, before - left.length)); saveList(kept.value); // what went out is part of the list kept on the phone
     notice.value = left.length ? 'Sem conexão. Os itens ficam no aparelho e sobem quando a internet voltar.' : null;
     if (left.length < before) emit('changed');
     again = left.length === 0 && queue.value.length > 0;
@@ -39,6 +42,7 @@ onUnmounted(() => { window.removeEventListener('online', flush); if (timer !== n
   <div v-if="visible" class="settings-group shopping-list" data-section="shopping">
     <h3 class="settings-group-title">Lista de compras <span v-if="shown.length">({{ pending }} de {{ shown.length }} faltam)</span></h3>
     <p v-if="notice" class="settings-note" role="status">{{ notice }}</p>
+    <p v-else-if="stale" class="settings-note" role="status">Sem conexão. Esta é a última lista guardada no aparelho.</p>
     <label v-for="item in shown" :key="item.text" class="settings-row shopping-item" :class="{ 'is-done': item.done }">
       <input type="checkbox" class="shopping-check" :checked="item.done" :aria-label="item.text" @change="toggle(item)" />
       <span class="settings-row-text">{{ item.text }}</span>

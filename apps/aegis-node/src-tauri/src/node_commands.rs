@@ -143,6 +143,19 @@ impl NodeRuntime {
             .domain_call(method, path, payload)
             .await
     }
+    pub(crate) async fn domain_call_coded(
+        &self,
+        method: reqwest::Method,
+        path: String,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, (String, String)> {
+        let guard = self.identity.lock().await;
+        guard
+            .as_ref()
+            .map_err(|e| (e.clone(), String::new()))?
+            .domain_call_coded(method, path, payload)
+            .await
+    }
     pub(crate) async fn domain_action_call(
         &self,
         path: String,

@@ -16,7 +16,7 @@ Em cada jeito, depois de 3 segundos de "Prepare-se":
 - **12 frases suas por cima dela.** Ela continua lendo. A cada 3 segundos aparece uma frase na tela (“aham”, “nossa, que legal”, “para”, “não, é terça”, “e amanhã?” e mais algumas); você diz a frase por cima da voz dela, como falaria de verdade. Meio segundo antes de aparecer, a tela já avisa qual vem.
 - **20 s com a TV.** Depois das frases a tela para e pede: ligue a TV, com o volume que você usa, e toque em "Continuar". Ela lê de novo e você fica em silêncio.
 
-"Pausar" vale a qualquer momento. Ao continuar, volta ao começo da parte em que parou (os jeitos e as partes já gravados ficam). Sair do aplicativo ou apagar a tela pausa, como nas outras telas de gravação. Se você estiver de fone num jeito de alto-falante, ou sem fone no jeito do fone, a tela avisa e não grava (só o Android 13 ou mais novo sabe dizer isso; antes, a tela não confere).
+"Pausar" vale a qualquer momento. Ao continuar, volta ao começo da parte em que parou (os jeitos e as partes já gravados ficam). Sair do aplicativo ou apagar a tela pausa, como nas outras telas de gravação. Se você estiver de fone num jeito de alto-falante, ou sem fone no jeito do fone, a tela avisa e não grava (só o Android 13 ou mais novo sabe dizer isso; antes, a tela não confere). Pausar, sair da tela ou apagar a tela enquanto a voz dela ainda está sendo buscada no servidor também encerra o teste na hora: o download é cancelado e a escuta volta ao normal, sem esperar o limite de 120 s por parte.
 
 ## Como passa
 
@@ -39,14 +39,14 @@ Para a análise não depender de lembrança:
 - **maneira** (`echoWay`: `speaker_builtin`, `speaker_own` ou `headphones`), **parte** (`echoPart`: `alone`, `phrase` ou `tv`);
 - para as frases, a **frase** (`phrase`, um código fechado) e o **momento** (`momentMs`: quando a frase apareceu dentro da gravação, 500 ms);
 - o que o microfone ouviu (`wav`, 16 kHz, mono) e **a voz dela que tocou** (`referenceWav`, com o mesmo tamanho): a amostra *i* de cada uma é o mesmo instante, como foi mandado tocar. O que toca é a mesma sequência de amostras que é guardada, já em 16 kHz. O resto do atraso (saída do som, ar, entrada) é achado pela análise. A voz vai em 24 kHz do servidor e é trazida a 16 kHz no celular por interpolação linear;
-- um grupo por jeito e sessão (`groupId`), para o script ler um jeito inteiro.
+- um grupo por jeito e sessão (`groupId`), para o script ler um jeito inteiro. Cada vez que um jeito começa (a primeira vez ou "Refazer") nasce uma sessão nova, e dela saem os identificadores das gravações: o servidor recusa um identificador que já tem (409), então repetir a sessão perderia a gravação. Continuar um jeito pausado mantém a sessão. O script já lê a última sessão de cada jeito, por isso um jeito refeito continua analisável.
 
 Origem `echo_test`. Nada diz o que a TV passava nem o que você falou além do código da frase.
 
 ## O servidor
 
 - **Voz dela.** `GET /api/nodes/me/echo-tests/reading/{alone|phrases|tv}` devolve o texto fixo lido pelo servidor de voz local (o mesmo da conversa, sem cobrança) em PCM de 24 kHz. Os textos ficam no servidor (`EchoTestReading`); o celular não pode pedir outra coisa. Fica na mesma fila de limite de pedidos das amostras (60 por minuto por aparelho).
-- **Gravações.** O mesmo `PUT /api/nodes/me/wake-samples/{id}` das outras amostras, com a origem `echo_test`, os campos acima e a voz que tocou. Compatível: as outras origens não podem trazer nenhum desses campos, e os limites delas não mudam. As gravações do eco podem ter até 64 s e o pedido pode ter até 8 MiB (era 1 MiB), porque cada uma leva dois áudios. Sem mudança no banco: as amostras ficam em arquivos JSON, como as outras. Servidor antigo recusa os campos novos (400); o app marca o envio como recusado e as gravações não se perdem.
+- **Gravações.** O mesmo `PUT /api/nodes/me/wake-samples/{id}` das outras amostras, com a origem `echo_test`, os campos acima e a voz que tocou. Compatível: as outras origens não podem trazer nenhum desses campos, e os limites delas não mudam. As gravações do eco podem ter até 64 s e o pedido pode ter até 8 MiB (era 1 MiB), porque cada uma leva dois áudios. Sem mudança no banco: as amostras ficam em arquivos JSON, como as outras. Servidor antigo recusa os campos novos (400); o app marca o envio como recusado e as gravações não se perdem. A tela só diz "Tudo enviado" quando nada espera e nada foi recusado: uma gravação recusada pelo servidor ou pelo portão (400, 409, 413, 422) fica guardada no celular e a tela diz "O servidor recusou uma das gravações.", mesmo que outra gravação suba depois. Depois de "Enviar tudo" a tela pergunta ao celular a cada 3 s até o envio terminar.
 - Na revisão de ativações do servidor as gravações do eco aparecem com a origem `echo_test` e sem rótulo, como qualquer amostra não revisada; não servem para treinar a palavra e não devem ser rotuladas.
 
 ## Ler os resultados
@@ -69,7 +69,7 @@ Teste do script, só com áudio sintético: `python3 -I scripts/echo-test/test_a
 ## Testes
 
 - Servidor: `WakeDatasetTests` (rótulos, tamanhos, referência do mesmo tamanho, outras origens sem campos do eco) e `NodeEchoTestControllerTests` (só as três partes, erros da voz, tamanhos dos textos).
-- Celular: `NodeHandsFreeEchoTestTest` (a sequência com microfone e voz falsos, a referência do mesmo instante, pausar, continuar, a TV que espera, as razões de parada, a reamostragem e o armazenamento separado do "Gravar chamadas").
+- Celular: `NodeHandsFreeEchoTestTest` (o cancelamento durante a busca da voz, a sessão nova ao refazer, o estado do envio, a sequência com microfone e voz falsos, a referência do mesmo instante, pausar, continuar, a TV que espera, as razões de parada, a reamostragem e o armazenamento separado do "Gravar chamadas").
 - Aplicativo: `tests/echoTest.test.mjs`, `scripts/echo-test-contract.test.mjs` e `tests/echo-test-browser.mjs` (a tela em 320 e 360 px, com o lado nativo simulado).
 - Rust: `echo_test_control` só deixa passar palavras fechadas (o teste compila, mas o módulo do celular não roda neste computador).
 

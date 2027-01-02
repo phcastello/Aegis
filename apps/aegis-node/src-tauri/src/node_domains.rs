@@ -99,6 +99,9 @@ async fn call(
         return Err("Dados inválidos.".into());
     }
     let (method, path) = route(domain, operation, identifier, &mut payload)?;
+    if (domain, operation) == ("reminders", "shopping") {
+        return crate::node_domain_routes::shopping_outcome(runtime.domain_call_coded(method, path, payload).await);
+    }
     runtime.domain_call(method, path, payload).await
 }
 #[tauri::command]

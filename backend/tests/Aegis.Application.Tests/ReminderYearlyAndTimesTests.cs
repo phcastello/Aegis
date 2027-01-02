@@ -18,6 +18,26 @@ public sealed class ReminderYearlyAndTimesTests
         while (all.Count < take && ReminderCalendar.Next(rule, "UTC", after) is { } next) { all.Add(next); after = next.DueAt; }
         return all;
     }
+    [Theory]
+    [InlineData("daily", null, null)]
+    [InlineData("weekly", new[] { 1, 3 }, null)]
+    [InlineData("monthly", null, 15)]
+    public void PlainRulesSerializeWithoutTheNamesThe010ImageRejects(string frequency, int[]? weekdays, int? monthDay)
+    {
+        var rule = new ReminderRecurrenceRule { Frequency = frequency, StartDate = "2027-01-01", Weekdays = weekdays, MonthDay = monthDay, MoreTimes = [] };
+        rule.Validate();
+        var json = System.Text.Json.JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions);
+        Assert.DoesNotContain("month\"", json); Assert.DoesNotContain("moreTimes", json);
+        Assert.Equal(json, System.Text.Json.JsonSerializer.Serialize(System.Text.Json.JsonSerializer.Deserialize<ReminderRecurrenceRule>(json, ReminderRecurrenceRule.JsonOptions), ReminderRecurrenceRule.JsonOptions));
+        var series = new ReminderSeries("x", "UTC", rule, null, DateTimeOffset.UtcNow);
+        Assert.DoesNotContain("moreTimes", series.RuleJson); Assert.Null(series.Rule().MoreTimes);
+    }
+    [Fact] public void YearlyAndMoreTimesStillRoundTripWhenUsed()
+    {
+        var rule = Yearly("2027-01-01", 3, 12) with { MoreTimes = ["20:00"] };
+        var back = System.Text.Json.JsonSerializer.Deserialize<ReminderRecurrenceRule>(System.Text.Json.JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions), ReminderRecurrenceRule.JsonOptions)!;
+        Assert.Equal(3, back.Month); Assert.Equal(["20:00"], back.MoreTimes);
+    }
     [Fact] public void YearlyRingsOnTheSameDayEveryYearAndCountsTheYears()
     {
         var items = Walk(Yearly("2027-01-01", 3, 12), "2027-01-01T00:00Z", 3);

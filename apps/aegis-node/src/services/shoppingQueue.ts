@@ -35,11 +35,21 @@ export function saveQueue(ops: ShoppingOp[], storage: Pick<Storage, 'setItem' | 
   if (ops.length) storage.setItem(KEY, JSON.stringify(ops)); else storage.removeItem(KEY);
 }
 
-// Sends the queue in order; what was not sent stays. A refusal from the server (4xx) drops that one op, a missing connection keeps everything.
-export async function flushQueue(ops: ShoppingOp[], send: (op: ShoppingOp) => Promise<unknown>, refused: (error: unknown) => boolean): Promise<ShoppingOp[]> {
+// The last list the server sent, kept so the screen opens at the market without a connection. The server's list replaces it whenever it arrives.
+const LIST_KEY = 'aegis.shopping.list';
+export function loadList(storage: Pick<Storage, 'getItem'> = localStorage): ReminderItem[] {
+  try { const v = JSON.parse(storage.getItem(LIST_KEY) ?? '[]'); return Array.isArray(v) ? v.filter(i => i && typeof i.text === 'string' && typeof i.done === 'boolean') : []; } catch { return []; }
+}
+export function saveList(items: ReminderItem[], storage: Pick<Storage, 'setItem' | 'removeItem'> = localStorage) {
+  if (items.length) storage.setItem(LIST_KEY, JSON.stringify(items)); else storage.removeItem(LIST_KEY);
+}
+
+// Sends the queue in order; what was not sent stays. The send must throw only when the op could not be delivered (no connection, or this device
+// not allowed): that keeps everything. An answer, including a refusal by the server ({ refused: true }), takes the op out so it never blocks the rest.
+export async function flushQueue(ops: ShoppingOp[], send: (op: ShoppingOp) => Promise<unknown>): Promise<ShoppingOp[]> {
   const left = [...ops];
   while (left.length) {
-    try { await send(left[0]!); } catch (error) { if (!refused(error)) return left; }
+    try { await send(left[0]!); } catch { return left; }
     left.shift();
   }
   return left;

@@ -1276,10 +1276,21 @@ impl<V: Vault> Identity<V, HttpApi> {
         path: String,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, (String, bool)> {
+        self.domain_call_coded(method, path, payload)
+            .await
+            .map_err(|(message, code)| (message, code == "network_unavailable"))
+    }
+    /// Like `domain_call_kind`, but the failure carries the backend's code ("" when nothing was sent).
+    pub(crate) async fn domain_call_coded(
+        &self,
+        method: reqwest::Method,
+        path: String,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, (String, String)> {
         let credential = self
             .transport_credential()
-            .map_err(|e| (e, false))?
-            .ok_or(("Pareie este dispositivo para continuar.".into(), false))?;
+            .map_err(|e| (e, String::new()))?
+            .ok_or(("Pareie este dispositivo para continuar.".into(), String::new()))?;
         self.call_domain_with_credential(method, &path, payload, &credential)
             .await
     }
@@ -1290,7 +1301,7 @@ impl<V: Vault> Identity<V, HttpApi> {
         path: &str,
         payload: serde_json::Value,
         credential: &str,
-    ) -> Result<serde_json::Value, (String, bool)> {
+    ) -> Result<serde_json::Value, (String, String)> {
         let body = if method == reqwest::Method::GET || method == reqwest::Method::DELETE {
             None
         } else {
@@ -1300,8 +1311,8 @@ impl<V: Vault> Identity<V, HttpApi> {
             .call(method, path, Some(credential), body)
             .await
             .map_err(|e| {
-                let network = e.code == "network_unavailable";
-                (self.operation_error(e), network)
+                let code = e.code.clone();
+                (self.operation_error(e), code)
             })
     }
 

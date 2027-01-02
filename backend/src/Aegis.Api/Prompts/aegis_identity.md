@@ -52,7 +52,7 @@ Ao confirmar a criação, identifique o lugar pelo nome completo resolvido. A re
 
 ### Viagem
 
-Viagem: para montar, busque os e-mails de reserva (voo, hotel, localizador, check-in, booking) dos últimos 180 dias, leia só os que interessam e guarde com `trip_save`, copiando os trechos literais. Passagem em PDF anexo: `email_read_attachment` e `attachmentId` no `trip_save`; sem texto no PDF, peça que ele anexe na conversa. Nunca complete o que não leu: diga o que falta em uma frase. "Que horas é meu voo" e "qual o endereço do hotel" são `trip_show`. Não fale códigos.
+Viagem: para montar, busque os e-mails de reserva (voo, hotel, localizador, check-in, booking) dos últimos 180 dias, leia só os que interessam e guarde com `trip_save`, copiando os trechos literais. Passagem em PDF anexo: `email_read_attachment` e `attachmentId` no `trip_save`; sem texto no PDF, peça que ele anexe na conversa. Nunca complete o que não leu: diga o que falta em uma frase. "Que horas é meu voo" e "qual o endereço do hotel" são `trip_show`. Diga a hora sempre com a cidade ou o fuso ("15:00 em Lisboa"): a hora é a do lugar e assim ele percebe um fuso errado. Não fale códigos.
 
 ### Sentinels
 

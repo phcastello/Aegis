@@ -97,4 +97,37 @@ public sealed partial class ReminderTaskTests
         list.Tick([1], true, f.Clock.GetUtcNow());
         Assert.True(list.IsOpen); Assert.Null(list.DoneAt);
     }
+    [Fact]
+    public async Task ATickFromTheScreenMatchesTheWholeTextOnlyButTheChatMayGiveAPartOfAName()
+    {
+        using var f = new Fixture(withNode: false);
+        await Shop(f, "add", "leite condensado");
+        var (screen, say) = await f.Service.ShoppingAsync(null, "tick", ["leite"], default, exact: true);
+        Assert.False(screen!.Items.Single().Done); Assert.Contains("Não achei leite", say);
+        Assert.Equal("Marquei leite condensado.", await Shop(f, "tick", "leite")); // the chat may say part of the name
+        Assert.True((await TheList(f)).Items.Single().Done);
+    }
+
+    [Fact]
+    public async Task TheOrdinaryReminderToolsLeaveTheShoppingListIntactAndNeverListIt()
+    {
+        using var f = new Fixture(); var context = new ToolExecutionContext(f.Conversation, Guid.NewGuid(), "x");
+        await Shop(f, "add", "leite"); var list = await TheList(f); var other = await f.Create();
+        await f.Store.RememberAsync(f.Conversation, [list, other], "reminder_list", f.Clock.GetUtcNow(), default); // even when it was observed
+        var listed = await new ReminderListTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { }), context);
+        Assert.Contains(other.Id.ToString(), listed.Content); Assert.DoesNotContain(list.Id.ToString(), listed.Content);
+        var tool = new ReminderActionTool(f.Service, f.Actions);
+        foreach (var action in new[] { "cancel", "done" })
+        {
+            var result = JsonDocument.Parse((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderIds = new[] { list.Id, other.Id }, action }), context)).Content).RootElement.GetProperty("results");
+            Assert.False(result[0].GetProperty("applied").GetBoolean()); Assert.Contains("shopping_list", result[0].GetProperty("error").GetString());
+            Assert.True(result[1].GetProperty("applied").GetBoolean());
+            f.Db.ChangeTracker.Clear(); other = await f.Create(); await f.Store.RememberAsync(f.Conversation, [other], "reminder_list", f.Clock.GetUtcNow(), default);
+        }
+        Assert.False((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderIds = new[] { list.Id }, action = "snooze", minutes = 30 }), context)).Content.Contains("\"applied\":true"));
+        var update = await new ReminderUpdateTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderId = list.Id, dueAt = "2027-01-10T10:00:00-03:00" }), context);
+        Assert.False(update.Success); Assert.Contains("shopping_list", update.Content);
+        var kept = await TheList(f);
+        Assert.Equal(list.Revision, kept.Revision); Assert.Equal(Reminder.NoDue, kept.DueAtUtc); Assert.Null(kept.DoneAt); Assert.NotEqual(ReminderStatus.Cancelled, kept.Status); Assert.Equal("untimed", kept.Phase);
+    }
 }

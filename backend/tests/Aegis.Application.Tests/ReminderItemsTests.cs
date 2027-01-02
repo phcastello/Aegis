@@ -77,7 +77,7 @@ public sealed partial class ReminderTaskTests
         Assert.False(await Act("tick", 1)); // a closed task has nothing to tick
         Assert.True(await Act("reopen"));
         var back = await f.Db.Reminders.AsNoTracking().SingleAsync();
-        Assert.Equal("seen", back.Phase); Assert.All(back.Items, i => Assert.True(i.Done)); // the marks were all set when it closed
+        Assert.Equal("scheduled", back.Phase); Assert.All(back.Items, i => Assert.True(i.Done)); // its time has not come: it rings again. The marks were all set when it closed
     }
 
     [Fact]

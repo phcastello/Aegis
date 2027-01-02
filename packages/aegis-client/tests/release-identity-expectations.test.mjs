@@ -30,8 +30,14 @@ test('native smoke asserts Glad You Didn’t Ask for the v0.10 family', () => {
       versionLabel: `v${version}`, codename: 'Glad You Didn’t Ask', tagline: null,
     });
 });
+test('native smoke asserts I’m Not Your Mother for the v0.11 family', () => {
+  for (const version of ['0.11.0', '0.11.0-unstable.1', '0.11.2'])
+    assert.deepEqual(expectedReleaseIdentity(version), {
+      versionLabel: `v${version}`, codename: 'I’m Not Your Mother', tagline: null,
+    });
+});
 test('new release lines assert explicit unavailable editorial identity, not the previous family', () => {
-  for (const version of ['0.11.0', '1.0.0', '0.90.0'])
+  for (const version of ['0.99.0', '1.0.0', '0.90.0'])
     assert.deepEqual(expectedReleaseIdentity(version), {
       versionLabel: `v${version}`, codename: 'Codinome indisponível', tagline: null,
     });
