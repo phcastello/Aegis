@@ -101,7 +101,7 @@ horas" são sempre iguais, porque vêm da mesma conta.
 
 É a mesma lista do chat e da tela Lembretes (veja [lista de compras](lista-de-compras.md)), lida no mesmo `GET /api/nodes/widget`.
 
-**Quando aparece.** Todas as três coisas ao mesmo tempo: a lista tem item sem marcar; o geofence do celular diz que você está **dentro** de um lugar que é mercado; e a prova de que você está lá tem menos de 3 horas. Fora disso a lista não aparece (ela continua no "+N" só quando é a segunda coisa da fila). Quando você sai, o geofence grava a saída e o widget troca na hora, sem nenhuma busca.
+**Quando aparece.** Todas as três coisas ao mesmo tempo: a lista tem item sem marcar; o geofence do celular diz que você está **dentro** de um lugar que é mercado; e a prova de que você está lá tem menos de 3 horas. Fora disso a lista não aparece na tela principal (no mercado, mas atrás de algo mais urgente, ela é uma das linhas do "+N"); longe do mercado, na janela do "+N" ela é uma linha de "Sem horário" ("Lista de compras", com o que falta), sem Feito, e tocar abre a lista. Quando você sai, o geofence grava a saída e o widget troca na hora, sem nenhuma busca.
 
 **O que é um mercado.** Os tipos de lugar são genéricos (casa, ambiente, ao ar livre, outro), então o que decide são as palavras no **nome ou nos apelidos** do lugar: mercado, supermercado, hipermercado, minimercado, mercadinho, atacadão, atacarejo, sacolão, hortifruti e mercearia (sem maiúscula nem acento; palavra inteira, então "Mercadológico" não vale). Quem não tem uma dessas palavras no nome pode ganhar um apelido ("mercado do bairro").
 

@@ -178,9 +178,16 @@ internal object NodeWidgetState {
   }
 
   /** Tasks with no time and the ones he only saw: never alone on the widget, always in the small window. */
-  private fun untimedRows(c: WidgetContext): List<WidgetRow> = c.copy.reminders
-    .filter { (it.phase == "untimed" || it.phase == "seen") && it.tripItemId == null && !c.hidden(it.id, it.generation) }
-    .take(MAX_UNTIMED).map { WidgetRow(it.text, missing(it) ?: "", WidgetAnswer(it.id, it.revision, it.generation), WidgetTap.Reminder(it.id)) }
+  private fun untimedRows(c: WidgetContext): List<WidgetRow> {
+    // The shopping list has no Feito here (that would close all of it): away from a market it is a row that opens the list.
+    val list = c.copy.shopping?.takeIf { c.marketUntil <= c.now }?.let { s ->
+      val left = WidgetShopQueue.shown(s.items, c.shopQueue).filter { !it.done }
+      if (left.isEmpty()) null else WidgetRow("Lista de compras", left.joinToString(", ") { it.text }, null, WidgetTap.Reminder(s.id))
+    }
+    return (listOfNotNull(list) + c.copy.reminders
+      .filter { (it.phase == "untimed" || it.phase == "seen") && it.tripItemId == null && !c.hidden(it.id, it.generation) }
+      .map { WidgetRow(it.text, missing(it) ?: "", WidgetAnswer(it.id, it.revision, it.generation), WidgetTap.Reminder(it.id)) }).take(MAX_UNTIMED)
+  }
 
   /** "estender as roupas e dar uma geral": what is still missing of an item list. */
   fun missing(r: WidgetReminder): String? = r.items.filter { !it.done }.map { it.text }.takeIf { it.isNotEmpty() }?.joinToString(", ")

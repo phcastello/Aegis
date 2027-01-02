@@ -40,6 +40,14 @@ class NodeWidgetShoppingTest {
     assertTrue("evidence that ended is no evidence", screen(at(12), c, marketUntil = at(12)).isLine)
   }
 
+  @Test fun awayFromAMarketTheListIsARowOfThePlusWindowWithoutFeito() {
+    val away = screen(at(12), copy(), marketUntil = 0).untimed
+    assertEquals(listOf(WidgetRow("Lista de compras", "2 leites, Sachê das gatas, Café", null, WidgetTap.Reminder(listId))), away)
+    assertTrue("at the market it is the screen, not a row", screen(at(12), copy()).untimed.isEmpty())
+    assertTrue(screen(at(12), copy(WidgetShopping(listId, listOf(item("Ovos", true)))), marketUntil = 0).untimed.isEmpty())
+    assertEquals("a tick not yet sent leaves the row", "Sachê das gatas, Café", screen(at(12), copy(), marketUntil = 0, queue = listOf(tap("2 leites", true))).untimed.single().detail)
+  }
+
   @Test fun aListWithNothingLeftOrNoListShowsNothing() {
     assertTrue(screen(at(12), copy(WidgetShopping(listId, listOf(item("Ovos", true))))).isLine)
     assertTrue(screen(at(12), copy(WidgetShopping(listId, emptyList()))).isLine)
