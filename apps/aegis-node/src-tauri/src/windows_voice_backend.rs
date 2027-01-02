@@ -1097,7 +1097,7 @@ impl Backend {
         let mut payload = json!({
             "turnId": turn_id, "conversationId": destination, "voiceSessionId": session,
             "origin": "hands_free", "content": text, "voiceSegments": true, "allowSilentIgnore": true,
-            "includeWebResearchSources": true,
+            "includeWebResearchSources": true, "timeZoneId": iana_time_zone::get_timezone().ok(),
         });
         if let Some(candidate) = replacement {
             write_interruption(&mut payload, &candidate.context);

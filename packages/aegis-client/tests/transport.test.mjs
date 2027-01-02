@@ -106,3 +106,14 @@ test('NDJSON web search status and sources are correlated with the completed tur
     ['t', [{ url: 'https://example.test/a', count: 2 }]], ['t', 'Olá'],
     ['t', 'web_search', 'completed'], ['t', 'm', research]]);
 });
+
+test('both chat calls carry the time zone of the device unless the caller chose one', async () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.ok(zone); assert.equal(api.deviceTimeZone(), zone);
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => { bodies.push(JSON.parse(init.body)); return new Response(JSON.stringify({ type: 'done', turnId: 't', conversationId: 'c', messageId: 'm' }), { status: 200 }); };
+  await api.sendMessage({ content: 'oi' });
+  await api.sendMessage({ content: 'oi', timeZoneId: 'Europe/Lisbon' });
+  await api.sendMessageStream({ content: 'oi' }, { onConversation() {}, onToken() {}, onDone() {}, onError() {} }).catch(() => {});
+  assert.equal(bodies[0].timeZoneId, zone); assert.equal(bodies[1].timeZoneId, 'Europe/Lisbon'); assert.equal(bodies[2].timeZoneId, zone);
+});

@@ -35,6 +35,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 url = "2"
+# Already in the tree through chrono; read directly for the IANA zone of the device the owner speaks from.
+iana-time-zone = "0.1"
 semver = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.22"
