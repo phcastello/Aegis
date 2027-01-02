@@ -27,6 +27,7 @@ const rows = [
   { ...base, reminderId: 'silent', text: 'Regar a horta', dueAt: '2027-01-02T10:30:00Z', status: 'Triggered', phase: 'rang', triggeredAt: '2027-01-02T10:30:00Z', urgent: false, returns: 1, returnAt: null },
   { ...base, reminderId: 'seen', text: 'Regar as plantas', dueAt: '2027-01-02T11:00:00Z', status: 'Triggered', phase: 'seen', triggeredAt: '2027-01-02T11:00:00Z', acknowledgedAt: '2027-01-02T11:05:00Z', seenAt: '2027-01-02T11:05:00Z' },
   { ...base, reminderId: 'none', text: 'Pagar o boleto', dueAt: null, status: 'Scheduled', phase: 'untimed' },
+  { ...base, reminderId: 'wait', text: 'Tirar a roupa da máquina', dueAt: null, status: 'Scheduled', phase: 'waiting', waitLabel: 'chegar em Casa', wakeAt: null },
   { ...base, reminderId: 'next', text: 'Ligar para o dentista', dueAt: '2027-01-05T12:00:00Z', status: 'Scheduled', phase: 'scheduled',
     items: [{ number: 1, text: 'Pegar o número', done: true }, { number: 2, text: 'Confirmar o horário', done: false }] },
   { ...base, reminderId: 'done', text: 'Levar o lixo', dueAt: '2027-01-01T12:00:00Z', status: 'Triggered', phase: 'done', triggeredAt: '2027-01-01T12:00:00Z', acknowledgedAt: '2027-01-01T12:01:00Z', doneAt: '2027-01-01T12:01:00Z' },
@@ -76,11 +77,11 @@ try {
   const titles = await page.locator('h3.settings-group-title').allTextContents();
   assert.deepEqual(titles.filter(title => ['Em aberto', 'Agendados', 'Recorrentes', 'Por lugar', 'Histórico'].includes(title)), ['Em aberto', 'Agendados', 'Recorrentes', 'Por lugar']);
   const open = page.locator('[data-section="open"]');
-  assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Tomar o remédio', 'Regar a horta', 'Regar as plantas', 'Pagar o boleto']);
+  assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Tomar o remédio', 'Regar a horta', 'Regar as plantas', 'Pagar o boleto', 'Tirar a roupa da máquina']);
   assert.equal(await page.locator('[data-section="scheduled"] article').count(), 1);
   assert.equal(await page.getByText('Levar o lixo').count(), 0, 'done tasks are in the history only');
   const badge = id => page.locator('#reminder-' + id + ' .settings-badge').first().innerText();
-  assert.equal((await badge('rang')).trim(), 'Tocou'); assert.equal((await badge('seen')).trim(), 'Vista'); assert.equal((await badge('none')).trim(), 'Sem horário');
+  assert.equal((await badge('rang')).trim(), 'Tocou'); assert.equal((await badge('seen')).trim(), 'Vista'); assert.equal((await badge('none')).trim(), 'Sem horário'); assert.equal((await badge('wait')).trim(), 'Esperando: chegar em Casa');
   // Insistence: urgent tasks say so; a task that ran out of returns says it got no answer but stays open.
   assert.match(await page.locator('#reminder-loud .settings-badge').last().innerText(), /Insiste/); assert.equal(await page.locator('#reminder-rang .settings-badge', { hasText: 'Insiste' }).count(), 0);
   assert.equal((await badge('silent')).trim(), 'Sem resposta'); assert.equal((await badge('loud')).trim(), 'Tocou');
@@ -125,7 +126,7 @@ try {
   // Adiar opens a menu with the day and hour of each option. At 19:59 "Hoje à noite" (20:00) is offered; at 20:01 it is gone.
   const menu = id => page.locator('#reminder-' + id + ' .reminder-snooze');
   await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
-  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Hoje à noite', 'Amanhã', 'Escolher hora']);
+  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Hoje à noite', 'Amanhã', 'Escolher hora', 'Quando eu chegar']);
   assert.deepEqual(await menu('seen').locator('small').allInnerTexts(), ['hoje, 20:09', 'hoje, 20:59', 'hoje, 20:00', 'amanhã, 09:00']);
   await menu('seen').getByRole('button', { name: /^10 min/ }).click();
   await page.locator('.settings-status').filter({ hasText: 'Adiada.' }).waitFor();
@@ -138,6 +139,12 @@ try {
   await menu('rang').getByRole('button', { name: /^Amanhã/ }).click();
   await page.locator('.settings-status').filter({ hasText: 'Adiada.' }).waitFor();
   action = await lastAction(); assert.deepEqual([action.id, action.payload.until], ['rang', '2027-01-03T12:00:00.000Z']);
+  // "Quando eu chegar" lists the places; the choice goes as `place`, never as minutes or a moment.
+  await page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await menu('rang').getByRole('button', { name: 'Quando eu chegar' }).click();
+  await menu('rang').getByRole('button', { name: 'Casa', exact: true }).click();
+  await page.locator('.settings-status').filter({ hasText: 'Vale a próxima chegada' }).waitFor();
+  action = await lastAction(); assert.deepEqual([action.id, action.payload.action, action.payload.place, 'snoozeMinutes' in action.payload, 'until' in action.payload], ['rang', 'snooze', 'Casa', false, false]);
   await page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }).click();
   await menu('rang').getByRole('button', { name: 'Escolher hora' }).click();
   await menu('rang').getByLabel('Adiar até').fill('2027-01-05T10:30');
@@ -146,7 +153,7 @@ try {
   action = await lastAction(); assert.equal(action.payload.until, '2027-01-05T13:30:00.000Z');
   await page.clock.setFixedTime(new Date('2027-01-02T23:01:00Z'));
   await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
-  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Amanhã', 'Escolher hora']);
+  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Amanhã', 'Escolher hora', 'Quando eu chegar']);
   await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
   await page.clock.setFixedTime(new Date('2027-01-02T22:59:00Z'));
 

@@ -11,9 +11,8 @@ test('geographic dirty state follows saved fields and clears when values are rev
   for(const change of [{text:'Changed'},{placeIds:['one']},{observer:'other'},{transition:'enter'},{repeat:true},{starts:'2026-11-01T08:00'},{ends:'2026-11-10T08:00'}])assert.notEqual(initial,reminderEditorSnapshot({...form,...change}));
   assert.equal(initial,reminderEditorSnapshot(structuredClone(form)));
 });
-test('urgency is a saved field of single and recurring reminders, not of place rules', () => {
-  for (const kind of ['one', 'series']) assert.notEqual(reminderEditorSnapshot({ ...form, kind, urgent: false }), reminderEditorSnapshot({ ...form, kind, urgent: true }));
-  assert.equal(reminderEditorSnapshot({ ...form, urgent: false }), reminderEditorSnapshot({ ...form, urgent: true }));
+test('urgency is a saved field of single, recurring and place reminders', () => {
+  for (const kind of ['one', 'series', 'geographic']) assert.notEqual(reminderEditorSnapshot({ ...form, kind, urgent: false }), reminderEditorSnapshot({ ...form, kind, urgent: true }));
 });
 test('single and recurring dirty snapshots include editable schedule and delivery fields', () => {
   const one={...form,kind:'one'};
@@ -38,5 +37,8 @@ test('items are one per line, limited like the server, and part of the saved fie
   assert.ok(itemsError(['x'.repeat(81)]));
   for (const kind of ['one', 'series']) assert.notEqual(reminderEditorSnapshot({ ...form, kind, items: 'a' }), reminderEditorSnapshot({ ...form, kind, items: 'a\nb' }));
   assert.equal(reminderEditorSnapshot({ ...form, kind: 'one', items: 'a\n\n b ' }), reminderEditorSnapshot({ ...form, kind: 'one', items: 'a\nb' }));
-  assert.equal(reminderEditorSnapshot({ ...form, items: 'a' }), reminderEditorSnapshot({ ...form, items: 'b' }));
+  // A place reminder now saves items, urgency, a delay and an hour floor too.
+  assert.notEqual(reminderEditorSnapshot({ ...form, items: 'a' }), reminderEditorSnapshot({ ...form, items: 'b' }));
+  assert.notEqual(reminderEditorSnapshot(form), reminderEditorSnapshot({ ...form, delayMinutes: 15 }));
+  assert.notEqual(reminderEditorSnapshot(form), reminderEditorSnapshot({ ...form, notBefore: '2027-01-05T18:00' }));
 });

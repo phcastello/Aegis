@@ -5,7 +5,7 @@ import type { DeliveryPolicy, RecurrenceRule } from './domains.js';
 export interface ReminderEditorFields {
   kind: 'one' | 'series' | 'geographic'; text: string; due: string; timezone: string; policy: DeliveryPolicy; urgent: boolean; items: string;
   rule: RecurrenceRule; ending: 'never' | 'date' | 'count'; untilDate: string; count: number;
-  placeIds: string[]; observer: string; transition: 'enter' | 'exit'; repeat: boolean; starts: string; ends: string;
+  placeIds: string[]; observer: string; transition: 'enter' | 'exit'; repeat: boolean; starts: string; ends: string; delayMinutes?: number; notBefore?: string;
 }
 
 // One item per line, blanks dropped; the server keeps the same limits (20 items of 80 characters).
@@ -17,7 +17,7 @@ export function itemsError(lines: string[]): string | null { return lines.length
 export function reminderEditorSnapshot(fields: ReminderEditorFields): string {
   const common = { kind: fields.kind, text: fields.text, timezone: fields.timezone };
   if (fields.kind === 'one') return JSON.stringify({ ...common, due: fields.due, policy: fields.policy, urgent: fields.urgent, items: itemLines(fields.items) });
-  if (fields.kind === 'geographic') return JSON.stringify({ ...common, placeIds: [...fields.placeIds].sort(), observer: fields.observer, transition: fields.transition, repeat: fields.repeat, starts: fields.starts, ends: fields.ends });
+  if (fields.kind === 'geographic') return JSON.stringify({ ...common, placeIds: [...fields.placeIds].sort(), observer: fields.observer, transition: fields.transition, repeat: fields.repeat, starts: fields.starts, ends: fields.ends, delayMinutes: fields.delayMinutes ?? 0, notBefore: fields.notBefore ?? '', urgent: fields.urgent, items: itemLines(fields.items) });
   const { frequency, interval, localTime, startDate, weekdays, monthDay, lastDay, month, moreTimes } = fields.rule;
   return JSON.stringify({ ...common, policy: fields.policy, urgent: fields.urgent, items: itemLines(fields.items), rule: { frequency, interval, localTime, startDate, moreTimes: [...(moreTimes ?? [])].filter(Boolean).sort(),
     ...(frequency === 'weekly' ? { weekdays: [...(weekdays ?? [])].sort() } : {}),
