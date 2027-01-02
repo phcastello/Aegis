@@ -122,7 +122,7 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
             }
 
             var conversation = await PrimaryConversationService.GetOrCreateLockedAsync(db, ct);
-            var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Text), now);
+            var message = conversation.AddProactiveMessage(SpokenReminderMessage.Prefix + LiteralMarkdown(locked.Announcement()), now);
             message.AttachAuditData(null, null, null, JsonSerializer.Serialize(new
             {
                 spokenReminder = new { reminderId = id, locked.Generation, nodeId }

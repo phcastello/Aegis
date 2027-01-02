@@ -295,9 +295,10 @@ public sealed partial class ReminderTaskTests
         public ReminderService Service { get; }
         public ReminderActionService Actions { get; }
         public ReminderProcessor Processor { get; }
+        public ReminderTests.NativeDelivery Native { get; } = new();
         public Fixture(bool withNode = true)
         {
-            var live = new ReminderTests.LiveConnections(); var background = new ReminderTests.BackgroundRoutes(); var native = new ReminderTests.NativeDelivery();
+            var live = new ReminderTests.LiveConnections(); var background = new ReminderTests.BackgroundRoutes(); var native = Native;
             Db = new(new DbContextOptionsBuilder<AegisDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
             if (withNode)
             {

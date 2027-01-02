@@ -81,12 +81,40 @@ public sealed class Reminder : AuditableEntity
         return reminder;
     }
 
-    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null, bool? urgent = null)
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<ReminderItem> Items => ReminderItems.Parse(ItemsJson);
+    // Done closes the whole list without rewriting it, so Desfazer brings the marks back as they were.
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<ReminderItem> ItemsShown => DoneAt is null ? Items : [.. Items.Select(i => i with { Done = true })];
+    // What the notification says and what is spoken: the title and what is still missing.
+    public string Announcement() => ReminderItems.Announcement(Text, Items);
+    private void ReplaceItems(IEnumerable<string> texts, string title)
+    {
+        var items = ReminderItems.Replace(Items, texts);
+        ValidateText(ReminderItems.Announcement(title, items));
+        ItemsJson = ReminderItems.Serialize(items);
+    }
+    public void SetItems(IEnumerable<string> texts) => ReplaceItems(texts, Text);
+    // Ticks (or unticks) items by number, from 1. The last tick closes the task.
+    public void Tick(IReadOnlyCollection<int> numbers, bool done, DateTimeOffset now)
     {
         RequireOpen();
-        if (text is null && dueAt is null && urgent is null) throw new ArgumentException("Informe texto, horário ou urgência para alterar.");
+        var items = Items.ToList();
+        if (items.Count == 0 || numbers.Count == 0 || numbers.Any(n => n < 1 || n > items.Count)) throw new ArgumentException("Item inexistente.");
+        foreach (var n in numbers) items[n - 1] = items[n - 1] with { Done = done };
+        ValidateText(ReminderItems.Announcement(Text, items));
+        ItemsJson = ReminderItems.Serialize(items);
+        if (done && items.All(i => i.Done)) { Done(now); return; }
+        Revision++; Touch(now);
+    }
+
+    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null, bool? urgent = null, IReadOnlyList<string>? items = null)
+    {
+        RequireOpen();
+        if (text is null && dueAt is null && urgent is null && items is null) throw new ArgumentException("Informe texto, horário, urgência ou itens para alterar.");
         if (text is not null) ValidateText(text);
         if (dueAt is not null && dueAt <= now) throw new ArgumentException("O horário precisa estar no futuro.");
+        if (text is not null || items is not null) ReplaceItems(items ?? Items.Select(i => i.Text), text?.Trim() ?? Text);
         // Text can change at any time; the notification buttons keep working because answers follow the cycle, not the revision.
         var reschedulable = Status is (ReminderStatus.Scheduled or ReminderStatus.Paused) && TriggeredAt is null && WaitRuleId is null;
         if (timeZoneId is not null) TimeZoneId = timeZoneId;
@@ -239,6 +267,7 @@ public sealed class Reminder : AuditableEntity
             item.DueAt <= now ? item.DueAt.AddTicks(-1) : now);
         reminder.CreatedAt = reminder.UpdatedAt = now;
         reminder.SeriesId = series.Id; reminder.OccurrenceKey = $"r{series.Revision}:{item.LocalKey}"; reminder.DeliveryPolicy = series.DeliveryPolicy; reminder.Urgent = series.Urgent;
+        reminder.ItemsJson = series.ItemsJson;
         return reminder;
     }
     public static Reminder CreateGeographic(Guid occurrenceId, Guid eventId, Guid observerNodeId, string text,

@@ -60,6 +60,7 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
                 case "acknowledge": reminder.Acknowledge(now); break;
                 case "done": reminder.Done(now); break;
                 case "reopen": reminder.Reopen(now); break;
+                case "tick" or "untick": reminder.Tick(request.Items!, request.Action == "tick", now); break;
                 default: if (request.Until is { } until) reminder.SnoozeTo(now, until); else reminder.Snooze(now, request.SnoozeMinutes); break;
             }
             // Copies are withdrawn by the native reconciliation worker; offline Nodes remain pending.
@@ -81,6 +82,7 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
             "done" => inCycle && r.IsOpen,
             "snooze" => inCycle && r.IsOpen && (r.AcknowledgedAt is null || exact),
             "reopen" => r.DoneAt is not null && exact,
+            "tick" or "untick" => r.IsOpen && exact,
             _ => false
         };
     }

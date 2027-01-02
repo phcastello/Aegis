@@ -106,11 +106,19 @@ public static class ReminderCalendar
 public sealed class ReminderSeries : AuditableEntity
 {
     private ReminderSeries() { }
-    public ReminderSeries(string text, string timeZoneId, ReminderRecurrenceRule rule, Guid? conversationId, DateTimeOffset now, string deliveryPolicy = "allEligible", bool urgent = false)
+    public ReminderSeries(string text, string timeZoneId, ReminderRecurrenceRule rule, Guid? conversationId, DateTimeOffset now, string deliveryPolicy = "allEligible", bool urgent = false, IReadOnlyList<string>? items = null)
     {
         Reminder.ValidateText(text); rule.Validate(); ValidateIanaZone(timeZoneId); TimeZoneInfo.FindSystemTimeZoneById(timeZoneId); Reminder.ValidatePolicy(deliveryPolicy);
         InitializeAudit(now); Text = text.Trim(); TimeZoneId = timeZoneId; RuleJson = JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions);
         SourceConversationId = conversationId; DeliveryPolicy = deliveryPolicy; ResumeAfter = now; Urgent = urgent;
+        if (items is not null) SetItems(items, Text);
+    }
+    // Every occurrence is born with all items unchecked, so the series keeps only the texts.
+    private void SetItems(IReadOnlyList<string> texts, string title)
+    {
+        var items = ReminderItems.Validate(texts).Select(t => new ReminderItem(t, false)).ToList();
+        Reminder.ValidateText(ReminderItems.Announcement(title, items));
+        ItemsJson = ReminderItems.Serialize(items);
     }
     public string Text { get; private set; } = "";
     public string TimeZoneId { get; private set; } = "";
@@ -126,6 +134,8 @@ public sealed class ReminderSeries : AuditableEntity
     public bool Urgent { get; private set; }
     public string? ItemsJson { get; private set; }
     public DateTimeOffset? HabitAskedAt { get; private set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<ReminderItem> Items => ReminderItems.Parse(ItemsJson);
     private static void ValidateIanaZone(string id)
     {
         if (id != "UTC" && !TimeZoneInfo.TryConvertIanaIdToWindowsId(id, out _)) throw new ArgumentException("Use um timezone IANA.");
@@ -135,10 +145,11 @@ public sealed class ReminderSeries : AuditableEntity
         new[] { ResumeAfter, LastMaterializedAt ?? DateTimeOffset.MinValue, now.AddMinutes(-10) }.Max());
     public void Materialized(RecurrenceInstant item, DateTimeOffset now) { LastMaterializedAt = item.DueAt; GeneratedCount = item.Ordinal; Touch(now); }
     public void Complete(DateTimeOffset now) { Status = "completed"; Touch(now); }
-    public void Change(int expectedRevision, string? text, ReminderRecurrenceRule? rule, string? deliveryPolicy, DateTimeOffset now, bool? urgent = null)
+    public void Change(int expectedRevision, string? text, ReminderRecurrenceRule? rule, string? deliveryPolicy, DateTimeOffset now, bool? urgent = null, IReadOnlyList<string>? items = null)
     {
         CheckRevision(expectedRevision); if (Status == "cancelled") throw new ArgumentException("Série cancelada.");
-        if (text is null && rule is null && deliveryPolicy is null && urgent is null) throw new ArgumentException("Informe uma alteração da série.");
+        if (text is null && rule is null && deliveryPolicy is null && urgent is null && items is null) throw new ArgumentException("Informe uma alteração da série.");
+        if (text is not null || items is not null) SetItems(items ?? ReminderItems.Parse(ItemsJson).Select(i => i.Text).ToList(), text?.Trim() ?? Text);
         if (text is not null) { Reminder.ValidateText(text); Text = text.Trim(); }
         if (rule is not null) { rule.Validate(); RuleJson = JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions); LastMaterializedAt = null; }
         if (deliveryPolicy is not null) { Reminder.ValidatePolicy(deliveryPolicy); DeliveryPolicy = deliveryPolicy; }
