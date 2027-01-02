@@ -37,7 +37,10 @@ object NodeHandsFree {
     /** Never creates the runtime: no runtime means no conversation. */
     @Synchronized internal fun conversationOpen():Boolean=runtime?.conversationOpen()==true
     fun configure(context:Context,payload:String):String {
-        val args=JSONObject(payload);return runtime(context).configure(args.getBoolean("enabled"),args.optBoolean("diagnostic",false)).toString()
+        val args=JSONObject(payload);val runtime=runtime(context)
+        // Turning listening on is the only moment the detector is fetched; a failure leaves listening off.
+        if(args.getBoolean("enabled") && !runtime.ensureModel())return runtime.state().toString()
+        return runtime.configure(args.getBoolean("enabled"),args.optBoolean("diagnostic",false)).toString()
     }
     fun manualAcquire(context:Context,payload:String):String {
         val args=JSONObject(payload);val lease=args.getString("leaseId");require(UUID.fromString(lease).toString()==lease)
@@ -127,6 +130,7 @@ internal class HandsFreeRuntime(private val context:Context) {
     @Volatile private var enabled=prefs.getBoolean("enabled",false)
     @Volatile private var diagnostic=prefs.getBoolean("diagnostic",false)
     @Volatile private var modelReady=false
+    @Volatile private var modelDownloading=false
     @Volatile private var installedModel:HandsFreeModelIdentity?=null
     @Volatile private var modelChanging=false
     @Volatile private var captureConfirmed=false
@@ -336,6 +340,7 @@ internal class HandsFreeRuntime(private val context:Context) {
         val batteryView=batteryState()
         val mediaReference=NodeExternalPlaybackReference.state()
         val wakeDataset=dataset.snapshot()
+        val paired=NodeNativeSession.read(context)!=null
         return synchronized(lock) {
         val role=NodeHandsFree.selected(context);val permission=NodeHandsFree.permission(context)
         val info=context.packageManager.getPackageInfo(context.packageName,0)
@@ -343,7 +348,8 @@ internal class HandsFreeRuntime(private val context:Context) {
         metrics.identity(info.versionName?:"unknown",if(Build.VERSION.SDK_INT>=28)info.longVersionCode.toString() else @Suppress("DEPRECATION") info.versionCode.toString(),modelReady,role,permission,
             modelVersion=model?.version,modelSha256=model?.sha256)
         JSONObject().put("enabled",enabled).put("diagnostic",diagnostic).put("assistantSelected",role).put("permissionGranted",permission)
-            .put("modelReady",modelReady).put("status",status).put("message",message).put("captureConfirmed",captureConfirmed && SystemClock.elapsedRealtime()-lastAudioReadMs<=1500 && status in setOf("listening","capturing","continuation"))
+            .put("modelReady",modelReady).put("modelSource",if(modelReady)"installed" else if(paired)"server" else "unpaired")
+            .put("modelDownloading",modelDownloading).put("status",status).put("message",message).put("captureConfirmed",captureConfirmed && SystemClock.elapsedRealtime()-lastAudioReadMs<=1500 && status in setOf("listening","capturing","continuation"))
             .put("modelName",model?.name?:JSONObject.NULL).put("modelVersion",model?.version?:JSONObject.NULL)
             .put("modelSha256",model?.sha256?:JSONObject.NULL)
             .put("collection",collection.state())
@@ -387,6 +393,20 @@ internal class HandsFreeRuntime(private val context:Context) {
         }finally {
             if(paused){synchronized(lock){modelChanging=false};reconcile()}
         }
+    }
+    /** True when a detector is installed, fetching it from the paired server first if there is none. */
+    internal fun ensureModel(fetch:(NodeNativeSession.Session)->ByteArray={HandsFreeModelDownload.fetch(it.origin,it.credential)}):Boolean {
+        if(modelReady)return true
+        val session=NodeNativeSession.read(context)?:return false
+        modelDownloading=true;setState("model_downloading","Baixando o detector do seu servidor...")
+        try {
+            val bytes=fetch(session)
+            try{importModel(java.io.ByteArrayInputStream(bytes))}finally{bytes.fill(0)}
+            return true
+        }catch(error:Throwable) {
+            setState("model_download_failed",(error as? HandsFreeModelDownloadException)?.message?:"Não foi possível instalar o detector. Importe o arquivo.")
+            return false
+        }finally{modelDownloading=false}
     }
     internal fun importFailed(){metrics.event("model_import_failed");if(!modelReady)setState("model_invalid","Modelo ausente, corrompido ou incompatível. Importe o arquivo privado selecionado na PoC.")}
     internal fun recoverFromSystem(){failures=0;retryNotBefore=0;retriesExhausted=false;reconcile()}

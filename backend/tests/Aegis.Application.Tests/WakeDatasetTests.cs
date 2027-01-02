@@ -173,6 +173,40 @@ public sealed class WakeDatasetTests : IDisposable
     }
 
     [Fact]
+    public async Task TheDetectorBundleIsServedOnlyToAPairedNodeAndTheDatasetIgnoresItsFolder()
+    {
+        var (app, client, registry) = await NodeApiTests.Host(directory);
+        await using var host = app;
+        const string path = "/api/nodes/wake-model";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
+        var paired = await NodeApiTests.Pair(registry);
+        client.DefaultRequestHeaders.Add("Authorization", "AegisNode " + paired.Secret);
+        var missing = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Contains("wake_model_missing", await missing.Content.ReadAsStringAsync());
+
+        var fake = new byte[] { 1, 2, 3, 4, 5 };
+        Directory.CreateDirectory(Path.Combine(directory, "model"));
+        await File.WriteAllBytesAsync(Path.Combine(directory, "model", "aegis-open-v2.zip"), fake);
+        var ok = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal("application/zip", ok.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(fake.Length, ok.Content.Headers.ContentLength);
+        Assert.Contains("no-store", ok.Headers.CacheControl?.ToString());
+        Assert.Equal(fake, await ok.Content.ReadAsByteArrayAsync());
+
+        await File.WriteAllBytesAsync(Path.Combine(directory, "model", "aegis-open-v2.zip"), new byte[WakeDatasetStore.MaximumModel + 1]);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path)).StatusCode);
+
+        // The model folder is not a node folder: quota, listing and review never see it.
+        var store = Store(quota: 1000);
+        Assert.Empty((await store.ReviewAsync(null, null, 0, default)).Samples);
+        Assert.Empty((await store.ReviewAsync(null, null, 0, default)).Nodes);
+        await store.SaveAsync(node, id, Sample(), default);
+        Assert.Single((await store.ReviewAsync(null, null, 0, default)).Samples);
+    }
+
+    [Fact]
     public async Task CentralReviewRequiresPairingAndKeepsDeletionAcrossReplaysAndRestarts()
     {
         var (app, client, registry) = await NodeApiTests.Host(directory);
