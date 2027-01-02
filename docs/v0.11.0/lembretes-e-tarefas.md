@@ -31,7 +31,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 | 5 | Repetição anual e vários horários | Depois |
 | 6 | Lugar com tempo e adiar para um lugar | Depois |
 | 7 | Hábito abandonado | Depois |
-| 8 | Responder na notificação do Fedora | Depois |
+| 8 | Responder na notificação do Fedora | Pronta, neste registro |
 
 ## Entrega 1: Feito, Vi e tarefa sem horário
 
@@ -126,6 +126,26 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 - Tela: testes de seção e de fase, mais um teste de navegador com a tela real.
 - Android: teste unitário dos três botões e da fila. Windows: o pacote de notificação foi alterado, **não testado em aparelho**.
 - Os testes de instrumentação do Android (`notificationFrameworkTest`) foram atualizados para os três botões, mas só o GitHub os executa.
+
+## Entrega 8: responder na notificação do Fedora
+
+### Como você vê
+
+- A notificação do lembrete no Fedora ganha os mesmos três botões do celular e do Windows: **Feito**, **Vi** e **Adiar 10 min**. Clicar no corpo abre a Aegis no lembrete.
+- A notificação fica até você responder, ou até a resposta chegar de outro aparelho. Não some mais em 5 minutos.
+- Quando o lembrete volta, a notificação nova toma o lugar da anterior. Se você respondeu no celular, a do Fedora fecha.
+- Se a resposta não chegar ao servidor (sem internet), aparece: "Não consegui enviar. Responda na tela Lembretes."
+
+### O que depende do seu Fedora
+
+- Os botões só existem se o servidor de notificações do ambiente gráfico informar que aceita ações. O GNOME e o KDE costumam informar. Sem isso o Fedora não se oferece para receber lembretes e tudo fica como era: só a tela e a fala.
+- A conferência é feita quando a Aegis abre. Se ela abrir antes de o ambiente gráfico estar pronto, o Fedora não se oferece naquela sessão; basta fechar e abrir a Aegis.
+- Sem internet, a resposta dada na notificação **não** espera na fila como no Android e no Windows: o Fedora não tem essa fila. Por isso o aviso acima.
+
+### Como foi verificado (entrega 8)
+
+- Testes em Rust: a regra de "só com ações", os três botões e o corpo, a chamada enviada (a mesma do Windows), a troca da notificação na volta, o fechamento na retirada e o bloqueio de cópia antiga ou já retirada. Cada teste falha se a regra correspondente for quebrada (conferido trocando a lógica).
+- **Não testado em aparelho**: nenhum Fedora real, nenhum servidor de notificações real e nenhuma chamada real à biblioteca de notificações foi exercitada. Falta conferir, num Fedora com GNOME: os três botões respondem, a volta substitui, responder no celular fecha a do Fedora.
 
 ## Limites conhecidos
 

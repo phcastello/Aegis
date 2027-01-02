@@ -374,7 +374,9 @@ pub async fn node_consume_reminder_open(app: AppHandle) -> Result<Value, String>
         let _ = app;
         #[cfg(windows)]
         let reminder_id = crate::windows_notifications::consume_open();
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let reminder_id = crate::linux_notifications::consume_open();
+        #[cfg(not(any(windows, target_os = "linux")))]
         let reminder_id = None::<String>;
         #[cfg(any(windows, target_os = "linux"))]
         let target = crate::native_notifications::consume_conversation_open();
