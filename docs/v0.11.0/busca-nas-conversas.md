@@ -50,3 +50,10 @@ Nenhum serviço externo, nenhuma chamada paga nova além de uma ida a mais ao mo
 
 - Servidor, em Postgres descartável: `ConversationSearchTests` (plural, acento, maiúscula, principal, apagada, editada, esquecida e de volta sem a exclusão, pergunta atual e buscas antigas, 3 por conversa, título, entradas hostis, 100 mil mensagens, ferramenta, fala).
 - Cliente: `packages/aegis-client/tests/conversationSearch.test.mjs` (resposta antiga descartada, trecho com `<b>` como texto, link inválido, mensagens de erro).
+- Tela: `apps/aegis-node/tests/conversation-search-browser.mjs` monta a barra lateral e a resposta de verdade em 360, 390 e 1280 px, com resposta inventada (não há servidor). Confere destaque como texto, link que abre a conversa, link quebrado como texto e as três mensagens de erro.
+
+## Limites que a conferência encontrou
+
+- A data que a Aegis cita na resposta usa o horário de Brasília (o mesmo das outras ferramentas), não o horário do servidor. A lista do aplicativo usa o horário do aparelho.
+- A data não traz o ano. Uma conversa de mais de um ano atrás aparece como "12/12".
+- O título de uma conversa pode conter palavras que ele mandou esquecer: o esquecer age nas mensagens, não no título, e o título já aparece na lista de conversas.

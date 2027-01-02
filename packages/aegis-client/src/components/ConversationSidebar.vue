@@ -43,7 +43,7 @@ const runner = createSearchRunner(searchConversations, state => { search.value =
 watch(query, value => runner.input(value));
 onBeforeUnmount(() => runner.dispose());
 const searching = computed(() => query.value.trim().length >= minSearchLength);
-const searchStatus = computed(() => search.value.status === 'loading' ? 'Buscando…'
+const searchStatus = computed(() => search.value.status === 'loading' || search.value.status === 'idle' ? 'Buscando…'
   : search.value.message ?? (search.value.hits.length === 1 ? '1 achado' : `${search.value.hits.length} achados`));
 function hitDate(value: string): string {
   return new Date(value).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
