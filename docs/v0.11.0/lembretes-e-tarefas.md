@@ -28,7 +28,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 | 2 | Insistência do urgente e volta única do comum | Pronta, neste registro |
 | 3 | Adiar do seu jeito e mudar vários | Pronta, neste registro |
 | 4 | Vários itens em um lembrete | Pronta, neste registro |
-| 5 | Repetição anual e vários horários | Depois |
+| 5 | Repetição anual e vários horários | Pronta, neste registro |
 | 6 | Lugar com tempo e adiar para um lugar | Depois |
 | 7 | Hábito abandonado | Depois |
 | 8 | Responder na notificação do Fedora | Depois |
@@ -96,7 +96,7 @@ só a entrega 1 as usa (`SeenAt`, `DoneAt` e o estado do ciclo).
 | Lista | Mesmo formato, sem as tarefas sem horário |
 | Ocorrência expirada | Aparece como "Cancelado" |
 
-Voltar o servidor para a imagem anterior é seguro nesta entrega: só entram colunas novas.
+Voltar o servidor para a imagem anterior é seguro até a entrega 4: só entram colunas novas. A partir da entrega 5 não é mais, veja abaixo.
 
 ## Entrega 2: insistência
 
@@ -133,6 +133,23 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 - **Servidor**: `items` (lista de textos) em `POST` e `PATCH /api/nodes/reminders` e em `/api/nodes/reminder-series`. Campo ausente preserva a lista; `items: []` limpa. `tick` e `untick` só na rota da tela (`POST /api/nodes/reminders/{id}/actions`, com `items` = números a partir de 1), pedem a revisão exata, e a rota da notificação não os aceita. A visão do lembrete traz `items: [{number, text, done}]`; com o Feito, todos saem como feitos sem reescrever a lista.
 - **Ferramentas**: `items` em `reminder_create`, `reminder_update`, `reminder_series_create` e `reminder_series_change`; `tick` e `untick` em `reminder_action` (um lembrete por vez).
 - **Ainda não existe** (entrega 6): `items` na regra por lugar.
+
+## Entrega 5: repetição anual e vários horários
+
+- **Anual.** "Todo 12 de março" é uma série `yearly` com mês e dia. **29 de fevereiro** só toca em ano bissexto, do mesmo jeito que o dia 31 pula os meses curtos. Dá para repetir a cada 2 anos ou mais. Dia que não existe no mês (30 de fevereiro, 31 de abril) é recusado.
+- **Vários horários no mesmo dia.** "Remédio às 8, 14 e 20" é uma série com o horário principal e até 5 horários a mais (`moreTimes`), todos diferentes. Cada horário toca uma vez por dia, em ordem. Vale para série diária, semanal, mensal e anual.
+- **A quantidade conta toques**, não dias: com 3 horários, "4 ocorrências" são os 3 de um dia e o primeiro do dia seguinte. O mesmo vale para o número que identifica cada ocorrência.
+- **Mudar a série no mesmo dia.** Com um horário só, vale a regra de sempre: trocar as 8h pelas 9h depois de tocar às 8h não toca de novo no mesmo dia. Com vários horários, cada horário é conferido sozinho, então os que ainda não tocaram continuam valendo.
+- **Tela**: o editor de recorrência ganha "Anual" (mês e dia) e "Adicionar horário" (até 5) e o rótulo da série diz, por exemplo, "Anualmente, dia 12 de março às 09:00" ou "Diariamente às 08:00, 14:00 e 20:00".
+- **Chat e voz**: `reminder_series_create` e `reminder_series_change` aceitam `frequency: "yearly"` com `month` e `monthDay`, e `moreTimes`.
+- **Aplicativos antigos**: a série anual aparece como mensal (rótulo) e salvar a edição dela é recusado; ela toca certo. Editar na tela antiga uma série com vários horários **apaga os horários a mais**.
+- **Voltar o servidor à imagem anterior não é mais seguro** se existir série anual ou com vários horários: a imagem antiga não entende a regra e o trabalhador de lembretes para. Antes de voltar, cancele essas séries pela imagem nova (veja `docs/operacao-privada.md`).
+
+## Como foi verificado (entrega 5)
+
+- Servidor: a próxima data em 12/03 todo ano, 29/02 (2028 e 2032), intervalo de 2 anos, data-base depois do dia no primeiro ano, `count` de séries anuais; 3 horários em ordem com o número contando toques, `count` de 4 parando no quarto, vários horários em série semanal; regras inválidas recusadas; ida e volta pelo JSON guardado. Em banco descartável: com as 8h já tocadas, acrescentar 14h e 20h à série cria a de 14h no mesmo dia (sem a mudança pularia para o dia seguinte).
+- Tela: rótulos (anual, a cada 2 anos, vários horários) e a comparação de "alterações não salvas" do editor.
+- **Não verificado**: o modelo pedir `yearly` e `moreTimes` sozinho (exige chamadas pagas); Android e Windows não mudaram. **Não testado em aparelho.**
 
 ## Como foi verificado (entrega 4)
 

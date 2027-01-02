@@ -110,6 +110,8 @@ dc up -d aegis-api aegis-pwa
 
 Uma repetição bem-sucedida de `migrate` não reaplica migrations registradas. Em caso de falha, mantenha os escritores parados e investigue o erro; o startup em `Production` não vai corrigir o esquema implicitamente. Voltar à imagem anterior só é suficiente quando ela aceita o esquema resultante. Se for necessária recuperação de banco, restaure o backup em um banco de recuperação separado, valide-o e aponte a conexão de maneira controlada junto da imagem correspondente. Não use reset, `down -v`, limpeza de key ring ou reescrita de migrations como rollback.
 
+**Lembretes da v0.11.0.** Voltar à imagem anterior é seguro enquanto só houver colunas novas (entregas 1 a 4). Depois que existir série anual (`frequency` `yearly`) ou com vários horários (`moreTimes`), a imagem antiga não lê essa regra e o trabalhador de lembretes para. Antes de voltar, cancele essas séries pela imagem nova.
+
 ## Validação reproduzível
 
 `node scripts/check-compose.mjs` verifica a composição com arquivos de ambiente temporários: Development versus Production, loopback, seleção explícita de IP privado para HTTP, binds de dados, volumes e ausência de VAPID. Não lê `.env` nem inicia a instalação.
