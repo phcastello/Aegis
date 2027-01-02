@@ -2,6 +2,7 @@
 
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using System.Linq.Expressions;
 using System.Text;
 
 namespace Aegis.Domain.Entities;
@@ -46,15 +47,51 @@ public sealed class Reminder : AuditableEntity
     public DateTimeOffset? ProcessingStartedAt { get; private set; }
     public DateTimeOffset? LeaseExpiresAt { get; private set; }
     public Guid? LeaseId { get; private set; }
+    // v0.11.0: the row is the task; the reminder is when (or where) it calls. Columns after SeenAt are filled by later deliveries.
+    public DateTimeOffset? SeenAt { get; private set; }
+    public DateTimeOffset? DoneAt { get; private set; }
+    public DateTimeOffset? ExpiredAt { get; private set; }
+    public bool Urgent { get; private set; }
+    public string? ItemsJson { get; private set; }
+    public int Returns { get; private set; }
+    public DateTimeOffset? ReturnAt { get; private set; }
+    public Guid? WaitRuleId { get; private set; }
+    public string? WaitLabel { get; private set; }
+    public DateTimeOffset? WakeAt { get; private set; }
+    public int WakeChecks { get; private set; }
+
+    // A task without a time (or waiting for a place) keeps this date so an old server still reads the row and never claims it.
+    public static readonly DateTimeOffset NoDue = new(9999, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    // The one definition of "open": not done, not closed by the system, not cancelled, and not a plain acknowledgement from before v0.11.0.
+    public static readonly Expression<Func<Reminder, bool>> OpenExpression = r => r.DoneAt == null && r.ExpiredAt == null &&
+        r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null);
+    private static readonly Func<Reminder, bool> OpenFunc = OpenExpression.Compile();
+    public bool IsOpen => OpenFunc(this);
+    public string Phase => DoneAt is not null ? "done" : ExpiredAt is not null ? "expired" : Status == ReminderStatus.Cancelled ? "cancelled" :
+        AcknowledgedAt is not null ? (SeenAt is not null ? "seen" : "acknowledged") : Status == ReminderStatus.Paused ? "paused" :
+        Status == ReminderStatus.Failed ? "failed" : WaitRuleId is not null ? "waiting" : DueAtUtc == NoDue ? "untimed" :
+        TriggeredAt is not null ? "rang" : "scheduled";
+    public static Reminder Untimed(string text, string timeZoneId, Guid? sourceConversationId, DateTimeOffset now)
+    {
+        ValidateText(text);
+        var reminder = new Reminder();
+        reminder.InitializeAudit(now);
+        reminder.Text = text.Trim(); reminder.TimeZoneId = timeZoneId; reminder.SourceConversationId = sourceConversationId;
+        reminder.DueAtUtc = reminder.NextAttemptAt = NoDue;
+        return reminder;
+    }
 
     public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null)
     {
-        RequireFuture(now);
+        RequireOpen();
         if (text is null && dueAt is null) throw new ArgumentException("Informe texto ou horário para alterar.");
         if (text is not null) ValidateText(text);
         if (dueAt is not null && dueAt <= now) throw new ArgumentException("O horário precisa estar no futuro.");
+        // Text can change at any time; the notification buttons keep working because answers follow the cycle, not the revision.
+        var reschedulable = Status is (ReminderStatus.Scheduled or ReminderStatus.Paused) && TriggeredAt is null && WaitRuleId is null;
         if (timeZoneId is not null) TimeZoneId = timeZoneId;
         if (text is not null) Text = text.Trim();
+        if (dueAt is not null && !reschedulable) { SnoozeTo(now, dueAt.Value); return; }
         if (dueAt is not null) { NextAttemptAt = DueAtUtc = dueAt.Value.ToUniversalTime(); DeliveryUntil = DueAtUtc.AddMinutes(10); }
         IsException = SeriesId is not null; Revision++;
         Touch(now);
@@ -62,17 +99,15 @@ public sealed class Reminder : AuditableEntity
     public void Cancel(DateTimeOffset now)
     {
         if (Status == ReminderStatus.Cancelled) return;
-        RequireFuture(now);
+        RequireOpen();
         Status = ReminderStatus.Cancelled;
         CancelledAt = now;
+        ClearWaiting();
         IsException = SeriesId is not null; Revision++;
         Touch(now);
     }
-    private void RequireFuture(DateTimeOffset now)
-    {
-        if (Status is not (ReminderStatus.Scheduled or ReminderStatus.Paused) || TriggeredAt is not null || DueAtUtc <= now)
-            throw new ArgumentException("Esse lembrete já começou a disparar ou não está mais agendado no futuro.");
-    }
+    private void RequireOpen() { if (!IsOpen) throw new ArgumentException("Esta tarefa já está fechada."); }
+    private void ClearWaiting() { ReturnAt = null; WaitRuleId = null; WaitLabel = null; WakeAt = null; }
     public static void ValidateText(string text)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Trim().Length > 600 ||
@@ -108,12 +143,15 @@ public sealed class Reminder : AuditableEntity
         LeaseExpiresAt = null;
         Touch(now);
     }
+    // "Vi": silences the notice and keeps the task open. The pre-v0.11.0 OK lands here too.
     public void Acknowledge(DateTimeOffset now)
     {
-        if (TriggeredAt is null) throw new ArgumentException("O lembrete ainda não disparou.");
+        // Between a return and its new delivery the row has no TriggeredAt, but the answer still belongs to the cycle.
+        if (TriggeredAt is null && Returns == 0) throw new ArgumentException("O lembrete ainda não disparou.");
         if (AcknowledgedAt is null)
         {
-            AcknowledgedAt = now;
+            AcknowledgedAt = SeenAt = now;
+            ReturnAt = null;
             Revision++;
             Touch(now);
             // Global recognition fulfills notification work without cancelling the reminder.
@@ -121,6 +159,23 @@ public sealed class Reminder : AuditableEntity
         }
         if (Status != ReminderStatus.Triggered || LeaseId is not null || LeaseExpiresAt is not null)
             Finish(null, true, now);
+    }
+    // "Feito": closes the task, even before its time.
+    public void Done(DateTimeOffset now)
+    {
+        RequireOpen();
+        DoneAt = now; TriggeredAt ??= now; AcknowledgedAt ??= now;
+        Status = ReminderStatus.Triggered; LeaseId = null; LeaseExpiresAt = null;
+        ClearWaiting();
+        if (DueAtUtc == NoDue) NextAttemptAt = DueAtUtc = now;
+        Revision++; Touch(now);
+    }
+    // "Desfazer": the task comes back open but silent.
+    public void Reopen(DateTimeOffset now)
+    {
+        if (DoneAt is null) throw new ArgumentException("Esta tarefa não está feita.");
+        DoneAt = null; SeenAt = now; AcknowledgedAt ??= now;
+        Revision++; Touch(now);
     }
     public void Open(DateTimeOffset now)
     {
@@ -148,10 +203,16 @@ public sealed class Reminder : AuditableEntity
     }
     public void Snooze(DateTimeOffset now, int minutes)
     {
-        if (TriggeredAt is null || AcknowledgedAt is not null || Status == ReminderStatus.Cancelled || minutes is < 1 or > 1440)
-            throw new ArgumentException("Esta ocorrência não pode ser adiada.");
-        DueAtUtc = NextAttemptAt = now.AddMinutes(minutes); DeliveryUntil = DueAtUtc.AddMinutes(10);
-        Generation++; Revision++; Status = ReminderStatus.Scheduled; TriggeredAt = null; OpenedAt = null;
+        if (minutes is < 1 or > 1440) throw new ArgumentException("Esta ocorrência não pode ser adiada.");
+        SnoozeTo(now, now.AddMinutes(minutes));
+    }
+    // Any open task can be moved; a new Generation makes the server withdraw the old copy.
+    public void SnoozeTo(DateTimeOffset now, DateTimeOffset due)
+    {
+        if (!IsOpen || due <= now) throw new ArgumentException("Esta ocorrência não pode ser adiada.");
+        DueAtUtc = NextAttemptAt = due.ToUniversalTime(); DeliveryUntil = DueAtUtc.AddMinutes(10);
+        Generation++; Revision++; Status = ReminderStatus.Scheduled; TriggeredAt = null; AcknowledgedAt = null; SeenAt = null; OpenedAt = null;
+        Returns = 0; ClearWaiting();
         LeaseId = null; LeaseExpiresAt = null; ProcessingStartedAt = null; ObserverPostedAt = null; Touch(now);
     }
     public void CancelFutureForSeries(DateTimeOffset now, bool exception = false)

@@ -57,12 +57,30 @@ public sealed class ReminderSeriesChangeTool(ReminderSeriesService service) : Re
 public sealed class ReminderActionTool(ReminderService reminders, ReminderActionService actions) : ReminderSeriesToolBase
 {
     public override string Name => "reminder_action";
-    public override string Description => "Reconhece (OK) ou adia uma ocorrência já disparada: OK significa reconheci, não tarefa concluída. Adiar só hoje usa snooze de10min por padrão, sem mover próximas da série. Use reminderId, expectedRevision e generation reais observados em reminder_list. actionId UUID novo identifica o gesto e deve ser reutilizado no retry. A primeira ação válida vence globalmente; revisão antiga retorna estado atual. Abrir não é OK.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"reminderId":{"type":"string"},"actionId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1},"generation":{"type":"integer","minimum":1},"action":{"type":"string","enum":["acknowledge","snooze"]},"snoozeMinutes":{"type":"integer","minimum":1,"maximum":1440}},"required":["reminderId","actionId","expectedRevision","generation","action"],"additionalProperties":false}""");
-    private sealed record Args(Guid ReminderId, Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10);
+    public override string Description => "Responde a uma ou mais tarefas/lembretes observados (até 20): done = Feito, fecha a tarefa; seen = Vi, só cala o aviso e a tarefa segue aberta; snooze = adia (minutes, padrão 10); reopen = desfaz um Feito; cancel = cancela. Use reminderId de reminder_list; o servidor usa o estado atual. Um erro não desfaz os outros: confira results.";
+    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"reminderIds":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20},"action":{"type":"string","enum":["done","seen","snooze","reopen","cancel"]},"minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Só com snooze."}},"required":["reminderIds","action"],"additionalProperties":false}""");
+    private sealed record Args(Guid[] ReminderIds, string Action, int? Minutes = null);
     protected override async Task<AegisToolResult> Run(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
-        var a = arguments.Deserialize<Args>(ReminderRecurrenceRule.JsonOptions)!; await reminders.EnsureObservedAsync(context.ConversationId, a.ReminderId, ct);
-        return Ok(await actions.ApplyAsync(a.ReminderId, new(a.ActionId, a.ExpectedRevision, a.Generation, a.Action, a.SnoozeMinutes), ct));
+        var a = arguments.Deserialize<Args>(ReminderRecurrenceRule.JsonOptions)!;
+        if (a.ReminderIds.Length is < 1 or > 20 || a.ReminderIds.Distinct().Count() != a.ReminderIds.Length) throw new ArgumentException("Informe de 1 a 20 lembretes diferentes.");
+        if (a.Minutes is not null && a.Action != "snooze") throw new ArgumentException("minutes só vale com snooze.");
+        var results = new List<object>();
+        foreach (var id in a.ReminderIds)
+        {
+            try
+            {
+                await reminders.EnsureObservedAsync(context.ConversationId, id, ct);
+                var applied = true;
+                if (a.Action == "cancel") await reminders.ChangeAsync(context.ConversationId, id, null, null, true, ct);
+                else applied = (await actions.ApplyCurrentAsync(id, a.Action == "seen" ? "acknowledge" : a.Action, a.Minutes ?? 10, ct)).Applied;
+                var current = await reminders.ReloadAsync(context.ConversationId, id, "reminder_action", ct);
+                results.Add(applied ? new { reminderId = id, applied, error = (string?)null, reminder = ReminderService.View(current) }
+                    : new { reminderId = id, applied, error = (string?)"Não foi possível: a tarefa já mudou ou foi respondida.", reminder = ReminderService.View(current) });
+            }
+            catch (Exception e) when (e is ReminderException or ArgumentException)
+            { results.Add(new { reminderId = id, applied = false, error = (string?)e.Message, reminder = (object?)null }); }
+        }
+        return Ok(new { results });
     }
 }

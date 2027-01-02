@@ -17,15 +17,22 @@ namespace Aegis.Api.Controllers;
 [ApiController, Route("api/nodes/reminders"), Authorize(Policy = "NodeManagement"), ServiceFilter(typeof(NodeApiFilter)), RequestSizeLimit(8192)]
 public sealed class RemindersController(AegisDbContext db, ReminderStore store, ReminderActionService actions, TimeProvider clock, IReminderSeriesStore seriesStore) : ControllerBase
 {
-    public sealed record CreateRequest(string Text, string DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible");
+    public sealed record CreateRequest(string Text, string? DueAt, string TimeZoneId = "America/Sao_Paulo", string DeliveryPolicy = "allEligible");
     public sealed record UpdateRequest(int ExpectedRevision, string? Text = null, string? DueAt = null, string? TimeZoneId = null);
     public sealed record SpokenReport(string Reason, Guid? MessageId = null);
-    [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0, [FromQuery] int seriesOffset = 0, [FromQuery] Guid? focusId = null)
+    [HttpGet] public async Task<IActionResult> List(CancellationToken ct, [FromQuery] int offset = 0, [FromQuery] int seriesOffset = 0, [FromQuery] Guid? focusId = null, [FromQuery] int v = 1)
     {
         if (offset is < 0 or > 1_000_000 || seriesOffset is < 0 or > 1_000_000 || focusId == Guid.Empty) return BadRequest(new { code = "invalid_page", error = "Página ou referência inválida." });
-        var rows = await db.Reminders.AsNoTracking()
-            .OrderBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? 0 : 1)
-            .ThenBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? (DateTimeOffset?)r.DueAtUtc : null)
+        // v=2 lists every row of the task view; without it the list is what older apps know: no untimed and no waiting rows.
+        var all = db.Reminders.AsNoTracking().AsQueryable();
+        if (v < 2) all = all.Where(r => r.DueAtUtc != Reminder.NoDue);
+        var rows = await (v >= 2
+            // Rang, seen, not delivered, waiting, untimed; then scheduled by time; then the history.
+            ? all.OrderBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null)
+                    ? (r.DueAtUtc == Reminder.NoDue ? (r.WaitRuleId != null ? 3 : 4) : r.Status == ReminderStatus.Failed ? 2 : r.AcknowledgedAt != null ? 1 : r.TriggeredAt != null ? 0 : 5) : 6)
+                .ThenBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && r.AcknowledgedAt == null && r.TriggeredAt == null && r.DueAtUtc != Reminder.NoDue && r.Status != ReminderStatus.Failed ? (DateTimeOffset?)r.DueAtUtc : null)
+            : all.OrderBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? 0 : 1)
+                .ThenBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? (DateTimeOffset?)r.DueAtUtc : null))
             .ThenByDescending(r => r.DueAtUtc).ThenBy(r => r.Id).Skip(offset).Take(201).ToArrayAsync(ct);
         var hasMore = rows.Length > 200; var reminders = rows.Take(200).ToArray(); var seriesPage = await seriesStore.PageAsync(seriesOffset, ct);
         var focused = focusId is { } id && !reminders.Any(r => r.Id == id) ? await db.Reminders.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct) : null;
@@ -45,9 +52,10 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     {
         try
         {
-            if (!await store.HasNotificationNodeAsync(ct)) return Conflict(new { code = "notifications_unavailable", error = "Habilite um dispositivo para receber lembretes." });
+            if (request.DueAt is not null && !await store.HasNotificationNodeAsync(ct)) return Conflict(new { code = "notifications_unavailable", error = "Habilite um dispositivo para receber lembretes." });
             var zone = TimeZoneInfo.FindSystemTimeZoneById(request.TimeZoneId);
-            var reminder = new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow()); reminder.SetDeliveryPolicy(request.DeliveryPolicy);
+            var reminder = request.DueAt is null ? Reminder.Untimed(request.Text, zone.Id, null, clock.GetUtcNow())
+                : new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow()); reminder.SetDeliveryPolicy(request.DeliveryPolicy);
             await store.AddAsync(reminder, ct); return Ok(ReminderService.View(reminder));
         }
         catch (Exception e) when (e is ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException) { return BadRequest(new { code = "invalid_reminder", error = "Confira texto, horário, fuso e política do lembrete." }); }
@@ -68,7 +76,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         try { return Ok(ReminderService.View(await store.LockedAsync(id, r => { if (r.Revision != expectedRevision) throw new InvalidOperationException("revision_conflict"); r.Cancel(clock.GetUtcNow()); return Task.FromResult(r); }, ct))); }
         catch (ReminderException) { return NotFound(); }
         catch (InvalidOperationException) { return Conflict(new { code = "revision_conflict", error = "O lembrete mudou. Atualize a tela." }); }
-        catch (ArgumentException) { return Conflict(new { code = "occurrence_already_started", error = "Esta ocorrência já disparou; use OK ou Adiar." }); }
+        catch (ArgumentException) { return Conflict(new { code = "not_open", error = "Esta tarefa já está fechada." }); }
     }
     [HttpPost("{id:guid}/actions")] public async Task<IActionResult> Action(Guid id, ReminderActionRequest request, CancellationToken ct)
     {
@@ -182,6 +190,8 @@ public sealed class ScopedReminderActionsController(IReminderActionTokens tokens
     public sealed record InteractionRequest(string Token, Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10);
     [HttpPost("{id:guid}")] public async Task<IActionResult> Action(Guid id, InteractionRequest request, CancellationToken ct)
     {
+        // A notification can answer or snooze; undoing a "Feito" is a decision made on the screen.
+        if (request.Action == "reopen") return BadRequest(new { code = "invalid_action" });
         if (!tokens.TryValidateRecipient(request.Token, id, request.ExpectedRevision, request.Generation, out var recipientNodeId) ||
             !await db.Nodes.AsNoTracking().AnyAsync(n => n.Id == recipientNodeId && n.Enabled && n.RevokedAt == null, ct)) return NotFound();
         try { return Ok(await actions.ApplyAsync(id, new(request.ActionId, request.ExpectedRevision, request.Generation, request.Action, request.SnoozeMinutes), ct)); }

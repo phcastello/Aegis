@@ -35,6 +35,12 @@ public sealed class GeographicReminderRule : AuditableEntity
     public int? SyncedRevision { get; private set; }
     public string? ErrorCode { get; private set; }
     public long LastEventSequence { get; private set; }
+    // v0.11.0 columns: filled by the place-with-time delivery.
+    public int DelayMinutes { get; private set; }
+    public DateTimeOffset? NotBefore { get; private set; }
+    public bool Urgent { get; private set; }
+    public string? ItemsJson { get; private set; }
+    public Guid? ReminderId { get; private set; }
     public DateTimeOffset? LastEventAt { get; private set; }
     public void Change(string text, IReadOnlyList<Guid> placeIds, Guid observerNodeId, string transition, bool repeat,
         DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, bool increment = true)

@@ -15,6 +15,12 @@ public static class ReminderCompletionModelConfiguration
             e.HasIndex(x => new { x.SeriesId, x.OccurrenceKey }).IsUnique().HasFilter("\"SeriesId\" IS NOT NULL");
             e.HasIndex(x => x.SourceEventId).IsUnique().HasFilter("\"SourceEventId\" IS NOT NULL");
             e.HasOne<ReminderSeries>().WithMany().HasForeignKey(x => x.SeriesId).OnDelete(DeleteBehavior.Restrict);
+            // v0.11.0: the row is the task. Only added columns; the partial indexes keep the worker scans small.
+            e.Property(x => x.WaitLabel).HasMaxLength(120);
+            e.HasIndex(x => x.ReturnAt).HasFilter("\"ReturnAt\" IS NOT NULL");
+            e.HasIndex(x => x.WaitRuleId).HasFilter("\"WaitRuleId\" IS NOT NULL");
+            e.HasIndex(x => x.WakeAt).HasFilter("\"WakeAt\" IS NOT NULL");
+            e.HasOne<GeographicReminderRule>().WithMany().HasForeignKey(x => x.WaitRuleId).OnDelete(DeleteBehavior.SetNull);
         });
         model.Entity<ReminderSeries>(e => {
             e.ToTable("reminder_series"); e.HasKey(x => x.Id);

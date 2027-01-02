@@ -37,6 +37,8 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
 {
     public async Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct) => await reminders.LockedAsync(reminderId, async reminder =>
     {
+        // Revision 0 is only sent by the chat tool, which answers about the row as it is now.
+        if (request.ExpectedRevision == 0) request = request with { ExpectedRevision = reminder.Revision, Generation = reminder.Generation };
         var old = await db.Set<ReminderActionReceipt>().AsNoTracking().SingleOrDefaultAsync(a => a.Id == request.ActionId, ct);
         if (old is not null)
         {
@@ -44,19 +46,42 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
                 throw new ReminderException("action_id_conflict", "Identificador de ação já utilizado com outros parâmetros.");
             return new ReminderActionResult(old.Applied, true, !old.Applied, JsonSerializer.Deserialize<JsonElement>(old.ResponseJson));
         }
-        var valid = reminder.Revision == request.ExpectedRevision && reminder.Generation == request.Generation && reminder.TriggeredAt is not null && reminder.AcknowledgedAt is null && reminder.Status != ReminderStatus.Cancelled;
+        var valid = Accepts(reminder, request);
         if (valid)
         {
+            var now = clock.GetUtcNow();
             if (reminder.ObserverNodeId is { } observer && reminder.ObserverPostedAt is { } posted &&
                 !await db.Set<ReminderRecipient>().AnyAsync(p => p.ReminderId == reminderId && p.Generation == reminder.Generation && p.NodeId == observer, ct))
                 db.Set<ReminderRecipient>().Add(ReminderRecipient.LocalPosted(reminderId, reminder.Generation, observer, posted));
-            if (request.Action == "acknowledge") reminder.Acknowledge(clock.GetUtcNow()); else reminder.Snooze(clock.GetUtcNow(), request.SnoozeMinutes);
+            switch (request.Action)
+            {
+                case "acknowledge": reminder.Acknowledge(now); break;
+                case "done": reminder.Done(now); break;
+                case "reopen": reminder.Reopen(now); break;
+                default: reminder.Snooze(now, request.SnoozeMinutes); break;
+            }
             // Copies are withdrawn by the native reconciliation worker; offline Nodes remain pending.
         }
         var view = ReminderService.View(reminder);
         db.Set<ReminderActionReceipt>().Add(new(request.ActionId, reminderId, request.ExpectedRevision, request.Generation, request.Action, valid, JsonSerializer.Serialize(view, ReminderRecurrenceRule.JsonOptions), clock.GetUtcNow(), request.SnoozeMinutes));
         return new ReminderActionResult(valid, false, !valid, view);
     }, ct);
+
+    // A cycle is the first ring and its returns: generations Generation - Returns .. Generation. Answering inside it counts
+    // even if the text was edited meanwhile (Revision changed) or the answer was queued offline.
+    public static bool Accepts(Reminder r, ReminderActionRequest q)
+    {
+        var inCycle = q.Generation >= r.Generation - r.Returns && q.Generation <= r.Generation;
+        var exact = q.ExpectedRevision == r.Revision && q.Generation == r.Generation;
+        return q.Action switch
+        {
+            "acknowledge" => inCycle && r.IsOpen && r.AcknowledgedAt is null && (r.TriggeredAt is not null || r.Returns > 0),
+            "done" => inCycle && r.IsOpen,
+            "snooze" => inCycle && r.IsOpen && (r.AcknowledgedAt is null || exact),
+            "reopen" => r.DoneAt is not null && exact,
+            _ => false
+        };
+    }
 }
 
 public sealed class ReminderWithdrawalReconciler(AegisDbContext db, INodeRegistry nodes, INodeNotificationDispatcher dispatcher, TimeProvider clock)

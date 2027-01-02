@@ -21,10 +21,14 @@ public sealed class ReminderStore(AegisDbContext db) : IReminderStore
         else await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
     }
-    public async Task<IReadOnlyList<Reminder>> ListAsync(DateTimeOffset? from, DateTimeOffset? to, int limit, CancellationToken ct)
+    // "open": every open task (untimed and waiting ones included; a failed delivery only for a week). "scheduled": what was pending before v0.11.0.
+    public async Task<IReadOnlyList<Reminder>> ListAsync(DateTimeOffset? from, DateTimeOffset? to, int limit, string state, DateTimeOffset now, CancellationToken ct)
     {
-        var query = db.Reminders.Where(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing || r.Status == ReminderStatus.Triggered));
-        if (from is not null) query = query.Where(r => r.DueAtUtc >= from);
+        var stale = now.AddDays(-7);
+        var query = state == "scheduled"
+            ? db.Reminders.Where(r => r.AcknowledgedAt == null && r.DueAtUtc != Reminder.NoDue && r.WaitRuleId == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing || r.Status == ReminderStatus.Triggered))
+            : db.Reminders.Where(Reminder.OpenExpression).Where(r => r.Status != ReminderStatus.Paused && (r.Status != ReminderStatus.Failed || r.DueAtUtc > stale));
+        if (from is not null) query = query.Where(r => r.DueAtUtc >= from && r.DueAtUtc != Reminder.NoDue);
         if (to is not null) query = query.Where(r => r.DueAtUtc < to);
         return await query.OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id).Take(limit).ToListAsync(ct);
     }

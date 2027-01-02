@@ -124,7 +124,7 @@ public sealed class ReminderTests
         Assert.True(list.Success);
         var id = JsonDocument.Parse(list.Content).RootElement.GetProperty("reminders")[0].GetProperty("reminderId").GetGuid();
         Assert.True((await new ReminderUpdateTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderId = id, text = "Y" }), context)).Success);
-        Assert.True((await new ReminderCancelTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderId = id }), context)).Success);
+        Assert.True((await new ReminderActionTool(f.Service, new ReminderActionService(new ReminderActionStore(f.Db, f.Store, f.Clock))).ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderIds = new[] { id }, action = "cancel" }), context)).Success);
     }
     [Theory]
     [InlineData(NodePlatform.Windows, false, "live_websocket", "success")]
@@ -236,7 +236,7 @@ public sealed class ReminderTests
         // Reproduce rows acknowledged before ACK stopped scheduling retries.
         f.Db.Entry((await f.Db.Reminders.FindAsync(reminder.Id))!).Property(r => r.Status).CurrentValue = ReminderStatus.Scheduled;
         await f.Db.SaveChangesAsync();
-        Assert.Empty(await f.Store.ListAsync(null, null, 20, default));
+        Assert.Empty(await f.Store.ListAsync(null, null, 20, "scheduled", f.Clock.GetUtcNow(), default));
         Assert.Null(await f.Store.ClaimAsync(f.Clock.GetUtcNow(), default));
         await f.Store.LockedAsync(reminder.Id, r => { r.Acknowledge(f.Clock.GetUtcNow()); return Task.FromResult(true); }, default);
         var actual = (await f.Db.Reminders.FindAsync(reminder.Id))!;

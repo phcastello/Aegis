@@ -58,8 +58,14 @@ public sealed class ReminderActionService(IReminderActionStore store)
 {
     public Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct)
     {
-        if (request.ActionId == Guid.Empty || request.ExpectedRevision < 1 || request.Generation < 1 || request.Action is not ("acknowledge" or "snooze") || request.SnoozeMinutes is < 1 or > 1440)
+        if (request.ActionId == Guid.Empty || request.ExpectedRevision < 1 || request.Generation < 1 || request.Action is not ("acknowledge" or "snooze" or "done" or "reopen") || request.SnoozeMinutes is < 1 or > 1440)
             throw new ArgumentException("Ação de lembrete inválida.");
         return store.ApplyAsync(reminderId, request, ct);
+    }
+    // The chat never sees revisions: the store reads the row as it is, under the lock (revision 0 cannot come from the wire).
+    public Task<ReminderActionResult> ApplyCurrentAsync(Guid reminderId, string action, int minutes, CancellationToken ct)
+    {
+        if (action is not ("acknowledge" or "snooze" or "done" or "reopen") || minutes is < 1 or > 1440) throw new ArgumentException("Ação de lembrete inválida.");
+        return store.ApplyAsync(reminderId, new(Guid.NewGuid(), 0, 0, action, minutes), ct);
     }
 }

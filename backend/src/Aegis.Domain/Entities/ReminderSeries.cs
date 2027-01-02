@@ -122,6 +122,10 @@ public sealed class ReminderSeries : AuditableEntity
     public DateTimeOffset ResumeAfter { get; private set; }
     public DateTimeOffset? LastMaterializedAt { get; private set; }
     public int GeneratedCount { get; private set; }
+    // v0.11.0 columns: filled by later deliveries (insistence, items, abandoned habit).
+    public bool Urgent { get; private set; }
+    public string? ItemsJson { get; private set; }
+    public DateTimeOffset? HabitAskedAt { get; private set; }
     private static void ValidateIanaZone(string id)
     {
         if (id != "UTC" && !TimeZoneInfo.TryConvertIanaIdToWindowsId(id, out _)) throw new ArgumentException("Use um timezone IANA.");

@@ -118,6 +118,10 @@ SAFE_MIGRATIONS = {
     # Up creates one new table, model_usage, and one index on its time column. No existing table changes.
     "20270101024443_AddModelUsage":
         "bb63a65b4fe1aa6ecf2c7102c965cc42f508ad7aeab09095b19b6e057047bec9",
+    # Up only adds nullable or defaulted columns to reminders, reminder_series and geographic_reminder_rules, three partial
+    # indexes and one SetNull foreign key (reminders.WaitRuleId). No data rewrite, no dropped object, no changed column.
+    "20270102054716_ReminderTasks":
+        "c5e4f21101604095c8f506f912a11c494531029d976af7f3f65c0a144ea76296",
 }
 
 

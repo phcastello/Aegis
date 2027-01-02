@@ -128,6 +128,11 @@ public sealed class SpokenReminderClaims(AegisDbContext db, ReminderIntervention
                 spokenReminder = new { reminderId = id, locked.Generation, nodeId }
             }));
             db.ChatMessages.Add(message);
+            // The announcement counts as observed: "já fiz" right after it must find the task without a list first.
+            var key = id.ToString();
+            foreach (var old in await db.ToolContextEntries.Where(e => e.ConversationId == conversation.Id && e.Scope == "reminder" && e.Key == key && e.ReplacedAt == null).ToListAsync(ct)) old.Replace(now);
+            db.ToolContextEntries.Add(new ToolContextEntry(conversation.Id, "reminder", "reminder_reference", key,
+                JsonSerializer.Serialize(ReminderService.View(locked), ReminderRecurrenceRule.JsonOptions), "spoken_reminder", now.AddMinutes(30), now));
             // The message is also the durable claim. Losing the HTTP response still leaves the visual delivery available.
             return (new(id, locked.Revision, locked.Generation, conversation.Id, message.Id, winner.Value.RequiresPrivateAudio), referencePhone);
         }, ct);

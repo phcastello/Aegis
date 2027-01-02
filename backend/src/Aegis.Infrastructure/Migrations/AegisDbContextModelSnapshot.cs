@@ -474,6 +474,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("DelayMinutes")
+                        .HasColumnType("integer");
+
                     b.Property<string>("DeliveryPolicy")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -489,6 +492,9 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("FailureSince")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ItemsJson")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("LastEventAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -498,12 +504,18 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("LeaseUntil")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("NotBefore")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("ObserverNodeId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("PlaceIdsJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
+
+                    b.Property<Guid?>("ReminderId")
+                        .HasColumnType("uuid");
 
                     b.Property<bool>("Repeat")
                         .HasColumnType("boolean");
@@ -554,6 +566,9 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Urgent")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -2150,7 +2165,13 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("DeliveryUntil")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("DoneAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("DueAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiredAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("Generation")
@@ -2160,6 +2181,9 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.Property<bool>("IsException")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("ItemsJson")
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset?>("LeaseExpiresAt")
                         .HasColumnType("timestamp with time zone");
@@ -2186,10 +2210,19 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("ProcessingStartedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("ReturnAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Returns")
+                        .HasColumnType("integer");
+
                     b.Property<int>("Revision")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(1);
+
+                    b.Property<DateTimeOffset?>("SeenAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("SeriesId")
                         .HasColumnType("uuid");
@@ -2221,15 +2254,40 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Urgent")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("WaitLabel")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<Guid?>("WaitRuleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("WakeAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("WakeChecks")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DueAtUtc");
+
+                    b.HasIndex("ReturnAt")
+                        .HasFilter("\"ReturnAt\" IS NOT NULL");
 
                     b.HasIndex("SourceConversationId");
 
                     b.HasIndex("SourceEventId")
                         .IsUnique()
                         .HasFilter("\"SourceEventId\" IS NOT NULL");
+
+                    b.HasIndex("WaitRuleId")
+                        .HasFilter("\"WaitRuleId\" IS NOT NULL");
+
+                    b.HasIndex("WakeAt")
+                        .HasFilter("\"WakeAt\" IS NOT NULL");
 
                     b.HasIndex("SeriesId", "OccurrenceKey")
                         .IsUnique()
@@ -2523,6 +2581,12 @@ namespace Aegis.Infrastructure.Migrations
                     b.Property<int>("GeneratedCount")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset?>("HabitAskedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ItemsJson")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("LastMaterializedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -2557,6 +2621,9 @@ namespace Aegis.Infrastructure.Migrations
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Urgent")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -3466,6 +3533,11 @@ namespace Aegis.Infrastructure.Migrations
                     b.HasOne("Aegis.Domain.Entities.Conversation", null)
                         .WithMany()
                         .HasForeignKey("SourceConversationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Aegis.Domain.Entities.GeographicReminderRule", null)
+                        .WithMany()
+                        .HasForeignKey("WaitRuleId")
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
