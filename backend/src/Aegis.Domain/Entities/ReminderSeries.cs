@@ -14,9 +14,13 @@ public sealed record ReminderRecurrenceRule
     public string StartDate { get; init; } = "";
     public int[]? Weekdays { get; init; }
     public int? MonthDay { get; init; }
+    // Omitted from RuleJson when null, and an empty list counts as null: the 0.10.0 image rejects unknown names, so a plain rule must stay readable by it (rollback).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Month { get; init; }
     // Extra times of the same day; the occurrence number counts rings, not days.
-    public string[]? MoreTimes { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? MoreTimes { get => moreTimes; init => moreTimes = value is { Length: 0 } ? null : value; }
+    private readonly string[]? moreTimes;
     public bool LastDay { get; init; }
     public string? UntilDate { get; init; }
     public int? Count { get; init; }
