@@ -18,6 +18,10 @@ const sentinelsReleaseIdentity = Object.freeze({
   codename: 'Glad You Didn’t Ask',
   tagline: null,
 });
+const tasksReleaseIdentity = Object.freeze({
+  codename: 'I’m Not Your Mother',
+  tagline: null,
+});
 export function expectedReleaseIdentity(version) {
   const normalized = version.replace(/^v/, '');
   const family = /^(\d+)\.(\d+)\./.exec(normalized);
@@ -28,6 +32,7 @@ export function expectedReleaseIdentity(version) {
       : family[1] === '0' && family[2] === '8' ? handsFreeReleaseIdentity
       : family[1] === '0' && family[2] === '9' ? researchReleaseIdentity
       : family[1] === '0' && family[2] === '10' ? sentinelsReleaseIdentity
+      : family[1] === '0' && family[2] === '11' ? tasksReleaseIdentity
       : { codename: 'Codinome indisponível', tagline: null }),
   };
 }
