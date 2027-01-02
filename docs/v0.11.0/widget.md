@@ -228,6 +228,7 @@ nada sobre ela estar olhando. Você não cortou nenhuma. Se quiser cortar, diga 
 | `NodeWidget.kt` | Provedor, alarme, busca, toques e o desenho (`RemoteViews`) |
 | `NodeWidgetActivities.kt` | A janelinha do "+N" e a tela do microfone |
 | `res/layout/widget_*.xml` | Os três desenhos e a prévia |
+| `androidTest/.../NodeWidgetFrameworkTest.kt` | Teste de emulador (só o GitHub roda): o widget de verdade num `AppWidgetHost`, com dados inventados, e as fotos |
 
 Usa `RemoteViews` puro: o projeto não tem Compose, e três desenhos não pagam duas dependências
 e um compilador a mais. Nenhuma dependência nova, nenhuma permissão nova, nenhuma chamada paga.
@@ -243,8 +244,19 @@ O sistema não aceita atualização periódica abaixo de 30 minutos, por isso a 
 
 ## O que só se prova no seu celular
 
-O widget **não foi visto renderizado** em aparelho nem em emulador nesta entrega: as regras
+O widget **ainda não foi visto renderizado** em aparelho nem em emulador: as regras
 e os valores dos desenhos foram conferidos linha a linha contra o esboço, e a lógica roda em teste.
+
+Existe agora um teste de emulador, `NodeWidgetFrameworkTest`, que só o GitHub roda (a tarefa
+"Android framework", Android 12 ou mais novo; na API 26 ele não existe). Ele põe o widget de
+verdade num `AppWidgetHost` e guarda uma foto em PNG, sobre fundo preto, de cada situação nos três
+tamanhos, com dados inventados: ônibus chegando, lembrete urgente, aviso não lido, compras no mercado
+(8 itens, um com nome longo), próxima coisa amanhã, a frase dela, cópia sem conexão e letra no
+tamanho máximo (1,3). O fluxo sobe as fotos como artefato `Aegis-widget-shots-api35`, e **uma pessoa
+precisa olhar**: o teste só garante que o desenho certo foi escolhido para cada tamanho e que nada
+sai da caixa. Pelo sistema de verdade ele também confere adicionar, redimensionar, tocar em Feito
+(a resposta entra na fila do aparelho e o widget passa para a próxima coisa) e remover (sem widget,
+sem alarme e sem trabalho agendado). Isso não substitui o celular da Samsung.
 Falta, no celular:
 
 1. Os três tamanhos na grade da Samsung, sem corte, ao lado dos outros widgets (o 5x2 ocupa o lugar do Spotify). Os números de célula da Samsung diferem dos do Pixel.
