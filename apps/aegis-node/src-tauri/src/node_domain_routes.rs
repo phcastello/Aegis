@@ -95,6 +95,8 @@ pub(crate) fn route(
     match (domain, operation) {
         ("reminders", "list") => return Ok((Method::GET, reminder_list_path(payload)?)),
         ("reminders", "create") => return Ok((Method::POST, "/reminders".into())),
+        // The shopping list is edited by item text, with no reminder id.
+        ("reminders", "shopping") if identifier.is_none() => return Ok((Method::POST, "/reminders/shopping".into())),
         ("reminders", "spokenOpportunity")
             if identifier.is_none()
                 && payload.as_object().is_some_and(|fields| fields.is_empty()) =>
@@ -370,6 +372,13 @@ mod tests {
             assert!(route("places", "search", None, &mut json!({"query":query})).is_ok());
         }
     }
+    #[test]
+    fn the_shopping_list_has_one_route_without_an_id() {
+        let mut payload = json!({"action":"tick","items":["leite"]});
+        assert_eq!(route("reminders", "shopping", None, &mut payload).unwrap(), (reqwest::Method::POST, "/reminders/shopping".to_string()));
+        assert!(route("reminders", "shopping", Some(uuid::Uuid::new_v4().to_string()), &mut payload).is_err());
+    }
+
     #[test]
     fn binds_revisions_to_the_known_action_route() {
         let (_, path) = route(
