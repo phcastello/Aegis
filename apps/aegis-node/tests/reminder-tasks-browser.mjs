@@ -2,6 +2,7 @@
 
 // v0.11.0 deliveries 1 and 2 on the real RemindersPanel: Feito, Vi, tasks without a time, sections, undo, and insistence (switch, badges). Isolated IPC fixture, no backend.
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ const virtualId = 'virtual:aegis-reminder-tasks-browser';
 const fixture = `
 import { createApp, h } from 'vue';
 import RemindersPanel from '/src/components/RemindersPanel.vue';
+import SettingsShell from '/@fs/${join(repoRoot, 'packages/aegis-client/src/components/SettingsShell.vue')}';
 import '/@fs/${join(repoRoot, 'packages/aegis-client/src/styles.css')}';
 import '/src/styles.css';
 window.__calls = []; window.__offline = false;
@@ -31,19 +33,19 @@ const rows = [
 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
   args = JSON.parse(JSON.stringify(args ?? {})); window.__calls.push({ command, args });
   if (command === 'node_reminders') {
-    if (args.operation === 'list') return structuredClone({ reminders: rows, series: [], hasMore: false, deliveries: [] });
+    if (args.operation === 'list') return structuredClone({ reminders: rows, series: [{ seriesId: 'daily', text: 'Tomar vitamina', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'daily', interval: 1, localTime: '08:00', startDate: '2026-12-01' }, nextDueAt: '2027-01-03T08:00:00Z' }], hasMore: false, deliveries: [] });
     if (args.operation === 'action' && window.__offline) return { pending: true, applied: false };
     return { applied: true, conflict: false };
   }
   if (command === 'node_notification_settings') return { granted: true, pushConfigured: true, autostart: false, pendingActions: 0, failedActions: 0, actionDiagnostics: [], actionSyncState: 'idle' };
-  if (command === 'node_places') return [];
-  if (command === 'node_geofences') return [];
+  if (command === 'node_places') return [{ id: 'home', name: 'Casa', type: 'property', parentId: null, revision: 1, aliases: [], circles: [{ id: 'c', latitude: 0, longitude: 0, radiusMeters: 65 }] }];
+  if (command === 'node_geofences') return [{ id: 'g1', text: 'Comprar pão', placeIds: ['home'], observerNodeId: 'phone', transition: 'enter', repeat: false, status: 'active', syncStatus: 'installed', revision: 1 }];
   if (command === 'node_location') return { sourceNodeId: null, nodes: [], latest: null };
   if (command === 'node_list') return [];
   if (command === 'node_status') return { state: 'paired', node: null, error: null };
   throw Error('Unexpected fixture IPC: ' + command);
 } };
-createApp({ render: () => h(RemindersPanel, { platform: 'windows' }) }).mount('#app');
+createApp({ setup: () => () => h(SettingsShell, { section: 'reminders', dirty: false, onClose() {}, onNavigate() {}, onDiscard() {} }, { default: () => h(RemindersPanel, { platform: 'windows' }) }) }).mount('#app');
 window.__mounted = true;
 `;
 const server = await createServer({ root: appRoot, configFile: false, cacheDir: join(appRoot, 'node_modules/.vite-reminder-tasks-browser'), resolve: { dedupe: ['vue'] },
@@ -56,7 +58,8 @@ let browser; const pageErrors = [];
 try {
   await server.listen(); const address = server.httpServer.address();
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
-  const context = await browser.newContext({ viewport: { width: 390, height: 1400 } });
+  const shots = process.env.AEGIS_SHOTS; if (shots) mkdirSync(shots, { recursive: true });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   await context.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
   const page = await context.newPage(); page.setDefaultTimeout(10000); page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(`http://127.0.0.1:${address.port}/__tasks__`); await page.waitForFunction(() => window.__mounted);
@@ -67,7 +70,7 @@ try {
 
   // Sections: what needs attention is open, the future is scheduled, the finished is hidden until asked.
   const titles = await page.locator('h3.settings-group-title').allTextContents();
-  assert.deepEqual(titles.filter(title => ['Em aberto', 'Agendados', 'Histórico'].includes(title)), ['Em aberto', 'Agendados']);
+  assert.deepEqual(titles.filter(title => ['Em aberto', 'Agendados', 'Recorrentes', 'Por lugar', 'Histórico'].includes(title)), ['Em aberto', 'Agendados', 'Recorrentes', 'Por lugar']);
   const open = page.locator('[data-section="open"]');
   assert.deepEqual(await open.locator('article h3').allTextContents(), ['Tirar a cerveja do freezer', 'Tomar o remédio', 'Regar a horta', 'Regar as plantas', 'Pagar o boleto']);
   assert.equal(await page.locator('[data-section="scheduled"] article').count(), 1);
@@ -79,12 +82,25 @@ try {
   assert.equal((await badge('silent')).trim(), 'Sem resposta'); assert.equal((await badge('loud')).trim(), 'Tocou');
   assert.match(await page.locator('#reminder-none .settings-row-subtitle').first().innerText(), /Sem horário/);
 
+  // No internal sentence on a row that rang; it says when it returns.
+  assert.equal(await page.getByText(/Aceite técnico|comprova leitura|Uma ocorrência da série/).count(), 0);
+  assert.equal((await page.locator('#reminder-loud small').allInnerTexts()).some(text => /^volta às \d\d:\d\d$/.test(text)), true);
+  assert.equal(await page.locator('#reminder-rang small').count(), 0, 'a row that rang without a return shows only its badge');
+
   // Buttons: Feito on every open task, Vi only while it rings, Adiar on rang and seen, never Vi on a seen one.
   const has = async (id, name) => await page.locator('#reminder-' + id).getByRole('button', { name, exact: true }).count();
   assert.deepEqual([await has('rang', 'Feito'), await has('rang', 'Vi'), await has('rang', 'Adiar 10 min')], [1, 1, 1]);
   assert.deepEqual([await has('seen', 'Feito'), await has('seen', 'Vi'), await has('seen', 'Adiar 10 min')], [1, 0, 1]);
   assert.deepEqual([await has('none', 'Feito'), await has('none', 'Vi'), await has('none', 'Adiar 10 min')], [1, 0, 0]);
   assert.equal(await has('next', 'Feito'), 1);
+
+  // Feito is a visible word and every control on the row is at least 44 px; Vi, Adiar and Editar stay icons with name and title.
+  for (const id of ['rang', 'seen', 'none', 'next']) { const feito = page.locator('#reminder-' + id).getByRole('button', { name: 'Feito', exact: true }); assert.equal((await feito.innerText()).trim(), 'Feito'); assert.ok((await feito.boundingBox()).height >= 44); }
+  const icons = page.locator('#reminder-rang .reminder-actions .settings-icon-button');
+  assert.deepEqual(await icons.evaluateAll(nodes => nodes.map(node => [node.getAttribute('aria-label'), node.getAttribute('title'), Math.round(node.getBoundingClientRect().width), Math.round(node.getBoundingClientRect().height)])), [['Vi', 'Vi', 44, 44], ['Adiar 10 min', 'Adiar 10 min', 44, 44], ['Editar ocorrência', 'Editar ocorrência', 44, 44]]);
+  const svg = selector => page.locator(selector).first().evaluate(node => node.outerHTML);
+  assert.notEqual(await svg('#reminder-seen .reminder-head svg'), await svg('#reminder-seen .reminder-done svg'), 'a seen row does not wear the check of done');
+  assert.equal(await svg('#reminder-seen .reminder-head svg'), await svg('#reminder-rang [aria-label="Vi"] svg'), 'a seen row wears the eye of Vi');
 
   const lastAction = async () => (await calls()).filter(call => call.args.operation === 'action').at(-1).args;
   await page.locator('#reminder-rang').getByRole('button', { name: 'Feito', exact: true }).click();
@@ -128,6 +144,17 @@ try {
   await page.locator('.reminder-editor').getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.locator('.reminder-editor').waitFor({ state: 'hidden' });
   assert.equal((await calls()).filter(call => call.args.operation === 'create').at(-1).args.payload.urgent, true);
+  // Screenshots (AEGIS_SHOTS=<folder>) inside the real settings dialog, dark theme, at the widths the owner uses.
+  if (shots) { await page.reload(); await page.getByText('Tirar a cerveja do freezer', { exact: true }).waitFor(); }
+  if (shots) for (const [name, width, height] of [['celular-360', 360, 800], ['celular-390', 390, 844], ['desktop-1280', 1280, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.locator('.settings-content').evaluate(node => { node.scrollTop = 0; }); await page.screenshot({ path: join(shots, name + '-lista.png') });
+    await page.locator('.settings-content').evaluate(node => { node.scrollTop = node.scrollHeight; }); await page.screenshot({ path: join(shots, name + '-lista-fim.png') });
+  }
+  // Four controls fit in a row at 360 px without overflowing the card.
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await page.locator('#reminder-rang').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+  assert.equal(await page.locator('.settings-dialog').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
   assert.deepEqual(pageErrors, []);
   console.log(JSON.stringify({ passed: 1, pageErrors }));
 } finally { await browser?.close(); await server.close(); }
