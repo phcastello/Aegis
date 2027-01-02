@@ -59,10 +59,10 @@ class NodeGeofenceReceiverFrameworkTest {
  private fun broadcastBarrier(){shell("timeout 5 am wait-for-broadcast-barrier")}
  private fun battery()=context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))
  private fun batteryPlugged()=battery()?.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1)?:-1
- private fun await(reason:String,timeoutMillis:Long=15000,condition:()->Boolean) {
+ private fun await(reason:String,timeoutMillis:Long=15000,detail:()->String={""},condition:()->Boolean) {
   val end=SystemClock.elapsedRealtime()+timeoutMillis
   while(!condition() && SystemClock.elapsedRealtime()<end)SystemClock.sleep(25)
-  assertTrue(reason,condition())
+  assertTrue(if(condition())reason else reason+detail(),condition())
  }
  internal fun request(path:String,credential:String?=null,body:JSONObject?=null,method:String=if(body==null)"GET" else "POST"):JSONObject {
   val connection=URL("http://127.0.0.1:18104/api/nodes$path").openConnection() as HttpURLConnection
@@ -210,10 +210,20 @@ class NodeGeofenceReceiverFrameworkTest {
     val rows=JSONArray(preferences.getString("history:$ruleId","[]"))
     return (0 until rows.length()).any{rows.getJSONObject(it).getString("code")==code}
    }
-   fun requireRecorded(code:String) {
+   fun closedCodes():List<String> {
     val rows=JSONArray(preferences.getString("history:$ruleId","[]"))
-    val codes=(0 until rows.length()).map{rows.getJSONObject(it).optString("code")}.filter{it.matches(Regex("[a-z_]{1,64}"))}.joinToString(",")
-    assertTrue("Expected closed history code=$code; observed=$codes",recorded(code))
+    return (0 until rows.length()).map{rows.getJSONObject(it).optString("code")}.filter{it.matches(Regex("[a-z_]{1,64}"))}
+   }
+   fun requireRecorded(code:String) {
+    assertTrue("Expected closed history code=$code; observed=${closedCodes().joinToString(",")}",recorded(code))
+   }
+   // Closed facts only: the decision the receiver recorded, plus the silent exits
+   // (missing manifest, replaced configuration) and a wall-clock step since start.
+   val clockOrigin=System.currentTimeMillis()-SystemClock.elapsedRealtime()
+   fun whyNoEvent():String {
+    val stored=preferences.getString("installedConfiguration",null)?.let{JSONObject(it)}
+    val state=preferences.getString("state:$placeId",null)?.let{JSONObject(it).optString("confirmed")}
+    return "; lastCodes=${closedCodes().takeLast(8).joinToString(",")} state=$state armed=${preferences.getBoolean("armed:$ruleId",false)} configurationCurrent=${stored?.optString("id")==generation} needsInstall=${preferences.getBoolean("needsInstall",true)} manifest=${preferences.contains("manifest")} pending=${preferences.contains("nativePending:$placeId")} events=${events(ruleId).size} saverOn=${context.getSystemService(PowerManager::class.java).isPowerSaveMode} clockStepMs=${System.currentTimeMillis()-SystemClock.elapsedRealtime()-clockOrigin}"
    }
    // Initial inside, an unarmed callback and installation replay cannot fire.
    seed("inside",false);callback(1,ids);settled();assertTrue(events(ruleId).isEmpty());assertFalse(preferences.getBoolean("armed:$ruleId",false))
@@ -301,7 +311,7 @@ class NodeGeofenceReceiverFrameworkTest {
     val previousObservation=positionPreferences.getString("lastObservation",null)
     val previousObservationPending=positionPreferences.getBoolean("observationPending",false)
     callback(1,ids,longitude=if(saver)null else 0.0)
-    await("Native ENTER creates one durable occurrence"){events(ruleId).size==before+1}
+    await("Native ENTER creates one durable occurrence (saver=$saver)",detail=::whyNoEvent){events(ruleId).size==before+1}
     val event=events(ruleId).last();occurrences.add(event.getString("occurrenceId"));awaitFrameworkReminder(notifications,event.getString("occurrenceId"),1)
     assertEquals("inside",JSONObject(preferences.getString("state:$placeId",null)!!).getString("confirmed"))
     assertFalse(preferences.getBoolean("armed:$ruleId",false))
