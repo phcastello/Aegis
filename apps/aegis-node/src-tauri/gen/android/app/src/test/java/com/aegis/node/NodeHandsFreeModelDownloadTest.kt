@@ -42,4 +42,16 @@ class NodeHandsFreeModelDownloadTest {
     @Test fun `an unreachable server is reported as offline`() {
         assertTrue(failure("http://127.0.0.1:1/").contains("Sem conexão"))
     }
+
+    @Test fun turningListeningOnNeverFetchesOnTheCallingThreadAndListensAfterTheInstall() {
+        val jobs=ArrayDeque<Runnable>();val events=mutableListOf<String>();var installs=true
+        val flow=HandsFreeModelFetch({jobs.add(it)},{it.run()},{events.add("begin")},{events.add("fetch");installs},{events.add("listen:$it")})
+        flow.start(false);flow.start(false)
+        assertEquals(listOf("begin"),events);assertEquals(1,jobs.size)
+        jobs.removeFirst().run();assertEquals(listOf("begin","fetch","listen:false"),events)
+        events.clear();flow.start(false);flow.cancel();jobs.removeFirst().run()
+        assertEquals("turned off during the download",listOf("begin","fetch"),events)
+        events.clear();installs=false;flow.start(true);jobs.removeFirst().run()
+        assertEquals("a failure leaves listening off",listOf("begin","fetch"),events)
+    }
 }

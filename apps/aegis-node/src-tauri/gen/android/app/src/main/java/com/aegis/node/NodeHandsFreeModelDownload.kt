@@ -27,3 +27,21 @@ internal object HandsFreeModelDownload {
         return bytes
     }
 }
+
+/** One fetch at a time, never on the caller's thread. Turning listening off meanwhile keeps the detector but does not listen. */
+internal class HandsFreeModelFetch(private val background:java.util.concurrent.Executor,private val main:java.util.concurrent.Executor,
+    private val begin:()->Unit,private val fetch:()->Boolean,private val listen:(Boolean)->Unit) {
+    private var running=false
+    private var wanted:Boolean?=null
+    @Synchronized fun start(diagnostic:Boolean) {
+        wanted=diagnostic
+        if(running)return
+        running=true;begin()
+        background.execute {
+            val ready=try{fetch()}catch(_:Throwable){false}
+            val diagnosticMode=synchronized(this){running=false;wanted.also{wanted=null}}
+            if(ready && diagnosticMode!=null)main.execute{listen(diagnosticMode)}
+        }
+    }
+    @Synchronized fun cancel(){wanted=null}
+}

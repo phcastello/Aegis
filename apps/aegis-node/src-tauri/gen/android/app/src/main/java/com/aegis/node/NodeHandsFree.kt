@@ -38,9 +38,12 @@ object NodeHandsFree {
     @Synchronized internal fun conversationOpen():Boolean=runtime?.conversationOpen()==true
     fun configure(context:Context,payload:String):String {
         val args=JSONObject(payload);val runtime=runtime(context)
-        // Turning listening on is the only moment the detector is fetched; a failure leaves listening off.
-        if(args.getBoolean("enabled") && !runtime.ensureModel())return runtime.state().toString()
-        return runtime.configure(args.getBoolean("enabled"),args.optBoolean("diagnostic",false)).toString()
+        val enabled=args.getBoolean("enabled");val diagnostic=args.optBoolean("diagnostic",false)
+        // Turning listening on is the only moment the detector is fetched. This runs on the UI thread with a short limit, so the
+        // download goes to the background and listening starts when the detector is installed; the screen follows modelDownloading.
+        if(!enabled)runtime.modelFetch.cancel()
+        else if(!runtime.hasModel()){runtime.modelFetch.start(diagnostic);return runtime.state().toString()}
+        return runtime.configure(enabled,diagnostic).toString()
     }
     fun manualAcquire(context:Context,payload:String):String {
         val args=JSONObject(payload);val lease=args.getString("leaseId");require(UUID.fromString(lease).toString()==lease)
@@ -394,13 +397,16 @@ internal class HandsFreeRuntime(private val context:Context) {
             if(paused){synchronized(lock){modelChanging=false};reconcile()}
         }
     }
-    /** True when a detector is installed, fetching it from the paired server first if there is none. */
-    internal fun ensureModel(fetch:(NodeNativeSession.Session)->ByteArray={HandsFreeModelDownload.fetch(it.origin,it.credential)}):Boolean {
-        if(modelReady)return true
-        val session=NodeNativeSession.read(context)?:return false
-        modelDownloading=true;setState("model_downloading","Baixando o detector do seu servidor...")
+    internal fun hasModel()=modelReady
+    internal val modelFetch=HandsFreeModelFetch(Executors.newSingleThreadExecutor(),{android.os.Handler(android.os.Looper.getMainLooper()).post(it)},
+        {modelDownloading=true;setState("model_downloading","Baixando o detector do seu servidor...")},::fetchModel,{diagnostic->configure(true,diagnostic)})
+    /** Background only. True when a detector is installed at the end; a failure leaves a sentence on the screen and listening off. */
+    private fun fetchModel():Boolean {
         try {
-            val bytes=fetch(session)
+            if(modelReady)return true
+            val session=NodeNativeSession.read(context)
+                ?:throw HandsFreeModelDownloadException("Pareie este celular em Configurações, Dispositivos, para o detector vir do seu servidor, ou importe o arquivo.")
+            val bytes=HandsFreeModelDownload.fetch(session.origin,session.credential)
             try{importModel(java.io.ByteArrayInputStream(bytes))}finally{bytes.fill(0)}
             return true
         }catch(error:Throwable) {
