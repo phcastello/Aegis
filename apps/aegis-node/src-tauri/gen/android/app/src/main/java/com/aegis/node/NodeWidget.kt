@@ -330,7 +330,7 @@ internal object NodeWidgetView {
     }
   }
 
-  private fun wide(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_wide).also { rv ->
+  internal fun wide(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_wide).also { rv ->
     common(c, rv, s, nodeId, s.detail)
     rv.setTextViewText(R.id.w_label, if (s.shop.isEmpty()) label(s) else listLabel(s, waiting, short = false)); rv.setTextColor(R.id.w_label, tone(s.tone))
     if (s.shop.isNotEmpty()) checklist(c, rv, s, nodeId, 6)
@@ -340,14 +340,14 @@ internal object NodeWidgetView {
     if (snooze) { rv.setOnClickPendingIntent(R.id.w_snooze, answerIntent(c, s.answer!!, "snooze", nodeId, s.key)); rv.setContentDescription(R.id.w_snooze, "Adiar 10 minutos: ${s.title}") }
   }
 
-  private fun mid(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_mid).also { rv ->
+  internal fun mid(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_mid).also { rv ->
     common(c, rv, s, nodeId, s.detail)
     rv.setTextViewText(R.id.w_label, if (s.shop.isEmpty()) label(s) else listLabel(s, waiting, short = true)); rv.setTextColor(R.id.w_label, tone(s.tone))
     if (s.shop.isNotEmpty()) checklist(c, rv, s, nodeId, 4)
     rv.setTextViewText(R.id.w_foot, if (waiting > 0) "$waiting para enviar" else s.stale ?: "")
   }
 
-  private fun strip(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_strip).also { rv ->
+  internal fun strip(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_strip).also { rv ->
     common(c, rv, s, nodeId, detail(s, waiting))
   }
 }

@@ -68,7 +68,7 @@ class NodeWidgetFrameworkTest {
 
   private enum class Size(val label: String, val w: Float, val h: Float) {
     WIDE("wide", 290f, 130f), MID("mid", 170f, 130f), STRIP("strip", 250f, 40f);
-    /** The three layouts tell themselves apart by the views they have; the first draw (initial layout) is the wide one, so the caller also checks the title. */
+    /** The three layouts tell themselves apart by the views they have; the caller also checks the title. */
     fun matches(v: View) = when (this) {
       WIDE -> v.findViewById<View>(R.id.w_s5) != null
       MID -> v.findViewById<View>(R.id.w_label) != null && v.findViewById<View>(R.id.w_s5) == null
@@ -159,21 +159,54 @@ class NodeWidgetFrameworkTest {
 
   private fun frame(view: AppWidgetHostView, ctx: Context): FrameLayout = main { FrameLayout(ctx).apply { setBackgroundColor(Color.BLACK); addView(view) } }
 
+  /**
+   * The host view sizes the layout by what is left inside its own padding (8dp, AppWidgetHostView.getDefaultPaddingForWidget), and with no size at all it
+   * draws the smallest layout of the size map: the strip. So the view gets the size plus that padding, and the returned lambda lays the frame out again
+   * (call it on the main thread; a host view applies a new layout only when it is laid out).
+   */
+  private fun place(view: AppWidgetHostView, root: FrameLayout, size: Size): () -> Unit {
+    val ctx = root.context
+    val margin = px(ctx, 8f); val padW = view.paddingLeft + view.paddingRight; val padH = view.paddingTop + view.paddingBottom
+    val w = px(ctx, size.w) + padW; val h = px(ctx, size.h) + padH
+    main { view.layoutParams = FrameLayout.LayoutParams(w, h); view.updateAppWidgetSize(Bundle(), listOf(SizeF(size.w + padW / density(ctx), size.h + padH / density(ctx)))) }
+    return { root.setPadding(margin, margin, margin, margin); root.measure(View.MeasureSpec.makeMeasureSpec(w + 2 * margin, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h + 2 * margin, View.MeasureSpec.EXACTLY)); root.layout(0, 0, w + 2 * margin, h + 2 * margin) }
+  }
+
+  /** The host view swallows a RemoteViews that fails to apply into its error view; applying each layout of the size map straight lets the exception, and the layout that was chosen, reach the report. */
+  private fun applyDirect(screen: WidgetScreen, waiting: Int, nodeId: String?, size: Size, label: String) {
+    val outcome = main {
+      try {
+        val one = when (size) { Size.WIDE -> NodeWidgetView.wide(context, screen, waiting, nodeId); Size.MID -> NodeWidgetView.mid(context, screen, waiting, nodeId); Size.STRIP -> NodeWidgetView.strip(context, screen, waiting, nodeId) }
+        one.apply(context, FrameLayout(context))
+      } catch (e: Throwable) { e }
+    }
+    if (outcome is Throwable) throw AssertionError("$label ${size.label}: RemoteViews.apply failed: $outcome", outcome)
+    val drawn = outcome as View
+    assertTrue("$label ${size.label}: RemoteViews.apply chose another layout: ${main { describe(drawn) }}", size.matches(drawn))
+    assertEquals("$label ${size.label}", screen.title, main { title(drawn) })
+  }
+
+  private fun describe(v: View) = "w_title=${v.findViewById<View>(R.id.w_title) != null} w_label=${v.findViewById<View>(R.id.w_label) != null} w_s5=${v.findViewById<View>(R.id.w_s5) != null} w_foot=${v.findViewById<View>(R.id.w_foot) != null} title='${title(v)}'"
+
+  /** What the host view holds and what the system logged about it, for the report of a layout that did not come. */
+  private fun diagnose(view: AppWidgetHostView) = main { "host view ${view.width}x${view.height}px, padding ${view.paddingLeft},${view.paddingTop},${view.paddingRight},${view.paddingBottom}, child ${view.getChildAt(0)?.javaClass?.name}, ${describe(view)}" } +
+    "\nlogcat:\n" + shell("logcat -d -t 500 -s AppWidgetHostView RemoteViews AppWidgetHost").lines().takeLast(60).joinToString("\n")
+
   /** The widget at one of the sizes: the host view gets exactly that size, and the RemoteViews are pushed again until the layout that fits has been drawn. */
   private fun fit(view: AppWidgetHostView, root: FrameLayout, rv: RemoteViews, size: Size, expectedTitle: String) {
-    val ctx = root.context
-    val margin = px(ctx, 8f); val w = px(ctx, size.w); val h = px(ctx, size.h)
-    fun pass() { root.setPadding(margin, margin, margin, margin); root.measure(View.MeasureSpec.makeMeasureSpec(w + 2 * margin, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h + 2 * margin, View.MeasureSpec.EXACTLY)); root.layout(0, 0, w + 2 * margin, h + 2 * margin) }
-    main { view.layoutParams = FrameLayout.LayoutParams(w, h); view.updateAppWidgetSize(Bundle(), listOf(SizeF(size.w, size.h))); view.updateAppWidget(rv) }
+    val pass = place(view, root, size)
+    main { view.updateAppWidget(rv) }
     var push = SystemClock.elapsedRealtime() + 1_000
-    await("${size.label}: the layout that fits was not drawn with '$expectedTitle'", 15_000) {
-      main {
-        pass()
-        val ok = size.matches(view) && title(view) == expectedTitle
-        if (!ok && SystemClock.elapsedRealtime() > push) { view.updateAppWidget(rv); push = SystemClock.elapsedRealtime() + 1_000 }
-        ok
+    try {
+      await("${size.label}: the layout that fits was not drawn with '$expectedTitle'", 15_000) {
+        main {
+          pass()
+          val ok = size.matches(view) && title(view) == expectedTitle
+          if (!ok && SystemClock.elapsedRealtime() > push) { view.updateAppWidget(rv); push = SystemClock.elapsedRealtime() + 1_000 }
+          ok
+        }
       }
-    }
+    } catch (e: AssertionError) { throw AssertionError("${e.message}\n${diagnose(view)}", e) }
     main { pass() }
     instrumentation.waitForIdleSync()
   }
@@ -208,6 +241,7 @@ class NodeWidgetFrameworkTest {
       val ctx = if (state.font == 1f) context else context.createConfigurationContext(android.content.res.Configuration(context.resources.configuration).apply { fontScale = state.font })
       val rv = NodeWidgetView.build(context, screen, state.waiting, "node")
       for (size in Size.values()) {
+        applyDirect(screen, state.waiting, "node", size, state.name)
         val view = main { host.createView(ctx, widgetId, info) }
         val root = frame(view, ctx)
         fit(view, root, rv, size, screen.title)
@@ -230,10 +264,12 @@ class NodeWidgetFrameworkTest {
     await("the hourly fetch was not scheduled") { activeWork("aegis-widget-periodic").isNotEmpty() }
     // Resized: the system hands the new size to the provider, and the host picks the layout that fits.
     val root = frame(view, context)
-    val rv = NodeWidgetView.build(context, NodeWidgetState.compute(System.currentTimeMillis(), zone, null, emptySet(), false), 0, null)
+    val signedOut = NodeWidgetState.compute(System.currentTimeMillis(), zone, null, emptySet(), false)
+    val rv = NodeWidgetView.build(context, signedOut, 0, null)
     for (size in listOf(Size.MID, Size.STRIP, Size.WIDE)) {
+      applyDirect(signedOut, 0, null, size, "signed out")
       fit(view, root, rv, size, "Abra a Aegis para entrar")
-      assertEquals(size.w.toInt(), manager.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
+      assertEquals(size.w.toDouble(), manager.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).toDouble(), 1.0)
     }
     // Removed: no widget, no alarm, no work left.
     host.deleteAppWidgetId(widgetId)
@@ -252,13 +288,15 @@ class NodeWidgetFrameworkTest {
     val info = add()
     host.startListening()
     val view = main { host.createView(TapContext(context), widgetId, info) }
-    await("the urgent reminder is not on the widget with Feito") { main { title(view) == "Tirar a roupa do varal" && view.findViewById<View>(R.id.w_done)?.visibility == View.VISIBLE } }
+    // A launcher always gives its widget a size; without one the host view draws the strip, which has no footer.
+    val pass = place(view, frame(view, context), Size.WIDE)
+    await("the urgent reminder is not on the widget with Feito") { main { pass(); title(view) == "Tirar a roupa do varal" && view.findViewById<View>(R.id.w_done)?.visibility == View.VISIBLE } }
     // A tap within 700 ms of a change of screen is dropped on purpose.
     SystemClock.sleep(1_200)
     assertTrue("Feito has no tap handler", main { view.findViewById<View>(R.id.w_done).performClick() })
     await("Feito was not queued on the phone") { reminder in NodeReminderActions.pendingReminderIds(context) }
-    await("the widget did not move on") { main { view.findViewById<View>(R.id.w_done)?.visibility != View.VISIBLE && title(view) != "Tirar a roupa do varal" } }
-    assertTrue("the queue is not shown", main { view.findViewById<TextView>(R.id.w_foot).text.toString().contains("1 para enviar") })
+    await("the widget did not move on") { main { pass(); view.findViewById<View>(R.id.w_done)?.visibility != View.VISIBLE && title(view).let { it != null && it != "Tirar a roupa do varal" } } }
+    assertTrue("the queue is not shown", main { pass(); view.findViewById<TextView>(R.id.w_foot)?.text?.toString()?.contains("1 para enviar") == true })
   }
 
   // ---- a signed-in phone, for the tap only -----------------------------------------------------------------------------------------------------------
