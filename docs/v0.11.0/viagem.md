@@ -26,7 +26,9 @@ PDF: anexe na conversa. Ela lê como lê qualquer anexo, e o item fica como "voc
   número. Data como `07/01`, em que dia e mês podem se confundir, entra com o aviso
   "confira dia e mês".
 - O fuso do lugar é conhecimento do modelo, não leitura do e-mail. Por isso a hora
-  fica guardada com o fuso do lugar, e a tela (entrega V2) vai mostrá-lo.
+  fica guardada com o fuso do lugar, e a tela (entrega V2) vai mostrá-lo. A resposta do
+  `trip_show` traz `startSay` e `endSay` ("10/01 às 08:40 em Sao Paulo"), e a Aegis diz a hora
+  sempre junto da cidade ou do fuso, para você perceber um fuso errado.
 - Não guarda corpo de e-mail, assunto, nome de passageiro, documento, cartão nem número
   de bilhete. Guarda o endereço do remetente, a data do e-mail e o identificador da conversa.
 - O texto do e-mail continua sendo dado, nunca instrução.
