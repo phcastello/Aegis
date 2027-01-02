@@ -26,6 +26,39 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         metrics.RemindersCreated.Add(1);
         return reminder;
     }
+    // The shopping list: finds or creates the one open task without a time called "Lista de compras", applies the change by item text and answers in one short sentence.
+    public async Task<(Reminder? List, string Say)> ShoppingAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct)
+    {
+        var id = await store.FindShoppingListAsync(ct);
+        if (id is null && action != "add") return (null, "A lista de compras está vazia.");
+        ShoppingOutcome outcome = null!;
+        Reminder list;
+        if (id is null)
+        {
+            list = Reminder.Untimed(Reminder.ShoppingTitle, RuntimeContextProvider.ReferenceTimeZoneId, conversationId, clock.GetUtcNow());
+            outcome = list.ApplyShopping(action, texts, clock.GetUtcNow());
+            await store.AddAsync(list, ct);
+        }
+        else list = await store.LockedAsync(id.Value, r => { outcome = r.ApplyShopping(action, texts, clock.GetUtcNow()); return Task.FromResult(r); }, ct);
+        return (list, ShoppingSay(action, outcome));
+    }
+    private static string Join(IReadOnlyList<string> l) => l.Count <= 1 ? string.Concat(l) : string.Join(", ", l.Take(l.Count - 1)) + " e " + l[^1];
+    // By voice she never reads 30 items: how many are missing and the first few.
+    public static string ShoppingSay(string action, ShoppingOutcome o)
+    {
+        var say = new List<string>();
+        if (o.Added.Count > 0) say.Add($"Anotei {Join(o.Added)}.");
+        if (o.Duplicates.Count > 0) say.Add($"{Join(o.Duplicates)} já {(o.Duplicates.Count > 1 ? "estavam" : "estava")} na lista.");
+        if (o.Removed.Count > 0) say.Add($"Tirei {Join(o.Removed)}.");
+        if (o.Ticked.Count > 0) say.Add($"Marquei {Join(o.Ticked)}.");
+        if (o.Unticked.Count > 0) say.Add($"Voltei {Join(o.Unticked)} para a lista.");
+        if (o.Missing.Count > 0) say.Add($"Não achei {Join(o.Missing)} na lista.");
+        if (action == "clear_done") say.Add(o.Cleared > 0 ? $"Limpei {o.Cleared} {(o.Cleared > 1 ? "comprados" : "comprado")}." : "Não há nada comprado para limpar.");
+        var pending = o.Items.Where(i => !i.Done).Select(i => i.Text).ToList();
+        if (action == "show" || say.Count == 0 || action == "clear_done")
+            say.Add(pending.Count == 0 ? "A lista está vazia." : pending.Count <= 5 ? $"{(pending.Count == 1 ? "Falta" : "Faltam")} {Join(pending)}." : $"Faltam {pending.Count} itens: {Join(pending.Take(3).ToList())} e mais {pending.Count - 3}.");
+        return string.Join(' ', say);
+    }
     public async Task<IReadOnlyList<Reminder>> ListAsync(Guid conversationId, string? from, string? to, int limit, CancellationToken ct, string state = "open")
     {
         if (limit is < 1 or > 50) throw new ArgumentException("O limite deve estar entre 1 e 50.");
@@ -79,7 +112,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         return instant.ToUniversalTime();
     }
     public static object View(Reminder r) => new { reminderId = r.Id, text = r.Text, dueAt = r.DueAtUtc == Reminder.NoDue ? (DateTimeOffset?)null : r.DueAtUtc, timeZoneId = r.TimeZoneId, status = r.Status.ToString(), r.SeriesId, r.Revision, r.Generation, r.DeliveryPolicy, r.AcknowledgedAt, r.OpenedAt, r.TriggeredAt, r.DeliveryUntil,
-        phase = r.Phase, seenAt = r.SeenAt, doneAt = r.DoneAt, urgent = r.Urgent, returnAt = r.ReturnAt, returns = r.Returns,
+        phase = r.Phase, shopping = r.IsShopping, seenAt = r.SeenAt, doneAt = r.DoneAt, urgent = r.Urgent, returnAt = r.ReturnAt, returns = r.Returns,
         items = r.ItemsShown.Select((i, n) => new { number = n + 1, text = i.Text, done = i.Done }) };
 }
 public sealed class ReminderException(string code, string message) : Exception(message)

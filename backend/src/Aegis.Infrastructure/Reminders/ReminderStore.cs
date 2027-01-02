@@ -12,6 +12,9 @@ public sealed class ReminderStore(AegisDbContext db) : IReminderStore
 {
     public Task<bool> HasNotificationNodeAsync(CancellationToken ct) => db.Nodes.AnyAsync(n => n.Enabled && n.RevokedAt == null &&
         db.NodeCapabilities.Any(c => c.NodeId == n.Id && (c.Name == "notification.show" || c.Name == "reminder.notify") && c.Version >= 1), ct);
+    // The oldest open "Lista de compras" without a time; a second one (two first adds at once) is never looked at again.
+    public async Task<Guid?> FindShoppingListAsync(CancellationToken ct) => await db.Reminders.Where(Reminder.OpenExpression)
+        .Where(r => r.Text == Reminder.ShoppingTitle && r.SeriesId == null && r.DueAtUtc == Reminder.NoDue).OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
     public async Task AddAsync(Reminder reminder, CancellationToken ct)
     {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;

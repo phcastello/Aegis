@@ -88,13 +88,50 @@ public sealed class Reminder : AuditableEntity
     public IReadOnlyList<ReminderItem> ItemsShown => DoneAt is null ? Items : [.. Items.Select(i => i with { Done = true })];
     // What the notification says and what is spoken: the title and what is still missing.
     public string Announcement() => ReminderItems.Announcement(Text, Items);
+    // The shopping list is the one open task without a time called "Lista de compras": up to 60 items, it never rings, so its announcement has no length limit, and ticking the last item does not close it.
+    public const string ShoppingTitle = "Lista de compras";
+    public bool IsShopping => Text == ShoppingTitle && SeriesId is null && DueAtUtc == NoDue && DoneAt is null;
     private void ReplaceItems(IEnumerable<string> texts, string title)
     {
-        var items = ReminderItems.Replace(Items, texts);
-        ValidateText(ReminderItems.Announcement(title, [.. items.Select(i => i with { Done = false })])); // the longest form, so an untick can never fail
+        var shopping = IsShopping && title == ShoppingTitle;
+        var items = ReminderItems.Replace(Items, texts, shopping ? ReminderItems.MaxShoppingItems : ReminderItems.MaxItems);
+        if (!shopping) ValidateText(ReminderItems.Announcement(title, [.. items.Select(i => i with { Done = false })])); // the longest form, so an untick can never fail
         ItemsJson = ReminderItems.Serialize(items);
     }
     public void SetItems(IEnumerable<string> texts) => ReplaceItems(texts, Text);
+    // Shopping list edits by item text, so a tick queued offline on the phone never hits the wrong line. Ticked items go to the end.
+    public ShoppingOutcome ApplyShopping(string action, IReadOnlyList<string> texts, DateTimeOffset now)
+    {
+        if (!IsShopping) throw new ArgumentException("Esta tarefa não é a lista de compras.");
+        RequireOpen();
+        var items = Items.ToList();
+        var o = new ShoppingOutcome();
+        var asked = ReminderItems.Validate(texts, ReminderItems.MaxShoppingItems);
+        if (action is not ("add" or "remove" or "tick" or "untick" or "show" or "clear_done")) throw new ArgumentException("Ação da lista inválida.");
+        if (action is not ("show" or "clear_done") && asked.Count == 0) throw new ArgumentException("Informe os itens.");
+        foreach (var t in asked)
+        {
+            var at = ReminderItems.Find(items, t, exactOnly: action == "add");
+            switch (action)
+            {
+                case "add" when at < 0:
+                    if (items.Count >= ReminderItems.MaxShoppingItems) throw new ArgumentException("A lista aceita até 60 itens.");
+                    items.Add(new(t, false)); o.Added.Add(t); break;
+                case "add": if (items[at].Done) { items[at] = items[at] with { Done = false }; o.Unticked.Add(items[at].Text); } else o.Duplicates.Add(items[at].Text); break;
+                case "remove": if (at < 0) o.Missing.Add(t); else { o.Removed.Add(items[at].Text); items.RemoveAt(at); } break;
+                case "tick" or "untick":
+                    if (at < 0) { o.Missing.Add(t); break; }
+                    if (items[at].Done == (action == "tick")) break;
+                    items[at] = items[at] with { Done = action == "tick" }; (action == "tick" ? o.Ticked : o.Unticked).Add(items[at].Text); break;
+            }
+        }
+        if (action == "clear_done") { o.Cleared = items.RemoveAll(i => i.Done); }
+        items = [.. items.Where(i => !i.Done), .. items.Where(i => i.Done)];
+        var changed = o.Added.Count + o.Removed.Count + o.Ticked.Count + o.Unticked.Count + o.Cleared > 0;
+        if (changed) { ItemsJson = ReminderItems.Serialize(items); Revision++; Touch(now); }
+        o.Items = items;
+        return o;
+    }
     // Ticks (or unticks) items by number, from 1. The last tick closes the task.
     public void Tick(IReadOnlyCollection<int> numbers, bool done, DateTimeOffset now)
     {
@@ -102,9 +139,9 @@ public sealed class Reminder : AuditableEntity
         var items = Items.ToList();
         if (items.Count == 0 || numbers.Count == 0 || numbers.Any(n => n < 1 || n > items.Count)) throw new ArgumentException("Item inexistente.");
         foreach (var n in numbers) items[n - 1] = items[n - 1] with { Done = done };
-        ValidateText(ReminderItems.Announcement(Text, items));
+        if (!IsShopping) ValidateText(ReminderItems.Announcement(Text, items));
         ItemsJson = ReminderItems.Serialize(items);
-        if (done && items.All(i => i.Done)) { Done(now); return; }
+        if (done && !IsShopping && items.All(i => i.Done)) { Done(now); return; }
         Revision++; Touch(now);
     }
 
@@ -319,4 +356,16 @@ public sealed class Reminder : AuditableEntity
         Revision++; Touch(now);
     }
 
+}
+
+public sealed class ShoppingOutcome
+{
+    public List<string> Added { get; } = [];
+    public List<string> Duplicates { get; } = [];
+    public List<string> Removed { get; } = [];
+    public List<string> Ticked { get; } = [];
+    public List<string> Unticked { get; } = [];
+    public List<string> Missing { get; } = [];
+    public int Cleared { get; set; }
+    public IReadOnlyList<ReminderItem> Items { get; set; } = [];
 }

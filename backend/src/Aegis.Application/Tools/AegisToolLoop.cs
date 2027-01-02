@@ -869,6 +869,7 @@ public sealed class AegisToolLoop(
         "reminder_series_change" or "geographic_reminder_change" => ("reminder", "Atualizando lembrete…", "Lembrete atualizado"),
         "place_list" or "place_resolve" => ("reminder", "Consultando lugares…", "Lugares consultados"),
         "location_status" => ("reminder", "Consultando localização…", "Localização consultada"),
+        "shopping_list" => ("reminder", "Mexendo na lista de compras…", "Lista de compras atualizada"),
         "reminder_create" => ("reminder", "Criando lembrete…", "Lembrete criado"),
         "reminder_list" => ("reminder", "Consultando lembretes…", "Lembretes consultados"),
         "reminder_update" => ("reminder", "Alterando lembrete…", "Lembrete alterado"),
