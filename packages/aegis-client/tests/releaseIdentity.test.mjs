@@ -55,7 +55,7 @@ test('missing or unrelated metadata never impersonates a known installed release
       version: null, versionLabel: 'Versão indisponível', codename: 'Codinome indisponível', tagline: null,
     });
   }
-  for (const version of ['0.6.9', '0.11.0', '1.7.1', '1.8.0', '0.80.0']) {
+  for (const version of ['0.6.9', '0.99.0', '1.7.1', '1.8.0', '0.80.0']) {
     assert.deepEqual(getReleaseIdentity(version), {
       version, versionLabel: `v${version}`, codename: 'Codinome indisponível', tagline: null,
     });
