@@ -79,7 +79,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         return instant.ToUniversalTime();
     }
     public static object View(Reminder r) => new { reminderId = r.Id, text = r.Text, dueAt = r.DueAtUtc == Reminder.NoDue ? (DateTimeOffset?)null : r.DueAtUtc, timeZoneId = r.TimeZoneId, status = r.Status.ToString(), r.SeriesId, r.Revision, r.Generation, r.DeliveryPolicy, r.AcknowledgedAt, r.OpenedAt, r.TriggeredAt, r.DeliveryUntil,
-        phase = r.Phase, seenAt = r.SeenAt, doneAt = r.DoneAt, urgent = r.Urgent, returnAt = r.ReturnAt, returns = r.Returns,
+        phase = r.Phase, seenAt = r.SeenAt, doneAt = r.DoneAt, urgent = r.Urgent, returnAt = r.ReturnAt, returns = r.Returns, waitLabel = r.WaitLabel, wakeAt = r.WakeAt,
         items = r.ItemsShown.Select((i, n) => new { number = n + 1, text = i.Text, done = i.Done }) };
 }
 public sealed class ReminderException(string code, string message) : Exception(message)

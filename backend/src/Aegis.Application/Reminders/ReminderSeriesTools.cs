@@ -73,17 +73,18 @@ public sealed class ReminderSeriesChangeTool(ReminderSeriesService service) : Re
 public sealed class ReminderActionTool(ReminderService reminders, ReminderActionService actions) : ReminderSeriesToolBase
 {
     public override string Name => "reminder_action";
-    public override string Description => "Responde a uma ou mais tarefas/lembretes observados (até 20): done = Feito, fecha a tarefa; seen = Vi, só cala o aviso e a tarefa segue aberta; snooze = adia, com exatamente um entre minutes (1 a 1440) e until (RFC3339 com offset, futuro, até 366 dias); reopen = desfaz um Feito; tick/untick = marca ou desmarca itens (items, números a partir de 1, um único lembrete; o último item marcado fecha a tarefa); cancel = cancela. Use reminderId de reminder_list; o servidor usa o estado atual. Um erro não desfaz os outros: confira results.";
-    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"reminderIds":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20},"action":{"type":"string","enum":["done","seen","snooze","reopen","cancel","tick","untick"]},"minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Só com snooze, no lugar de until."},"until":{"type":"string","description":"Só com snooze, no lugar de minutes: instante absoluto RFC3339 com offset, ex. 2027-01-02T20:00:00-03:00. Hoje à noite = 20h; amanhã = 9h."},"items":{"type":"array","items":{"type":"integer","minimum":1,"maximum":20},"minItems":1,"maxItems":20,"description":"Só com tick/untick: números dos itens, a partir de 1, como em reminder_list."}},"required":["reminderIds","action"],"additionalProperties":false}""");
-    private sealed record Args(Guid[] ReminderIds, string Action, int? Minutes = null, string? Until = null, int[]? Items = null);
+    public override string Description => "Responde a uma ou mais tarefas/lembretes observados (até 20): done = Feito, fecha a tarefa; seen = Vi, só cala o aviso e a tarefa segue aberta; snooze = adia, com exatamente um entre minutes (1 a 1440), until (RFC3339 com offset, futuro, até 366 dias) e place (nome ou apelido do lugar: 'quando eu chegar em casa'; vale a próxima chegada, e se ele já está lá, só depois de sair e voltar); reopen = desfaz um Feito; tick/untick = marca ou desmarca itens (items, números a partir de 1, um único lembrete; o último item marcado fecha a tarefa); cancel = cancela. Use reminderId de reminder_list; o servidor usa o estado atual. Um erro não desfaz os outros: confira results.";
+    public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"reminderIds":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20},"action":{"type":"string","enum":["done","seen","snooze","reopen","cancel","tick","untick"]},"minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Só com snooze, no lugar de until."},"place":{"type":"string","maxLength":100,"description":"Só com snooze, no lugar de minutes e until: lugar cadastrado onde ele vai chegar."},"until":{"type":"string","description":"Só com snooze, no lugar de minutes: instante absoluto RFC3339 com offset, ex. 2027-01-02T20:00:00-03:00. Hoje à noite = 20h; amanhã = 9h."},"items":{"type":"array","items":{"type":"integer","minimum":1,"maximum":20},"minItems":1,"maxItems":20,"description":"Só com tick/untick: números dos itens, a partir de 1, como em reminder_list."}},"required":["reminderIds","action"],"additionalProperties":false}""");
+    private sealed record Args(Guid[] ReminderIds, string Action, int? Minutes = null, string? Until = null, int[]? Items = null, string? Place = null);
     protected override async Task<AegisToolResult> Run(JsonElement arguments, ToolExecutionContext context, CancellationToken ct)
     {
         var a = arguments.Deserialize<Args>(ReminderRecurrenceRule.JsonOptions)!;
         if (a.ReminderIds.Length is < 1 or > 20 || a.ReminderIds.Distinct().Count() != a.ReminderIds.Length) throw new ArgumentException("Informe de 1 a 20 lembretes diferentes.");
-        if ((a.Minutes is not null || a.Until is not null) && a.Action != "snooze") throw new ArgumentException("minutes e until só valem com snooze.");
+        if ((a.Minutes is not null || a.Until is not null || a.Place is not null) && a.Action != "snooze") throw new ArgumentException("minutes, until e place só valem com snooze.");
         var ticks = a.Action is "tick" or "untick";
         if (ticks && (a.Items is null || a.ReminderIds.Length != 1) || !ticks && a.Items is not null) throw new ArgumentException("items vale só com tick ou untick, e para um único lembrete.");
-        if (a.Action == "snooze" && (a.Minutes is null) == (a.Until is null)) throw new ArgumentException("snooze exige exatamente um entre minutes e until.");
+        if (a.Action == "snooze" && new object?[] { a.Minutes, a.Until, a.Place }.Count(x => x is not null) != 1) throw new ArgumentException("snooze exige exatamente um entre minutes, until e place.");
+        if (a.Place is not null && a.ReminderIds.Length != 1) throw new ArgumentException("place vale para um único lembrete.");
         var until = a.Until is null ? (DateTimeOffset?)null : ReminderService.ParseInstant(a.Until);
         var results = new List<object>();
         foreach (var id in a.ReminderIds)
@@ -93,13 +94,13 @@ public sealed class ReminderActionTool(ReminderService reminders, ReminderAction
                 await reminders.EnsureObservedAsync(context.ConversationId, id, ct);
                 var applied = true;
                 if (a.Action == "cancel") await reminders.ChangeAsync(context.ConversationId, id, null, null, true, ct);
-                else applied = (await actions.ApplyCurrentAsync(id, a.Action == "seen" ? "acknowledge" : a.Action, a.Minutes ?? 10, ct, until, a.Items)).Applied;
+                else applied = (await actions.ApplyCurrentAsync(id, a.Action == "seen" ? "acknowledge" : a.Action, a.Minutes ?? 10, ct, until, a.Items, a.Place)).Applied;
                 var current = await reminders.ReloadAsync(context.ConversationId, id, "reminder_action", ct);
-                results.Add(applied ? new { reminderId = id, applied, error = (string?)null, reminder = ReminderService.View(current) }
-                    : new { reminderId = id, applied, error = (string?)"Não foi possível: a tarefa já mudou ou foi respondida.", reminder = ReminderService.View(current) });
+                results.Add(applied ? new { reminderId = id, applied, error = (string?)null, reminder = ReminderService.View(current), note = a.Place is null ? null : "Vale a próxima chegada; se ele já está lá, só depois de sair e voltar." }
+                    : new { reminderId = id, applied, error = (string?)"Não foi possível: a tarefa já mudou ou foi respondida.", reminder = ReminderService.View(current), note = (string?)null });
             }
             catch (Exception e) when (e is ReminderException or ArgumentException)
-            { results.Add(new { reminderId = id, applied = false, error = (string?)e.Message, reminder = (object?)null }); }
+            { results.Add(new { reminderId = id, applied = false, error = (string?)e.Message, reminder = (object?)null, note = (string?)null }); }
         }
         return Ok(new { results });
     }

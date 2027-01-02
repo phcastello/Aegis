@@ -23,6 +23,8 @@ public sealed class ReminderWorker(IServiceScopeFactory scopes, TimeProvider clo
                     if (series is not null) await series.MaterializePendingAsync(stoppingToken);
                     var reminders = services.GetService<ReminderStore>();
                     if (reminders is not null) await reminders.ReturnDueAsync(clock.GetUtcNow(), stoppingToken);
+                    var waits = services.GetService<Aegis.Infrastructure.Places.ReminderPlaceWaits>();
+                    if (waits is not null) await waits.StepAsync(stoppingToken);
                     var withdrawals = services.GetService<ReminderWithdrawalReconciler>();
                     if (withdrawals is not null) await withdrawals.ReconcileAsync(stoppingToken);
                 }

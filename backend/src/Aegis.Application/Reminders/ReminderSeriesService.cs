@@ -48,7 +48,7 @@ public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderS
     public static object PageView(ReminderSeriesPage page) => new { series = page.Series.Select(s => View(s, page.NextDueAt.TryGetValue(s.Id, out var due) ? due : null)), page.HasMore, page.NextOffset };
 }
 
-public sealed record ReminderActionRequest(Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10, DateTimeOffset? Until = null, int[]? Items = null);
+public sealed record ReminderActionRequest(Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10, DateTimeOffset? Until = null, int[]? Items = null, string? Place = null);
 public sealed record ReminderActionResult(bool Applied, bool Replayed, bool Conflict, object Reminder);
 public interface IReminderActionStore { Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct); }
 public interface IReminderActionTokens
@@ -65,12 +65,12 @@ public sealed class ReminderActionService(IReminderActionStore store)
         return Validated(reminderId, request, ct);
     }
     // The chat never sees revisions: the store reads the row as it is, under the lock (revision 0 cannot come from the wire).
-    public Task<ReminderActionResult> ApplyCurrentAsync(Guid reminderId, string action, int minutes, CancellationToken ct, DateTimeOffset? until = null, int[]? items = null)
-        => Validated(reminderId, new(Guid.NewGuid(), 0, 0, action, minutes, until, items), ct);
+    public Task<ReminderActionResult> ApplyCurrentAsync(Guid reminderId, string action, int minutes, CancellationToken ct, DateTimeOffset? until = null, int[]? items = null, string? place = null)
+        => Validated(reminderId, new(Guid.NewGuid(), 0, 0, action, minutes, until, items, place), ct);
     private Task<ReminderActionResult> Validated(Guid reminderId, ReminderActionRequest q, CancellationToken ct)
     {
         var ticks = q.Action is "tick" or "untick";
-        if (q.Action is not ("acknowledge" or "snooze" or "done" or "reopen" or "tick" or "untick") || q.SnoozeMinutes is < 1 or > 1440 || (q.Until is not null && q.Action != "snooze") ||
+        if (q.Action is not ("acknowledge" or "snooze" or "done" or "reopen" or "tick" or "untick") || q.SnoozeMinutes is < 1 or > 1440 || (q.Until is not null && q.Action != "snooze") || q.Place is not null && (q.Action != "snooze" || q.Until is not null || q.Place.Trim().Length is < 1 or > 100) ||
             ticks != (q.Items is { Length: > 0 and <= ReminderItems.MaxItems }) || q.Items is not null && q.Items.Any(i => i < 1 || i > ReminderItems.MaxItems))
             throw new ArgumentException("Ação de lembrete inválida.");
         return store.ApplyAsync(reminderId, q, ct);

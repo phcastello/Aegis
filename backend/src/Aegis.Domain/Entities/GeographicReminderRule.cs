@@ -4,14 +4,17 @@ using System.Text.Json;
 
 namespace Aegis.Domain.Entities;
 
+// What a place rule adds to a plain arrival: wait N minutes, not before an instant, insist, or tick items. All empty = the plain rule of before v0.11.0.
+public sealed record RuleWait(int DelayMinutes = 0, DateTimeOffset? NotBefore = null, bool Urgent = false, IReadOnlyList<string>? Items = null);
+
 public sealed class GeographicReminderRule : AuditableEntity
 {
     private GeographicReminderRule() { }
     public GeographicReminderRule(string text, IReadOnlyList<Guid> placeIds, Guid observerNodeId, string transition, bool repeat,
-        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, Guid? conversationId = null)
+        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, Guid? conversationId = null, RuleWait? wait = null, Guid? reminderId = null)
     {
-        InitializeAudit(now); SyncStartedAt = now; SourceConversationId = conversationId;
-        Change(text, placeIds, observerNodeId, transition, repeat, startsAt, endsAt, timeZoneId, now, false);
+        InitializeAudit(now); SyncStartedAt = now; SourceConversationId = conversationId; ReminderId = reminderId;
+        Change(text, placeIds, observerNodeId, transition, repeat, startsAt, endsAt, timeZoneId, now, false, wait);
     }
     public string Text { get; private set; } = "";
     public string PlaceIdsJson { get; private set; } = "[]";
@@ -42,15 +45,24 @@ public sealed class GeographicReminderRule : AuditableEntity
     public string? ItemsJson { get; private set; }
     public Guid? ReminderId { get; private set; }
     public DateTimeOffset? LastEventAt { get; private set; }
+    // Quiet rules take the server path: the phone only reports the crossing, and the task row decides when it rings.
+    public bool Quiet => DelayMinutes > 0 || NotBefore is not null || Urgent || ItemsJson is not null || ReminderId is not null;
+    public IReadOnlyList<ReminderItem> Items => ReminderItems.Parse(ItemsJson);
+    public RuleWait Wait => new(DelayMinutes, NotBefore, Urgent, Items.Select(i => i.Text).ToList());
     public void Change(string text, IReadOnlyList<Guid> placeIds, Guid observerNodeId, string transition, bool repeat,
-        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, bool increment = true)
+        DateTimeOffset? startsAt, DateTimeOffset? endsAt, string timeZoneId, DateTimeOffset now, bool increment = true, RuleWait? wait = null)
     {
         Reminder.ValidateText(text);
+        wait ??= new();
+        if (wait.DelayMinutes is < 0 or > 1440 || wait.NotBefore is { } floor && (repeat || floor <= now && floor != NotBefore)) throw new ArgumentException("Espera ou horário mínimo inválido.");
+        var items = wait.Items is { Count: > 0 } ? ReminderItems.Replace([], wait.Items) : [];
+        Reminder.ValidateText(ReminderItems.Announcement(text.Trim(), items));
         if (placeIds is null || placeIds.Count is < 1 or > 20 || placeIds.Any(id => id == Guid.Empty) || placeIds.Distinct().Count() != placeIds.Count ||
             observerNodeId == Guid.Empty || transition is not ("enter" or "exit") || startsAt >= endsAt || endsAt <= now)
             throw new ArgumentException("Lugar, observador, transição ou validade inválida.");
         if (timeZoneId != "UTC" && !TimeZoneInfo.TryConvertIanaIdToWindowsId(timeZoneId, out _)) throw new ArgumentException("Use um timezone IANA.");
         _ = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        DelayMinutes = wait.DelayMinutes; NotBefore = wait.NotBefore?.ToUniversalTime(); Urgent = wait.Urgent; ItemsJson = ReminderItems.Serialize(items);
         Text = text.Trim(); PlaceIdsJson = JsonSerializer.Serialize(placeIds.Order()); ObserverNodeId = observerNodeId;
         Transition = transition; Repeat = repeat; StartsAt = startsAt?.ToUniversalTime(); EndsAt = endsAt?.ToUniversalTime(); TimeZoneId = timeZoneId;
         if (increment) { Revision++; BeginSync(now); }
@@ -89,9 +101,11 @@ public sealed class GeographicReminderRule : AuditableEntity
             StartsAt is { } start && occurredAt < start || EndsAt is { } end && occurredAt >= end ||
             LastEventAt is { } previous && occurredAt <= previous) return false;
         LastEventSequence = sequence; LastEventAt = occurredAt;
-        if (!Repeat) { Status = "completed"; SyncStatus = "completed"; }
-        Touch(now); return true;
+        // A quiet rule stays until its task is over: the phone must re-arm if he leaves before the delay ends.
+        if (!Repeat && !Quiet) Complete(now); else Touch(now);
+        return true;
     }
+    public void Complete(DateTimeOffset now) { if (Status != "active") return; Status = "completed"; SyncStatus = "completed"; Touch(now); }
 }
 
 public sealed class GeographicReminderEvent

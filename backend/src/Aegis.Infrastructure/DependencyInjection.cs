@@ -513,6 +513,7 @@ public static class DependencyInjection
         services.AddScoped<IReminderActionStore, ReminderActionStore>();
         services.AddScoped<IReminderActionTokens, ReminderActionTokens>();
         services.AddScoped<ReminderWithdrawalReconciler>();
+        services.AddScoped<Aegis.Infrastructure.Places.ReminderPlaceWaits>();
         services.AddScoped<Aegis.Application.Places.IPlaceService, Aegis.Infrastructure.Places.PlaceService>();
         services.Configure<Aegis.Infrastructure.Places.PlaceMapOptions>(configuration.GetSection("PlaceMaps"));
         services.AddScoped<Aegis.Infrastructure.Places.PlaceMaps>();

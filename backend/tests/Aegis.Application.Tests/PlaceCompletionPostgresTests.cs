@@ -158,6 +158,28 @@ public sealed class PlaceCompletionPostgresTests
     });
 
     [NodePostgresTests.PostgresFact]
+    public Task QuietCrossingsFromTwoConnectionsMakeOneWaitingTaskAndTheWorkerStepRingsIt() => WithSchema(async create => {
+        var clock = new Clock(); Guid phoneId; GeographicRuleView rule;
+        await using (var initial = create()) {
+            phoneId = (await Pair(initial, clock)).Id;
+            initial.NodeCapabilities.Add(new(phoneId, "geofence.monitor", 2)); initial.NodeCapabilities.Add(new(phoneId, "location.current", 1)); await initial.SaveChangesAsync();
+            await Places(initial, clock).ConfigureAsync(new(NodeId: phoneId, Mode: "dynamic"));
+            var place = await Places(initial, clock).SaveAsync(null, new("Synthetic boundary", "property", null, [Circle()], []));
+            rule = await Places(initial, clock).SaveRuleAsync(null, new("Synthetic delayed task", [place.Id], phoneId, "enter", true, DelayMinutes: 5));
+        }
+        clock.Now += TimeSpan.FromSeconds(2);
+        async Task Event(long sequence) { await using var db = create(); await Places(db, clock).EventAsync(phoneId, new(Guid.NewGuid(), Guid.NewGuid(), rule.Id, rule.Revision, "enter", clock.Now.AddSeconds(-1), sequence)); }
+        await Task.WhenAll(Event(1), Event(2));
+        await using (var check = create()) { var line = await check.Reminders.SingleAsync(); Assert.Equal("waiting", line.Phase); Assert.NotNull(line.WakeAt); }
+        clock.Now += TimeSpan.FromMinutes(6);
+        await using (var step = create()) {
+            await Places(step, clock).ObserveAsync(phoneId, new(10, 20, 15, clock.Now, "fused"));
+            await new ReminderPlaceWaits(step, new(step), clock).StepAsync(default);
+        }
+        await using var final = create(); var rang = await final.Reminders.SingleAsync(); Assert.Equal("scheduled", rang.Phase); Assert.Equal(clock.Now, rang.DueAtUtc);
+    });
+
+    [NodePostgresTests.PostgresFact]
     public Task ExpiredLocalLeaseIsRecoverableUntilFreshNativeManifestConfirmation() => WithSchema(async create => {
         var clock = new Clock(); Guid phoneId; Guid ruleId;
         await using (var initial = create()) {

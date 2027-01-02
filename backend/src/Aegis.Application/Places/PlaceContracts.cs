@@ -16,10 +16,12 @@ public sealed record LocationObservationView(Guid NodeId, double Latitude, doubl
 public sealed record LocationSettingsView(Guid? SourceNodeId, IReadOnlyList<LocationProfileView> Nodes, LocationObservationView? Latest);
 public sealed record LocationObservationWrite(double Latitude, double Longitude, double AccuracyMeters, DateTimeOffset CapturedAt, string Source, Guid? RequestId = null);
 public sealed record GeographicRuleWrite(string Text, IReadOnlyList<Guid> PlaceIds, Guid ObserverNodeId, string Transition, bool Repeat = false,
-    DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo", int? ExpectedRevision = null);
+    DateTimeOffset? StartsAt = null, DateTimeOffset? EndsAt = null, string TimeZoneId = "America/Sao_Paulo", int? ExpectedRevision = null,
+    int DelayMinutes = 0, DateTimeOffset? NotBefore = null, bool Urgent = false, IReadOnlyList<string>? Items = null, Guid? ReminderId = null);
 public sealed record GeographicRuleView(Guid Id, string Text, IReadOnlyList<Guid> PlaceIds, Guid ObserverNodeId, int Revision, string Transition,
     bool Repeat, DateTimeOffset? StartsAt, DateTimeOffset? EndsAt, string TimeZoneId, string DeliveryPolicy, string Status,
-    string SyncStatus, DateTimeOffset LeaseUntil, DateTimeOffset? SyncedAt, string? ErrorCode);
+    string SyncStatus, DateTimeOffset LeaseUntil, DateTimeOffset? SyncedAt, string? ErrorCode,
+    int DelayMinutes = 0, DateTimeOffset? NotBefore = null, bool Urgent = false, IReadOnlyList<string>? Items = null, Guid? ReminderId = null, bool Quiet = false);
 public sealed record GeographicSyncItem(Guid Id, int Revision, string Status, string? ErrorCode = null);
 public sealed record GeographicSyncWrite(string ManifestRevision, IReadOnlyList<GeographicSyncItem> Rules, bool? InstallationComplete = null);
 public sealed record GeographicEventWrite(Guid EventId, Guid OccurrenceId, Guid RuleId, int RuleRevision, string Transition, DateTimeOffset OccurredAt, long Sequence, DateTimeOffset? PostedAt = null);

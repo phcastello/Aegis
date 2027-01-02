@@ -42,7 +42,8 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
     }
     public static PlaceView View(Place p, IReadOnlyList<PlaceCircle>? geometry = null, IReadOnlyList<PlaceCircle>? monitoringGeometry = null) => new(p.Id, p.Name, p.Type, p.ParentId, p.Revision, geometry ?? p.Circles, p.Aliases, MonitoringEnvelopeGeometry.View(p, monitoringGeometry ?? geometry ?? p.Circles));
     private GeographicRuleView View(GeographicReminderRule r) => new(r.Id, r.Text, r.PlaceIds, r.ObserverNodeId, r.Revision, r.Transition,
-        r.Repeat, r.StartsAt, r.EndsAt, r.TimeZoneId, r.DeliveryPolicy, r.Status, r.SyncStatus, r.LeaseUntil, r.SyncedAt, r.ErrorCode);
+        r.Repeat, r.StartsAt, r.EndsAt, r.TimeZoneId, r.DeliveryPolicy, r.Status, r.SyncStatus, r.LeaseUntil, r.SyncedAt, r.ErrorCode,
+        r.DelayMinutes, r.NotBefore, r.Urgent, r.Items.Select(i => i.Text).ToArray(), r.ReminderId, r.Quiet);
     public async Task<IReadOnlyList<PlaceView>> ListAsync(CancellationToken ct = default)
     {
         var all = await Places.AsNoTracking().OrderBy(p => p.Name).ToDictionaryAsync(p => p.Id, ct);
@@ -202,7 +203,8 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
         return new(result.PlaceId is null ? "clarification_required" : "resolved", candidates, result.PlaceId, result.Reason,
             latest?.AgeSeconds, result.PlaceId is null ? result.Reason : null, refreshStatus);
     }
-    public async Task<IReadOnlyList<GeographicRuleView>> RulesAsync(CancellationToken ct = default) => (await Rules.AsNoTracking().OrderByDescending(r => r.CreatedAt).Take(500).ToArrayAsync(ct)).Select(r => {
+    // Rules made by "adiar para lugar" belong to their task, not to the place list.
+    public async Task<IReadOnlyList<GeographicRuleView>> RulesAsync(CancellationToken ct = default) => (await Rules.AsNoTracking().Where(r => r.ReminderId == null).OrderByDescending(r => r.CreatedAt).Take(500).ToArrayAsync(ct)).Select(r => {
         var view = View(r);
         if (r.Status == "active" && (r.EndsAt is null || r.EndsAt > Now) && r.SyncStatus == "pending_sync" && Aegis.Infrastructure.Proactivity.ReminderReliabilityPolicy.StartedAt(r) + Aegis.Infrastructure.Proactivity.ReminderReliabilityPolicy.EscalationAfter <= Now)
             return view with { SyncStatus = "recoverable_error", ErrorCode = "activation_confirmation_overdue" };
@@ -212,7 +214,8 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
     public async Task<GeographicRuleView> SaveRuleAsync(Guid? id, GeographicRuleWrite request, Guid? conversationId = null, CancellationToken ct = default)
     {
         var result = await Locked(async () => {
-            await RequireRuleObserver(request.ObserverNodeId, ct);
+            var wait = new RuleWait(request.DelayMinutes, request.NotBefore, request.Urgent, request.Items);
+            await RequireRuleObserver(request.ObserverNodeId, ct, quiet: request.ReminderId is not null || wait.DelayMinutes > 0 || wait.NotBefore is not null || wait.Urgent || wait.Items is { Count: > 0 });
             var places = await Places.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
             RequireRulePlaces(request.PlaceIds, places);
             GeographicReminderRule rule;
@@ -221,8 +224,8 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
                 if (request.ExpectedRevision != rule.Revision) throw new NodeException("revision_conflict", "O lembrete mudou. Recarregue antes de salvar.", 409);
                 if (rule.Status is "cancelled" or "completed") throw new NodeException("rule_finished", "Esta regra já foi encerrada.", 409);
                 if (rule.ObserverNodeId != request.ObserverNodeId) throw new NodeException("observer_change_requires_new_rule", "Cancele a regra e crie outra no novo celular para evitar cópias offline.", 409);
-                rule.Change(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now);
-            } else { rule = new(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, conversationId); Rules.Add(rule); }
+                rule.Change(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, wait: wait);
+            } else { rule = new(request.Text, request.PlaceIds, request.ObserverNodeId, request.Transition, request.Repeat, request.StartsAt, request.EndsAt, request.TimeZoneId, Now, conversationId, wait, request.ReminderId); Rules.Add(rule); }
             await RequireRuleCapacity(rule, places, ct);
             return View(rule);
         }, ct);
@@ -245,12 +248,14 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
         }, ct);
         await Signal(result.ObserverNodeId, "geofence.monitor", new { operation = "sync" }, ct); return result;
     }
-    private async Task RequireRuleObserver(Guid observerId, CancellationToken ct)
+    private async Task RequireRuleObserver(Guid observerId, CancellationToken ct, bool quiet = false)
     {
         var observer = await db.Nodes.SingleOrDefaultAsync(n => n.Id == observerId && n.Enabled && n.RevokedAt == null && n.Platform == NodePlatform.Android, ct);
         var settings = await Profiles.SingleOrDefaultAsync(p => p.NodeId == observerId, ct);
         if (observer is null || !observer.ReceiveReminders || settings?.Mode != "dynamic") throw new NodeException("location_source_required", "Escolha e configure o celular com localização dinâmica e recebimento de lembretes ativado.", 409);
         if (!await db.NodeCapabilities.AnyAsync(c => c.NodeId == observerId && c.Name == "geofence.monitor" && c.Version >= 1, ct)) throw new NodeException("geofence_unsupported", "Atualize/abra o celular para registrar suporte a lembretes por lugar.", 409);
+        if (quiet && !await db.NodeCapabilities.AnyAsync(c => c.NodeId == observerId && c.Name == "geofence.monitor" && c.Version >= 2, ct))
+            throw new NodeException("geofence_update_required", "Atualize a Aegis no celular para usar espera, horário mínimo, itens ou insistência por lugar.", 409);
     }
     private static void RequireRulePlaces(IReadOnlyList<Guid>? ids, IReadOnlyDictionary<Guid, Place> places)
     {
@@ -274,7 +279,7 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
         foreach (var rule in rules) rule.Renew(Now);
         var referenced = rules.SelectMany(r => r.PlaceIds).Distinct().Where(places.ContainsKey).Select(p => places[p]).ToArray();
         return new { revision = ManifestRevision(rules, referenced), generatedAt = Now, leaseUntil = Now.AddDays(7), observerNodeId = actor,
-            places = referenced.Select(p => View(p, PlaceGeometry.EffectiveCircles(p, places))), rules = rules.Select(View) };
+            places = referenced.Select(p => View(p, PlaceGeometry.EffectiveCircles(p, places))), rules = rules.Select(r => r.Quiet ? View(r) with { Repeat = true } : View(r)) };
     }, ct);
     public Task<object> ConfirmAsync(Guid actor, GeographicSyncWrite request, CancellationToken ct = default) => Locked<object>(async () => {
         await RequireObserver(actor, ct);
@@ -303,16 +308,37 @@ public sealed class PlaceService(AegisDbContext db, TimeProvider clock, IOptions
         }
         if (await Events.AnyAsync(e => e.OccurrenceId == request.OccurrenceId || e.RuleId == request.RuleId && e.Sequence == request.Sequence, ct) || await db.Reminders.AnyAsync(r => r.Id == request.OccurrenceId, ct)) throw new NodeException("event_conflict", "Ocorrência já utilizada.", 409);
         var rule = await Rules.SingleOrDefaultAsync(r => r.Id == request.RuleId && r.ObserverNodeId == actor, ct) ?? throw new NodeException("geofence_not_found", "Regra não pertence ao dispositivo.", 403);
+        var quiet = rule.Quiet; var first = rule.LastEventAt is null;
         var accepted = rule.AcceptEvent(request.RuleRevision, request.Transition, request.Sequence, request.OccurredAt, Now);
-        var result = !accepted ? "superseded" : request.OccurredAt.AddMinutes(5) <= Now ? "expired" : "accepted";
+        // A quiet crossing is only a fact: the task row decides when it rings, so a late report still counts.
+        var result = !accepted ? "superseded" : !quiet && request.OccurredAt.AddMinutes(5) <= Now ? "expired" : "accepted";
         Events.Add(new(request.EventId, request.OccurrenceId, request.RuleId, actor, request.RuleRevision, request.Sequence, request.OccurredAt, request.PostedAt, result, Now));
-        if (accepted) {
+        if (accepted && quiet) await ArriveAsync(rule, request.OccurredAt, first, ct);
+        else if (accepted) {
             var reminder = Reminder.CreateGeographic(request.OccurrenceId, request.EventId, actor, rule.Text, request.OccurredAt, rule.TimeZoneId, Now, rule.DeliveryPolicy, request.PostedAt);
             db.Reminders.Add(reminder);
             if (request.PostedAt is { } posted) db.Set<ReminderRecipient>().Add(ReminderRecipient.LocalPosted(reminder.Id, reminder.Generation, actor, posted));
         }
         return new { status = result, occurrenceId = request.OccurrenceId, duplicate = false };
     }, ct);
+    // A quiet rule's crossing arms the waiting task: rings at max(crossing + delay, NotBefore), restarting the count if he arrives again.
+    private async Task ArriveAsync(GeographicReminderRule rule, DateTimeOffset at, bool first, CancellationToken ct)
+    {
+        var line = db.Database.IsNpgsql()
+            ? (await db.Reminders.FromSqlInterpolated($"SELECT * FROM reminders WHERE \"WaitRuleId\" = {rule.Id} FOR UPDATE").ToListAsync(ct)).FirstOrDefault()
+            : await db.Reminders.FirstOrDefaultAsync(r => r.WaitRuleId == rule.Id, ct);
+        if (line is null) {
+            if (!rule.Repeat && (rule.ReminderId is not null || !first)) return; // a one-time rule already had its task
+            var ids = rule.PlaceIds.ToArray();
+            var names = string.Join(" ou ", (await Places.AsNoTracking().Where(p => ids.Contains(p.Id)).Select(p => p.Name).ToArrayAsync(ct)).Order());
+            var label = (rule.Transition == "exit" ? "sair de " : "chegar em ") + names;
+            line = Reminder.Waiting(rule.Text, rule.TimeZoneId, null, rule.Id, label.Length > 120 ? label[..120] : label, rule.Urgent, rule.Items.Select(i => i.Text), Now);
+            db.Reminders.Add(line);
+        }
+        var target = at.AddMinutes(rule.DelayMinutes);
+        if (rule.NotBefore is { } floor && floor > target) target = floor;
+        if (target <= Now && Now - at < TimeSpan.FromMinutes(5)) line.Ring(Now); else line.Arm(target, Now);
+    }
     public async Task RememberAsync(Guid conversationId, string scope, IEnumerable<Guid> ids, CancellationToken ct = default)
     {
         foreach (var id in ids.Distinct()) db.ToolContextEntries.Add(new(conversationId, scope, "reference", id.ToString(), "{}", scope + "_list", Now.AddMinutes(30), Now));

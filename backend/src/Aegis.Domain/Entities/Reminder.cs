@@ -81,6 +81,49 @@ public sealed class Reminder : AuditableEntity
         return reminder;
     }
 
+    // A task that waits for a place: it never rings until the rule's arrival (or exit) plus its delay, and the server then checks the phone is still there.
+    public static Reminder Waiting(string text, string timeZoneId, Guid? sourceConversationId, Guid ruleId, string label, bool urgent, IEnumerable<string>? items, DateTimeOffset now)
+    {
+        var reminder = Untimed(text, timeZoneId, sourceConversationId, now);
+        reminder.WaitRuleId = ruleId; reminder.WaitLabel = label; reminder.Urgent = urgent;
+        if (items is not null) reminder.SetItems(items);
+        return reminder;
+    }
+    // "Quando eu chegar em...": the open task goes back to waiting, with a new Generation so the old copy is withdrawn.
+    public void WaitForPlace(Guid ruleId, string label, DateTimeOffset now)
+    {
+        if (!IsOpen) throw new ArgumentException("Esta ocorrência não pode ser adiada.");
+        DueAtUtc = NextAttemptAt = NoDue; DeliveryUntil = null;
+        Generation++; Revision++; Status = ReminderStatus.Scheduled; TriggeredAt = null; AcknowledgedAt = null; SeenAt = null; OpenedAt = null;
+        Returns = 0; ClearWaiting(); WaitRuleId = ruleId; WaitLabel = label;
+        LeaseId = null; LeaseExpiresAt = null; ProcessingStartedAt = null; ObserverPostedAt = null; Touch(now);
+    }
+    // Every arrival restarts the count: the last one wins.
+    public void Arm(DateTimeOffset wakeAt, DateTimeOffset now)
+    {
+        if (WaitRuleId is null || !IsOpen) return;
+        WakeAt = wakeAt.ToUniversalTime(); WakeChecks = 0; Revision++; Touch(now);
+    }
+    // The position said he is not there (or nothing can be said yet): stop counting and wait for the next arrival.
+    public void Disarm(DateTimeOffset now) { if (WakeAt is null) return; WakeAt = null; WakeChecks = 0; Revision++; Touch(now); }
+    // No recent position: ask again in a minute, at most 30 times.
+    public void CheckLater(DateTimeOffset now)
+    {
+        WakeChecks++;
+        if (WakeChecks >= MaxWakeChecks) { WakeAt = null; WakeChecks = 0; Revision++; } else WakeAt = now.AddMinutes(1);
+        Touch(now);
+    }
+    public const int MaxWakeChecks = 30;
+    // Its rule ended (cancelled or done): the task stays open, without a place to wait for.
+    public void StopWaiting(DateTimeOffset now) { if (WaitRuleId is null) return; ClearWaiting(); Revision++; Touch(now); }
+    // The wait is over: the ordinary delivery takes the row, with the whole speech window.
+    public void Ring(DateTimeOffset now)
+    {
+        if (WaitRuleId is null || !IsOpen) return;
+        WaitRuleId = null; WaitLabel = null; WakeAt = null; WakeChecks = 0;
+        DueAtUtc = NextAttemptAt = now; DeliveryUntil = now.AddMinutes(10); Revision++; Touch(now);
+    }
+
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public IReadOnlyList<ReminderItem> Items => ReminderItems.Parse(ItemsJson);
     // Done closes the whole list without rewriting it, so Desfazer brings the marks back as they were.
@@ -136,7 +179,7 @@ public sealed class Reminder : AuditableEntity
         Touch(now);
     }
     private void RequireOpen() { if (!IsOpen) throw new ArgumentException("Esta tarefa já está fechada."); }
-    private void ClearWaiting() { ReturnAt = null; WaitRuleId = null; WaitLabel = null; WakeAt = null; }
+    private void ClearWaiting() { ReturnAt = null; WaitRuleId = null; WaitLabel = null; WakeAt = null; WakeChecks = 0; }
     public static void ValidateText(string text)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Trim().Length > 600 ||

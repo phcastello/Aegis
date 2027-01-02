@@ -33,9 +33,33 @@ public sealed class ReminderActionTokens(IDataProtectionProvider provider, TimeP
         catch (Exception e) when (e is CryptographicException or JsonException or FormatException) { return false; }
     }
 }
-public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminders, TimeProvider clock) : IReminderActionStore
+public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminders, TimeProvider clock, Aegis.Application.Places.IPlaceService? places = null) : IReminderActionStore
 {
-    public async Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct) => await reminders.LockedAsync(reminderId, async reminder =>
+    public async Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct)
+    {
+        if (request.Place is not { } reference || await db.Set<ReminderActionReceipt>().AnyAsync(a => a.Id == request.ActionId, ct)) return await ApplyLockedAsync(reminderId, request, null, ct);
+        if (places is null) throw new ArgumentException("Lugares indisponíveis.");
+        // Lock order is place, then reminder: the rule is made first and undone if the action does not apply.
+        var row = await db.Reminders.AsNoTracking().SingleOrDefaultAsync(r => r.Id == reminderId, ct) ?? throw new ReminderException("invalid_tool_arguments", "Lembrete não encontrado. Consulte reminder_list.");
+        var asked = request.ExpectedRevision == 0 ? request with { ExpectedRevision = row.Revision, Generation = row.Generation } : request;
+        if (!Accepts(row, asked)) return await ApplyLockedAsync(reminderId, request, null, ct);
+        Aegis.Application.Places.GeographicRuleView rule; string label;
+        try
+        {
+            var place = await places.ResolveAsync(reference, false, ct);
+            if (place.Status != "resolved" || place.PlaceId is not { } placeId) throw new ArgumentException("Não sei qual lugar é esse. Diga o nome ou o apelido de um lugar cadastrado.");
+            var source = (await places.SettingsAsync(ct)).SourceNodeId ?? throw new ArgumentException("Escolha o celular pessoal em Dispositivos antes de adiar para um lugar.");
+            label = "chegar em " + place.Candidates.First(c => c.Id == placeId).Name;
+            rule = await places.SaveRuleAsync(null, new(row.Text, [placeId], source, "enter", false, TimeZoneId: row.TimeZoneId, ReminderId: reminderId), null, ct);
+        }
+        catch (Aegis.Application.Nodes.NodeException e) { throw new ArgumentException(e.Message); }
+        ReminderActionResult result;
+        try { result = await ApplyLockedAsync(reminderId, request, (rule.Id, label), ct); }
+        catch { await places.ActOnRuleAsync(rule.Id, rule.Revision, "cancel", CancellationToken.None); throw; }
+        if (!result.Applied || result.Replayed) await places.ActOnRuleAsync(rule.Id, rule.Revision, "cancel", ct);
+        return result;
+    }
+    private async Task<ReminderActionResult> ApplyLockedAsync(Guid reminderId, ReminderActionRequest request, (Guid Id, string Label)? wait, CancellationToken ct) => await reminders.LockedAsync(reminderId, async reminder =>
     {
         // Revision 0 is only sent by the chat tool, which answers about the row as it is now.
         if (request.ExpectedRevision == 0) request = request with { ExpectedRevision = reminder.Revision, Generation = reminder.Generation };
@@ -61,7 +85,7 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
                 case "done": reminder.Done(now); break;
                 case "reopen": reminder.Reopen(now); break;
                 case "tick" or "untick": reminder.Tick(request.Items!, request.Action == "tick", now); break;
-                default: if (request.Until is { } until) reminder.SnoozeTo(now, until); else reminder.Snooze(now, request.SnoozeMinutes); break;
+                default: if (wait is { } place) reminder.WaitForPlace(place.Id, place.Label, now); else if (request.Until is { } until) reminder.SnoozeTo(now, until); else reminder.Snooze(now, request.SnoozeMinutes); break;
             }
             // Copies are withdrawn by the native reconciliation worker; offline Nodes remain pending.
         }
