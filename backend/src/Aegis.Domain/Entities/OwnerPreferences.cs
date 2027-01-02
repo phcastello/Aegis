@@ -12,6 +12,8 @@ public sealed class OwnerPreferences
     public Guid Revision { get; private set; }
     public string? ChatModel { get; private set; }
     public string? ChatReasoningEffort { get; private set; }
+    // Travel: whether a new e-mail about a saved booking may be read to update the trip (off until he agrees).
+    public bool TripAutoRead { get; private set; }
 
     public void Update(string instructions)
     {

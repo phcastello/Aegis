@@ -1835,6 +1835,9 @@ namespace Aegis.Infrastructure.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("TripAutoRead")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.ToTable("owner_preferences", (string)null);
@@ -1844,7 +1847,8 @@ namespace Aegis.Infrastructure.Migrations
                         {
                             Id = 1,
                             CustomInstructions = "",
-                            Revision = new Guid("00000000-0000-0000-0000-000000000000")
+                            Revision = new Guid("00000000-0000-0000-0000-000000000000"),
+                            TripAutoRead = false
                         });
                 });
 
@@ -3064,6 +3068,113 @@ namespace Aegis.Infrastructure.Migrations
                     b.HasIndex("ConversationId", "Scope", "EntryType", "Key");
 
                     b.ToTable("tool_context_entries", (string)null);
+                });
+
+            modelBuilder.Entity("Aegis.Domain.Entities.TripItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Cancelled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Check")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("CloseNoticesAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("EndZone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("EndsLocal")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("LastNotice")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<int>("LeadMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("MailAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MailId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("MailSender")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<string>("MailThread")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NoticesJson")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("OwnerEdited")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("PendingMailAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PendingMailId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("Place")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("StartZone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("StartsLocal")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Trip")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CloseNoticesAt")
+                        .HasFilter("\"CloseNoticesAt\" IS NOT NULL");
+
+                    b.ToTable("trip_items", (string)null);
                 });
 
             modelBuilder.Entity("Aegis.Domain.Entities.UploadedChatFile", b =>

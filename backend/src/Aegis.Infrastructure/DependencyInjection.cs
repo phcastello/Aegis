@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using Aegis.Application.Reminders;
+using Aegis.Application.Trips;
 using Aegis.Infrastructure.Reminders;
 using Aegis.Application.Common;
 using Aegis.Application.Chat;
@@ -509,6 +510,8 @@ public static class DependencyInjection
         services.AddHostedService<MemoryGraphProjectionWorker>();
         services.AddScoped<ReminderStore>();
         services.AddScoped<ReminderSeriesStore>();
+        services.AddScoped<Aegis.Infrastructure.Trips.TripStore>();
+        services.AddScoped<ITripStore>(p => p.GetRequiredService<Aegis.Infrastructure.Trips.TripStore>());
         services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
         services.AddScoped<IReminderActionStore, ReminderActionStore>();
         services.AddScoped<IReminderActionTokens, ReminderActionTokens>();

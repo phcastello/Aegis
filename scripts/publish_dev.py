@@ -122,6 +122,10 @@ SAFE_MIGRATIONS = {
     # indexes and one SetNull foreign key (reminders.WaitRuleId). No data rewrite, no dropped object, no changed column.
     "20270102054716_ReminderTasks":
         "c5e4f21101604095c8f506f912a11c494531029d976af7f3f65c0a144ea76296",
+    # Up creates one new table, trip_items, one partial index on it, and adds one defaulted boolean column to owner_preferences.
+    # No existing row or column changes, no UPDATE, nothing dropped. An old server ignores the table and the column.
+    "20270102154307_TripItems":
+        "2b3b280fde20caf665d80403e38bd5b40de23f07424a1fb8aa24d9773767ec0a",
 }
 
 
