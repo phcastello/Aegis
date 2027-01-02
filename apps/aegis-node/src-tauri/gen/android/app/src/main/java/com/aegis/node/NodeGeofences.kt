@@ -607,7 +607,7 @@ object NodeGeofences {
    val localEvidence=JSONObject().put("source",evidence.source).put("configurationId",evidence.configurationId).put("configurationRevision",evidence.configurationRevision).put("observerNodeId",evidence.observerNodeId).put("receivedAt",evidence.receivedAt).put("locationCapturedAt",evidence.detectedAt?:JSONObject.NULL).put("confirmedAt",confirmedAt)
    val created=createOccurrence(context,rule,confirmedAt,identity,localEvidence)
    if(created) {
-    check(reportPending(context,prefs(context).edit()).putBoolean("armed:$id",false).putBoolean("completed:$id",!rule.getBoolean("repeat")).commit())
+    check(reportPending(context,prefs(context).edit()).putBoolean("armed:$id",false).putBoolean("completed:$id",NodeGeofenceReportPolicy.completesOnEvent(rule)).commit())
     history(context,listOf(rule),"occurrence_created",evidence.receivedAt,transition,evidence.detectedAt,next.confirmed,occurrenceCreated=true);changed=true
    } else {
     check(prefs(context).edit().putString("accepted:$id",JSONObject().put("ruleRevision",rule.getLong("revision")).put("identity",identity).put("acceptedAt",System.currentTimeMillis()).put("receivedAt",evidence.receivedAt).put("detectedAt",evidence.detectedAt?:JSONObject.NULL).put("transition",transition).toString()).putBoolean("armed:$id",false).commit())
@@ -746,7 +746,7 @@ object NodeGeofences {
       needsSync=true
       NodeLocation.queueTransition(context,observation)
       if(createOccurrence(context,rule,observation.capturedAt)) {
-       check(reportPending(context,prefs(context).edit()).putBoolean("armed:$id",false).putBoolean("completed:$id",!rule.getBoolean("repeat")).commit())
+       check(reportPending(context,prefs(context).edit()).putBoolean("armed:$id",false).putBoolean("completed:$id",NodeGeofenceReportPolicy.completesOnEvent(rule)).commit())
        retireRegions=retireRegions||!rule.getBoolean("repeat")
       }
     }
@@ -798,6 +798,7 @@ object NodeGeofences {
     db.insertOrThrow("events",null,ContentValues().apply {
      put("eventId",eventId);put("occurrenceId",occurrenceId);put("ruleId",rule.getString("id"));put("ruleRevision",rule.getLong("revision"))
      put("transition",rule.getString("transition"));put("occurredAt",Instant.ofEpochMilli(capturedAt).toString());put("sequence",sequence);put("payload",JSONObject(rule.toString()).put("observerNodeId",NodeNativeSession.read(context)?.nodeId).apply{if(evidence!=null)put("localEvidence",evidence)}.toString())
+     put("postResult",NodeGeofenceReportPolicy.postResult(rule))
     })
     if(identity!=null)db.insertOrThrow("transition_keys",null,ContentValues().apply{put("identity",identity);put("recordedAt",System.currentTimeMillis())})
     db.delete("transition_keys","recordedAt<?",arrayOf((System.currentTimeMillis()-TimeUnit.DAYS.toMillis(8)).toString()))
@@ -837,7 +838,7 @@ object NodeGeofences {
     check(prefs(context).edit().remove(key).commit());continue
    }
    if(createOccurrence(context,rule,pending.getLong("acceptedAt"),pending.getString("identity"))) {
-    check(reportPending(context,prefs(context).edit()).remove(key).putBoolean("completed:$id",!rule.getBoolean("repeat")).commit())
+    check(reportPending(context,prefs(context).edit()).remove(key).putBoolean("completed:$id",NodeGeofenceReportPolicy.completesOnEvent(rule)).commit())
     history(context,listOf(rule),"occurrence_created",now,pending.getString("transition"),pending.optLong("detectedAt",0).takeIf{it>0},source="local_recovery",occurrenceCreated=true)
     NodeBackgroundWork.enqueue(context)
    }

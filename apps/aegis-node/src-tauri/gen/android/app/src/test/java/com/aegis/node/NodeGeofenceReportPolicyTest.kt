@@ -17,4 +17,12 @@ class NodeGeofenceReportPolicyTest {
   assertFalse(NodeGeofenceReportPolicy.acknowledges(3,3,"new-revision","revision","node","node"))
   assertFalse(NodeGeofenceReportPolicy.acknowledges(3,3,"revision","revision","new-node","node"))
  }
+ @Test fun aQuietRuleCreatesTheEventButPostsNothingAndStaysArmed() {
+  val plain=org.json.JSONObject().put("repeat",false)
+  val quiet=org.json.JSONObject().put("repeat",true).put("quiet",true)
+  assertEquals("pending",NodeGeofenceReportPolicy.postResult(plain))
+  assertEquals("quiet",NodeGeofenceReportPolicy.postResult(quiet))
+  assertTrue(NodeGeofenceReportPolicy.completesOnEvent(plain))
+  assertFalse(NodeGeofenceReportPolicy.completesOnEvent(quiet))
+ }
 }
