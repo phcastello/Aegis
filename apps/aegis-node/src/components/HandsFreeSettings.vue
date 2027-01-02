@@ -55,6 +55,22 @@ const samplesSummary = computed(() => [
   state.value?.wakeSync && (state.value.wakeSync.enabled ? 'Sincronização ligada' : 'Sincronização desligada'),
   state.value?.collection && (state.value.collection.enabled ? 'Coleta local ligada' : 'Coleta local desligada')
 ].filter(Boolean).join(' · '));
+const fetching = ref(false);
+const downloading = computed(() => fetching.value || Boolean(state.value?.modelDownloading));
+const fromServer = computed(() => !state.value?.modelReady && state.value?.modelSource === 'server');
+/** The detector comes from the paired server when the switch is turned on; the phone keeps its own flow. */
+async function toggleListening(input: HTMLInputElement): Promise<void> {
+  fetching.value = input.checked && fromServer.value;
+  try {
+    await run('configure', input.checked);
+    if (fetching.value && error.value) { // A failed download must not lock the switch and the import: read the state again and keep the message.
+      const [message, code] = [error.value, diagnosticCode.value];
+      await refresh();
+      [error.value, diagnosticCode.value] = [message, code];
+    }
+  } finally { fetching.value = false; input.checked = Boolean(state.value?.enabled); }
+}
+const hasLocalData = computed(() => props.platform === 'android' || Boolean(state.value?.collection));
 const deleteArmed = ref(false);
 const reviewingWakeDataset = ref(false);
 const musicTestOpen = ref(false);
@@ -95,17 +111,20 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             <label class="settings-row-title" for="hf-listen">Escutar “Aegis”</label>
             <span id="hf-listen-status" class="settings-row-subtitle" role="status"><span class="settings-dot" :class="'settings-dot--' + listenDot" aria-hidden="true"></span>{{ stale ? 'Último estado conhecido: ' : '' }}{{ state.message }}</span>
           </div>
-          <input id="hf-listen" type="checkbox" class="settings-switch" aria-describedby="hf-listen-status" :checked="state.enabled" :disabled="!canConfigure || (props.platform !== 'android' && !state.enabled && !state.modelReady)" @change="run('configure', ($event.target as HTMLInputElement).checked)" />
+          <input id="hf-listen" type="checkbox" class="settings-switch" aria-describedby="hf-listen-status" :checked="state.enabled" :disabled="!canConfigure || (props.platform !== 'android' && !state.enabled && !state.modelReady && !fromServer)" @change="toggleListening($event.target as HTMLInputElement)" />
         </div>
+        <p v-if="downloading" role="status" class="settings-muted">Baixando o detector do seu servidor...</p>
         <p v-if="stale" class="settings-muted">A escuta e o recebimento de áudio não estão confirmados neste momento.</p>
         <div class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="database" /></span>
           <div class="settings-row-text">
             <span class="settings-row-title">Modelo</span>
             <span v-if="state.modelReady" class="settings-row-subtitle">{{ stale ? 'Último modelo informado:' : 'Modelo instalado:' }} <strong>{{ state.modelName || 'Identificação indisponível' }}</strong></span>
+            <span v-else-if="fromServer" class="settings-row-subtitle">Vem do seu servidor ao ligar a escuta</span>
+            <span v-else-if="state.modelSource === 'unpaired'" class="settings-row-subtitle">Pareie este dispositivo (Configurações > Dispositivos) para receber o detector, ou importe o arquivo.</span>
             <span v-else class="settings-row-subtitle">Pacote privado Micro v2 + Open v2</span>
           </div>
-          <button type="button" :class="state.modelReady ? 'settings-icon-button' : 'settings-primary'" :disabled="!canConfigure || state.enabled" :title="state.enabled ? 'Desligue a escuta para importar o modelo.' : state.modelReady ? 'Importar modelo novamente' : undefined" @click="run('import')"><SettingsIcon name="upload" /><span :class="{ 'sr-only': state.modelReady }">{{ state.modelReady ? 'Importar modelo novamente' : 'Importar modelo privado' }}</span></button>
+          <button type="button" :class="state.modelReady || state.modelSource ? 'settings-icon-button' : 'settings-primary'" :disabled="!canConfigure || state.enabled || downloading" :title="state.enabled ? 'Desligue a escuta para importar o modelo.' : state.modelReady ? 'Importar modelo novamente' : undefined" @click="run('import')"><SettingsIcon name="upload" /><span :class="{ 'sr-only': state.modelReady }">{{ state.modelReady ? 'Importar modelo novamente' : state.modelSource ? 'Importar arquivo' : 'Importar modelo privado' }}</span></button>
         </div>
         <div v-if="props.platform !== 'linux' && !state.permissionGranted" class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="shield" /></span>
@@ -134,8 +153,8 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
       </template>
       <details class="settings-help">
         <summary>Saiba mais</summary>
-        <p v-if="props.platform === 'windows'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta continua com a Aegis na bandeja. Importe o pacote privado Micro v2 + Open v2 para ativar a escuta.</p>
-        <p v-else-if="props.platform === 'linux'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta usa o microfone padrão enquanto a Aegis está em execução. Importe o pacote privado Micro v2 + Open v2 para ativar a escuta.</p>
+        <p v-if="props.platform === 'windows'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta continua com a Aegis na bandeja. O detector vem do seu servidor ao ligar a escuta; também dá para importar o arquivo.</p>
+        <p v-else-if="props.platform === 'linux'">Diga “Aegis” e faça seu pedido ao ouvir o sinal. A escuta usa o microfone padrão enquanto a Aegis está em execução. O detector vem do seu servidor ao ligar a escuta; também dá para importar o arquivo.</p>
         <p v-else>Diga “Aegis” seguido do pedido, inclusive com a tela bloqueada. A detecção acontece no celular. Somente o comando ativado é enviado para transcrição.</p>
         <p v-if="state && props.platform === 'android'">A seleção de assistente é feita na tela oficial do Android. O modelo pessoal deve ser importado uma vez, com a escuta desligada.</p>
       </details>
@@ -223,7 +242,7 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
             <p>Com sua autorização, cada ativação guarda o contexto do disparo e o áudio posterior somente neste celular. Um falso disparo pode gravar conversas próximas. O contexto anterior nunca é enviado à transcrição.</p>
           </details>
         </div>
-        <div class="settings-group" role="group" aria-labelledby="hf-data-title">
+        <div v-if="hasLocalData" class="settings-group" role="group" aria-labelledby="hf-data-title">
           <h4 id="hf-data-title" class="settings-group-title">Dados locais</h4>
           <div v-if="props.platform === 'android'" class="settings-row">
             <span class="settings-row-icon"><SettingsIcon name="download" /></span>

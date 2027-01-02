@@ -67,6 +67,7 @@ try {
     let wakeSample = { nodeId: wakeNode, eventId: 'aef00000-0000-4000-8000-000000000002',
       activatedAt: '2026-11-27T19:10:00Z', disposition: 'activated', commandDisposition: 'ignored',
       hasPostAudio: true, humanLabel: null, commandLabel: null };
+    if (parameters.has('source')) Object.assign(initial, { modelSource: parameters.get('source'), modelDownloading: false });
     if (platform !== 'linux') initial.wakeSync = { enabled: false, status: 'ready' };
     if (hasDesktopVoice) { initial.assistantSelected = true; initial.permissionGranted = true; initial.generation = 0; }
     window.hfFixture = { fail: hasDesktopVoice ? null : 'command_not_authorized', calls: [], initial, queue: [], active: 0, peak: 0 };
@@ -127,9 +128,13 @@ try {
         const f = window.hfFixture; f.calls.push({ ...args }); f.peak = Math.max(f.peak, ++f.active);
         try {
           if (f.hold) { f.hold = false; return await new Promise((resolve, reject) => { f.resolve = resolve; f.reject = reject; }); }
+          if (f.failConfigure && args.operation === 'configure') throw { code: f.failConfigure, message: 'private exception must never be rendered' };
           if (f.fail) throw { code: f.fail, message: 'private exception must never be rendered' };
           if (hasDesktopVoice && args.operation === 'import') Object.assign(f.initial, { modelReady: true, modelName: 'Aegis Open v2' });
-          if (hasDesktopVoice && args.operation === 'configure') Object.assign(f.initial, { enabled: args.enabled, diagnostic: args.diagnostic });
+          if (hasDesktopVoice && args.operation === 'configure') {
+            if (args.enabled && f.initial.modelSource === 'server') Object.assign(f.initial, { modelReady: true, modelName: 'Aegis Open v2', modelSource: 'installed' });
+            Object.assign(f.initial, { enabled: args.enabled, diagnostic: args.diagnostic });
+          }
           if (args.operation === 'collectionSync') f.initial.wakeSync = { enabled: args.enabled, status: 'ready' };
           if (args.operation === 'mediaReferenceStart') f.initial.mediaReference = f.mediaGrant
             ? { supported: true, session: true, status: 'ready' }
@@ -283,6 +288,12 @@ try {
   await refreshState(page);
   await hf.getByText('Atualizando estado…', { exact: true }).waitFor();
   await openSection(settings, 'Sobre');
+  for (const summary of await settings.locator('.legal-notices summary').all()) await summary.click();
+  assert.equal(await settings.locator('.legal-notices pre.legal-text:visible').count(), 4, 'every legal text opened');
+  // The fourth tab quotes third-party licences verbatim (MPL-2.0 names the Affero licence as a secondary licence): that is not ours.
+  const legalTexts = await settings.locator('.legal-notices').evaluate(root => [root.textContent, ...[...root.querySelectorAll('pre.legal-text')].slice(0, 3).map(pre => pre.textContent)]);
+  assert.doesNotMatch(legalTexts[0], /AGPL/i, 'Sobre carries no AGPL text on any tab');
+  for (const own of legalTexts.slice(1)) assert.doesNotMatch(own, /Affero/i, 'the project licence tabs carry no Affero text');
   await page.evaluate(() => { window.hfFixture.resolve({ ...window.hfFixture.initial, enabled: true, message: 'Resultado desmontado.' }); });
   await openSection(settings, 'Áudio e voz');
   await hf.getByText('Estado mais recente.', { exact: true }).waitFor();
@@ -883,6 +894,18 @@ try {
   assert.equal(await voice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isChecked(), true);
   assert.equal(await voice.getByRole('button', { name: 'Selecionar assistente no Android' }).count(), 0);
   assert.equal(await voice.getByRole('button', { name: 'Exportar métricas e ativações (ZIP)' }).count(), 0);
+  if (process.env.SHOT_DIR) await voice.locator('details.settings-expander').first().screenshot({ path: `${process.env.SHOT_DIR}/windows-samples.png` });
+  // Windows has sync but no local collection: "Dados locais" would be a lone title drawn as a cell.
+  assert.equal(await voice.getByRole('group', { name: 'Dados locais', exact: true }).count(), 0, 'a group without rows is not rendered');
+  const loneTitleBorder = await desktop.evaluate(() => {
+    const group = document.createElement('div');
+    group.className = 'settings-group';
+    group.innerHTML = '<h4 class="settings-group-title">Sozinho</h4>';
+    document.querySelector('.hands-free-settings').append(group);
+    const style = getComputedStyle(group.firstElementChild);
+    return [style.borderBottomWidth, style.borderBottomLeftRadius];
+  });
+  assert.deepEqual(loneTitleBorder, ['0px', '0px'], 'a title never takes the cell border');
   await expand(voice, 'Diagnóstico');
   await voice.getByRole('button', { name: 'Exportar latência do hands-free (sem áudio)', exact: true }).click();
   assert.deepEqual(await desktop.evaluate(() => window.hfFixture.calls.filter(call => call.operation === 'timingExport')),
@@ -956,6 +979,42 @@ try {
   await linux.evaluate(() => window.hfFixture.voiceEvent('listening'));
   await linuxIndicator.waitFor({ state: 'detached' });
   console.log('Linux settings and voice indicator: private model, opt-in, local diagnostic and desktop events PASS (mock IPC)');
+
+  // The detector comes from the paired server when listening is turned on.
+  const fromServer = await context.newPage();
+  await fromServer.goto(origin + '?linux&source=server');
+  await fromServer.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
+  await fromServer.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
+  await openSection(fromServer.getByRole('dialog', { name: 'Configurações', exact: true }), 'Áudio e voz');
+  const serverVoice = fromServer.getByRole('region', { name: 'Hands-free', exact: true });
+  const serverToggle = serverVoice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true });
+  await serverVoice.getByText('Vem do seu servidor ao ligar a escuta', { exact: true }).waitFor();
+  assert.equal(await serverToggle.isEnabled(), true, 'a paired device can turn listening on without the file');
+  await serverVoice.getByRole('button', { name: 'Importar arquivo', exact: true }).waitFor();
+  await fromServer.evaluate(() => { window.hfFixture.failConfigure = 'wake_model_missing'; });
+  await serverToggle.check({ force: true, noWaitAfter: true }).catch(() => {});
+  await serverVoice.getByRole('alert').filter({ hasText: 'ainda não tem o detector' }).waitFor();
+  assert.equal(await serverToggle.isChecked(), false, 'a failed download leaves listening off');
+  await fromServer.evaluate(() => { window.hfFixture.failConfigure = null; window.hfFixture.hold = true; });
+  await serverToggle.check({ noWaitAfter: true });
+  await serverVoice.getByText('Baixando o detector do seu servidor...', { exact: true }).waitFor();
+  await fromServer.evaluate(() => {
+    Object.assign(window.hfFixture.initial, { modelReady: true, modelName: 'Aegis Open v2', modelSource: 'installed', enabled: true });
+    window.hfFixture.resolve(JSON.parse(JSON.stringify(window.hfFixture.initial)));
+  });
+  await serverVoice.getByText('Modelo instalado: Aegis Open v2', { exact: true }).waitFor();
+  assert.equal(await serverVoice.getByText('Baixando o detector do seu servidor...').count(), 0);
+
+  const unpaired = await context.newPage();
+  await unpaired.goto(origin + '?linux&source=unpaired');
+  await unpaired.getByRole('button', { name: 'Abrir histórico', exact: true }).click();
+  await unpaired.getByRole('button', { name: 'Configurações da Aegis', exact: true }).click();
+  await openSection(unpaired.getByRole('dialog', { name: 'Configurações', exact: true }), 'Áudio e voz');
+  const unpairedVoice = unpaired.getByRole('region', { name: 'Hands-free', exact: true });
+  await unpairedVoice.getByText(/Pareie este dispositivo \(Configurações > Dispositivos\)/).waitFor();
+  assert.equal(await unpairedVoice.getByRole('checkbox', { name: 'Escutar “Aegis”', exact: true }).isDisabled(), true);
+  assert.equal(await unpairedVoice.getByRole('button', { name: 'Importar arquivo', exact: true }).isEnabled(), true);
+  console.log('Detector from the server: download status, failure, unpaired and import fallback PASS (mock IPC)');
   await context.close();
 } finally { await browser.close(); await server.close(); }
 

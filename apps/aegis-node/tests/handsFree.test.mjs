@@ -20,6 +20,19 @@ test('state invocation requires no setup fields, permissions, model, assistant o
   assert.deepEqual(calls, [{ command: 'node_hands_free', args: { operation: 'state' } }]);
 });
 
+test('the model source and download flag are accepted when valid, absent on older builds, and rejected otherwise', async () => {
+  globalThis.window = {};
+  for (const extra of [{}, { modelSource: 'installed' }, { modelSource: 'server', modelDownloading: true }, { modelSource: 'unpaired', modelDownloading: false }]) {
+    mockIPC(() => ({ ...initial, ...extra }));
+    assert.deepEqual(await handsFree('state'), { ...initial, ...extra });
+  }
+  for (const extra of [{ modelSource: 'elsewhere' }, { modelSource: 1 }, { modelDownloading: 'yes' }]) {
+    mockIPC(() => ({ ...initial, ...extra }));
+    await assert.rejects(handsFree('state'), { code: 'invalid_response' });
+  }
+  assert.equal(handsFreeError({ code: 'wake_model_missing' }).code, 'wake_model_missing');
+});
+
 test('native and Tauri errors preserve only a sanitized known diagnostic', async () => {
   globalThis.window = {};
   const secret = 'private-token private audio /private/transcript';

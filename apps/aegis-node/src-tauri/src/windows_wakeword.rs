@@ -32,6 +32,13 @@ pub(crate) const BUNDLE_DIGEST: &str = "3502c2bf98200daaec17b772f273942064ba3fd7
 const LIMIT: u64 = 4 * 1024 * 1024;
 const BLOCK: usize = 1280;
 
+fn verify(data: &[u8]) -> Result<(), &'static str> {
+    if data.len() as u64 > LIMIT || format!("{:x}", Sha256::digest(data)) != BUNDLE_DIGEST {
+        return Err("model_invalid");
+    }
+    Ok(())
+}
+
 fn verified_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     let mut data = Vec::new();
     File::open(path)
@@ -39,9 +46,7 @@ fn verified_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
         .take(LIMIT + 1)
         .read_to_end(&mut data)
         .map_err(|_| "model_read_failed")?;
-    if data.len() as u64 > LIMIT || format!("{:x}", Sha256::digest(&data)) != BUNDLE_DIGEST {
-        return Err("model_invalid");
-    }
+    verify(&data)?;
     Ok(data)
 }
 
@@ -96,14 +101,19 @@ pub fn import(dir: &Path) -> Result<(), &'static str> {
     let Some(path) = pick_bundle()? else {
         return Ok(());
     };
-    let data = verified_bytes(&path)?;
+    install(dir, &verified_bytes(&path)?)
+}
+
+/// Verifies the pinned digest, loads the bundle and replaces the installed one atomically; any failure leaves it untouched.
+pub fn install(dir: &Path, data: &[u8]) -> Result<(), &'static str> {
+    verify(data)?;
     let _apartment = ImportApartment::enter()?;
-    let mut candidate = Detector::from_bytes(&data)?;
+    let mut candidate = Detector::from_bytes(data)?;
     candidate.accept(&[0; BLOCK])?;
     fs::create_dir_all(dir).map_err(|_| "model_save_failed")?;
     let mut staging = tempfile::NamedTempFile::new_in(dir).map_err(|_| "model_save_failed")?;
     staging
-        .write_all(&data)
+        .write_all(data)
         .and_then(|_| staging.as_file().sync_all())
         .map_err(|_| "model_save_failed")?;
     staging

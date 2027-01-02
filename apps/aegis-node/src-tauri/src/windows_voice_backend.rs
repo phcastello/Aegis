@@ -37,6 +37,21 @@ pub(crate) struct TurnReply {
     pub continuation: bool,
 }
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
+const WAKE_MODEL_LIMIT: usize = 4 * 1024 * 1024;
+
+/// True when this device has a node credential, so the server can hand over the detector.
+pub(crate) fn paired(app: &AppHandle) -> bool {
+    tauri::async_runtime::block_on(app.state::<NodeRuntime>().voice_credential()).is_some()
+}
+
+/// Fetches the detector bundle over the node connection; nothing is kept on failure.
+pub(crate) fn download_wake_model(app: &AppHandle) -> Result<Vec<u8>> {
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "backend_unavailable")?;
+    Backend::open(app, &client, &CancellationToken::new())?.wake_model()
+}
 /// Upper bound of one turn's transcription request; the only definition of this budget.
 const TURN_TRANSCRIPTION_SECONDS: u64 = 90;
 
@@ -646,6 +661,31 @@ impl Backend {
             | StatusCode::PAYLOAD_TOO_LARGE => Err("sample_rejected"),
             _ => Err("backend_unavailable"),
         }
+    }
+    /// Downloads the private wake detector bundle from the paired server. The caller verifies the pinned digest.
+    pub fn wake_model(&self) -> Result<Vec<u8>> {
+        self.current()?;
+        let request = self
+            .client
+            .get(format!("{}/api/nodes/wake-model", self.origin))
+            .header("Authorization", format!("AegisNode {}", self.credential))
+            .header("Cache-Control", "no-store")
+            .timeout(Duration::from_secs(60));
+        let mut response = self.send_response(request)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return Err("wake_model_missing"),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err("pairing_required"),
+            _ => return Err("backend_unavailable"),
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.next(&mut response)? {
+            if bytes.len() + chunk.len() > WAKE_MODEL_LIMIT {
+                return Err("model_invalid");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
     fn send(&self, request: RequestBuilder) -> Result<Response> {
         self.current()?;

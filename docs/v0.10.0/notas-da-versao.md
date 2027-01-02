@@ -32,6 +32,8 @@ A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de f
 
 ### Corrigido
 
+- **Detector no Windows e no Fedora**: ele vem do servidor do proprietário ao ligar a escuta, sem importar arquivo à mão. O arquivo não fica no repositório, nos instaladores nem na release. Importar o arquivo continua possível.
+- **Tela "Dados locais"** (Áudio e voz, Windows e Fedora): sumiu o título solto, com uma borda estranha, quando não há coleta local.
 - Vários casos de silêncio no modo mãos livres (fala longa cortada, pedido perdido, resposta que nunca termina).
 - Arquivos perdidos quando várias ferramentas de uma resposta publicavam ao mesmo tempo.
 - Avisos retidos que se perdiam, e tela pausada que prometia avisos que não viriam.
