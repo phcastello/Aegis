@@ -22,6 +22,9 @@ test('recurrence summaries make intervals and calendar choices visible', () => {
   assert.match(recurrenceLabel({...base,frequency:'weekly',interval:2,weekdays:[1,3,5]}),/A cada 2 semanas, seg, qua, sex/);
   assert.match(recurrenceLabel({...base,frequency:'monthly',lastDay:true,count:5}),/último dia.*5 ocorrências/);
   assert.match(recurrenceLabel({...base,frequency:'monthly',monthDay:31,untilDate:'2027-01-01'}),/dia 31.*01\/01\/2027/);
+  assert.equal(recurrenceLabel({...base,frequency:'yearly',month:3,monthDay:12}),'Anualmente, dia 12 de março às 08:00');
+  assert.match(recurrenceLabel({...base,frequency:'yearly',interval:2,month:2,monthDay:29}),/A cada 2 anos, dia 29 de fevereiro/);
+  assert.equal(recurrenceLabel({...base,frequency:'daily',moreTimes:['20:00','14:00']}),'Diariamente às 08:00, 14:00 e 20:00');
   assert.equal(geofenceLabels.pending_sync,'Pendente de sincronização');assert.equal(geofenceLabels.waiting_initial,'Aguardando confirmação de presença');
   assert.equal(localInput('invalid'),'');
 });

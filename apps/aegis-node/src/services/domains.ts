@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 import { invoke } from '@tauri-apps/api/core';
-export interface RecurrenceRule { frequency: 'daily' | 'weekly' | 'monthly'; interval: number; localTime: string; startDate: string; weekdays?: number[]; monthDay?: number; lastDay?: boolean; untilDate?: string; count?: number }
+export interface RecurrenceRule { frequency: 'daily' | 'weekly' | 'monthly' | 'yearly'; interval: number; localTime: string; startDate: string; weekdays?: number[]; monthDay?: number; month?: number; moreTimes?: string[]; lastDay?: boolean; untilDate?: string; count?: number }
 export type DeliveryPolicy = 'allEligible' | 'bestAvailable';
 export interface ReminderItem { number: number; text: string; done: boolean }
 export interface Reminder { reminderId: string; text: string; dueAt: string | null; phase?: string; seenAt?: string | null; doneAt?: string | null; urgent?: boolean; returnAt?: string | null; returns?: number; items?: ReminderItem[]; timeZoneId: string; status: string; seriesId: string | null; revision: number; generation: number; deliveryPolicy: DeliveryPolicy; acknowledgedAt?: string | null; openedAt?: string | null; triggeredAt?: string | null }
@@ -34,9 +34,11 @@ export const geofencesApi = domain<'list' | 'create' | 'update' | 'pause' | 'res
 export function dateLabel(value?: string | null): string { if (!value) return 'Ainda não definido'; const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Data indisponível' : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
 export function localInput(value: string) { const date = new Date(value); if (Number.isNaN(date.getTime())) return ''; return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}T${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`; }
 export function recurrenceLabel(rule: RecurrenceRule): string {
+  const months = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
   const days = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
-  const period = rule.frequency === 'daily' ? (rule.interval === 1 ? 'Diariamente' : `A cada ${rule.interval} dias`) : rule.frequency === 'weekly' ? `${rule.interval === 1 ? 'Semanalmente' : `A cada ${rule.interval} semanas`}, ${(rule.weekdays ?? []).map(day => days[day - 1]).join(', ')}` : `${rule.interval === 1 ? 'Mensalmente' : `A cada ${rule.interval} meses`}, ${rule.lastDay ? 'no último dia' : `dia ${rule.monthDay}`}`;
-  return `${period} às ${rule.localTime}${rule.untilDate ? `, até ${rule.untilDate.split('-').reverse().join('/')}` : rule.count ? `, ${rule.count} ocorrências` : ''}`;
+  const period = rule.frequency === 'daily' ? (rule.interval === 1 ? 'Diariamente' : `A cada ${rule.interval} dias`) : rule.frequency === 'yearly' ? `${rule.interval === 1 ? 'Anualmente' : `A cada ${rule.interval} anos`}, dia ${rule.monthDay} de ${months[(rule.month ?? 1) - 1]}` : rule.frequency === 'weekly' ? `${rule.interval === 1 ? 'Semanalmente' : `A cada ${rule.interval} semanas`}, ${(rule.weekdays ?? []).map(day => days[day - 1]).join(', ')}` : `${rule.interval === 1 ? 'Mensalmente' : `A cada ${rule.interval} meses`}, ${rule.lastDay ? 'no último dia' : `dia ${rule.monthDay}`}`;
+  const times = [rule.localTime, ...(rule.moreTimes ?? [])].sort();
+  return `${period} às ${times.length === 1 ? times[0] : `${times.slice(0, -1).join(', ')} e ${times[times.length - 1]}`}${rule.untilDate ? `, até ${rule.untilDate.split('-').reverse().join('/')}` : rule.count ? `, ${rule.count} ocorrências` : ''}`;
 }
 export const geofenceLabels: Record<string, string> = { pending: 'Pendente de sincronização', pending_sync: 'Pendente de sincronização', waiting_initial: 'Aguardando confirmação de presença', recoverable_error: 'Precisa de atenção', removed: 'Retirado do celular', pendingSync: 'Pendente de sincronização', installed: 'Instalado no celular', awaitingInitial: 'Aguardando confirmação de presença', active: 'Ativo no celular', paused: 'Pausado', completed: 'Concluído', cancelled: 'Cancelado', recoverableError: 'Precisa de atenção', error: 'Precisa de atenção', synced: 'Sincronizado', pendingRemoval: 'Cancelamento pendente no celular' };
 

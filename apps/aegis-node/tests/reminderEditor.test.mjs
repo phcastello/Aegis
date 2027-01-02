@@ -24,6 +24,12 @@ test('single and recurring dirty snapshots include editable schedule and deliver
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,rule:{...weekly.rule,weekdays:[1]}}));
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,ending:'count'}));
   assert.notEqual(reminderEditorSnapshot(weekly),reminderEditorSnapshot({...weekly,policy:'bestAvailable'}));
+  const yearly={...form,kind:'series',rule:{...form.rule,frequency:'yearly',month:3,monthDay:12}};
+  assert.notEqual(reminderEditorSnapshot(yearly),reminderEditorSnapshot({...yearly,rule:{...yearly.rule,month:4}}));
+  assert.notEqual(reminderEditorSnapshot(yearly),reminderEditorSnapshot({...yearly,rule:{...yearly.rule,monthDay:13}}));
+  const times={...form,kind:'series',rule:{...form.rule,moreTimes:['20:00','14:00']}};
+  assert.equal(reminderEditorSnapshot(times),reminderEditorSnapshot({...times,rule:{...times.rule,moreTimes:['14:00','20:00']}}));
+  assert.notEqual(reminderEditorSnapshot(times),reminderEditorSnapshot({...times,rule:{...times.rule,moreTimes:['14:00']}}));
 });
 test('items are one per line, limited like the server, and part of the saved fields of single and recurring reminders', () => {
   assert.deepEqual(itemLines(' dar sachê \n\n estender as roupas\n'), ['dar sachê', 'estender as roupas']);

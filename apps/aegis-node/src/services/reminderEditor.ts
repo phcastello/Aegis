@@ -18,9 +18,10 @@ export function reminderEditorSnapshot(fields: ReminderEditorFields): string {
   const common = { kind: fields.kind, text: fields.text, timezone: fields.timezone };
   if (fields.kind === 'one') return JSON.stringify({ ...common, due: fields.due, policy: fields.policy, urgent: fields.urgent, items: itemLines(fields.items) });
   if (fields.kind === 'geographic') return JSON.stringify({ ...common, placeIds: [...fields.placeIds].sort(), observer: fields.observer, transition: fields.transition, repeat: fields.repeat, starts: fields.starts, ends: fields.ends });
-  const { frequency, interval, localTime, startDate, weekdays, monthDay, lastDay } = fields.rule;
-  return JSON.stringify({ ...common, policy: fields.policy, urgent: fields.urgent, items: itemLines(fields.items), rule: { frequency, interval, localTime, startDate,
+  const { frequency, interval, localTime, startDate, weekdays, monthDay, lastDay, month, moreTimes } = fields.rule;
+  return JSON.stringify({ ...common, policy: fields.policy, urgent: fields.urgent, items: itemLines(fields.items), rule: { frequency, interval, localTime, startDate, moreTimes: [...(moreTimes ?? [])].filter(Boolean).sort(),
     ...(frequency === 'weekly' ? { weekdays: [...(weekdays ?? [])].sort() } : {}),
+    ...(frequency === 'yearly' ? { month, monthDay } : {}),
     ...(frequency === 'monthly' ? lastDay ? { lastDay: true } : { monthDay } : {}),
     ...(fields.ending === 'date' ? { untilDate: fields.untilDate } : fields.ending === 'count' ? { count: fields.count } : {}),
   } });
