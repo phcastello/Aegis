@@ -39,7 +39,7 @@ A Aegis passa a avisar por iniciativa própria e com mais critério, lembra de f
 ## Adicionado, mas ainda não visto em uso
 
 - **Uso de IA** (Configurações): cada chamada a um modelo deixa uma linha sem texto (finalidade, provedor, modelo, tokens, buscas, resultado). A tela mostra o gasto estimado, só para modelos de preço conhecido ([provedores](../provedores-ia.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
-- **Gravar chamadas** (Configurações → Áudio e voz, celular): grava chamadas guiadas de "Aegis" e outras falas para treinar de novo a palavra de ativação. Nada começa sozinho e nada é enviado sem ele ([detalhe](hands-free-gravar-chamadas.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
+- **Gravar chamadas** (Configurações → Áudio e voz, celular, Windows e Fedora): grava chamadas guiadas de "Aegis" e outras falas para treinar de novo a palavra de ativação. Nada começa sozinho e nada é enviado sem ele ([detalhe](hands-free-gravar-chamadas.md)). Entrou na `unstable.51`; ainda não foi vista em uso.
 - **Iniciativa própria** com lugar fixo na rotina, memória revisitada em até 14 dias e, nas configurações, a cobertura da memória, os assuntos investigados e quando olha de novo ([proatividade](proatividade.md)). Entrou depois da `unstable.50`; ainda não foi vista em uso.
 
 ## Ainda precisa de teste em aparelho

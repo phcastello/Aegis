@@ -1,4 +1,4 @@
-# Gravar chamadas (celular)
+# Gravar chamadas (celular, Windows e Fedora)
 
 Fica em Configurações, Áudio e voz, logo abaixo de "Teste com música". Serve para juntar, com o mesmo microfone que a escuta ouve, as chamadas "Aegis" que o detector perde, e fala que não é o nome, para treinar a palavra de novo. Nada começa sozinho.
 
@@ -39,3 +39,15 @@ Servidor antigo com app novo: o servidor responde 400 à origem desconhecida. O 
 ## O que não foi verificado
 
 Ninguém aqui tem celular: nada disto rodou num aparelho. Testado só por testes de unidade (a lógica do bloco com microfone falso, o armazenamento, o servidor), por testes de contrato e por um teste de navegador com o lado nativo simulado. Falta confirmar num celular: se a vibração some do trecho gravado (o motor pode durar mais que 0,5 s em alguns aparelhos), se o Android deixa vibrar com o microfone aberto, se o bloco segue com a tela apagada (não segue: sair do app ou apagar a tela pausa, como no teste com música), se a janela de 4 s, sem corte, pega a palavra de quem reage devagar ou fala longe (a revisão existe para isso), e a reprodução na revisão.
+
+## No computador (Windows e Fedora)
+
+A mesma tela, as mesmas operações e o mesmo estado JSON do celular (`callRecord*` em `node_hands_free`). Muda só o que um computador não tem: não há vibração nem som, o pedido é só o "Prepare-se" e o "Agora" na tela, e os textos dizem "computador". A cadência é a mesma (5 s, depois 2 s + 0,5 s descartados + janela de 4 s por chamada, sem corte).
+
+- **Microfone**: o mesmo caminho que o detector ouve, 16 kHz mono PCM16. Windows: `waveIn` (`windows_voice_audio::Input`). Fedora: `pw-record` (`linux_voice_audio::Input`). A escuta é pausada pelo mesmo `manualAcquire` durante o bloco e devolvida por `manualRelease` ao fim, também depois de erro, de tela fechada ou de microfone perdido (`Paused` solta na saída). Só essas duas peças são por plataforma; o resto está em `desktop_call_record.rs`.
+- **Não precisa do detector**: grava com a escuta desligada e sem o modelo instalado, desde que o microfone esteja livre. A coleta precisa estar ligada ("Sincronizar amostras com meu servidor" em "Amostras e coleta"); no Fedora esse controle passou a existir, porque antes só o Windows tinha a fila de amostras.
+- **Guardar e revisar**: as gravações ficam na fila de amostras (`wake-upload.sqlite3`, pasta privada do app) marcadas como "guardadas" (`ready=2`), que o envio ignora. Sobrevivem ao reinício, entram na cota de 100 MiB da fila, podem ser apagadas uma a uma, por bloco ou todas. O bloco pausado (sessão e quantas chamadas já foram) fica em `call-record.json` e continua depois de reiniciar. O nível abaixo de -55 dB aparece como "quase sem som".
+- **Enviar**: só "Enviar tudo" (`callRecordSend`) muda `ready=2` para `ready=1`; daí em diante é a fila normal de envio, com o mesmo consentimento, origem `guided_call`, `situation`, `speaker` e `withCall`. O servidor não mudou: `PUT /api/nodes/me/wake-samples/{id}` não tem regra de plataforma (`modelSha256` é opcional e não é enviado aqui), então não precisou de teste novo.
+- **Desligar a coleta** apaga o que espera revisão, com o mesmo aviso do celular em "Amostras e coleta".
+
+Não verificado: nenhum microfone real foi usado no Windows nem no Fedora (só microfone falso nos testes); o lado Windows não compilou neste computador (faltam as ferramentas do MSVC); o Fedora não foi testado em um PipeWire real. Servidor antigo: o desktop marca a amostra como recusada (não há o estado "servidor antigo" do celular).
