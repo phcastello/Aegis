@@ -106,11 +106,11 @@ public static class ReminderCalendar
 public sealed class ReminderSeries : AuditableEntity
 {
     private ReminderSeries() { }
-    public ReminderSeries(string text, string timeZoneId, ReminderRecurrenceRule rule, Guid? conversationId, DateTimeOffset now, string deliveryPolicy = "allEligible")
+    public ReminderSeries(string text, string timeZoneId, ReminderRecurrenceRule rule, Guid? conversationId, DateTimeOffset now, string deliveryPolicy = "allEligible", bool urgent = false)
     {
         Reminder.ValidateText(text); rule.Validate(); ValidateIanaZone(timeZoneId); TimeZoneInfo.FindSystemTimeZoneById(timeZoneId); Reminder.ValidatePolicy(deliveryPolicy);
         InitializeAudit(now); Text = text.Trim(); TimeZoneId = timeZoneId; RuleJson = JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions);
-        SourceConversationId = conversationId; DeliveryPolicy = deliveryPolicy; ResumeAfter = now;
+        SourceConversationId = conversationId; DeliveryPolicy = deliveryPolicy; ResumeAfter = now; Urgent = urgent;
     }
     public string Text { get; private set; } = "";
     public string TimeZoneId { get; private set; } = "";
@@ -135,13 +135,14 @@ public sealed class ReminderSeries : AuditableEntity
         new[] { ResumeAfter, LastMaterializedAt ?? DateTimeOffset.MinValue, now.AddMinutes(-10) }.Max());
     public void Materialized(RecurrenceInstant item, DateTimeOffset now) { LastMaterializedAt = item.DueAt; GeneratedCount = item.Ordinal; Touch(now); }
     public void Complete(DateTimeOffset now) { Status = "completed"; Touch(now); }
-    public void Change(int expectedRevision, string? text, ReminderRecurrenceRule? rule, string? deliveryPolicy, DateTimeOffset now)
+    public void Change(int expectedRevision, string? text, ReminderRecurrenceRule? rule, string? deliveryPolicy, DateTimeOffset now, bool? urgent = null)
     {
         CheckRevision(expectedRevision); if (Status == "cancelled") throw new ArgumentException("Série cancelada.");
-        if (text is null && rule is null && deliveryPolicy is null) throw new ArgumentException("Informe uma alteração da série.");
+        if (text is null && rule is null && deliveryPolicy is null && urgent is null) throw new ArgumentException("Informe uma alteração da série.");
         if (text is not null) { Reminder.ValidateText(text); Text = text.Trim(); }
         if (rule is not null) { rule.Validate(); RuleJson = JsonSerializer.Serialize(rule, ReminderRecurrenceRule.JsonOptions); LastMaterializedAt = null; }
         if (deliveryPolicy is not null) { Reminder.ValidatePolicy(deliveryPolicy); DeliveryPolicy = deliveryPolicy; }
+        if (urgent is not null) Urgent = urgent.Value;
         ResumeAfter = now; LastMaterializedAt = now; Revision++; Touch(now);
     }
     public void SetState(int expectedRevision, string state, DateTimeOffset now)

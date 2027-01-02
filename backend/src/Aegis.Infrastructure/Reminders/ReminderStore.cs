@@ -85,6 +85,12 @@ public sealed class ReminderStore(AegisDbContext db) : IReminderStore
         var key = reminderId.ToString();
         return db.ToolContextEntries.AnyAsync(e => e.ConversationId == conversationId && e.Scope == "reminder" && e.EntryType == "reminder_reference" && e.Key == key && e.ReplacedAt == null && e.ExpiresAt > now, ct);
     }
+    // Insistence: the server's own snooze for tasks nobody answered. Each row is rechecked under its lock (it may have been answered meanwhile).
+    public async Task ReturnDueAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var ids = await db.Reminders.AsNoTracking().Where(r => r.ReturnAt != null && r.ReturnAt <= now).OrderBy(r => r.ReturnAt).Select(r => r.Id).Take(20).ToListAsync(ct);
+        foreach (var id in ids) await LockedAsync(id, r => Task.FromResult(r.TryReturn(now)), ct);
+    }
     public async Task<(Guid Id, Guid LeaseId)?> ClaimAsync(DateTimeOffset now, CancellationToken ct)
     {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;

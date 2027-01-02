@@ -21,6 +21,8 @@ public sealed class ReminderWorker(IServiceScopeFactory scopes, TimeProvider clo
                     var services = reconciliation.ServiceProvider;
                     var series = services.GetService<ReminderSeriesStore>();
                     if (series is not null) await series.MaterializePendingAsync(stoppingToken);
+                    var reminders = services.GetService<ReminderStore>();
+                    if (reminders is not null) await reminders.ReturnDueAsync(clock.GetUtcNow(), stoppingToken);
                     var withdrawals = services.GetService<ReminderWithdrawalReconciler>();
                     if (withdrawals is not null) await withdrawals.ReconcileAsync(stoppingToken);
                 }

@@ -28,7 +28,14 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
                 r.Finish(null, r.ObserverPostedAt is not null || recipients.Any(p => p.Status == "accepted"), clock.GetUtcNow());
                 if (r.Status == ReminderStatus.Failed) metrics.RemindersFailed.Add(1); return null;
             }
-            if (r.BeginTrigger(clock.GetUtcNow())) { metrics.RemindersTriggered.Add(1); metrics.ReminderTriggerDelay.Record(Math.Max(0, (clock.GetUtcNow() - r.DueAtUtc).TotalMilliseconds)); }
+            if (r.BeginTrigger(clock.GetUtcNow()))
+            {
+                metrics.RemindersTriggered.Add(1); metrics.ReminderTriggerDelay.Record(Math.Max(0, (clock.GetUtcNow() - r.DueAtUtc).TotalMilliseconds));
+                // Today's notice replaces yesterday's unanswered one. Only the first ring counts: returns and snoozes leave the others alone.
+                if (r.SeriesId is { } seriesId && r.Generation == 1 && r.Returns == 0)
+                    foreach (var old in await db.Reminders.Where(Reminder.OpenExpression).Where(o => o.SeriesId == seriesId && o.Id != id && o.DueAtUtc <= r.DueAtUtc && (o.TriggeredAt != null || o.Returns > 0)).ToListAsync(ct))
+                        old.Expire(clock.GetUtcNow());
+            }
             return r;
         }, ct);
         if (occurrence is null) return true;

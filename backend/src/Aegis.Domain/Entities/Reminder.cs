@@ -81,16 +81,17 @@ public sealed class Reminder : AuditableEntity
         return reminder;
     }
 
-    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null)
+    public void Update(string? text, DateTimeOffset? dueAt, DateTimeOffset now, string? timeZoneId = null, bool? urgent = null)
     {
         RequireOpen();
-        if (text is null && dueAt is null) throw new ArgumentException("Informe texto ou horário para alterar.");
+        if (text is null && dueAt is null && urgent is null) throw new ArgumentException("Informe texto, horário ou urgência para alterar.");
         if (text is not null) ValidateText(text);
         if (dueAt is not null && dueAt <= now) throw new ArgumentException("O horário precisa estar no futuro.");
         // Text can change at any time; the notification buttons keep working because answers follow the cycle, not the revision.
         var reschedulable = Status is (ReminderStatus.Scheduled or ReminderStatus.Paused) && TriggeredAt is null && WaitRuleId is null;
         if (timeZoneId is not null) TimeZoneId = timeZoneId;
         if (text is not null) Text = text.Trim();
+        if (urgent is not null) SetUrgent(urgent.Value, now, touch: false);
         if (dueAt is not null && !reschedulable) { SnoozeTo(now, dueAt.Value); return; }
         if (dueAt is not null) { NextAttemptAt = DueAtUtc = dueAt.Value.ToUniversalTime(); DeliveryUntil = DueAtUtc.AddMinutes(10); }
         IsException = SeriesId is not null; Revision++;
@@ -139,9 +140,57 @@ public sealed class Reminder : AuditableEntity
     {
         Status = AcknowledgedAt is not null ? ReminderStatus.Triggered : retryAt is not null ? ReminderStatus.Scheduled : anyAccepted ? ReminderStatus.Triggered : ReminderStatus.Failed;
         if (retryAt is not null && AcknowledgedAt is null) NextAttemptAt = retryAt.Value;
+        // Also after a failed delivery: a phone that was off must not make an urgent task give up.
+        if (retryAt is null && AcknowledgedAt is null && DoneAt is null && ExpiredAt is null) ReturnAt = NextReturn(now);
         LeaseId = null;
         LeaseExpiresAt = null;
         Touch(now);
+    }
+    // Insistence: a task that got no answer comes back. Urgent: up to 12 times (5 min, then 15 min after the sixth); the rest: once, after 30 min, never in the quiet hours.
+    public const int MaxUrgentReturns = 12, MaxPlainReturns = 1;
+    public int MaxReturns => Urgent ? MaxUrgentReturns : MaxPlainReturns;
+    public TimeSpan ReturnInterval => TimeSpan.FromMinutes(!Urgent ? 30 : Returns < 6 ? 5 : 15);
+    // Unanswered after a ring, with returns left. Untimed and waiting rows never rang, so they never return.
+    private bool CanReturn => TriggeredAt is not null && AcknowledgedAt is null && DoneAt is null && ExpiredAt is null && Status != ReminderStatus.Cancelled &&
+        Status != ReminderStatus.Paused && WaitRuleId is null && DueAtUtc != NoDue && Returns < MaxReturns;
+    private DateTimeOffset? NextReturn(DateTimeOffset now)
+    {
+        if (!CanReturn) return null;
+        var at = DueAtUtc + ReturnInterval; if (at < now) at = now;
+        return Urgent ? at : AfterQuietHours(at);
+    }
+    // 22:00 to 07:00 in the reminder's zone belongs to the plain returns' silence: they wait for 07:00.
+    private DateTimeOffset AfterQuietHours(DateTimeOffset at)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(TimeZoneId);
+        var local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
+        if (local.Hour is >= 7 and < 22) return at;
+        var morning = local.Date.AddHours(7); if (local.Hour >= 22) morning = morning.AddDays(1);
+        return ReminderCalendar.ResolveLocal(morning, zone);
+    }
+    public void SetUrgent(bool urgent, DateTimeOffset now, bool touch = true)
+    {
+        if (Urgent == urgent) return;
+        Urgent = urgent;
+        // Turning it on or off after the ring changes when (and whether) it comes back.
+        if (ReturnAt is not null || Status is ReminderStatus.Triggered or ReminderStatus.Failed) ReturnAt = NextReturn(now);
+        if (touch) { Revision++; Touch(now); }
+    }
+    // The server's own snooze: same mechanism, new Generation, so the old copy is withdrawn. Rechecked under the lock.
+    public bool TryReturn(DateTimeOffset now)
+    {
+        if (ReturnAt is null || ReturnAt > now || Status == ReminderStatus.Processing) return false;
+        if (!CanReturn) { ReturnAt = null; Touch(now); return false; }
+        if (!Urgent && AfterQuietHours(now) > now) { ReturnAt = AfterQuietHours(now); Touch(now); return false; }
+        DueAtUtc = NextAttemptAt = now; DeliveryUntil = now.AddMinutes(10);
+        Generation++; Returns++; Revision++; Status = ReminderStatus.Scheduled; TriggeredAt = null; OpenedAt = null; ReturnAt = null;
+        LeaseId = null; LeaseExpiresAt = null; ProcessingStartedAt = null; ObserverPostedAt = null; Touch(now);
+        return true;
+    }
+    // A series row that rang expires when the next one rings: one notice per habit.
+    public void Expire(DateTimeOffset now)
+    {
+        Status = ReminderStatus.Cancelled; CancelledAt = now; ExpiredAt = now; ClearWaiting(); Revision++; Touch(now);
     }
     // "Vi": silences the notice and keeps the task open. The pre-v0.11.0 OK lands here too.
     public void Acknowledge(DateTimeOffset now)
@@ -189,7 +238,7 @@ public sealed class Reminder : AuditableEntity
         var reminder = new Reminder(series.Text, item.DueAt, series.TimeZoneId, series.SourceConversationId,
             item.DueAt <= now ? item.DueAt.AddTicks(-1) : now);
         reminder.CreatedAt = reminder.UpdatedAt = now;
-        reminder.SeriesId = series.Id; reminder.OccurrenceKey = $"r{series.Revision}:{item.LocalKey}"; reminder.DeliveryPolicy = series.DeliveryPolicy;
+        reminder.SeriesId = series.Id; reminder.OccurrenceKey = $"r{series.Revision}:{item.LocalKey}"; reminder.DeliveryPolicy = series.DeliveryPolicy; reminder.Urgent = series.Urgent;
         return reminder;
     }
     public static Reminder CreateGeographic(Guid occurrenceId, Guid eventId, Guid observerNodeId, string text,
