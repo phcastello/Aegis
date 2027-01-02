@@ -36,6 +36,8 @@ internal data class WidgetCopy(
   val trips: List<WidgetTrip> = emptyList(),
   /** Kept when a fetch could not read the calendar (the server says null): the phone then shows the ones it had. */
   val events: List<WidgetEvent> = emptyList(),
+  /** The list as the server kept it at the last fetch; null while there is none. What was ticked since then lives in the queue, not here. */
+  val shopping: WidgetShopping? = null,
 )
 
 internal enum class WidgetTone { GOLD, ACCENT, GREEN, VIOLET, GRAY }
@@ -58,6 +60,8 @@ internal data class WidgetCandidate(
   val footer: WidgetFooter? = null, val short: String? = null,
   /** Same text at the same minute: an appointment and a reminder about it are one thing. */
   val twin: String? = null,
+  /** The list drawn as checkboxes (shopping only). */
+  val shop: List<WidgetItem> = emptyList(),
 )
 
 internal data class WidgetScreen(
@@ -66,9 +70,14 @@ internal data class WidgetScreen(
   val answer: WidgetAnswer? = null, val snooze: Boolean = false, val more: Int = 0, val tap: WidgetTap = WidgetTap.App,
   val isLine: Boolean = false, val nextChangeAt: Long = 0,
   val now: List<WidgetRow> = emptyList(), val soon: List<WidgetRow> = emptyList(), val untimed: List<WidgetRow> = emptyList(),
+  val shop: List<WidgetItem> = emptyList(),
 )
 
-internal data class WidgetContext(val now: Long, val zone: ZoneId, val copy: WidgetCopy, val pending: Set<String>) {
+/** [marketUntil]: the phone's geofence says he is in a market until then (0: not in one). [shopQueue]: ticks made on the widget that the server has not confirmed. */
+internal data class WidgetContext(
+  val now: Long, val zone: ZoneId, val copy: WidgetCopy, val pending: Set<String>,
+  val marketUntil: Long = 0, val shopQueue: List<WidgetShopTap> = emptyList(),
+) {
   val age: Long get() = now - copy.fetchedAt
   fun hidden(id: String, generation: Long): Boolean = id in pending || copy.answered[id]?.let { it.generation >= generation } == true
   fun clock(t: Long): String = NodeWidgetState.hhmm(t, zone)
@@ -99,15 +108,15 @@ internal object NodeWidgetState {
 
   fun hhmm(t: Long, zone: ZoneId): String = hour.format(Instant.ofEpochMilli(t).atZone(zone))
 
-  val sources: List<WidgetSource> = listOf(WidgetTripSource, WidgetEventSource, WidgetReminderSource, WidgetNoticeSource)
+  val sources: List<WidgetSource> = listOf(WidgetTripSource, WidgetEventSource, WidgetShoppingSource, WidgetReminderSource, WidgetNoticeSource)
 
   private fun order(a: WidgetCandidate, b: WidgetCandidate): Int =
     compareValuesBy(a, b, { it.band }, { it.order }, { it.kind }, { it.id })
 
-  fun compute(now: Long, zone: ZoneId, copy: WidgetCopy?, pending: Set<String>, signedIn: Boolean): WidgetScreen {
+  fun compute(now: Long, zone: ZoneId, copy: WidgetCopy?, pending: Set<String>, signedIn: Boolean, marketUntil: Long = 0, shopQueue: List<WidgetShopTap> = emptyList()): WidgetScreen {
     if (!signedIn) return message("in", "Abra a Aegis para entrar", "", now, zone, listOf(now + 3_600_000L))
     if (copy == null) return message("load", "Atualizando…", "", now, zone, listOf(now + 60_000L))
-    val c = WidgetContext(now, zone, copy, pending)
+    val c = WidgetContext(now, zone, copy, pending, marketUntil, shopQueue)
     val boundaries = listOf(copy.fetchedAt + FRESH_MS, copy.fetchedAt + OFFLINE_MS, copy.fetchedAt + ONLY_TRIPS_MS, c.nextMidnight())
     val transitions = boundaries + sources.flatMap { it.transitions(c) }
     // Past 72 hours only the trip is still worth showing: its hour does not depend on anything that changed since.
@@ -133,7 +142,7 @@ internal object NodeWidgetState {
       key = "${main.kind}:${main.id}:${main.answer?.generation}", label = main.label, tone = main.tone, title = main.title, detail = main.detail,
       hint = main.hint, footer = if (staleText != null) null else footer, stale = staleText, answer = main.answer, snooze = main.snooze,
       more = others.size.coerceAtMost(MAX_MORE), tap = main.tap, nextChangeAt = future(now, transitions),
-      now = rows(others.filter { it.band <= 5 }), soon = rows(others.filter { it.band == 6 }), untimed = untimed,
+      now = rows(others.filter { it.band <= 5 }), soon = rows(others.filter { it.band == 6 }), untimed = untimed, shop = main.shop,
     )
   }
 

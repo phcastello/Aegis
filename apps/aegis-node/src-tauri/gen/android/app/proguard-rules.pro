@@ -39,6 +39,8 @@
 -keepnames class com.aegis.node.NodeGeofenceRestoreWorker
 -keepnames class com.aegis.node.NodeGeofenceReportWorker
 -keepnames class com.aegis.node.NodeWithdrawalReceiptWorker
+-keepnames class com.aegis.node.NodeWidgetFetchWorker
+-keepnames class com.aegis.node.NodeWidgetShoppingWorker
 # Public SDK message construction used by the independent framework harness;
 # preserve this constructor only, with no product test entrypoint or broad SDK keep.
 -keepclassmembers class com.google.firebase.messaging.RemoteMessage {

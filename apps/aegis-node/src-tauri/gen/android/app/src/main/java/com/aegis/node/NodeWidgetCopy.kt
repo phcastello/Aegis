@@ -9,6 +9,7 @@ internal object NodeWidgetCopyRules {
   const val MAX_BYTES = 262_144
   private const val MAX_TEXT = 600
   private const val MAX_LIST = 30
+  private const val MAX_SHOPPING = 60
 
   /** Unknown or broken input is refused whole: the copy the widget already has stays. */
   fun parse(nodeId: String, response: JSONObject, now: Long, previous: WidgetCopy?): WidgetCopy {
@@ -22,7 +23,16 @@ internal object NodeWidgetCopyRules {
       else response.getJSONArray("events").let { list -> (0 until minOf(list.length(), MAX_LIST)).map { event(list.getJSONObject(it)) } }
     val firstRang = reminders.filter { it.phase == "rang" || it.phase == "failed" }
       .associate { it.id to (previous?.firstRang?.get(it.id) ?: it.triggeredAt ?: now) }
-    return WidgetCopy(nodeId, now, reminders, notice, firstRang, previous?.answered.orEmpty(), previous?.seenNotices.orEmpty(), previous?.localChangeAt ?: 0, trips, events)
+    // The server reads the list from its own database, so null here is an answer (no list yet), not a failure: nothing is kept.
+    val shopping = response.optJSONObject("shopping")?.let { shoppingOf(it.getString("id"), it.optJSONArray("items")) }
+    return WidgetCopy(nodeId, now, reminders, notice, firstRang, previous?.answered.orEmpty(), previous?.seenNotices.orEmpty(), previous?.localChangeAt ?: 0, trips, events, shopping)
+  }
+
+  /** The list and its items by full text. [id] must be the identifier of a reminder; an item with no text is refused whole. */
+  fun shoppingOf(id: String, items: JSONArray?): WidgetShopping {
+    require(java.util.UUID.fromString(id).toString() == id)
+    val list = items?.let { l -> (0 until minOf(l.length(), MAX_SHOPPING)).map { l.getJSONObject(it).let { i -> WidgetItem(i.getString("text").take(WidgetShopQueue.MAX_TEXT), i.getBoolean("done")) } } }.orEmpty()
+    return WidgetShopping(id, list)
   }
 
   private fun reminder(o: JSONObject): WidgetReminder {
@@ -103,6 +113,7 @@ internal object NodeWidgetCopyRules {
     .put("events", JSONArray(c.events.map { e ->
       JSONObject().put("id", e.id).put("title", e.title).put("start", e.start).put("location", e.location ?: JSONObject.NULL).put("link", e.link ?: JSONObject.NULL).put("fromGmail", e.fromGmail)
     }))
+    .put("shopping", c.shopping?.let { s -> JSONObject().put("id", s.id).put("items", JSONArray(s.items.map { JSONObject().put("text", it.text).put("done", it.done) })) } ?: JSONObject.NULL)
     .put("notice", c.notice?.let { JSONObject().put("conversationId", it.conversationId).put("messageId", it.messageId ?: JSONObject.NULL).put("title", it.title).put("body", it.body).put("at", it.at) } ?: JSONObject.NULL)
     .put("firstRang", JSONObject(c.firstRang.mapValues { it.value }))
     .put("answered", JSONObject(c.answered.mapValues { JSONObject().put("generation", it.value.generation).put("at", it.value.at) }))
@@ -125,12 +136,13 @@ internal object NodeWidgetCopyRules {
     val events = (0 until eventList.length()).map { i -> eventList.getJSONObject(i).let { e ->
       WidgetEvent(e.getString("id"), e.getString("title"), e.getLong("start"), text(e, "location", 120), safeLink(text(e, "link", 600)), e.getBoolean("fromGmail")) } }
     val n = o.optJSONObject("notice")
+    val shopping = o.optJSONObject("shopping")?.let { s -> shoppingOf(s.getString("id"), s.getJSONArray("items")) }
     val rang = o.getJSONObject("firstRang"); val ans = o.getJSONObject("answered"); val seen = o.getJSONArray("seenNotices")
     return WidgetCopy(o.getString("nodeId"), o.getLong("fetchedAt"), reminders,
       n?.let { WidgetNotice(it.getString("conversationId"), if (it.isNull("messageId")) null else it.getString("messageId"), it.getString("title"), it.getString("body"), it.getLong("at")) },
       rang.keys().asSequence().associateWith { rang.getLong(it) },
       ans.keys().asSequence().associateWith { WidgetAnswered(ans.getJSONObject(it).getLong("generation"), ans.getJSONObject(it).getLong("at")) },
-      (0 until seen.length()).map { seen.getString(it) }.toSet(), o.getLong("localChangeAt"), trips, events)
+      (0 until seen.length()).map { seen.getString(it) }.toSet(), o.getLong("localChangeAt"), trips, events, shopping)
   }
 }
 

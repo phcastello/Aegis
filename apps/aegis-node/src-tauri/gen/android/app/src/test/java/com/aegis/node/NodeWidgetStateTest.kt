@@ -209,6 +209,6 @@ class NodeWidgetStateTest {
   }
 
   @Test fun aNewSourceJoinsTheListWithoutChangingTheCompute() {
-    assertEquals(listOf(WidgetTripSource, WidgetEventSource, WidgetReminderSource, WidgetNoticeSource), NodeWidgetState.sources)
+    assertEquals(listOf(WidgetTripSource, WidgetEventSource, WidgetShoppingSource, WidgetReminderSource, WidgetNoticeSource), NodeWidgetState.sources)
   }
 }

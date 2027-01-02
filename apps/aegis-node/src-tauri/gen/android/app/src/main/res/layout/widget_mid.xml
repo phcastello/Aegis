@@ -14,11 +14,29 @@
         </FrameLayout>
       </FrameLayout>
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" android:gravity="center_vertical">
+    <LinearLayout android:id="@+id/w_shop" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" android:visibility="gone" android:paddingBottom="4dp">
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/w_s0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:singleLine="true" android:ellipsize="end"
+        android:textSize="14sp" android:textColor="#EEF2FB" android:drawableStart="@drawable/widget_box" android:drawablePadding="9dp" android:paddingEnd="6dp" android:visibility="gone" />
+      </LinearLayout>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/w_s1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:singleLine="true" android:ellipsize="end"
+        android:textSize="14sp" android:textColor="#EEF2FB" android:drawableStart="@drawable/widget_box" android:drawablePadding="9dp" android:paddingEnd="6dp" android:visibility="gone" />
+      </LinearLayout>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/w_s2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:singleLine="true" android:ellipsize="end"
+        android:textSize="14sp" android:textColor="#EEF2FB" android:drawableStart="@drawable/widget_box" android:drawablePadding="9dp" android:paddingEnd="6dp" android:visibility="gone" />
+      </LinearLayout>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/w_s3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:singleLine="true" android:ellipsize="end"
+        android:textSize="14sp" android:textColor="#EEF2FB" android:drawableStart="@drawable/widget_box" android:drawablePadding="9dp" android:paddingEnd="6dp" android:visibility="gone" />
+      </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/w_main" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" android:gravity="center_vertical">
       <TextView android:id="@+id/w_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="18sp" android:textColor="#EEF2FB" android:maxLines="3" android:ellipsize="end" android:textStyle="bold"/>
       <TextView android:id="@+id/w_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12sp" android:textColor="#B4C0DA" android:maxLines="2" android:ellipsize="end" android:layout_marginTop="3dp"/>
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
+    <LinearLayout android:id="@+id/w_bar" android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
       <LinearLayout android:id="@+id/w_done" android:layout_width="wrap_content" android:layout_height="44dp" android:gravity="center" android:visibility="gone" android:layout_marginEnd="8dp">
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/widget_pill" android:paddingStart="18dp" android:paddingEnd="18dp" android:paddingTop="8dp" android:paddingBottom="8dp"
           android:text="Feito" android:textSize="12sp" android:textStyle="bold" android:textColor="#18223A" />

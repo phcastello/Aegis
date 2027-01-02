@@ -12,9 +12,11 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.util.SizeF
@@ -33,6 +35,7 @@ import java.util.concurrent.TimeUnit
 object NodeWidget {
   const val ACTION_TICK = "com.aegis.node.widget.tick"
   const val ACTION_ANSWER = "com.aegis.node.widget.answer"
+  const val ACTION_SHOP = "com.aegis.node.widget.shop"
   private const val PREFS = "aegis-widget-state"
   private const val FETCH = "aegis-widget-fetch"
   private const val PERIODIC = "aegis-widget-periodic"
@@ -49,7 +52,9 @@ object NodeWidget {
     val copy = session?.let { NodeWidgetStore.read(c, it.nodeId) }
     val pending = if (session == null) emptySet() else runCatching { NodeReminderActions.pendingReminderIds(c) }.getOrDefault(emptySet())
     val signedIn = session != null && !prefs(c).getBoolean("authFailed", false)
-    return NodeWidgetState.compute(now, ZoneId.systemDefault(), copy, pending, signedIn) to pending.size
+    val market = if (session == null) 0L else runCatching { NodeGeofences.marketUntil(c, session.nodeId, now) }.getOrDefault(0L)
+    val taps = if (session == null) emptyList() else NodeWidgetShoppingStore.read(c, session.nodeId)
+    return NodeWidgetState.compute(now, ZoneId.systemDefault(), copy, pending, signedIn, market, taps) to (pending.size + taps.size)
   }
 
   /** Draws every placed widget from the copy, with no network, and sets the one alarm for the next change. */
@@ -148,14 +153,37 @@ object NodeWidget {
     render(c)
   }
   /** Signed out or revoked: nothing private stays on the home screen or in the copy, with or without a network. */
-  fun refresh(c: Context) = guarded(c) { if (NodeNativeSession.read(c) == null) NodeWidgetStore.erase(c); render(c) }
+  fun refresh(c: Context) = guarded(c) {
+    val nodeId = NodeNativeSession.read(c)?.nodeId
+    if (nodeId == null) { NodeWidgetStore.erase(c); NodeWidgetShoppingStore.erase(c) }
+    else if (NodeWidgetShoppingStore.read(c, nodeId).isNotEmpty()) NodeWidgetShopping.requestFlush(c, replace = true)
+    render(c)
+  }
+  /** The geofence moved him in or out of a place: the list at the market comes or goes without any fetch. */
+  internal fun onPlace(c: Context) = guarded(c) { render(c) }
   internal fun onUnlock(c: Context) = guarded(c) {
     val nodeId = NodeNativeSession.read(c)?.nodeId ?: return@guarded
+    if (NodeWidgetShoppingStore.read(c, nodeId).isNotEmpty()) NodeWidgetShopping.requestFlush(c, replace = true)
     val copy = NodeWidgetStore.read(c, nodeId)
     if (copy == null || System.currentTimeMillis() - copy.fetchedAt > UNLOCK_STALE_MS) requestFetch(c)
   }
   /** A widget problem must never break the notification or the tap that caused it. */
   private inline fun guarded(c: Context, block: () -> Unit) { if (hasWidgets(c.applicationContext)) try { block() } catch (error: Exception) { notificationLog("widget", error) } }
+
+  /** The tap was made on a screen that is no longer the one drawn, or within 700 ms of a change of screen. */
+  private fun staleTap(c: Context, key: String?, now: Long): Boolean =
+    key != null && prefs(c).let { it.getString("mainKey", null) != key || now - it.getLong("mainSince", 0) < IGNORE_AFTER_CHANGE_MS }
+
+  /** A checkbox of the shopping list. The tick is written to the phone's own queue first, so a dead network or a restart cannot lose it; the item text is the one drawn, in full. */
+  internal fun shop(c: Context, intent: Intent) {
+    val session = NodeNativeSession.read(c) ?: return
+    val text = intent.getStringExtra("shopText") ?: return
+    if (intent.getStringExtra("scopeNodeId") != session.nodeId || !WidgetShopQueue.valid(text) || !intent.hasExtra("shopDone")) return
+    val now = System.currentTimeMillis()
+    if (staleTap(c, intent.getStringExtra("screenKey"), now)) return
+    try { NodeWidgetShopping.tap(c, session.nodeId, text, intent.getBooleanExtra("shopDone", true), now) } catch (error: Exception) { notificationLog("widget_shop", error); return }
+    render(c)
+  }
 
   /** Feito or +10 min, from the widget or its window. Acts only on what was drawn: a changed screen or a tap within 700 ms of a change is dropped. */
   internal fun answer(c: Context, intent: Intent) {
@@ -166,9 +194,8 @@ object NodeWidget {
     try { if (UUID.fromString(id).toString() != id) return } catch (_: Exception) { return }
     val revision = intent.getLongExtra("revision", -1); val generation = intent.getLongExtra("generation", -1)
     if (revision < 1 || generation < 0) return
-    val p = prefs(c); val now = System.currentTimeMillis()
-    val key = intent.getStringExtra("screenKey")
-    if (key != null && (p.getString("mainKey", null) != key || now - p.getLong("mainSince", 0) < IGNORE_AFTER_CHANGE_MS)) return
+    val now = System.currentTimeMillis()
+    if (staleTap(c, intent.getStringExtra("screenKey"), now)) return
     val body = JSONObject().put("actionId", UUID.randomUUID().toString()).put("expectedRevision", revision).put("generation", generation).put("action", action).put("snoozeMinutes", 10)
     try { NodeReminderActions.enqueueUi(c, id, body, session.nodeId, notice = false) } catch (error: Exception) { notificationLog("widget_answer", error); return }
     NodeWidgetStore.update(c, session.nodeId) { NodeWidgetCopyRules.answered(it, id, generation, now) }
@@ -193,7 +220,12 @@ class NodeWidgetProvider : AppWidgetProvider() {
 
 class NodeWidgetActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == NodeWidget.ACTION_ANSWER) try { NodeWidget.answer(context.applicationContext, intent) } catch (error: Exception) { notificationLog("widget_answer", error) }
+    try {
+      when (intent.action) {
+        NodeWidget.ACTION_ANSWER -> NodeWidget.answer(context.applicationContext, intent)
+        NodeWidget.ACTION_SHOP -> NodeWidget.shop(context.applicationContext, intent)
+      }
+    } catch (error: Exception) { notificationLog("widget_answer", error) }
   }
 }
 
@@ -214,6 +246,11 @@ internal object NodeWidgetView {
   }
 
   private fun label(s: WidgetScreen): CharSequence = "●  ${s.label.uppercase(pt)}"
+  /** The list's label carries what the list footer would: a checklist uses the whole height, so "para enviar" and the age of the copy go up here. */
+  private fun listLabel(s: WidgetScreen, waiting: Int, short: Boolean): CharSequence =
+    "●  ${(if (short) s.label.replace("faltam ", "") else s.label).uppercase(pt)}" + listOfNotNull(s.stale.takeIf { !short }, if (waiting > 0) "$waiting para enviar" else null).joinToString("") { " · ${it.uppercase(pt)}" }
+  private val cells = intArrayOf(R.id.w_s0, R.id.w_s1, R.id.w_s2, R.id.w_s3, R.id.w_s4, R.id.w_s5)
+  private val muted = Color.parseColor("#7F8DAB"); private val ink = Color.parseColor("#EEF2FB")
   private val pt = Locale.forLanguageTag("pt-BR")
   private fun title(s: WidgetScreen): CharSequence =
     // Her lines are in regular weight in the sketch; the title is bold for everything else.
@@ -267,9 +304,31 @@ internal object NodeWidgetView {
     } else rv.setViewVisibility(R.id.w_done, android.view.View.GONE)
   }
 
+  /** A tick carries the item's full text and the state it asks for; like the buttons, it is tied to the screen it was drawn on. */
+  internal fun shopIntent(c: Context, text: String, done: Boolean, nodeId: String?, screenKey: String): PendingIntent = PendingIntent.getBroadcast(c, 0,
+    Intent(c, NodeWidgetActionReceiver::class.java).setAction(NodeWidget.ACTION_SHOP).setData(Uri.parse("aegis-widget://shop/${Uri.encode(text)}/$done/${Uri.encode(screenKey)}"))
+      .putExtra("shopText", text).putExtra("shopDone", done).putExtra("scopeNodeId", nodeId).putExtra("screenKey", screenKey),
+    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+  /** The checklist of the approved sketch: an open box and the name; a ticked one is filled and struck through. The grid shows what fits, the screen's label says how many are left. */
+  private fun checklist(c: Context, rv: RemoteViews, s: WidgetScreen, nodeId: String?, count: Int) {
+    rv.setViewVisibility(R.id.w_main, android.view.View.GONE); rv.setViewVisibility(R.id.w_bar, android.view.View.GONE); rv.setViewVisibility(R.id.w_shop, android.view.View.VISIBLE)
+    for (i in 0 until count) {
+      val item = s.shop.getOrNull(i)
+      if (item == null) { rv.setViewVisibility(cells[i], android.view.View.GONE); continue }
+      rv.setViewVisibility(cells[i], android.view.View.VISIBLE)
+      rv.setTextViewText(cells[i], if (item.done) SpannableString(item.text).apply { setSpan(StrikethroughSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) } else item.text)
+      rv.setTextColor(cells[i], if (item.done) muted else ink)
+      rv.setTextViewCompoundDrawablesRelative(cells[i], if (item.done) R.drawable.widget_box_on else R.drawable.widget_box, 0, 0, 0)
+      rv.setContentDescription(cells[i], "${if (item.done) "Desmarcar" else "Marcar"}: ${item.text}")
+      rv.setOnClickPendingIntent(cells[i], shopIntent(c, item.text, !item.done, nodeId, s.key))
+    }
+  }
+
   private fun wide(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_wide).also { rv ->
     common(c, rv, s, nodeId, s.detail)
-    rv.setTextViewText(R.id.w_label, label(s)); rv.setTextColor(R.id.w_label, tone(s.tone))
+    rv.setTextViewText(R.id.w_label, if (s.shop.isEmpty()) label(s) else listLabel(s, waiting, short = false)); rv.setTextColor(R.id.w_label, tone(s.tone))
+    if (s.shop.isNotEmpty()) checklist(c, rv, s, nodeId, 6)
     rv.setTextViewText(R.id.w_foot, if (s.answer != null && waiting == 0) "" else footer(s, waiting))
     val snooze = s.snooze && s.answer != null
     rv.setViewVisibility(R.id.w_snooze, if (snooze) android.view.View.VISIBLE else android.view.View.GONE)
@@ -278,7 +337,8 @@ internal object NodeWidgetView {
 
   private fun mid(c: Context, s: WidgetScreen, waiting: Int, nodeId: String?): RemoteViews = RemoteViews(c.packageName, R.layout.widget_mid).also { rv ->
     common(c, rv, s, nodeId, s.detail)
-    rv.setTextViewText(R.id.w_label, label(s)); rv.setTextColor(R.id.w_label, tone(s.tone))
+    rv.setTextViewText(R.id.w_label, if (s.shop.isEmpty()) label(s) else listLabel(s, waiting, short = true)); rv.setTextColor(R.id.w_label, tone(s.tone))
+    if (s.shop.isNotEmpty()) checklist(c, rv, s, nodeId, 4)
     rv.setTextViewText(R.id.w_foot, if (waiting > 0) "$waiting para enviar" else s.stale ?: "")
   }
 

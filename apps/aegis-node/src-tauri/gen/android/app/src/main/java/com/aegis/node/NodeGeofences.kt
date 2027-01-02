@@ -31,7 +31,25 @@ object NodeGeofences {
  private val manifestGate=Any()
  private val applyGate=Any()
  private const val PREFS="aegis-geofences-v1"
- private fun prefs(context:Context)=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+ // Strong reference: SharedPreferences keeps its listeners weakly. A saved state is the moment he is confirmed in or out of a place, so the widget redraws then.
+ @Volatile private var placeListener:SharedPreferences.OnSharedPreferenceChangeListener?=null
+ private val placeListenerGate=Any()
+ private fun prefs(context:Context):SharedPreferences {
+  val preferences=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+  if(placeListener==null)synchronized(placeListenerGate){
+   if(placeListener==null){
+    val app=context.applicationContext
+    val listener=SharedPreferences.OnSharedPreferenceChangeListener{_,key->if(key?.startsWith("state:")==true)NodeWidget.onPlace(app)}
+    preferences.registerOnSharedPreferenceChangeListener(listener);placeListener=listener
+   }
+  }
+  return preferences
+ }
+ /** Until when the saved geofence states say he is inside a market (0: not in one). The rule is [WidgetMarket]; this only reads the manifest and the states. */
+ internal fun marketUntil(context:Context,nodeId:String,now:Long):Long {
+  val preferences=prefs(context)
+  return WidgetMarket.until(manifest(context),nodeId,now){id->preferences.getString("state:$id",null)?.let{JSONObject(it)}}
+ }
  class Store(context:Context):SQLiteOpenHelper(context,"aegis-geofence-events-v1.db",null,2), java.io.Closeable {
   override fun onCreate(db:SQLiteDatabase) {
    db.execSQL("CREATE TABLE events(eventId TEXT PRIMARY KEY,occurrenceId TEXT UNIQUE NOT NULL,ruleId TEXT NOT NULL,ruleRevision INTEGER NOT NULL,transition TEXT NOT NULL,occurredAt TEXT NOT NULL,postedAt TEXT,sequence INTEGER NOT NULL,payload TEXT NOT NULL,postResult TEXT NOT NULL DEFAULT 'pending')")
