@@ -10,7 +10,7 @@ using Aegis.Infrastructure.Trips;
 using Microsoft.EntityFrameworkCore;
 namespace Aegis.Infrastructure.Reminders;
 
-/// <summary>What the Android home-screen widget reads: one answer with a fixed shape. Shopping joins as one more field later, never as another route.</summary>
+/// <summary>What the Android home-screen widget reads: one answer with a fixed shape. The shopping list is one field of it, never another route.</summary>
 public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock, NodeWidgetCalendar calendar)
 {
     public const int MaximumReminders = 60;
@@ -21,9 +21,13 @@ public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock, NodeWi
     public async Task<object> BuildAsync(CancellationToken ct)
     {
         var now = clock.GetUtcNow(); var horizon = now + ReminderHorizon;
+        // The shopping list has a field of its own: it is never also a line of "reminders" (the same row the chat and the screen edit, see ReminderStore.FindShoppingListAsync).
+        var list = await db.Reminders.AsNoTracking().Where(Reminder.OpenExpression)
+            .Where(r => r.Text == Reminder.ShoppingTitle && r.SeriesId == null && r.DueAtUtc == Reminder.NoDue).OrderBy(r => r.CreatedAt).ThenBy(r => r.Id).FirstOrDefaultAsync(ct);
+        var listId = list?.Id ?? Guid.Empty;
         // Open rows that are not waiting for a place, scheduled at most 36 h ahead. Rang and failed first, then by time; untimed ones last.
         var rows = await db.Reminders.AsNoTracking().Where(Reminder.OpenExpression)
-            .Where(r => r.WaitRuleId == null && (r.DueAtUtc <= horizon || r.DueAtUtc == Reminder.NoDue))
+            .Where(r => r.Id != listId && r.WaitRuleId == null && (r.DueAtUtc <= horizon || r.DueAtUtc == Reminder.NoDue))
             .OrderBy(r => r.TriggeredAt != null || r.Status == ReminderStatus.Failed ? 0 : r.DueAtUtc == Reminder.NoDue ? 2 : 1)
             .ThenBy(r => r.DueAtUtc).ThenBy(r => r.Id).Take(MaximumReminders).ToArrayAsync(ct);
         // A trip's own notices ("Hora de ir...") are the trip card, not a second line: each carries the item it belongs to.
@@ -33,10 +37,13 @@ public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock, NodeWi
         var copy = await calendar.ReadAsync(ct);
         return new
         {
-            now, reminders = rows.Select(r => Shape(r, owners)), shopping = (object?)null, trips = Trips(items, now),
+            now, reminders = rows.Select(r => Shape(r, owners)), shopping = Shopping(list), trips = Trips(items, now),
             events = copy is null ? null : NodeWidgetCalendar.Select(copy.Events, now), eventsAt = copy?.At, notice = await NoticeAsync(now, ct),
         };
     }
+
+    // The items as the list keeps them (ticked ones last), by their full text: that text is what the phone sends back to tick one. Null while there is no list.
+    private static object? Shopping(Reminder? list) => list is null ? null : new { id = list.Id, items = list.ItemsShown.Select(i => new { text = i.Text, done = i.Done }).ToArray() };
 
     private static object Shape(Reminder r, Dictionary<Guid, (Guid Id, Guid Item, string Kind)> owners)
     {

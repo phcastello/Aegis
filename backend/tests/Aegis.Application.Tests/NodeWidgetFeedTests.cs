@@ -92,6 +92,31 @@ public sealed class NodeWidgetFeedTests
     }
 
     [Fact]
+    public async Task TheShoppingListHasAFieldOfItsOwnWithItsItemsByFullTextAndIsNotAlsoAReminderLine()
+    {
+        using var db = Db(); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
+        Assert.Equal(JsonValueKind.Null, (await Get(db, clock)).GetProperty("shopping").ValueKind);
+        var list = Reminder.Untimed(Reminder.ShoppingTitle, "UTC", null, now); list.ApplyShopping("add", ["2 leites", "Sachê das gatas", "café"], now); list.ApplyShopping("tick", ["café"], now);
+        db.Reminders.Add(list); var other = Reminder.Untimed("estender a roupa", "UTC", null, now); db.Reminders.Add(other);
+        await db.SaveChangesAsync();
+        var body = await Get(db, clock); var shopping = body.GetProperty("shopping");
+        Assert.Equal(list.Id, shopping.GetProperty("id").GetGuid());
+        Assert.Equal([("2 leites", false), ("Sachê das gatas", false), ("café", true)], shopping.GetProperty("items").EnumerateArray().Select(i => (i.GetProperty("text").GetString()!, i.GetProperty("done").GetBoolean())).ToArray());
+        Assert.Equal([other.Id], body.GetProperty("reminders").EnumerateArray().Select(x => x.GetProperty("reminderId").GetGuid()).ToArray());
+    }
+
+    [Fact]
+    public async Task AListThatIsDoneIsNotTheShoppingListAndItsNextOneStartsEmpty()
+    {
+        using var db = Db(); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
+        var old = Reminder.Untimed(Reminder.ShoppingTitle, "UTC", null, now); old.Done(now); db.Reminders.Add(old);
+        var fresh = Reminder.Untimed(Reminder.ShoppingTitle, "UTC", null, now.AddMinutes(1)); db.Reminders.Add(fresh);
+        await db.SaveChangesAsync();
+        var shopping = (await Get(db, clock)).GetProperty("shopping");
+        Assert.Equal(fresh.Id, shopping.GetProperty("id").GetGuid()); Assert.Equal(0, shopping.GetProperty("items").GetArrayLength());
+    }
+
+    [Fact]
     public async Task ReadingTheConversationTakesTheNoticeAwayAndAMessageOfTheOwnerIsNeverOne()
     {
         using var db = Db(); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
