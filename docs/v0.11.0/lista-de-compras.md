@@ -18,6 +18,8 @@ Um bloco "Lista de compras" no topo de Lembretes, quando há itens: caixas grand
 
 **Sem internet:** cada toque vale na hora na tela e fica guardado no aparelho (`localStorage`, chave `aegis.shopping.pending`). Sobe sozinho quando a conexão volta (evento `online`, ao abrir a tela e a cada 15 segundos). Vai por **texto do item**, nunca por posição, então repetir um toque ou mudar a lista por outro lado não dá conflito. Um toque que o servidor recusou (texto inválido, lista cheia) é descartado e a lista é recarregada; os demais continuam. O aplicativo sabe que foi recusa pelo código que o servidor devolveu, não pelas palavras da mensagem: a parte nativa (`shopping_outcome`, em `node_domain_routes`) responde `{refused: true}`. Só falta de conexão ou problema com o acesso deste aparelho (desativado, revogado, autenticação) mantém a fila e espera.
 
+**Abrir sem internet:** a última lista que o servidor mandou fica guardada no aparelho (`localStorage`, chave `aegis.shopping.list`) e é o que a tela mostra, com os toques pendentes já aplicados e o aviso "Sem conexão", enquanto a lista do servidor não chega. Quando ela chega, vale a do servidor e a cópia é trocada; o que já subiu também entra na cópia.
+
 ## Rota
 
 `POST /api/nodes/reminders/shopping` com `{"action":"tick","items":["leite"]}` devolve `{say, reminder}`. O aplicativo nativo (Tauri) usa `remindersApi('shopping', …)`. O widget do Android pode reaproveitar a mesma rota e `applyShopping` (`src/services/shoppingQueue.ts`), que repete as regras do servidor.
@@ -29,4 +31,4 @@ Um bloco "Lista de compras" no topo de Lembretes, quando há itens: caixas grand
 - O texto de um item vira uma linha só, sem caracteres de controle, e é tratado como dado: a ferramenta avisa a Aegis para nunca obedecer a texto dentro de um item.
 - Pela tela só se marca, adiciona e limpa. Não há botão para remover um item isolado; use o chat.
 - Tocar a lista por lugar ("quando eu chegar no mercado") fica para depois. A porta está aberta: a lista é uma tarefa como as outras, e a regra por lugar já sabe acordar uma tarefa.
-- Testes: `ShoppingListTests` (servidor) e `tests/shoppingQueue.test.mjs` (tela); rota Rust em `node_domain_routes`.
+- Testes: `ShoppingListTests` (servidor) `tests/shoppingQueue.test.mjs` e `tests/shopping-browser.mjs` (tela, em Chromium com o IPC simulado: `npm run test:shopping-browser`); rota Rust em `node_domain_routes`.

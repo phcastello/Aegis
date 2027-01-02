@@ -331,7 +331,7 @@ async function requestLocation(background: boolean) { await operation(async () =
     </form>
     <div v-show="!editor" class="reminder-list">
     <p v-if="busy && !loaded" class="settings-muted" role="status">Carregando lembretes…</p>
-    <ShoppingList :list="shoppingList" @changed="operation(() => load(true), undefined, false)" />
+    <ShoppingList :list="shoppingList" :loaded="loaded" :stale="!loaded && !busy" @changed="operation(() => load(true), undefined, false)" />
     <div v-if="loaded && !editor && (selecting || activeReminders.some(editable))" class="settings-actions"><button type="button" :aria-pressed="selecting ? 'true' : 'false'" :disabled="busy" @click="toggleSelecting"><SettingsIcon name="check" />{{ selecting ? 'Sair de Selecionar' : 'Selecionar' }}</button></div>
     <div v-if="selecting" class="settings-card reminder-selection" role="region" aria-label="Ações nas tarefas selecionadas"><strong>{{ selectedItems.length }} {{ selectedItems.length === 1 ? 'selecionada' : 'selecionadas' }}</strong>
       <div class="settings-actions"><button type="button" class="settings-primary" :disabled="busy || !selectedItems.length" @click="applyToSelected('done')"><SettingsIcon name="check" />Feito</button><button type="button" :aria-expanded="snoozeOpen === 'selection' ? 'true' : 'false'" :disabled="busy || !selectedItems.length" @click="toggleSnooze('selection')"><SettingsIcon name="clock" />Adiar</button><button type="button" class="settings-danger" :disabled="busy || !selectedItems.length" @click="confirmCancel = true"><SettingsIcon name="x" />Cancelar</button></div>
