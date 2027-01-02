@@ -676,6 +676,14 @@ class PublicationTests(unittest.TestCase):
         for forbidden in ("DropColumn", "DropTable", "DropIndex", "AlterColumn", "RenameColumn", "Sql(", "UpdateData", "DeleteData"):
             self.assertNotIn(forbidden, up)
 
+    def test_trip_items_migration_is_registered_with_its_exact_bytes_and_only_adds(self):
+        name = "20270102154307_TripItems"
+        path = Path(__file__).resolve().parents[1] / f"backend/src/Aegis.Infrastructure/Migrations/{name}.cs"
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), dev.SAFE_MIGRATIONS[name])
+        up = path.read_text(encoding="utf-8-sig").split("protected override void Down")[0]
+        for forbidden in ("DropColumn", "DropTable", "DropIndex", "AlterColumn", "RenameColumn", "Sql(", "UpdateData", "DeleteData"):
+            self.assertNotIn(forbidden, up)
+
     def test_migration_review_binds_exact_bytes_not_name_or_keyword(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

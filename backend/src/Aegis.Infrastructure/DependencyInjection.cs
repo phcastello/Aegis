@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using Aegis.Application.Reminders;
+using Aegis.Application.Trips;
 using Aegis.Infrastructure.Reminders;
 using Aegis.Application.Common;
 using Aegis.Application.Chat;
@@ -271,6 +272,7 @@ public static class DependencyInjection
         services.AddHttpClient<IEmailConnectionService, GmailConnectionService>();
         services.AddHttpClient<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
         services.AddHttpClient<IEmailService, GmailService>();
+        services.AddHttpClient<Aegis.Application.Email.IEmailAttachmentReader, GmailService>();
         services.AddHttpClient<Aegis.Application.Sentinels.ISentinelSource, GmailService>();
         services.AddHttpClient<Aegis.Infrastructure.Sentinels.ITechnologyNewsFeedReader, Aegis.Infrastructure.Sentinels.TechnologyNewsFeedReader>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -510,6 +512,8 @@ public static class DependencyInjection
         services.AddScoped<ReminderStore>();
         services.AddScoped<NodeWidgetFeed>();
         services.AddScoped<ReminderSeriesStore>();
+        services.AddScoped<Aegis.Infrastructure.Trips.TripStore>();
+        services.AddScoped<ITripStore>(p => p.GetRequiredService<Aegis.Infrastructure.Trips.TripStore>());
         services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
         services.AddScoped<IReminderActionStore, ReminderActionStore>();
         services.AddScoped<IReminderActionTokens, ReminderActionTokens>();

@@ -186,6 +186,14 @@ pub async fn node_places(
     call(&runtime, "places", &operation, id, payload).await
 }
 #[tauri::command]
+pub async fn node_trips(
+    runtime: tauri::State<'_, NodeRuntime>,
+    operation: String,
+    id: Option<String>,
+) -> Result<Value, String> {
+    call(&runtime, "trips", &operation, id, None).await
+}
+#[tauri::command]
 pub async fn node_location(
     app: AppHandle,
     runtime: tauri::State<'_, NodeRuntime>,

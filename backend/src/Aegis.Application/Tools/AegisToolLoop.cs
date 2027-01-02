@@ -869,6 +869,9 @@ public sealed class AegisToolLoop(
         "reminder_series_change" or "geographic_reminder_change" => ("reminder", "Atualizando lembrete…", "Lembrete atualizado"),
         "place_list" or "place_resolve" => ("reminder", "Consultando lugares…", "Lugares consultados"),
         "location_status" => ("reminder", "Consultando localização…", "Localização consultada"),
+        "trip_save" => ("reminder", "Guardando viagem…", "Viagem guardada"),
+        "trip_show" => ("reminder", "Consultando viagem…", "Viagem consultada"),
+        "trip_remove" => ("reminder", "Apagando da viagem…", "Viagem atualizada"),
         "reminder_create" => ("reminder", "Criando lembrete…", "Lembrete criado"),
         "reminder_list" => ("reminder", "Consultando lembretes…", "Lembretes consultados"),
         "reminder_update" => ("reminder", "Alterando lembrete…", "Lembrete alterado"),
@@ -893,7 +896,7 @@ public sealed class AegisToolLoop(
         "calendar_confirm_pending_action" => ("calendar", "Atualizando agenda…", "Ação na agenda concluída"),
         "calendar_cancel_pending_action" => ("calendar", "Cancelando ação pendente…", "Ação pendente cancelada"),
         "email_search" => ("gmail", "Buscando e-mails…", "Busca concluída"),
-        "email_read" or "email_read_thread" => ("gmail", "Lendo e-mail…", "E-mail lido"),
+        "email_read" or "email_read_thread" or "email_read_attachment" => ("gmail", "Lendo e-mail…", "E-mail lido"),
         "email_confirm_pending_action" => ("gmail", "Verificando alteração…", "Alteração concluída"),
         _ => ("gmail", "Verificando alteração…", "Etapa concluída")
     };

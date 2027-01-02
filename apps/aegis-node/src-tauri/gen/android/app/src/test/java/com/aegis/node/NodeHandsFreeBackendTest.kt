@@ -408,6 +408,7 @@ class NodeHandsFreeBackendTest {
         assertEquals(listOf("/api/voice/transcriptions",chatPath),fixture.requests.map{it.path})
         val chat=JSONObject(fixture.requests.last().text())
         assertTrue(chat.getBoolean("allowSilentIgnore"))
+        assertEquals(java.util.TimeZone.getDefault().id,chat.getString("timeZoneId"))
         assertEquals(destination,chat.optString("conversationId").takeUnless{chat.isNull("conversationId")})
       }
     }
@@ -427,6 +428,7 @@ class NodeHandsFreeBackendTest {
         val chat=JSONObject(fixture.requests.first{it.path.startsWith("/api/chat/messages")}.text())
         assertEquals(command,chat.getString("content"))
         assertTrue(chat.getBoolean("allowSilentIgnore"))
+        assertEquals(java.util.TimeZone.getDefault().id,chat.getString("timeZoneId"))
         assertFalse(result.ignored)
         assertTrue(result.playedAudio)
         assertTrue(sink.finished)

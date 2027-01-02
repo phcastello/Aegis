@@ -401,7 +401,8 @@ class NodeHandsFreeBackend internal constructor(
       val result = timed("chat") {
         trace?.mark("chat_request_started")
         chatJson(JSONObject().put("turnId", id).put("conversationId", conversationId ?: JSONObject.NULL)
-          .put("content", command).put("origin", "hands_free").put("voiceSessionId", sessionId).put("allowSilentIgnore", true))
+          .put("content", command).put("origin", "hands_free").put("voiceSessionId", sessionId).put("allowSilentIgnore", true)
+          .put("timeZoneId", java.util.TimeZone.getDefault().id))
       }
       trace?.mark("chat_response_received")
       if (result == null) return ignoredTurn(conversationId)
@@ -564,7 +565,7 @@ class NodeHandsFreeBackend internal constructor(
       activePcm?.abort();segmentDownloads.forEach{it.close()};activeCalls.forEach{it.cancel()}
     }
     val bytes=JSONObject().put("turnId",id).put("conversationId",conversationId?:JSONObject.NULL)
-      .put("content",command).put("origin","hands_free").put("voiceSessionId",sessionId).put("voiceSegments",true)
+      .put("content",command).put("origin","hands_free").put("voiceSessionId",sessionId).put("voiceSegments",true).put("timeZoneId",java.util.TimeZone.getDefault().id)
       .put("allowSilentIgnore",true).put("includeWebResearchSources",true)
       .apply { interruptedPlayback?.takeIf { it.conversationId == conversationId }?.let { put("interruptedPlayback", it.toJson()) } }
       .apply { interruptedGeneration?.let { put("interruptedGeneration",it.toJson()) } }

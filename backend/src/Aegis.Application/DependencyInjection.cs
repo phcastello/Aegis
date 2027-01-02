@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using Aegis.Application.Reminders;
+using Aegis.Application.Trips;
 using Aegis.Application.Memory;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Aegis.Application.Chat;
@@ -29,6 +30,10 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<ReminderService>();
         services.AddScoped<ReminderSeriesService>();
+        services.AddScoped<TripService>();
+        services.AddScoped<IAegisTool, TripSaveTool>();
+        services.AddScoped<IAegisTool, TripShowTool>();
+        services.AddScoped<IAegisTool, TripRemoveTool>();
         services.AddScoped<ReminderActionService>();
         services.AddScoped<IAegisTool, Aegis.Application.Places.PlaceListTool>();
         services.AddScoped<IAegisTool, Aegis.Application.Places.PlaceResolveTool>();
@@ -105,6 +110,7 @@ public static class DependencyInjection
         services.AddScoped<IAegisTool, EmailSearchTool>();
         services.AddScoped<IAegisTool, EmailReadTool>();
         services.AddScoped<IAegisTool, EmailReadThreadTool>();
+        services.AddScoped<IAegisTool, EmailReadAttachmentTool>();
         services.AddScoped<IAegisTool, EmailMarkReadTool>();
         services.AddScoped<IAegisTool, EmailMarkUnreadTool>();
         services.AddScoped<IAegisTool, EmailStarTool>();

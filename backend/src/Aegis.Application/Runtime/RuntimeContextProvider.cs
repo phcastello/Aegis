@@ -26,6 +26,16 @@ public sealed class RuntimeContextProvider(TimeProvider? clock = null) : IRuntim
         return Task.FromResult(context);
     }
 
+    // Only when the device is somewhere whose clock differs from Brasilia right now; otherwise the prompt stays as it was.
+    // An unknown or malformed zone id is ignored, and the id is only ever echoed after the host resolved it.
+    public static string? DeviceZoneNote(string? zoneId, DateTimeOffset utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(zoneId) || zoneId.Length > 64) return null;
+        var zone = TryFindTimeZone(zoneId.Trim());
+        if (zone is null || zone.GetUtcOffset(utcNow) == BrasiliaTimeZone.GetUtcOffset(utcNow)) return null;
+        return $"O aparelho dele está em {zone.Id}; lá são {TimeZoneInfo.ConvertTime(utcNow, zone):yyyy-MM-dd HH:mm}. Use essa hora para os pedidos dele e envie timeZoneId nos lembretes.";
+    }
+
     private static TimeZoneInfo ResolveBrasiliaTimeZone()
     {
         return TryFindTimeZone(ReferenceTimeZoneId)

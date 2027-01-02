@@ -115,6 +115,8 @@ export interface SendMessageRequest {
   attachmentUploadIds?: string[];
   attachmentLinks?: string[];
   speakAnnouncement?: boolean;
+  // IANA zone of this device, filled by the client so the server can read "at 9" where the owner is.
+  timeZoneId?: string;
 }
 
 export interface SendMessageResponse {

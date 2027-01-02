@@ -12,6 +12,7 @@ dos aplicativos nativos.
 - [Operação privada](operacao-privada.md): Compose, migrations, backup e recuperação.
 - [Notas da v0.10.0](v0.10.0/notas-da-versao.md), [roteiro e lista de lançamento](v0.10.0/roadmap.md) e [aplicativo Fedora](v0.10.0/fedora.md).
 - [Lembretes e tarefas (v0.11.0)](v0.11.0/lembretes-e-tarefas.md): Feito, Vi e tarefa sem horário; o desenho da etapa e o que cada entrega faz.
+- [Viagem (v0.11.0)](v0.11.0/viagem.md): roteiro e avisos a partir dos e-mails, pela conversa; entrega V1, só servidor.
 - [Configurações reorganizadas (v0.10.0)](v0.10.0/configuracoes.md): seções, grupos, lugares das funções e verificação.
 - [Latência da voz de ponta a ponta (v0.10.0)](v0.10.0/latencia-ponta-a-ponta.md): onde o tempo vai, o que dá para cortar para a resposta começar em até 3 s e as decisões pendentes.
 - [Memória por afirmações (v0.10.0)](v0.10.0/memoria.md): dados, aprendizado, busca, voz, esquecimento e volta.

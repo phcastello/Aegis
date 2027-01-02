@@ -30,6 +30,7 @@
     "allow-node-remove",
     "allow-node-reminders",
     "allow-node-places",
+    "allow-node-trips",
     "allow-node-custom-instructions",
     "allow-node-ai-usage",
     "allow-node-initiative",

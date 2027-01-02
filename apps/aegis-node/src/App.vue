@@ -23,6 +23,9 @@ import ReminderActionSync from './components/ReminderActionSync.vue';
 import { actionDiagnosticsUnavailable, mergeActionSettings, pendingActionLabel } from './services/reminderActions';
 import { nodeServices, notificationServices, transportServices, type IdentityStatus, type NotificationSettings } from './services/nodes';
 import NodesPanel from './components/NodesPanel.vue';
+import TripPanel from './components/TripPanel.vue';
+import { useTripCopy } from './composables/useTripCopy';
+import { useForegroundReload } from './composables/useForegroundReload';
 import DiagnosticsPanel from './components/DiagnosticsPanel.vue';
 import HandsFreeSettings from './components/HandsFreeSettings.vue';
 import HomeNetworkSettings from './components/HomeNetworkSettings.vue';
@@ -170,6 +173,13 @@ const navValues = computed(() => ({
   reminders: pendingActions.value ? pendingActionLabel(pendingActions.value) : undefined,
   updates: updates.update.value ? 'Atualização disponível' : `v${props.runtime.version}`,
 }));
+// The trip copy is kept fresh in the background (opening, coming back, end of a reply) so it is on the device when the connection is gone.
+const trips = useTripCopy();
+const pairedNodeId = computed(() => identity.value?.state === 'paired' ? identity.value.node?.id ?? null : null);
+function syncTrips() { if (pairedNodeId.value) void trips.refresh(pairedNodeId.value); else if (identity.value?.state === 'unpaired' || identity.value?.state === 'revoked') trips.forget(); }
+watch(() => [pairedNodeId.value, identity.value?.state], syncTrips, { immediate: true });
+watch(activity, (now, before) => { if (before && !now) syncTrips(); });
+useForegroundReload(syncTrips);
 function close() { section.value = null; dirty.value = false; void refreshIdentity(); void refreshPendingActions(); }
 function foreground() {
   if (document.visibilityState !== 'visible' || foregroundTimer !== null) return;
@@ -371,6 +381,7 @@ onUnmounted(() => { window.removeEventListener('aegis-navigation-layer', syncNav
     <PersonalitySettings v-else-if="section === 'personality'" @dirty="dirty = $event" />
     <UsageSettings v-else-if="section === 'usage'" />
     <InitiativeSettings v-else-if="section === 'initiative'" />
+    <TripPanel v-else-if="section === 'trips'" :node-id="pairedNodeId" :loading="identity === null" />
     <RemindersPanel v-else-if="section === 'reminders'" ref="remindersPanel" :key="remindersNavigation" :platform="runtime.platform" :focused-reminder-id="focusedReminderId" @dirty="dirty = $event">
       <template v-if="runtime.platform !== 'unsupported'" #preferences>
         <section class="settings-group" aria-labelledby="spoken-reminders-title">

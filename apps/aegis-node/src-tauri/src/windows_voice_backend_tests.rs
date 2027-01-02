@@ -630,6 +630,7 @@ fn winner_transcribes_one_command_streams_committed_segments_and_uses_native_pla
         assert_eq!(body["origin"], "hands_free");
         assert_eq!(body["voiceSegments"], true);
         assert_eq!(body["allowSilentIgnore"], true);
+        assert_eq!(body["timeZoneId"], json!(iana_time_zone::get_timezone().ok()));
         assert_eq!(body["voiceSessionId"], json!(session));
         assert_eq!(body["conversationId"], json!(convo));
         let turn = &body["turnId"];

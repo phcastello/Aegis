@@ -61,10 +61,14 @@ export async function requestJson<T>(path: string, options?: RequestInit): Promi
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+export function deviceTimeZone(): string | undefined {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; }
+}
+
 export async function sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
   return requestJson<SendMessageResponse>('/api/chat/messages', {
     method: 'POST',
-    body: JSON.stringify(request)
+    body: JSON.stringify({ timeZoneId: deviceTimeZone(), ...request })
   });
 }
 
@@ -79,7 +83,7 @@ export async function sendMessageStream(
       Accept: 'application/x-ndjson',
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ ...request, includeWebResearchSources: true }),
+    body: JSON.stringify({ timeZoneId: deviceTimeZone(), ...request, includeWebResearchSources: true }),
     signal
   });
 
