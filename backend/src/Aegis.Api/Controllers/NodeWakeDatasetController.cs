@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.RateLimiting;
 namespace Aegis.Api.Controllers;
 
 [ApiController, Route("api/nodes/me/wake-samples"), Authorize(Policy = "NodeManagement")]
-[ServiceFilter(typeof(NodeApiFilter)), EnableRateLimiting("node-wake-dataset"), RequestSizeLimit(1024 * 1024)]
+[ServiceFilter(typeof(NodeApiFilter)), EnableRateLimiting("node-wake-dataset"), RequestSizeLimit(WakeDatasetStore.MaximumRequestBytes)]
 public sealed class NodeWakeDatasetController(WakeDatasetStore store) : ControllerBase
 {
     [HttpPut("{eventId:guid}")]
