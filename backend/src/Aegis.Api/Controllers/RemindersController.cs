@@ -55,7 +55,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
             if (request.DueAt is not null && !await store.HasNotificationNodeAsync(ct)) return Conflict(new { code = "notifications_unavailable", error = "Habilite um dispositivo para receber lembretes." });
             var zone = TimeZoneInfo.FindSystemTimeZoneById(request.TimeZoneId);
             var reminder = request.DueAt is null ? Reminder.Untimed(request.Text, zone.Id, null, clock.GetUtcNow())
-                : new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow()); reminder.SetDeliveryPolicy(request.DeliveryPolicy); reminder.SetUrgent(request.Urgent, clock.GetUtcNow());
+                : new Reminder(request.Text, ReminderService.ParseInstant(request.DueAt), zone.Id, null, clock.GetUtcNow()); reminder.SetDeliveryPolicy(request.DeliveryPolicy); reminder.SetUrgent(request.Urgent, clock.GetUtcNow(), touch: false);
             await store.AddAsync(reminder, ct); return Ok(ReminderService.View(reminder));
         }
         catch (Exception e) when (e is ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException) { return BadRequest(new { code = "invalid_reminder", error = "Confira texto, horário, fuso e política do lembrete." }); }

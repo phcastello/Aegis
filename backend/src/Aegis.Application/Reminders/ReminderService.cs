@@ -20,7 +20,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         if (due is not null && !await store.HasNotificationNodeAsync(ct))
             throw new ReminderException("notifications_unavailable", "Nenhum Node ativo tem notification.show@1. Pareie e habilite notificações em um Node da Aegis e peça o lembrete novamente; ele ainda não foi criado.");
         var reminder = due is null ? Reminder.Untimed(text, zone, conversationId, clock.GetUtcNow()) : new Reminder(text, due.Value, zone, conversationId, clock.GetUtcNow());
-        reminder.SetDeliveryPolicy(deliveryPolicy); reminder.SetUrgent(urgent, clock.GetUtcNow());
+        reminder.SetDeliveryPolicy(deliveryPolicy); reminder.SetUrgent(urgent, clock.GetUtcNow(), touch: false);
         await store.AddAsync(reminder, ct);
         metrics.RemindersCreated.Add(1);
         return reminder;

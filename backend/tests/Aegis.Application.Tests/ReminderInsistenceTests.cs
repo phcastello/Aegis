@@ -189,7 +189,7 @@ public sealed class ReminderInsistenceTests
     {
         using var f = new Fixture(); var context = new ToolExecutionContext(f.Conversation, Guid.NewGuid(), "cerveja");
         var created = await new ReminderCreateTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { text = "Tira a cerveja do freezer", dueAt = f.Due, urgent = true }), context);
-        Assert.True(created.Success, created.Content); Assert.Contains("\"urgent\":true", created.Content);
+        Assert.True(created.Success, created.Content); Assert.Contains("\"urgent\":true", created.Content); Assert.Contains("\"revision\":1", created.Content);
         var id = JsonDocument.Parse(created.Content).RootElement.GetProperty("reminderId").GetGuid();
         var changed = await new ReminderUpdateTool(f.Service).ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderId = id, urgent = false }), context);
         Assert.True(changed.Success, changed.Content); Assert.Contains("\"urgent\":false", changed.Content);
@@ -201,6 +201,34 @@ public sealed class ReminderInsistenceTests
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "backend/src/Aegis.Api/Prompts/aegis_identity.md"))) dir = dir.Parent;
         var prompt = File.ReadAllText(Path.Combine(dir!.FullName, "backend/src/Aegis.Api/Prompts/aegis_identity.md"));
         Assert.Contains("Use `urgent` só quando Pedro pedir insistência ou quando esquecer causar prejuízo em poucas horas", prompt);
+    }
+
+    [Fact]
+    public async Task ASnoozedOccurrenceThatRingsAgainDoesNotExpireTheUnansweredOne()
+    {
+        using var f = new Fixture(); var now = f.Clock.GetUtcNow();
+        var series = new ReminderSeries("Remédio", "UTC", new() { Frequency = "daily", Interval = 1, LocalTime = "09:00", StartDate = "2026-09-27" }, null, now);
+        Reminder Occurrence(string day, DateTimeOffset due) { var o = Reminder.ForSeries(series, new(due, day + "T09:00", 1), now); f.Db.Reminders.Add(o); return o; }
+        var yesterday = Occurrence("2026-09-27", now.AddHours(1)); var today = Occurrence("2026-09-28", now.AddHours(25));
+        await f.Db.SaveChangesAsync();
+        f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
+        await f.Store.LockedAsync(today.Id, x => { x.SnoozeTo(f.Clock.GetUtcNow(), f.Clock.GetUtcNow().AddHours(3)); return Task.FromResult(true); }, default);
+        f.Clock.Advance(TimeSpan.FromHours(3)); await f.Processor.ProcessNextAsync();
+        Assert.Equal("rang", (await f.Row(today.Id)).Phase); Assert.Equal(2, (await f.Row(today.Id)).Generation);
+        Assert.Equal("rang", (await f.Row(yesterday.Id)).Phase);
+    }
+
+    [Fact]
+    public async Task EditingAfterTheRingKeepsTheButtonsOfTheRingWorking()
+    {
+        using var f = new Fixture(); var r = await f.Add(urgent: true);
+        f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
+        var ring = await f.Row(r.Id);
+        await f.Store.LockedAsync(r.Id, x => { x.Update("Outro texto", null, f.Clock.GetUtcNow(), null, false); return Task.FromResult(true); }, default);
+        Assert.True((await f.Row(r.Id)).Revision > ring.Revision);
+        // The notification posted before the edit still answers with its own revision and generation.
+        Assert.True((await f.Actions.ApplyAsync(r.Id, new(Guid.NewGuid(), ring.Revision, ring.Generation, "done", 10), default)).Applied);
+        Assert.Equal("done", (await f.Row(r.Id)).Phase); Assert.Null((await f.Row(r.Id)).ReturnAt);
     }
 
     private sealed class Fixture : IDisposable
@@ -269,6 +297,30 @@ public sealed class ReminderInsistencePostgresTests
             db.Set<ReminderSeries>().Add(series); db.Reminders.Add(old); await db.SaveChangesAsync();
             var ids = await db.Reminders.Where(Reminder.OpenExpression).Where(o => o.SeriesId == series.Id && o.DueAtUtc <= now.AddDays(1) && (o.TriggeredAt != null || o.Returns > 0)).Select(o => o.Id).ToListAsync();
             Assert.Equal([old.Id], ids);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
+    }
+
+    // The worker picks the row without a lock and rechecks it under the row lock: an answer that commits first wins.
+    [ReminderPostgresTests.PostgresFact]
+    public async Task AnAnswerCommittedWhileTheWorkerWaitsForTheRowLockStopsTheReturn()
+    {
+        var schema = "insist_" + Guid.NewGuid().ToString("N"); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
+        await using var db = CreateDb(schema); await using var other = CreateDb(schema);
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\""); await db.Database.MigrateAsync();
+            var r = new Reminder("x", now.AddMinutes(1), "UTC", null, now); r.SetUrgent(true, now, touch: false); r.BeginTrigger(now.AddMinutes(1)); r.Finish(null, true, now.AddMinutes(1));
+            db.Reminders.Add(r); await db.SaveChangesAsync(); Assert.NotNull(r.ReturnAt);
+            clock.Advance(TimeSpan.FromMinutes(7));
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM reminders WHERE \"Id\" = {r.Id} FOR UPDATE");
+            var worker = new ReminderStore(other).ReturnDueAsync(clock.GetUtcNow(), default);
+            await Task.Delay(1000); Assert.False(worker.IsCompleted);
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE reminders SET \"AcknowledgedAt\" = {now}, \"SeenAt\" = {now}, \"ReturnAt\" = NULL WHERE \"Id\" = {r.Id}");
+            await tx.CommitAsync(); await worker;
+            var row = await db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+            Assert.Equal(1, row.Generation); Assert.Equal(0, row.Returns); Assert.Equal("seen", row.Phase);
         }
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
     }
