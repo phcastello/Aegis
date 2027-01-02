@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Diagnostics.Metrics;
+using Aegis.Infrastructure.Proactivity;
 
 // CI fixture only: loopback listener, disposable in-memory DB, local one-time bootstrap output.
 // This project is not referenced by the solution or published API/NodeAdmin image.
