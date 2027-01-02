@@ -53,8 +53,11 @@ public static class ReminderItems
         var d = text.Trim().Normalize(NormalizationForm.FormD);
         var sb = new StringBuilder();
         foreach (var c in d) if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) sb.Append(char.ToLowerInvariant(c));
-        return string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return string.Join(' ', sb.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
+
+    // Stored text is read back to the model and shown on screen: one line, no control characters.
+    public static string Clean(string? text) => string.Join(' ', new string((text ?? "").Where(c => !char.IsControl(c) || char.IsWhiteSpace(c)).ToArray()).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     // The same text, else the one item that contains it ("leite" finds "2 leites"); -1 when none or when it is ambiguous.
     public static int Find(IReadOnlyList<ReminderItem> items, string text, bool exactOnly = false)

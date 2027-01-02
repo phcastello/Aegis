@@ -25,7 +25,8 @@ Um bloco "Lista de compras" no topo de Lembretes, quando há itens: caixas grand
 ## Decisões e limites
 
 - A fila offline fica na tela (WebView), não na fila nativa de Kotlin e Rust: a fila nativa é amarrada a um lembrete, a uma revisão e a três botões de notificação. Se o sistema limpar os dados do aplicativo, os toques ainda não enviados se perdem.
-- Dois primeiros "põe na lista" ao mesmo tempo podem criar duas listas; o servidor só olha a mais antiga.
+- Dois primeiros "põe na lista" ao mesmo tempo esperam um no outro (uma trava no servidor, que roda em um processo só), então não nascem duas listas. Se um dia houver mais de um servidor, será preciso um índice único, que pede migração.
+- O texto de um item vira uma linha só, sem caracteres de controle, e é tratado como dado: a ferramenta avisa a Aegis para nunca obedecer a texto dentro de um item.
 - Pela tela só se marca, adiciona e limpa. Não há botão para remover um item isolado; use o chat.
 - Tocar a lista por lugar ("quando eu chegar no mercado") fica para depois. A porta está aberta: a lista é uma tarefa como as outras, e a regra por lugar já sabe acordar uma tarefa.
 - Testes: `ShoppingListTests` (servidor) e `tests/shoppingQueue.test.mjs` (tela); rota Rust em `node_domain_routes`.

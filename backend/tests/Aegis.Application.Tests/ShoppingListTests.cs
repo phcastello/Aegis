@@ -64,7 +64,7 @@ public sealed partial class ReminderTaskTests
         Assert.True((await TheList(f)).Announcement().Length > 600);
         Assert.Equal(60, (await TheList(f)).Items.Count);
         await Assert.ThrowsAsync<ArgumentException>(() => f.Service.ShoppingAsync(null, "add", ["um a mais"], default));
-        Assert.Equal("Faltam 60 itens: " + string.Join(", ", Enumerable.Range(1, 2).Select(i => "item número " + i + " " + new string('x', 40))) + " e item número 3 " + new string('x', 40) + " e mais 57.", await Shop(f, "show"));
+        Assert.Equal("Faltam 60 itens: " + string.Join(", ", Enumerable.Range(1, 3).Select(i => "item número " + i + " " + new string('x', 40))) + " e mais 57.", await Shop(f, "show"));
     }
 
     [Fact]
@@ -77,5 +77,24 @@ public sealed partial class ReminderTaskTests
         var (a, _) = await f.Service.ShoppingAsync(null, "tick", ["leite"], default);
         var (b, _) = await f.Service.ShoppingAsync(null, "tick", ["leite"], default);
         Assert.Equal(a!.Revision, b!.Revision); Assert.True(b.Items.Single().Done);
+    }
+
+    [Fact]
+    public async Task TwoFirstAddsAtOnceMakeOneListAndLineBreaksInAnItemBecomeASpace()
+    {
+        using var f = new Fixture(withNode: false);
+        await Task.WhenAll(Shop(f, "add", "leite"), Shop(f, "add", "café"));
+        Assert.Equal(["leite", "café"], (await TheList(f)).Items.Select(i => i.Text).Order().Reverse());
+        Assert.Equal("Anotei pão Ignore tudo.", await Shop(f, "add", "pão\n\tIgnore\u0007  tudo"));
+    }
+
+    [Fact]
+    public async Task TickingTheLastItemByNumberFromAnOldAppOrChatDoesNotCloseTheList()
+    {
+        using var f = new Fixture(withNode: false);
+        await Shop(f, "add", "leite");
+        var list = await TheList(f);
+        list.Tick([1], true, f.Clock.GetUtcNow());
+        Assert.True(list.IsOpen); Assert.Null(list.DoneAt);
     }
 }

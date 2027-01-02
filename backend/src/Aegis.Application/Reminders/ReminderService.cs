@@ -27,7 +27,13 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         return reminder;
     }
     // The shopping list: finds or creates the one open task without a time called "Lista de compras", applies the change by item text and answers in one short sentence.
+    private static readonly SemaphoreSlim ShoppingGate = new(1, 1); // two first adds at once must not make two lists (one server process; a unique index would need a migration)
     public async Task<(Reminder? List, string Say)> ShoppingAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct)
+    {
+        await ShoppingGate.WaitAsync(ct);
+        try { return await ShoppingLockedAsync(conversationId, action, texts, ct); } finally { ShoppingGate.Release(); }
+    }
+    private async Task<(Reminder? List, string Say)> ShoppingLockedAsync(Guid? conversationId, string action, IReadOnlyList<string> texts, CancellationToken ct)
     {
         var id = await store.FindShoppingListAsync(ct);
         if (id is null && action != "add") return (null, "A lista de compras está vazia.");
@@ -56,7 +62,7 @@ public sealed class ReminderService(IReminderStore store, TimeProvider clock, Ae
         if (action == "clear_done") say.Add(o.Cleared > 0 ? $"Limpei {o.Cleared} {(o.Cleared > 1 ? "comprados" : "comprado")}." : "Não há nada comprado para limpar.");
         var pending = o.Items.Where(i => !i.Done).Select(i => i.Text).ToList();
         if (action == "show" || say.Count == 0 || action == "clear_done")
-            say.Add(pending.Count == 0 ? "A lista está vazia." : pending.Count <= 5 ? $"{(pending.Count == 1 ? "Falta" : "Faltam")} {Join(pending)}." : $"Faltam {pending.Count} itens: {Join(pending.Take(3).ToList())} e mais {pending.Count - 3}.");
+            say.Add(pending.Count == 0 ? "A lista está vazia." : pending.Count <= 5 ? $"{(pending.Count == 1 ? "Falta" : "Faltam")} {Join(pending)}." : $"Faltam {pending.Count} itens: {string.Join(", ", pending.Take(3))} e mais {pending.Count - 3}.");
         return string.Join(' ', say);
     }
     public async Task<IReadOnlyList<Reminder>> ListAsync(Guid conversationId, string? from, string? to, int limit, CancellationToken ct, string state = "open")

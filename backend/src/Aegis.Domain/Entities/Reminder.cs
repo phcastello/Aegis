@@ -106,7 +106,7 @@ public sealed class Reminder : AuditableEntity
         RequireOpen();
         var items = Items.ToList();
         var o = new ShoppingOutcome();
-        var asked = ReminderItems.Validate(texts, ReminderItems.MaxShoppingItems);
+        var asked = ReminderItems.Validate(texts.Select(ReminderItems.Clean), ReminderItems.MaxShoppingItems);
         if (action is not ("add" or "remove" or "tick" or "untick" or "show" or "clear_done")) throw new ArgumentException("Ação da lista inválida.");
         if (action is not ("show" or "clear_done") && asked.Count == 0) throw new ArgumentException("Informe os itens.");
         foreach (var t in asked)
