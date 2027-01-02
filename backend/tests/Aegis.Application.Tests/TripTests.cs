@@ -477,7 +477,9 @@ public sealed class TripPostgresTests
             await using var worker = CreateDb(schema);
             await new TripStore(worker, new ReminderStore(worker), clock).CloseDueNoticesAsync(default);
             Assert.DoesNotContain(await worker.Reminders.ToListAsync(), r => r.IsOpen);
-            Assert.Equal(1, await worker.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM pg_indexes WHERE schemaname = {0} AND indexname = 'IX_trip_items_CloseNoticesAt' AND indexdef LIKE '%WHERE%'", schema).SingleAsync());
+            // Not pg_indexes: it opens every index of the database, and the other tests drop theirs meanwhile.
+            Assert.Equal(1, await worker.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM pg_index WHERE indexrelid = to_regclass({0}) AND indpred IS NOT NULL",
+                "\"" + schema + "\".\"IX_trip_items_CloseNoticesAt\"").SingleAsync());
         }
         finally { await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
     }
