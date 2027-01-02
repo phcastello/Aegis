@@ -176,8 +176,8 @@ public sealed class ReminderCompletionPostgresTests
             var list = new ReminderSeriesListTool(service); var change = new ReminderSeriesChangeTool(service);
             var pageOne = await list.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { }), context); Assert.True(pageOne.Success);
             Assert.False(await store.WasObservedAsync(conversation.Id, last.Id, clock.GetUtcNow(), default));
-            var arguments = System.Text.Json.JsonSerializer.SerializeToElement(new { seriesId = last.Id, expectedRevision = 1, operation = "update", text = "Synthetic changed observed series" });
-            Assert.False((await change.ExecuteAsync(arguments, context)).Success);
+            var arguments = System.Text.Json.JsonSerializer.SerializeToElement(new { seriesIds = new[] { last.Id }, operation = "update", text = "Synthetic changed observed series" });
+            Assert.False(System.Text.Json.JsonDocument.Parse((await change.ExecuteAsync(arguments, context)).Content).RootElement.GetProperty("results")[0].GetProperty("applied").GetBoolean());
             var pageTwo = await list.ExecuteAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { offset = 100 }), context); Assert.True(pageTwo.Success);
             var payload = System.Text.Json.JsonDocument.Parse(pageTwo.Content).RootElement;
             Assert.Equal(last.Id, Assert.Single(payload.GetProperty("series").EnumerateArray()).GetProperty("seriesId").GetGuid());

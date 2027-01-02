@@ -26,7 +26,7 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 |---|---|---|
 | 1 | Feito, Vi e tarefa sem horário | Pronta, neste registro |
 | 2 | Insistência do urgente e volta única do comum | Pronta, neste registro |
-| 3 | Adiar do seu jeito e mudar vários | Depois |
+| 3 | Adiar do seu jeito e mudar vários | Pronta, neste registro |
 | 4 | Vários itens em um lembrete | Depois |
 | 5 | Repetição anual e vários horários | Depois |
 | 6 | Lugar com tempo e adiar para um lugar | Depois |
@@ -111,6 +111,23 @@ O que você não responde volta, e só o que não pode esperar insiste.
 - **Série**: quando o aviso de hoje toca pela primeira vez, o de ontem que ficou sem resposta sai da barra e vai para o histórico como "Sem resposta". Isso só acontece quando o de hoje **toca**, não quando é criado. Ocorrência adiada que ainda não tocou fica como está.
 
 Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma notificação nova no lugar da anterior, com OK e Adiar 10 min.
+
+## Entrega 3: adiar do seu jeito e mudar vários
+
+- **Adiar na tela** abre um menu, com o dia e a hora de cada opção: **10 min**, **1 hora**, **Hoje à noite** (20h; some depois das 20h), **Amanhã** (9h) e **Escolher hora**. Vale para o que tocou e para o que você só viu. O botão da notificação continua sendo **Adiar 10 min**.
+- **Selecionar** põe uma caixa em cada tarefa aberta e uma barra com **Feito**, **Adiar** e **Cancelar** (este pede uma confirmação). A tela repete o pedido para cada tarefa e diz o resultado: "3 mudaram. 1 não mudou." Uma falha não desfaz as outras.
+- **Por voz**: "adia pra hoje à noite" vira `reminder_action` com `snooze` e `until`; "adia pra amanhã" também. O `snooze` leva exatamente um entre `minutes` (1 a 1440) e `until` (horário com fuso, no futuro, até 366 dias). "Hoje à noite" é 20h e "amanhã" é 9h; se as 20h já passaram, a Aegis pergunta. Até 20 tarefas por vez; a resposta diz quais mudaram e quais não.
+- **Séries**: `reminder_series_change` recebe `seriesIds` (1 a 20) e usa a revisão atual, sem `expectedRevision`. `update` vale para uma série só.
+- **Servidor**: `POST /api/nodes/reminders/{id}/actions` aceita `until` no adiar. Com `until`, `snoozeMinutes` é ignorado. A rota da notificação (com token) não aceita `until`. O adiar com `until` abre ciclo novo, como qualquer adiamento.
+- **Sem internet**, só o adiar de 10 minutos fica guardado no aparelho. Adiar para um horário escolhido pede conexão: "Sem conexão. Tente de novo quando a internet voltar."
+- **Ainda não existe** (entrega 6): "Quando eu chegar em…" no menu e `place` no adiar.
+
+## Como foi verificado (entrega 3)
+
+- Servidor: `until` em linha que tocou e em linha vista; `until` ignora `snoozeMinutes` e só vale com `snooze`; limites (agora, 1 segundo, 366 dias, 366 dias e 1 segundo); exatamente um entre `minutes` e `until`; 20 selecionados com um inválido dão 19 mudanças e a falha dita; `seriesIds` com um id desconhecido; `update` em duas séries recusado; o zero não contorna a revisão da rota. A prova em PostgreSQL descartável do chat de séries foi ajustada ao contrato novo.
+- Tela: teste de navegador na janela de configurações real, com o relógio em 19:59 e 20:01 (as opções do menu), o horário que vai ao servidor, o lote com uma falha, o lote de adiar e o cancelamento com confirmação. Capturas escuras em 360, 390 e 1280 px.
+- Rust: o adiar com `until` não entra na fila sem internet.
+- **Não verificado**: se o modelo escolhe `until` certo para "hoje à noite" e "amanhã" (exige chamadas pagas). `scripts/eval_completion_intent.py` ainda usa o contrato antigo de `reminder_series_change`; não foi rodado nem atualizado, porque roda com modelo pago.
 
 ## Como foi verificado (entrega 2)
 

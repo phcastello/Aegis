@@ -39,6 +39,7 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
     {
         // Revision 0 is only sent by the chat tool, which answers about the row as it is now.
         if (request.ExpectedRevision == 0) request = request with { ExpectedRevision = reminder.Revision, Generation = reminder.Generation };
+        if (request.Until is { } asked && (asked <= clock.GetUtcNow() || asked > clock.GetUtcNow().AddDays(366))) throw new ArgumentException("Horário de adiamento inválido.");
         var old = await db.Set<ReminderActionReceipt>().AsNoTracking().SingleOrDefaultAsync(a => a.Id == request.ActionId, ct);
         if (old is not null)
         {
@@ -58,7 +59,7 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
                 case "acknowledge": reminder.Acknowledge(now); break;
                 case "done": reminder.Done(now); break;
                 case "reopen": reminder.Reopen(now); break;
-                default: reminder.Snooze(now, request.SnoozeMinutes); break;
+                default: if (request.Until is { } until) reminder.SnoozeTo(now, until); else reminder.Snooze(now, request.SnoozeMinutes); break;
             }
             // Copies are withdrawn by the native reconciliation worker; offline Nodes remain pending.
         }

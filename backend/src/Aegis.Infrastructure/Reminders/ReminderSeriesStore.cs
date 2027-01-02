@@ -37,7 +37,7 @@ public sealed class ReminderSeriesStore(AegisDbContext db, TimeProvider clock) :
     public async Task<ReminderSeries> ChangeAsync(Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, bool? urgent = null)
     {
         await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
-        var series = await LoadLocked(id, ct); series.CheckRevision(revision); var now = clock.GetUtcNow();
+        var series = await LoadLocked(id, ct); if (revision == 0) revision = series.Revision; series.CheckRevision(revision); var now = clock.GetUtcNow();
         var future = await db.Reminders.Where(r => r.SeriesId == id &&
             (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Paused) && r.TriggeredAt == null)
             .OrderBy(r => r.DueAtUtc).ThenBy(r => r.Id).ToListAsync(ct);

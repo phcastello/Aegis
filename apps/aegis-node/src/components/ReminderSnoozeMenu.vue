@@ -1,0 +1,28 @@
+<!-- Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved. -->
+
+<script setup lang="ts">
+import { ref } from 'vue';
+import { snoozeOptions, type SnoozeOption } from '../services/reminderSnooze';
+import { dateLabel, localInput } from '../services/domains';
+defineProps<{ disabled?: boolean }>();
+const emit = defineEmits<{ pick: [option: Pick<SnoozeOption, 'minutes' | 'when'>] }>();
+// The menu is created when it opens, so "hoje à noite" is judged at that moment.
+const options = snoozeOptions(new Date());
+const picking = ref(false); const chosen = ref('');
+const min = localInput(new Date(Date.now() + 60000).toISOString()); const max = localInput(new Date(Date.now() + 365 * 86400000).toISOString());
+function choose() { const when = new Date(chosen.value); if (chosen.value && when.getTime() > Date.now()) emit('pick', { when }); }
+</script>
+<template>
+  <div class="reminder-snooze" role="group" aria-label="Adiar para">
+    <button v-for="option in options" :key="option.key" type="button" :disabled="disabled" @click="emit('pick', option)"><span>{{ option.label }}</span><small>{{ dateLabel(option.when.toISOString()) }}</small></button>
+    <button type="button" :aria-expanded="picking ? 'true' : 'false'" @click="picking = !picking"><span>Escolher hora</span></button>
+    <form v-if="picking" class="reminder-snooze-pick" @submit.prevent="choose"><label>Adiar até<input v-model="chosen" type="datetime-local" required :min="min" :max="max" /></label><button type="submit" class="settings-primary" :disabled="disabled">Adiar</button></form>
+  </div>
+</template>
+<style scoped>
+.reminder-snooze { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.reminder-snooze > button { flex-direction: column; gap: 0; min-width: 96px; }
+.reminder-snooze small { color: var(--muted); font-size: .75rem; }
+.reminder-snooze-pick { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.reminder-snooze-pick label { flex: 1 1 200px; min-width: 0; }
+</style>

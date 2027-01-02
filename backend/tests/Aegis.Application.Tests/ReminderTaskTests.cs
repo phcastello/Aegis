@@ -16,7 +16,7 @@ using Xunit;
 namespace Aegis.Application.Tests;
 
 // v0.11.0 delivery 1: "Feito" (done) and "Vi" (seen) are different, and a task may have no time.
-public sealed class ReminderTaskTests
+public sealed partial class ReminderTaskTests
 {
     private static ReminderActionRequest Ask(Reminder r, string action, int? revision = null, int? generation = null, int minutes = 10) =>
         new(Guid.NewGuid(), revision ?? r.Revision, generation ?? r.Generation, action, minutes);

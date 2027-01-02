@@ -32,7 +32,10 @@ public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderS
         if (conversationId is { } cid) await store.RememberAsync(cid, page.Series, clock.GetUtcNow(), ct);
         return page;
     }
-    public async Task<ReminderSeries> ChangeAsync(Guid? conversationId, Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, bool? urgent = null)
+    // The wire always carries the revision the client saw; 0 (the chat tool, which never sees revisions) means the row as it is.
+    public Task<ReminderSeries> ChangeAsync(Guid? conversationId, Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, bool? urgent = null)
+        => revision < 1 ? throw new ArgumentException("Revisão inválida.") : ChangeCurrentAsync(conversationId, id, revision, operation, text, rule, policy, ct, urgent);
+    public async Task<ReminderSeries> ChangeCurrentAsync(Guid? conversationId, Guid id, int revision, string operation, string? text, ReminderRecurrenceRule? rule, string? policy, CancellationToken ct, bool? urgent = null)
     {
         if (conversationId is { } cid && !await store.WasObservedAsync(cid, id, clock.GetUtcNow(), ct))
             throw new ReminderException("invalid_tool_arguments", "Referência de série não observada; consulte reminder_series_list e esclareça alvos ambíguos.");
@@ -45,7 +48,7 @@ public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderS
     public static object PageView(ReminderSeriesPage page) => new { series = page.Series.Select(s => View(s, page.NextDueAt.TryGetValue(s.Id, out var due) ? due : null)), page.HasMore, page.NextOffset };
 }
 
-public sealed record ReminderActionRequest(Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10);
+public sealed record ReminderActionRequest(Guid ActionId, int ExpectedRevision, int Generation, string Action, int SnoozeMinutes = 10, DateTimeOffset? Until = null);
 public sealed record ReminderActionResult(bool Applied, bool Replayed, bool Conflict, object Reminder);
 public interface IReminderActionStore { Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct); }
 public interface IReminderActionTokens
@@ -58,14 +61,14 @@ public sealed class ReminderActionService(IReminderActionStore store)
 {
     public Task<ReminderActionResult> ApplyAsync(Guid reminderId, ReminderActionRequest request, CancellationToken ct)
     {
-        if (request.ActionId == Guid.Empty || request.ExpectedRevision < 1 || request.Generation < 1 || request.Action is not ("acknowledge" or "snooze" or "done" or "reopen") || request.SnoozeMinutes is < 1 or > 1440)
+        if (request.ActionId == Guid.Empty || request.ExpectedRevision < 1 || request.Generation < 1 || request.Action is not ("acknowledge" or "snooze" or "done" or "reopen") || request.SnoozeMinutes is < 1 or > 1440 || (request.Until is not null && request.Action != "snooze"))
             throw new ArgumentException("Ação de lembrete inválida.");
         return store.ApplyAsync(reminderId, request, ct);
     }
     // The chat never sees revisions: the store reads the row as it is, under the lock (revision 0 cannot come from the wire).
-    public Task<ReminderActionResult> ApplyCurrentAsync(Guid reminderId, string action, int minutes, CancellationToken ct)
+    public Task<ReminderActionResult> ApplyCurrentAsync(Guid reminderId, string action, int minutes, CancellationToken ct, DateTimeOffset? until = null)
     {
-        if (action is not ("acknowledge" or "snooze" or "done" or "reopen") || minutes is < 1 or > 1440) throw new ArgumentException("Ação de lembrete inválida.");
-        return store.ApplyAsync(reminderId, new(Guid.NewGuid(), 0, 0, action, minutes), ct);
+        if (action is not ("acknowledge" or "snooze" or "done" or "reopen") || minutes is < 1 or > 1440 || (until is not null && action != "snooze")) throw new ArgumentException("Ação de lembrete inválida.");
+        return store.ApplyAsync(reminderId, new(Guid.NewGuid(), 0, 0, action, minutes, until), ct);
     }
 }

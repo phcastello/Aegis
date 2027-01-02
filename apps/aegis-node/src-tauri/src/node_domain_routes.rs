@@ -59,7 +59,8 @@ fn reminder_list_path(payload: &Value) -> Result<String, String> {
 pub(crate) fn answer_waits_offline(body: &Value) -> bool {
     match body["action"].as_str() {
         Some("done" | "acknowledge") => true,
-        Some("snooze") => body.get("snoozeMinutes").and_then(Value::as_u64).unwrap_or(10) == 10,
+        // A chosen moment ("until") is not the ten-minute button: it needs the server now.
+        Some("snooze") => body.get("until").is_none() && body.get("snoozeMinutes").and_then(Value::as_u64).unwrap_or(10) == 10,
         _ => false,
     }
 }
@@ -302,6 +303,8 @@ mod tests {
         for refused in [
             json!({"action":"reopen"}),
             json!({"action":"snooze","snoozeMinutes":30}),
+            json!({"action":"snooze","until":"2027-01-02T20:00:00-03:00"}),
+            json!({"action":"snooze","snoozeMinutes":10,"until":"2027-01-02T20:00:00-03:00"}),
             json!({"action":"wait"}),
             json!({}),
         ] {

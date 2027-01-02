@@ -35,6 +35,7 @@ window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
   if (command === 'node_reminders') {
     if (args.operation === 'list') return structuredClone({ reminders: rows, series: [{ seriesId: 'daily', text: 'Tomar vitamina', status: 'active', revision: 1, timeZoneId: 'UTC', deliveryPolicy: 'allEligible', rule: { frequency: 'daily', interval: 1, localTime: '08:00', startDate: '2026-12-01' }, nextDueAt: '2027-01-03T08:00:00Z' }], hasMore: false, deliveries: [] });
     if (args.operation === 'action' && window.__offline) return { pending: true, applied: false };
+    if (args.operation === 'action' && args.id === 'silent') return { applied: false, conflict: true };
     return { applied: true, conflict: false };
   }
   if (command === 'node_notification_settings') return { granted: true, pushConfigured: true, autostart: false, pendingActions: 0, failedActions: 0, actionDiagnostics: [], actionSyncState: 'idle' };
@@ -59,9 +60,10 @@ try {
   await server.listen(); const address = server.httpServer.address();
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, headless: true });
   const shots = process.env.AEGIS_SHOTS; if (shots) mkdirSync(shots, { recursive: true });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, timezoneId: 'America/Sao_Paulo' });
   await context.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
-  const page = await context.newPage(); page.setDefaultTimeout(10000); page.on('pageerror', error => pageErrors.push(error.message));
+  const page = await context.newPage(); await page.clock.setFixedTime(new Date('2027-01-02T22:59:00Z')); // 19:59 in Sao Paulo
+   page.setDefaultTimeout(10000); page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(`http://127.0.0.1:${address.port}/__tasks__`); await page.waitForFunction(() => window.__mounted);
   await page.getByText('Tirar a cerveja do freezer', { exact: true }).waitFor();
   const calls = () => page.evaluate(() => window.__calls.filter(call => call.command === 'node_reminders'));
@@ -89,15 +91,15 @@ try {
 
   // Buttons: Feito on every open task, Vi only while it rings, Adiar on rang and seen, never Vi on a seen one.
   const has = async (id, name) => await page.locator('#reminder-' + id).getByRole('button', { name, exact: true }).count();
-  assert.deepEqual([await has('rang', 'Feito'), await has('rang', 'Vi'), await has('rang', 'Adiar 10 min')], [1, 1, 1]);
-  assert.deepEqual([await has('seen', 'Feito'), await has('seen', 'Vi'), await has('seen', 'Adiar 10 min')], [1, 0, 1]);
-  assert.deepEqual([await has('none', 'Feito'), await has('none', 'Vi'), await has('none', 'Adiar 10 min')], [1, 0, 0]);
+  assert.deepEqual([await has('rang', 'Feito'), await has('rang', 'Vi'), await has('rang', 'Adiar')], [1, 1, 1]);
+  assert.deepEqual([await has('seen', 'Feito'), await has('seen', 'Vi'), await has('seen', 'Adiar')], [1, 0, 1]);
+  assert.deepEqual([await has('none', 'Feito'), await has('none', 'Vi'), await has('none', 'Adiar')], [1, 0, 0]);
   assert.equal(await has('next', 'Feito'), 1);
 
   // Feito is a visible word and every control on the row is at least 44 px; Vi, Adiar and Editar stay icons with name and title.
   for (const id of ['rang', 'seen', 'none', 'next']) { const feito = page.locator('#reminder-' + id).getByRole('button', { name: 'Feito', exact: true }); assert.equal((await feito.innerText()).trim(), 'Feito'); assert.ok((await feito.boundingBox()).height >= 44); }
   const icons = page.locator('#reminder-rang .reminder-actions .settings-icon-button');
-  assert.deepEqual(await icons.evaluateAll(nodes => nodes.map(node => [node.getAttribute('aria-label'), node.getAttribute('title'), Math.round(node.getBoundingClientRect().width), Math.round(node.getBoundingClientRect().height)])), [['Vi', 'Vi', 44, 44], ['Adiar 10 min', 'Adiar 10 min', 44, 44], ['Editar ocorrência', 'Editar ocorrência', 44, 44]]);
+  assert.deepEqual(await icons.evaluateAll(nodes => nodes.map(node => [node.getAttribute('aria-label'), node.getAttribute('title'), Math.round(node.getBoundingClientRect().width), Math.round(node.getBoundingClientRect().height)])), [['Vi', 'Vi', 44, 44], ['Adiar', 'Adiar', 44, 44], ['Editar ocorrência', 'Editar ocorrência', 44, 44]]);
   const svg = selector => page.locator(selector).first().evaluate(node => node.outerHTML);
   assert.notEqual(await svg('#reminder-seen .reminder-head svg'), await svg('#reminder-seen .reminder-done svg'), 'a seen row does not wear the check of done');
   assert.equal(await svg('#reminder-seen .reminder-head svg'), await svg('#reminder-rang [aria-label="Vi"] svg'), 'a seen row wears the eye of Vi');
@@ -110,9 +112,58 @@ try {
   await page.locator('#reminder-rang').getByRole('button', { name: 'Vi', exact: true }).click();
   await page.locator('.settings-status').filter({ hasText: 'Vista. O aviso ficou quieto' }).waitFor();
   action = await lastAction(); assert.equal(action.payload.action, 'acknowledge');
-  await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar 10 min', exact: true }).click();
+  // Adiar opens a menu with the day and hour of each option. At 19:59 "Hoje à noite" (20:00) is offered; at 20:01 it is gone.
+  const menu = id => page.locator('#reminder-' + id + ' .reminder-snooze');
+  await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
+  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Hoje à noite', 'Amanhã', 'Escolher hora']);
+  assert.deepEqual(await menu('seen').locator('small').allInnerTexts(), ['02/01/2027, 20:09', '02/01/2027, 20:59', '02/01/2027, 20:00', '03/01/2027, 09:00']);
+  await menu('seen').getByRole('button', { name: /^10 min/ }).click();
   await page.locator('.settings-status').filter({ hasText: 'foi adiada' }).waitFor();
-  action = await lastAction(); assert.deepEqual([action.payload.action, action.payload.snoozeMinutes], ['snooze', 10]);
+  action = await lastAction(); assert.deepEqual([action.payload.action, action.payload.snoozeMinutes, 'until' in action.payload], ['snooze', 10, false]);
+  await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await menu('seen').getByRole('button', { name: /^Hoje à noite/ }).click();
+  await page.locator('.settings-status').filter({ hasText: 'foi adiada' }).waitFor();
+  action = await lastAction(); assert.deepEqual([action.id, action.payload.action, action.payload.until, 'snoozeMinutes' in action.payload], ['seen', 'snooze', '2027-01-02T23:00:00.000Z', false]);
+  await page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await menu('rang').getByRole('button', { name: /^Amanhã/ }).click();
+  await page.locator('.settings-status').filter({ hasText: 'foi adiada' }).waitFor();
+  action = await lastAction(); assert.deepEqual([action.id, action.payload.until], ['rang', '2027-01-03T12:00:00.000Z']);
+  await page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await menu('rang').getByRole('button', { name: 'Escolher hora' }).click();
+  await menu('rang').getByLabel('Adiar até').fill('2027-01-05T10:30');
+  await menu('rang').locator('form').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await page.locator('.settings-status').filter({ hasText: 'foi adiada' }).waitFor();
+  action = await lastAction(); assert.equal(action.payload.until, '2027-01-05T13:30:00.000Z');
+  await page.clock.setFixedTime(new Date('2027-01-02T23:01:00Z'));
+  await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
+  assert.deepEqual(await menu('seen').locator('button > span').allInnerTexts(), ['10 min', '1 hora', 'Amanhã', 'Escolher hora']);
+  await page.locator('#reminder-seen').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await page.clock.setFixedTime(new Date('2027-01-02T22:59:00Z'));
+
+  // Selecionar: one request per task, a failure is counted and does not undo the others.
+  await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
+  assert.equal(await page.locator('#reminder-rang').getByRole('button', { name: 'Feito', exact: true }).count(), 0, 'row buttons give way to the checkbox');
+  for (const id of ['rang', 'loud', 'silent', 'none']) await page.locator('#reminder-' + id).getByLabel(/^Selecionar /).check();
+  assert.match(await page.locator('.reminder-selection strong').innerText(), /^4 selecionadas$/);
+  const before = (await calls()).filter(call => call.args.operation === 'action').length;
+  await page.locator('.reminder-selection').getByRole('button', { name: 'Feito', exact: true }).click();
+  await page.locator('.settings-status').filter({ hasText: '3 mudaram. 1 não mudou.' }).waitFor();
+  const batch = (await calls()).filter(call => call.args.operation === 'action').slice(before);
+  assert.deepEqual(batch.map(call => [call.args.id, call.args.payload.action]), [['rang', 'done'], ['loud', 'done'], ['silent', 'done'], ['none', 'done']]);
+  assert.equal(await page.locator('.reminder-selection').count(), 0, 'Selecionar closes after the batch');
+  await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
+  await page.locator('#reminder-rang').getByLabel(/^Selecionar /).check(); await page.locator('#reminder-loud').getByLabel(/^Selecionar /).check();
+  await page.locator('.reminder-selection').getByRole('button', { name: 'Adiar', exact: true }).click();
+  await page.locator('.reminder-selection .reminder-snooze').getByRole('button', { name: /^Amanhã/ }).click();
+  await page.locator('.settings-status').filter({ hasText: '2 mudaram.' }).waitFor();
+  assert.deepEqual((await calls()).filter(call => call.args.operation === 'action').slice(-2).map(call => call.args.payload.until), ['2027-01-03T12:00:00.000Z', '2027-01-03T12:00:00.000Z']);
+  await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
+  await page.locator('#reminder-rang').getByLabel(/^Selecionar /).check();
+  await page.locator('.reminder-selection').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  assert.equal(await page.getByRole('alertdialog').innerText().then(text => text.includes('Cancelar 1 tarefa?')), true);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancelar tarefas' }).click();
+  await page.locator('.settings-status').filter({ hasText: '1 mudou.' }).waitFor();
+  assert.equal((await calls()).filter(call => call.args.operation === 'cancel').at(-1).args.id, 'rang');
   await page.evaluate(() => { window.__offline = true; });
   await page.locator('#reminder-none').getByRole('button', { name: 'Feito', exact: true }).click();
   await page.locator('.settings-status').filter({ hasText: 'Resposta salva neste dispositivo' }).waitFor();
@@ -150,6 +201,11 @@ try {
     await page.setViewportSize({ width, height });
     await page.locator('.settings-content').evaluate(node => { node.scrollTop = 0; }); await page.screenshot({ path: join(shots, name + '-lista.png') });
     await page.locator('.settings-content').evaluate(node => { node.scrollTop = node.scrollHeight; }); await page.screenshot({ path: join(shots, name + '-lista-fim.png') });
+    await page.locator('.settings-content').evaluate(node => { node.scrollTop = 0; });
+    const adiar = page.locator('#reminder-rang').getByRole('button', { name: 'Adiar', exact: true }); await adiar.click(); await page.screenshot({ path: join(shots, name + '-adiar.png') }); await adiar.click();
+    await page.getByRole('button', { name: 'Selecionar', exact: true }).click();
+    for (const id of ['rang', 'loud']) await page.locator('#reminder-' + id).getByLabel(/^Selecionar /).check();
+    await page.screenshot({ path: join(shots, name + '-selecionar.png') }); await page.getByRole('button', { name: 'Sair de Selecionar' }).click();
   }
   // Four controls fit in a row at 360 px without overflowing the card.
   await page.setViewportSize({ width: 360, height: 800 });

@@ -7,6 +7,8 @@ import { nodeServices, notificationServices, type NotificationSettings, type Nod
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 import { useForegroundReload } from '../composables/useForegroundReload';
 import ReminderActionSync from './ReminderActionSync.vue';
+import ReminderSnoozeMenu from './ReminderSnoozeMenu.vue';
+import { snoozePayload, changeSummary, type SnoozeOption } from '../services/reminderSnooze';
 import { mergeActionSettings } from '../services/reminderActions';
 import { placeAreaLabel, proximityLabel } from '../services/monitoringEnvelope';
 import type { Platform } from '../services/runtime';
@@ -71,6 +73,29 @@ const moreKeys = reactive(new Set<string>());
 function moreOpen(key: string) { return moreKeys.has(key); }
 function toggleMore(key: string) { if (moreKeys.has(key)) moreKeys.delete(key); else moreKeys.add(key); }
 function moreLabel(key: string, text: string) { return `${moreOpen(key) ? 'Ocultar' : 'Mostrar'} opções de ${text}`; }
+// Adiar menu (one open at a time: a row id or 'selection') and the Selecionar mode.
+const snoozeOpen = ref<string | null>(null); const selecting = ref(false); const selected = reactive(new Set<string>()); const confirmCancel = ref(false);
+function toggleSnooze(key: string) { snoozeOpen.value = snoozeOpen.value === key ? null : key; }
+function snoozeRow(item: Reminder, option: Pick<SnoozeOption, 'minutes' | 'when'>) { snoozeOpen.value = null; void action(item, 'snooze', snoozePayload(option)); }
+function toggleSelecting() { selecting.value = !selecting.value; selected.clear(); confirmCancel.value = false; snoozeOpen.value = null; }
+function toggleSelected(id: string, on: boolean) { if (on) selected.add(id); else selected.delete(id); }
+const selectedItems = computed(() => reminders.value.filter(item => selected.has(item.reminderId) && editable(item)));
+// One request per task, like the voice tool: a failure is counted and never undoes the others.
+async function applyToSelected(kind: 'done' | 'snooze' | 'cancel', option?: Pick<SnoozeOption, 'minutes' | 'when'>) {
+  const items = selectedItems.value; if (!items.length) return;
+  await operation(async () => {
+    let changed = 0;
+    for (const item of items) {
+      try {
+        if (kind === 'cancel') { await remindersApi('cancel', { expectedRevision: item.revision }, item.reminderId); changed++; continue; }
+        const result = await sendAction(item, kind, kind === 'snooze' ? snoozePayload(option!) : {});
+        if (result.applied || result.pending) changed++;
+      } catch { /* counted as not changed */ }
+    }
+    selected.clear(); selecting.value = false; confirmCancel.value = false; snoozeOpen.value = null;
+    notice.value = changeSummary(changed, items.length - changed);
+  });
+}
 function collection<T>(value: T[] | Record<string, T[]>, key: string): T[] { return Array.isArray(value) ? value : value[key] ?? []; }
 function mergeRows<T>(existing:T[],incoming:T[],key:(item:T)=>string):T[] { return [...new Map([...existing,...incoming].map(item=>[key(item),item])).values()]; }
 function withNextOccurrence(items:ReminderSeries[]):ReminderSeries[] { return items.map(item=>({...item,nextDueAt:item.nextDueAt ?? reminders.value.find(reminder=>reminder.seriesId===item.seriesId && !reminder.acknowledgedAt && reminder.status.toLowerCase()==='scheduled')?.dueAt ?? null})); }
@@ -129,6 +154,7 @@ function flushFocusReload() { if(!focusReloadPending || busy.value || editor.val
 watch(() => props.focusedReminderId, () => { focusReloadPending=true;flushFocusReload(); });
 watch([busy,editor],flushFocusReload);
 function openEditor(kind: 'one' | 'series' | 'geographic') {
+  selecting.value = false; selected.clear(); snoozeOpen.value = null;
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   returnScroll = []; for (let element = returnFocus?.parentElement; element; element = element.parentElement) { if (element.scrollHeight > element.clientHeight) returnScroll.push({ element, top: element.scrollTop, left: element.scrollLeft }); }
   editingReminder.value = null; editingSeries.value = null; editingGeofence.value = null;
@@ -174,9 +200,10 @@ async function submit() {
   },undefined,'preserve','editor');
   if (!editor.value) { await finishEditor(); await revealFeedback(); }
 }
-async function action(item: Reminder, action: 'done' | 'acknowledge' | 'snooze' | 'reopen') {
+function sendAction(item: Reminder, action: string, extra: object = {}) { return remindersApi<{applied:boolean; conflict:boolean;pending?:boolean}>('action', { actionId: crypto.randomUUID(), expectedRevision: item.revision, generation: item.generation, action, ...extra }, item.reminderId); }
+async function action(item: Reminder, action: 'done' | 'acknowledge' | 'snooze' | 'reopen', extra: object = { snoozeMinutes: 10 }) {
   await operation(async () => {
-    const result = await remindersApi<{applied:boolean; conflict:boolean;pending?:boolean}>('action', { actionId: crypto.randomUUID(), expectedRevision: item.revision, generation: item.generation, action, ...(action === 'snooze' ? { snoozeMinutes: 10 } : {}) }, item.reminderId);
+    const result = await sendAction(item, action, action === 'snooze' ? extra : {});
     if (result.pending) { notice.value = action === 'snooze' ? 'Adiamento salvo neste dispositivo e aguardando conexão. Ainda não há confirmação do servidor nem garantia de aviso pontual offline.' : 'Resposta salva neste dispositivo e aguardando confirmação do servidor.'; return false; }
     notice.value = !result.applied ? 'Esta tarefa mudou em outro dispositivo. Sua ação não foi aplicada. Confira o estado atualizado na lista.' : action === 'done' ? 'Feito. A tarefa foi fechada; a retirada das outras cópias depende de conexão.' : action === 'acknowledge' ? 'Vista. O aviso ficou quieto e a tarefa continua aberta.' : action === 'reopen' ? 'A tarefa voltou como vista, sem tocar.' : 'Esta ocorrência foi adiada. A agenda da série continua igual.';
   });
@@ -273,13 +300,20 @@ async function requestLocation(background: boolean) { await operation(async () =
     </form>
     <div v-show="!editor" class="reminder-list">
     <p v-if="busy && !loaded" class="settings-muted" role="status">Carregando lembretes…</p>
+    <div v-if="loaded && !editor && (selecting || activeReminders.some(editable))" class="settings-actions"><button type="button" :aria-pressed="selecting ? 'true' : 'false'" :disabled="busy" @click="toggleSelecting"><SettingsIcon name="check" />{{ selecting ? 'Sair de Selecionar' : 'Selecionar' }}</button></div>
+    <div v-if="selecting" class="settings-card reminder-selection" role="region" aria-label="Ações nas tarefas selecionadas"><strong>{{ selectedItems.length }} {{ selectedItems.length === 1 ? 'selecionada' : 'selecionadas' }}</strong>
+      <div class="settings-actions"><button type="button" class="settings-primary" :disabled="busy || !selectedItems.length" @click="applyToSelected('done')"><SettingsIcon name="check" />Feito</button><button type="button" :aria-expanded="snoozeOpen === 'selection' ? 'true' : 'false'" :disabled="busy || !selectedItems.length" @click="toggleSnooze('selection')"><SettingsIcon name="clock" />Adiar</button><button type="button" class="settings-danger" :disabled="busy || !selectedItems.length" @click="confirmCancel = true"><SettingsIcon name="x" />Cancelar</button></div>
+      <ReminderSnoozeMenu v-if="snoozeOpen === 'selection' && selectedItems.length" :disabled="busy" @pick="option => applyToSelected('snooze', option)" />
+      <div v-if="confirmCancel && selectedItems.length" class="editor-discard" role="alertdialog" aria-labelledby="selection-cancel-title"><h4 id="selection-cancel-title">Cancelar {{ selectedItems.length }} {{ selectedItems.length === 1 ? 'tarefa' : 'tarefas' }}?</h4><div class="settings-actions"><button type="button" @click="confirmCancel = false">Voltar</button><button type="button" class="settings-danger" :disabled="busy" @click="applyToSelected('cancel')">Cancelar tarefas</button></div></div>
+    </div>
     <div v-if="loaded && !editor" class="settings-group"><div class="settings-row"><span class="settings-row-icon"><SettingsIcon name="clock" /></span><div class="settings-row-text"><label class="settings-row-title" for="reminder-history">Mostrar histórico e cancelados</label></div><input id="reminder-history" v-model="showHistory" type="checkbox" class="settings-switch" /></div></div>
     <p v-if="hasMoreDeliveries" class="settings-muted" role="status">Parte dos detalhes de entrega não foi carregada. Isso não altera o estado dos lembretes.</p>
     <div v-if="loaded && !activeReminders.length && !activeSeries.length && !activeGeofences.length && !editor" class="settings-empty"><SettingsIcon name="bell" />Seus próximos lembretes aparecerão aqui. Crie um pela interface ou peça no chat.</div>
     <div v-for="group in reminderGroups" :key="group.key" class="settings-group" :data-section="group.key"><h3 class="settings-group-title">{{ group.title }}</h3>
     <article v-for="item in group.items" :key="item.reminderId" :id="`reminder-${item.reminderId}`" tabindex="-1" class="settings-card reminder-item">
       <div class="settings-row reminder-head"><span class="settings-row-icon"><SettingsIcon :name="['done', 'acknowledged'].includes(phaseOf(item)) ? 'check' : phaseOf(item) === 'seen' ? 'eye' : item.status.toLowerCase() === 'failed' ? 'alert' : item.seriesId ? 'repeat' : 'bell'" /></span><div class="settings-row-text"><h3 class="settings-row-title">{{ item.text }}</h3><span class="settings-row-subtitle">{{ dueLabel(item) }}</span><span><span class="settings-badge"><span class="settings-dot" :class="rowDot(item)" aria-hidden="true"></span>{{ rowLabel(item) }}</span><span v-if="item.urgent && ['rang', 'scheduled', 'untimed', 'failed'].includes(phaseOf(item))" class="settings-badge">Insiste</span></span><small v-if="item.status.toLowerCase() === 'failed'">A entrega não foi confirmada dentro do prazo. Confira as permissões e as rotas dos dispositivos.</small><small v-if="phaseOf(item) === 'rang' && item.returnAt">volta às {{ hourLabel(item.returnAt) }}</small><small v-if="phaseOf(item) === 'seen'">Vista em {{ dateLabel(item.seenAt ?? item.acknowledgedAt) }}.</small><small v-if="phaseOf(item) === 'done'">Feita em {{ dateLabel(item.doneAt) }}</small><small v-if="phaseOf(item) === 'acknowledged'">Reconhecido em {{ dateLabel(item.acknowledgedAt) }}</small></div><button v-if="moreAvailable(item)" type="button" class="settings-icon-button reminder-toggle" title="Mais opções" :aria-expanded="moreOpen(`occurrence:${item.reminderId}`) ? 'true' : 'false'" :aria-controls="`reminder-${item.reminderId}-more`" :aria-label="moreLabel(`occurrence:${item.reminderId}`, item.text)" @click="toggleMore(`occurrence:${item.reminderId}`)"><SettingsIcon name="chevron-down" /></button></div>
-      <div v-if="editable(item)" class="reminder-actions"><button type="button" class="settings-primary reminder-done" :disabled="busy" @click="action(item, 'done')"><SettingsIcon name="check" />Feito</button><button v-if="phaseOf(item) === 'rang'" type="button" class="settings-icon-button" aria-label="Vi" title="Vi" :disabled="busy" @click="action(item, 'acknowledge')"><SettingsIcon name="eye" /></button><button v-if="['rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Adiar 10 min" title="Adiar 10 min" :disabled="busy" @click="action(item, 'snooze')"><SettingsIcon name="clock" /></button><button v-if="phaseOf(item) === 'failed'" type="button" class="settings-icon-button" aria-label="Agendar novamente" title="Agendar novamente" :disabled="busy || editor !== null" @click="rescheduleReminder(item)"><SettingsIcon name="refresh" /></button><button v-if="['scheduled', 'untimed', 'rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Editar ocorrência" title="Editar ocorrência" :disabled="busy || editor !== null" @click="editReminder(item)"><SettingsIcon name="pencil" /></button></div><div v-else-if="phaseOf(item) === 'done'" class="reminder-actions"><button type="button" class="settings-icon-button" aria-label="Desfazer" title="Desfazer" :disabled="busy" @click="action(item, 'reopen')"><SettingsIcon name="refresh" /></button></div>
+      <div v-if="editable(item) && !selecting" class="reminder-actions"><button type="button" class="settings-primary reminder-done" :disabled="busy" @click="action(item, 'done')"><SettingsIcon name="check" />Feito</button><button v-if="phaseOf(item) === 'rang'" type="button" class="settings-icon-button" aria-label="Vi" title="Vi" :disabled="busy" @click="action(item, 'acknowledge')"><SettingsIcon name="eye" /></button><button v-if="['rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Adiar" title="Adiar" :aria-expanded="snoozeOpen === item.reminderId ? 'true' : 'false'" :disabled="busy" @click="toggleSnooze(item.reminderId)"><SettingsIcon name="clock" /></button><button v-if="phaseOf(item) === 'failed'" type="button" class="settings-icon-button" aria-label="Agendar novamente" title="Agendar novamente" :disabled="busy || editor !== null" @click="rescheduleReminder(item)"><SettingsIcon name="refresh" /></button><button v-if="['scheduled', 'untimed', 'rang', 'seen'].includes(phaseOf(item))" type="button" class="settings-icon-button" aria-label="Editar ocorrência" title="Editar ocorrência" :disabled="busy || editor !== null" @click="editReminder(item)"><SettingsIcon name="pencil" /></button></div><div v-else-if="editable(item)" class="reminder-actions"><label class="reminder-select"><input type="checkbox" :checked="selected.has(item.reminderId)" :aria-label="`Selecionar ${item.text}`" @change="toggleSelected(item.reminderId, ($event.target as HTMLInputElement).checked)" />Selecionar</label></div><div v-else-if="phaseOf(item) === 'done'" class="reminder-actions"><button type="button" class="settings-icon-button" aria-label="Desfazer" title="Desfazer" :disabled="busy" @click="action(item, 'reopen')"><SettingsIcon name="refresh" /></button></div>
+      <ReminderSnoozeMenu v-if="snoozeOpen === item.reminderId" :disabled="busy" @pick="option => snoozeRow(item, option)" />
       <p data-operation-feedback v-if="feedbackTarget === `reminder-${item.reminderId}` && notice" class="settings-status" role="status">{{ notice }}</p>
       <div v-if="moreAvailable(item)" v-show="moreOpen(`occurrence:${item.reminderId}`)" :id="`reminder-${item.reminderId}-more`" class="reminder-more"><div v-if="editable(item)" class="settings-actions"><button v-if="phaseOf(item) === 'failed'" type="button" :disabled="busy || editor !== null" @click="rescheduleReminder(item)"><SettingsIcon name="refresh" />Agendar novamente</button><button type="button" class="settings-danger" :disabled="busy" @click="operation(() => remindersApi('cancel', {expectedRevision:item.revision}, item.reminderId))"><SettingsIcon name="x" />Cancelar ocorrência</button></div><details v-if="deliveries.some(delivery => delivery.reminderId === item.reminderId)"><summary>Entregas por dispositivo</summary><ul class="delivery-list"><li v-for="(delivery,index) in deliveries.filter(delivery => delivery.reminderId === item.reminderId)" :key="index"><strong>{{ nodes.find(node => node.id === delivery.nodeId)?.name ?? 'Dispositivo removido' }}</strong><small>{{ delivery.generation !== item.generation ? 'Apresentação anterior · ' : '' }}{{ delivery.withdrawnAt ? 'Retirada confirmada' : delivery.postedAt ? 'Postagem informada pelo dispositivo' : delivery.status === 'accepted' ? 'Aceito pelo provedor; postagem não confirmada' : delivery.status === 'failed' ? 'Entrega falhou' : delivery.status === 'withdrawn' ? 'Encerrada' : 'Entrega pendente' }}</small><small v-if="delivery.providerAcceptedAt">Aceite do provedor: {{ dateLabel(delivery.providerAcceptedAt) }}</small><small v-if="delivery.postedAt">Postagem: {{ dateLabel(delivery.postedAt) }}</small></li></ul></details></div>
     </article>
@@ -327,6 +361,8 @@ async function requestLocation(background: boolean) { await operation(async () =
 .reminder-item > .reminder-head { align-items: flex-start; padding: 0; min-height: 0; }
 .reminder-head .settings-row-text > span:not(.settings-row-subtitle) { display: flex; margin-top: 4px; }
 .reminder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 10px; }
+.reminder-selection { position: sticky; top: 0; z-index: 2; margin-bottom: 12px; background: var(--surface, inherit); }
+.reminder-select { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .reminder-actions .reminder-done { margin-right: auto; }
 .reminder-actions .settings-icon-button { width: 44px; height: 44px; min-height: 44px; }
 .reminder-item > p { margin-top: 10px; }
