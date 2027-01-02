@@ -94,15 +94,25 @@ impl<H> Presentations<H> {
         }
         Ok(self.shown.remove(&id).map(|s| s.handle))
     }
+    /// Called once the notification is on screen, when a withdrawal or a newer copy may have
+    /// arrived meanwhile. `Err` hands the new copy back to be closed; `Ok` gives its serial and
+    /// any copy it displaced (two concurrent returns) to close.
     pub(crate) fn record(
         &mut self,
         id: uuid::Uuid,
         revision: u64,
         generation: u64,
         handle: H,
-    ) -> u64 {
+    ) -> Result<(u64, Option<H>), H> {
+        let newer = self
+            .shown
+            .get(&id)
+            .is_some_and(|s| (s.generation, s.revision) > (generation, revision));
+        if newer || self.withdrawn.get(&id).is_some_and(|g| *g >= generation) {
+            return Err(handle);
+        }
         self.serial += 1;
-        self.shown.insert(
+        let displaced = self.shown.insert(
             id,
             Shown {
                 serial: self.serial,
@@ -111,7 +121,7 @@ impl<H> Presentations<H> {
                 handle,
             },
         );
-        self.serial
+        Ok((self.serial, displaced.map(|s| s.handle)))
     }
     /// Only the copy that was answered or closed leaves; a newer one stays.
     pub(crate) fn release(&mut self, id: uuid::Uuid, serial: u64) {
@@ -202,7 +212,20 @@ async fn show_reminder(app: &AppHandle, command: &NotificationCommand) -> Notifi
         return NotificationResult::new(NotificationStatus::Failed);
     };
     let handle = Arc::new(handle);
-    let serial = presented().record(id, revision, generation, handle.clone());
+    let recorded = presented().record(id, revision, generation, handle.clone());
+    let serial = match recorded {
+        // Withdrawn or superseded while it was being shown.
+        Err(stale) => {
+            stale.close_async().await;
+            return NotificationResult::new(NotificationStatus::Expired);
+        }
+        Ok((serial, displaced)) => {
+            if let Some(old) = displaced {
+                old.close_async().await;
+            }
+            serial
+        }
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
@@ -517,10 +540,10 @@ mod tests {
     fn a_return_replaces_the_copy_and_only_the_replaced_copy_leaves() {
         let mut shown = Presentations::new();
         assert_eq!(shown.admit(id(), 1, 1), Ok(None));
-        let first = shown.record(id(), 1, 1, "first");
+        let (first, _) = shown.record(id(), 1, 1, "first").unwrap();
         // The return is a new generation: the old copy is handed back to be closed.
         assert_eq!(shown.admit(id(), 1, 2), Ok(Some("first")));
-        let second = shown.record(id(), 1, 2, "second");
+        let (second, _) = shown.record(id(), 1, 2, "second").unwrap();
         // The closing of the old copy must not take the new one with it.
         shown.release(id(), first);
         assert_eq!(shown.withdraw(id(), 2), Some("second"));
@@ -530,17 +553,44 @@ mod tests {
     #[test]
     fn withdrawal_closes_older_copies_and_blocks_late_ones() {
         let mut shown = Presentations::new();
-        shown.record(id(), 1, 2, "on screen");
+        shown.record(id(), 1, 2, "on screen").unwrap();
         assert_eq!(shown.withdraw(id(), 1), None, "an older generation leaves the newer copy");
         assert_eq!(shown.withdraw(id(), 2), Some("on screen"));
         assert_eq!(shown.admit(id(), 1, 2), Err(()), "a late copy of a withdrawn generation");
         assert_eq!(shown.admit(id(), 1, 3), Ok(None), "a newer generation shows again");
     }
 
+
+    #[test]
+    fn a_withdrawal_that_arrives_while_showing_closes_the_fresh_copy() {
+        let mut shown = Presentations::new();
+        assert_eq!(shown.admit(id(), 1, 2), Ok(None));
+        // The withdrawal finds nothing on screen yet.
+        assert_eq!(shown.withdraw(id(), 2), None);
+        assert_eq!(shown.record(id(), 1, 2, "late"), Err("late"));
+        assert_eq!(shown.admit(id(), 1, 2), Err(()));
+    }
+
+    #[test]
+    fn two_concurrent_returns_leave_one_copy() {
+        let mut shown = Presentations::new();
+        assert_eq!(shown.admit(id(), 1, 2), Ok(None));
+        assert_eq!(shown.admit(id(), 1, 2), Ok(None));
+        let (first, none) = shown.record(id(), 1, 2, "a").unwrap();
+        assert_eq!(none, None);
+        let (_, displaced) = shown.record(id(), 1, 2, "b").unwrap();
+        assert_eq!(displaced, Some("a"), "the first copy must be closed, not leaked");
+        shown.release(id(), first);
+        assert_eq!(shown.withdraw(id(), 2), Some("b"));
+        // An older copy finishing after a newer one is on screen is closed, not shown.
+        shown.record(id(), 5, 3, "new").unwrap();
+        assert_eq!(shown.record(id(), 4, 3, "old"), Err("old"));
+    }
+
     #[test]
     fn an_older_revision_never_replaces_a_newer_one() {
         let mut shown = Presentations::new();
-        shown.record(id(), 5, 2, "new");
+        shown.record(id(), 5, 2, "new").unwrap();
         assert_eq!(shown.admit(id(), 4, 2), Err(()));
         assert_eq!(shown.admit(id(), 5, 1), Err(()));
         assert_eq!(shown.admit(id(), 6, 2), Ok(Some("new")));
