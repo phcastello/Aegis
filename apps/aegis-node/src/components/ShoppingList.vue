@@ -2,7 +2,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { remindersApi, domainError, type Reminder, type ReminderItem } from '../services/domains';
+import { remindersApi, type Reminder, type ReminderItem } from '../services/domains';
 import { applyShopping, flushQueue, loadQueue, saveQueue, type ShoppingOp } from '../services/shoppingQueue';
 // The shopping list at the top of Lembretes. Ticks are applied at once, kept on the phone and sent later; they go by item text.
 const props = defineProps<{ list: Reminder | null }>();
@@ -14,12 +14,11 @@ const pending = computed(() => shown.value.filter(i => !i.done).length);
 const hasDone = computed(() => shown.value.some(i => i.done));
 const visible = computed(() => shown.value.length > 0 || queue.value.length > 0);
 let flushing = false, timer: ReturnType<typeof setInterval> | null = null;
-const refused = (error: unknown) => /até \d+ itens|inválid|não é a lista/i.test(domainError(error, ''));
 async function flush() {
   if (flushing || !queue.value.length) return; flushing = true; let again = false;
   try {
     const sent = [...queue.value], before = sent.length;
-    const left = await flushQueue(sent, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }), refused);
+    const left = await flushQueue(sent, op => remindersApi('shopping', { action: op.action, ...(op.item === undefined ? {} : { items: [op.item] }) }));
     queue.value = [...left, ...queue.value.slice(before)]; // ops added while this was sending stay
     saveQueue(queue.value);
     notice.value = left.length ? 'Sem conexão. Os itens ficam no aparelho e sobem quando a internet voltar.' : null;

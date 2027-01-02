@@ -24,13 +24,15 @@ test('the queue survives a restart and a lost connection keeps every op, in orde
   saveQueue(ops, storage); assert.deepEqual(loadQueue(storage), ops);
   const sent = []; let online = false;
   const send = async op => { if (!online) throw new Error('Sem conexão.'); sent.push(op.item); };
-  assert.deepEqual(await flushQueue(loadQueue(storage), send, () => false), ops);
+  assert.deepEqual(await flushQueue(loadQueue(storage), send), ops);
   online = true;
-  assert.deepEqual(await flushQueue(ops, send, () => false), []); assert.deepEqual(sent, ['a', 'b', 'c']);
+  assert.deepEqual(await flushQueue(ops, send), []); assert.deepEqual(sent, ['a', 'b', 'c']);
   saveQueue([], storage); assert.deepEqual(loadQueue(storage), []);
 });
-test('a refused op is dropped and the next ones still go', async () => {
+test('a refusal answer takes the op out and the next ones still go; a throw keeps the op and stops', async () => {
   const sent = [];
-  const left = await flushQueue([{ action: 'add', item: 'x' }, { action: 'tick', item: 'y' }], async op => { if (op.item === 'x') throw new Error('inválido'); sent.push(op.item); }, e => /inválid/.test(String(e)));
+  const left = await flushQueue([{ action: 'add', item: 'x' }, { action: 'tick', item: 'y' }], async op => { if (op.item === 'x') return { refused: true }; sent.push(op.item); });
   assert.deepEqual(left, []); assert.deepEqual(sent, ['y']);
+  const stuck = await flushQueue([{ action: 'tick', item: 'a' }, { action: 'tick', item: 'b' }], async () => { throw 'Não foi possível consultar o registro de Nodes.'; });
+  assert.deepEqual(stuck.map(o => o.item), ['a', 'b']);
 });

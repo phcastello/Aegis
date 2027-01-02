@@ -65,6 +65,15 @@ pub(crate) fn answer_waits_offline(body: &Value) -> bool {
     }
 }
 
+// A shopping operation the backend answered "no" to comes back as a normal answer with refused=true, so the phone drops it from
+// its queue. Only a missing connection or a problem with this device's own access is an error: the queue keeps those and waits.
+pub(crate) fn shopping_outcome(result: Result<Value, (String, String)>) -> Result<Value, String> {
+    match result {
+        Err((_, code)) if !matches!(code.as_str(), "" | "network_unavailable" | "node_authentication_required" | "node_disabled" | "node_revoked" | "node_rate_limited") => Ok(json!({"refused": true})),
+        other => other.map_err(|(message, _)| message),
+    }
+}
+
 fn valid_spoken_claim(payload: &Value) -> bool {
     let Some(fields) = payload.as_object() else {
         return false;
@@ -378,6 +387,17 @@ mod tests {
         let mut payload = json!({"action":"tick","items":["leite"]});
         assert_eq!(route("reminders", "shopping", None, &mut payload).unwrap(), (reqwest::Method::POST, "/reminders/shopping".to_string()));
         assert!(route("reminders", "shopping", Some(uuid::Uuid::new_v4().to_string()), &mut payload).is_err());
+    }
+
+    #[test]
+    fn a_refused_shopping_operation_is_told_apart_from_no_connection_by_code() {
+        let err = |code: &str| Err(("texto qualquer".to_string(), code.to_string()));
+        assert_eq!(shopping_outcome(err("invalid_shopping")).unwrap(), json!({"refused": true}));
+        assert_eq!(shopping_outcome(err("node_request_failed")).unwrap(), json!({"refused": true}));
+        for keeps in ["network_unavailable", "node_disabled", "node_revoked", "node_authentication_required", ""] {
+            assert_eq!(shopping_outcome(err(keeps)).unwrap_err(), "texto qualquer", "{keeps}");
+        }
+        assert_eq!(shopping_outcome(Ok(json!({"say":"ok"}))).unwrap(), json!({"say":"ok"}));
     }
 
     #[test]
