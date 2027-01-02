@@ -136,7 +136,7 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 
 ## Entrega 5: repetição anual e vários horários
 
-- **Anual.** "Todo 12 de março" é uma série `yearly` com mês e dia. **29 de fevereiro** só toca em ano bissexto, do mesmo jeito que o dia 31 pula os meses curtos. Dá para repetir a cada 2 anos ou mais. Dia que não existe no mês (30 de fevereiro, 31 de abril) é recusado.
+- **Anual.** "Todo 12 de março" é uma série `yearly` com mês e dia. **29 de fevereiro** só toca em ano bissexto, do mesmo jeito que o dia 31 pula os meses curtos. Dá para repetir a cada 2 anos ou mais. Dia que não existe no mês (30 de fevereiro, 31 de abril) é recusado. Também é recusado 29 de fevereiro quando nenhum dos anos escolhidos é bissexto (por exemplo, a cada 2 anos a partir de 2027).
 - **Vários horários no mesmo dia.** "Remédio às 8, 14 e 20" é uma série com o horário principal e até 5 horários a mais (`moreTimes`), todos diferentes. Cada horário toca uma vez por dia, em ordem. Vale para série diária, semanal, mensal e anual.
 - **A quantidade conta toques**, não dias: com 3 horários, "4 ocorrências" são os 3 de um dia e o primeiro do dia seguinte. O mesmo vale para o número que identifica cada ocorrência.
 - **Mudar a série no mesmo dia.** Com um horário só, vale a regra de sempre: trocar as 8h pelas 9h depois de tocar às 8h não toca de novo no mesmo dia. Com vários horários, cada horário é conferido sozinho, então os que ainda não tocaram continuam valendo.

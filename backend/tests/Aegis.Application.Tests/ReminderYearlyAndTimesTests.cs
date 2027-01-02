@@ -76,6 +76,12 @@ public sealed class ReminderYearlyAndTimesTests
         var rule = new ReminderRecurrenceRule { Frequency = frequency, StartDate = "2027-01-01", LocalTime = "08:00", Month = month, MonthDay = monthDay, MoreTimes = more?.Split(',') };
         Assert.Throws<ArgumentException>(rule.Validate);
     }
+    [Fact] public void Feb29RefusedWhenTheChosenYearsNeverHaveIt()
+    {
+        // 2027 + 2k is always odd: the series would never ring.
+        Assert.Throws<ArgumentException>(Yearly("2027-01-01", 2, 29, interval: 2).Validate);
+        Yearly("2028-01-01", 2, 29, interval: 2).Validate(); Yearly("2027-01-01", 2, 29, interval: 1).Validate();
+    }
     [Fact] public void TheRuleRoundTripsThroughTheStoredJson()
     {
         var series = new ReminderSeries("remédio", "UTC", Times(), null, At("2027-01-01T00:00Z"));
@@ -85,24 +91,28 @@ public sealed class ReminderYearlyAndTimesTests
     private static AegisDbContext Db(string schema) => new(new DbContextOptionsBuilder<AegisDbContext>()
         .UseNpgsql(Environment.GetEnvironmentVariable("AEGIS_REMINDER_TEST_DATABASE") + ";Search Path=" + schema,
             o => o.MigrationsHistoryTable("__EFMigrationsHistory", schema)).Options);
-    [ReminderPostgresTests.PostgresFact]
-    public async Task EveryTimeOfADayMaterializesEvenAfterAnEarlierOneRang()
+    // The 08:00 ring is created at 08:00 (clock 6 h back), then the day reaches 14:00 with it rung; the series is then changed to `changed`.
+    private static async Task<DateTimeOffset?> NextAfterEditAt14(ReminderRecurrenceRule changed)
     {
         var schema = "series_times_" + Guid.NewGuid().ToString("N"); await using var setup = Db(schema); var clock = new ReminderTests.TestClock();
         try
         {
             await setup.Database.ExecuteSqlRawAsync("CREATE SCHEMA \"" + schema + "\""); await setup.Database.MigrateAsync();
-            // The 08:00 ring is created at 08:00 (clock 6 h back), then the day reaches 13:00 with it rung; 14:00 and 20:00 are still to come.
             clock.Advance(TimeSpan.FromHours(-6));
             var series = new ReminderSeries("remédio", "UTC", new() { StartDate = "2026-09-27", LocalTime = "08:00" }, null, clock.GetUtcNow());
             await new ReminderSeriesStore(setup, clock).AddAsync(series, default); clock.Advance(TimeSpan.FromHours(6));
             await setup.Database.ExecuteSqlRawAsync("UPDATE reminders SET \"TriggeredAt\" = now()");
             await using (var edit = Db(schema))
-                await new ReminderSeriesStore(edit, clock).ChangeAsync(series.Id, series.Revision, "update", null, new() { StartDate = "2026-09-27", LocalTime = "08:00", MoreTimes = ["14:00", "20:00"] }, null, default);
+                await new ReminderSeriesStore(edit, clock).ChangeAsync(series.Id, series.Revision, "update", null, changed, null, default);
             await using var check = Db(schema); await new ReminderSeriesStore(check, clock).MaterializePendingAsync(default);
-            var next = await check.Reminders.SingleAsync(r => r.Status == ReminderStatus.Scheduled && r.TriggeredAt == null);
-            Assert.Equal(DateTimeOffset.Parse("2026-09-27T14:00Z"), next.DueAtUtc);
+            return (await check.Reminders.Where(r => r.Status == ReminderStatus.Scheduled && r.TriggeredAt == null).OrderBy(r => r.DueAtUtc).FirstOrDefaultAsync())?.DueAtUtc;
         }
         finally { await setup.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE"); }
     }
+    [ReminderPostgresTests.PostgresFact]
+    public async Task EveryTimeOfADayMaterializesEvenAfterAnEarlierOneRang() =>
+        Assert.Equal(DateTimeOffset.Parse("2026-09-27T14:00Z"), await NextAfterEditAt14(new() { StartDate = "2026-09-27", LocalTime = "08:00", MoreTimes = ["14:00", "20:00"] }));
+    [ReminderPostgresTests.PostgresFact]
+    public async Task OneTimeSeriesMovedAfterItRangDoesNotRingAgainTheSameDay() =>
+        Assert.Equal(DateTimeOffset.Parse("2026-09-28T15:00Z"), await NextAfterEditAt14(new() { StartDate = "2026-09-27", LocalTime = "15:00" }));
 }

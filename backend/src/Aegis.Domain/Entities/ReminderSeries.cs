@@ -36,6 +36,9 @@ public sealed record ReminderRecurrenceRule
             Frequency != "yearly" && Month.HasValue ||
             Frequency is not ("monthly" or "yearly") && (MonthDay.HasValue || LastDay))
             throw new ArgumentException("Informe dias da semana para regra semanal, dia/último dia para mensal ou mês e dia para anual.");
+        // Feb 29 every N years would never ring if none of the chosen years is a leap year.
+        if (Frequency == "yearly" && Month == 2 && MonthDay == 29 && !Enumerable.Range(0, 1000 / Interval + 1).Select(k => start.Year + k * Interval).Any(y => y <= 9999 && DateTime.IsLeapYear(y)))
+            throw new ArgumentException("Nenhum dos anos escolhidos tem 29 de fevereiro.");
         if (MoreTimes is { } more && (more.Length > 5 || more.Any(t => !TimeOnly.TryParseExact(t, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) ||
             more.Append(LocalTime).Distinct().Count() != more.Length + 1))
             throw new ArgumentException("Use até 5 horários a mais, no formato HH:mm e diferentes entre si.");
