@@ -2,9 +2,9 @@
 
 # Aegis v0.10.0: Glad You Didn’t Ask
 
-Texto final, pronto para a release. A data de publicação e o link dos instaladores entram na hora de publicar (veja a [lista de lançamento](roadmap.md#lista-de-lançamento)). O que foi visto em aparelho e o que não foi está nas seções abaixo.
+Lançada em 2027-01-02. Instaladores: [Android e Windows](https://github.com/phcastello/Aegis/releases/tag/node-v0.10.0) e [Fedora](https://github.com/phcastello/Aegis/releases/tag/node-fedora-v0.10.0). O que foi visto em aparelho e o que não foi está nas seções abaixo.
 
-Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Cobre tudo até `0.10.0-unstable.51` (2027-01-01, fonte `5ebf2a86`).
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Comparado com a v0.9.0 (2026-11-29). Cobre tudo até `0.10.0-unstable.52` (2027-01-02).
 
 ## Em resumo
 

@@ -1,6 +1,6 @@
 # v0.10.0: Glad You Didn't Ask
 
-Situação em 2027-01-01. Última versão de teste publicada: `0.10.0-unstable.51` (2027-01-01, commit `5ebf2a86`, Android, Windows e Fedora). A última estável é a v0.9.0 (2026-11-29). "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
+A v0.10.0 foi lançada em 2027-01-02 para Android, Windows e Fedora. A última versão de teste foi a `0.10.0-unstable.52`. "Em uso" quer dizer publicado no servidor do proprietário; "homologado", testado por ele em aparelho físico. As notas da versão estão em [notas-da-versao.md](notas-da-versao.md).
 
 | Etapa | O que é | Situação |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ Entraram durante o desenvolvimento e estão nas versões de teste: memória nova
 
 Ainda em aberto para depois da v0.10.0: full duplex, lista de compras, despensa, refeições e tarefas pessoais.
 
-A versão estável depende da aprovação do proprietário. O detalhe da proatividade está em [proatividade.md](proatividade.md).
+O proprietário autorizou o lançamento em 2027-01-02. O detalhe da proatividade está em [proatividade.md](proatividade.md).
 
 ## Lista de lançamento
 
@@ -46,4 +46,4 @@ Nada abaixo foi feito. Marque cada item na hora. Os itens com **(proprietário)*
 14. Excluir do GitHub as páginas e os assets das pré-releases `unstable`, inclusive sobras de linhas anteriores. Preservar tags Git, histórico, o ledger de distribuição, as releases estáveis e os assets dos feeds vigentes. Conferir os feeds e os instaladores de novo.
 15. Atualizar este roadmap e o Trello com a situação final.
 
-A tela "Uso de IA", a tela "Gravar chamadas" e os testes que faltavam entraram na `unstable.51`. As escolhas do período estão no [registro de decisões](registro-de-decisoes.md).
+A tela "Uso de IA", a tela "Gravar chamadas" e os testes que faltavam entraram na `unstable.51`; no Windows e no Fedora, a gravação entrou na `unstable.52`. As escolhas do período estão no [registro de decisões](registro-de-decisoes.md).
