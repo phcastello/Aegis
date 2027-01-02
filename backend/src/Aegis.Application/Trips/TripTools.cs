@@ -45,7 +45,7 @@ public sealed class TripSaveTool(TripService service) : TripToolBase(service)
 public sealed class TripShowTool(TripService service) : TripToolBase(service)
 {
     public override string Name => "trip_show";
-    public override string Description => "Mostra a viagem de Pedro: itens por hora, de onde veio cada um, e o que falta. Use para 'que horas é meu voo' e 'qual o endereço do hotel'.";
+    public override string Description => "Mostra a viagem de Pedro: itens por hora, de onde veio cada um, e o que falta. Use para 'que horas é meu voo' e 'qual o endereço do hotel'. Ao dizer uma hora, diga junto a cidade ou o fuso, como em startSay/endSay (a hora é a do lugar), para ele notar um fuso errado.";
     public override JsonElement ParametersSchema { get; } = Schema("""{"type":"object","properties":{"trip":{"type":"string"}},"additionalProperties":false}""");
     protected override Task<object> RunAsync(JsonElement args, CancellationToken ct) => Service.ShowAsync(Text(args, "trip"), ct);
 }

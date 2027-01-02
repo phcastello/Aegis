@@ -67,7 +67,20 @@ public sealed class Reminder : AuditableEntity
         r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null);
     private static readonly Func<Reminder, bool> OpenFunc = OpenExpression.Compile();
     public bool IsOpen => OpenFunc(this);
-    public string Phase => DoneAt is not null ? "done" : ExpiredAt is not null ? "expired" : Status == ReminderStatus.Cancelled ? "cancelled" :
+    // When tasks began. A row that fired (or failed) before this and was never answered is old history, not "open": it shows in the history and can still be marked done.
+    public static readonly DateTimeOffset TasksBegan = new(2027, 1, 2, 3, 0, 0, TimeSpan.Zero);
+    public static readonly Expression<Func<Reminder, bool>> BacklogExpression = r => (r.Status == ReminderStatus.Triggered || r.Status == ReminderStatus.Failed) &&
+        r.AcknowledgedAt == null && r.DueAtUtc < TasksBegan;
+    private static readonly Func<Reminder, bool> BacklogFunc = BacklogExpression.Compile();
+    public bool IsBacklog => BacklogFunc(this);
+    // "Open" for every list and context: what still has to be done, without the backlog. Actions keep using OpenExpression, so a backlog row can still be marked done.
+    public static readonly Expression<Func<Reminder, bool>> ListedOpenExpression = Expression.Lambda<Func<Reminder, bool>>(
+        Expression.AndAlso(OpenExpression.Body, Expression.Not(new Swap(BacklogExpression.Parameters[0], OpenExpression.Parameters[0]).Visit(BacklogExpression.Body)!)), OpenExpression.Parameters[0]);
+    // Lets a query written as (row, open) => ... use the one rule above without repeating it.
+    public static Expression<Func<Reminder, T>> WithListedOpen<T>(Expression<Func<Reminder, bool, T>> query) => Expression.Lambda<Func<Reminder, T>>(
+        new Swap(query.Parameters[1], new Swap(ListedOpenExpression.Parameters[0], query.Parameters[0]).Visit(ListedOpenExpression.Body)!).Visit(query.Body)!, query.Parameters[0]);
+    private sealed class Swap(Expression from, Expression to) : ExpressionVisitor { public override Expression? Visit(Expression? node) => node == from ? to : base.Visit(node); }
+    public string Phase => DoneAt is not null ? "done" : ExpiredAt is not null ? "expired" : Status == ReminderStatus.Cancelled ? "cancelled" : IsBacklog ? "acknowledged" :
         AcknowledgedAt is not null ? (SeenAt is not null ? "seen" : "acknowledged") : Status == ReminderStatus.Paused ? "paused" :
         Status == ReminderStatus.Failed ? "failed" : WaitRuleId is not null ? "waiting" : DueAtUtc == NoDue ? "untimed" :
         TriggeredAt is not null ? "rang" : "scheduled";
@@ -134,6 +147,8 @@ public sealed class Reminder : AuditableEntity
     // The shopping list is the one open task without a time called "Lista de compras": up to 60 items, it never rings, so its announcement has no length limit, and ticking the last item does not close it.
     public const string ShoppingTitle = "Lista de compras";
     public bool IsShopping => Text == ShoppingTitle && SeriesId is null && DueAtUtc == NoDue && DoneAt is null;
+    public static readonly Expression<Func<Reminder, bool>> ShoppingExpression = r => r.Text == ShoppingTitle && r.SeriesId == null && r.DueAtUtc == NoDue;
+    public static readonly Expression<Func<Reminder, bool>> NotShoppingExpression = Expression.Lambda<Func<Reminder, bool>>(Expression.Not(ShoppingExpression.Body), ShoppingExpression.Parameters);
     private void ReplaceItems(IEnumerable<string> texts, string title)
     {
         var shopping = IsShopping && title == ShoppingTitle;
@@ -143,7 +158,8 @@ public sealed class Reminder : AuditableEntity
     }
     public void SetItems(IEnumerable<string> texts) => ReplaceItems(texts, Text);
     // Shopping list edits by item text, so a tick queued offline on the phone never hits the wrong line. Ticked items go to the end.
-    public ShoppingOutcome ApplyShopping(string action, IReadOnlyList<string> texts, DateTimeOffset now)
+    // The screen always sends the whole text, so it asks for exact matching; the chat tool may give part of a name.
+    public ShoppingOutcome ApplyShopping(string action, IReadOnlyList<string> texts, DateTimeOffset now, bool exact = false)
     {
         if (!IsShopping) throw new ArgumentException("Esta tarefa não é a lista de compras.");
         RequireOpen();
@@ -154,7 +170,7 @@ public sealed class Reminder : AuditableEntity
         if (action is not ("show" or "clear_done") && asked.Count == 0) throw new ArgumentException("Informe os itens.");
         foreach (var t in asked)
         {
-            var at = ReminderItems.Find(items, t, exactOnly: action == "add");
+            var at = ReminderItems.Find(items, t, exactOnly: exact || action == "add");
             switch (action)
             {
                 case "add" when at < 0:
@@ -327,12 +343,20 @@ public sealed class Reminder : AuditableEntity
         if (DueAtUtc == NoDue) NextAttemptAt = DueAtUtc = now;
         Revision++; Touch(now);
     }
-    // "Desfazer": the task comes back open but silent.
+    // "Desfazer": the task comes back open but silent, unless its time has not come yet: then it is scheduled again and rings then.
+    // A place or return wait that existed before "Feito" was cleared by it and is not restored.
     public void Reopen(DateTimeOffset now)
     {
         if (DoneAt is null) throw new ArgumentException("Esta tarefa não está feita.");
-        DoneAt = null; SeenAt = now; AcknowledgedAt ??= now;
-        Revision++; Touch(now);
+        DoneAt = null; Revision++;
+        if (DueAtUtc > now && DueAtUtc != NoDue)
+        {
+            NextAttemptAt = DueAtUtc; DeliveryUntil = DueAtUtc.AddMinutes(10);
+            Generation++; Status = ReminderStatus.Scheduled; TriggeredAt = null; AcknowledgedAt = null; SeenAt = null; OpenedAt = null; Returns = 0;
+            LeaseId = null; LeaseExpiresAt = null; ProcessingStartedAt = null; ObserverPostedAt = null;
+        }
+        else { SeenAt = now; AcknowledgedAt ??= now; }
+        Touch(now);
     }
     public void Open(DateTimeOffset now)
     {
@@ -377,7 +401,7 @@ public sealed class Reminder : AuditableEntity
     {
         if (TriggeredAt is null && Status is (ReminderStatus.Scheduled or ReminderStatus.Paused))
         {
-            Status = ReminderStatus.Cancelled; CancelledAt = now;
+            Status = ReminderStatus.Cancelled; CancelledAt = now; ClearWaiting(); // a place wait must end, so its rule is released on the phone
             // Cancelling a series must retain an explicit occurrence tombstone.
             IsException |= exception; Revision++; Touch(now);
         }

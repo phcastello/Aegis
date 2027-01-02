@@ -189,6 +189,17 @@ public sealed class ReminderPlaceWaitTests
         clock.Now += TimeSpan.FromMinutes(2); await Waits.StepAsync(default);
         Assert.Equal("completed", (await Rule()).Status);
     }
+    [Fact] public async Task CancellingASeriesWhileAnOccurrenceWaitsForAPlaceReleasesTheRuleOnThePhone()
+    {
+        await Setup();
+        var series = new ReminderSeries("Regar as plantas", "UTC", new ReminderRecurrenceRule { StartDate = "2027-01-05" }, null, clock.Now);
+        var occurrence = Reminder.ForSeries(series, series.Next(clock.Now)!, clock.Now);
+        db.Set<ReminderSeries>().Add(series); db.Reminders.Add(occurrence); await db.SaveChangesAsync(); db.ChangeTracker.Clear();
+        Assert.True((await Actions.ApplyAsync(occurrence.Id, new(Guid.NewGuid(), occurrence.Revision, occurrence.Generation, "snooze", Place: "casa"), default)).Applied);
+        await new ReminderStore(db).LockedAsync(occurrence.Id, r => { r.CancelFutureForSeries(clock.Now); return Task.FromResult(true); }, default);
+        clock.Now += TimeSpan.FromMinutes(2); signals.Sent.Clear(); await Waits.StepAsync(default);
+        Assert.Equal("completed", (await Rule()).Status); Assert.Contains(signals.Sent, s => s.Capability == "geofence.monitor");
+    }
     [Fact] public async Task SnoozingToAPlaceOutsideTheCycleCreatesNoRuleAndChangesNothing()
     {
         await Setup(); var reminder = await Untimed();

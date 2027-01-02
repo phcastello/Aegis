@@ -43,7 +43,8 @@ aberto, despensa e refeições. A lista de compras é a etapa 2 e reaproveita os
 - A notificação do Android e do Windows tem agora três botões: **Feito**, **Vi** e **Adiar 10 min**. No Android ela continua fixa até você responder. Tocar no corpo abre a tela no lembrete.
 - O aplicativo antigo (.52 e v0.10.0) mostra **OK** e **Adiar 10 min**. O **OK** dele vale como **Vi**.
 - Uma tarefa **sem horário** nunca toca. Ela fica guardada na seção "Em aberto" até você dar Feito ou marcar um horário. Na tela, "Novo lembrete" aceita o horário vazio ("Deixe vazio para guardar sem horário").
-- **Desfazer** (no histórico, em tarefas feitas) reabre a tarefa como vista e calada.
+- **Desfazer** (no histórico, em tarefas feitas) reabre a tarefa como vista e calada. Se o horário dela ainda não chegou, ela volta agendada no mesmo horário e toca nele (com uma versão nova do aviso); o mesmo vale para a ocorrência de uma série. Uma espera por lugar ou um retorno que existia antes do Feito não volta: o Feito já os desfez.
+- **Lembretes antigos sem resposta.** Os que tocaram (ou não chegaram) antes de 2027-01-02 03:00 UTC, quando as tarefas começaram, e nunca foram respondidos não contam como "Em aberto": aparecem no Histórico como "Reconhecido" e fora da lista de abertos da conversa. Ainda dá para dar Feito neles. Lembretes ainda agendados, tarefas sem horário e séries não mudam.
 - Depois que o lembrete tocou você pode **editar o texto** e **cancelar**. Os botões da notificação que já estava na barra continuam valendo depois da edição.
 
 ### A tela
@@ -60,7 +61,7 @@ acrescenta o **Histórico**: feitas, sem resposta, canceladas e reconhecidas ant
 | Agendado | o horário ainda não chegou |
 | Não chegou | o aviso não foi entregue |
 | Feita | você deu Feito |
-| Reconhecido | OK de antes da v0.11.0; fica fechado |
+| Reconhecido | OK de antes da v0.11.0, ou lembrete antigo que tocou antes de 2027-01-02 03:00 UTC e ficou sem resposta; fica no histórico |
 
 Sem internet, **Feito**, **Vi** e **Adiar 10 min** ficam guardados no aparelho e são
 enviados quando a conexão volta ("Resposta salva neste dispositivo e aguardando
@@ -71,7 +72,7 @@ novo quando a internet voltar."
 
 - "Já fiz" é Feito e fecha a tarefa. "Vi" só cala o aviso.
 - "Anota que eu preciso pagar o boleto" guarda uma tarefa sem horário, sem exigir aparelho com notificação. Se ele disse "me lembra", a Aegis guarda e pergunta quando.
-- "Cancela os da faxina" e "já fiz esses dois" mexem em vários de uma vez: a Aegis lista, depois responde a todos. Um erro não desfaz os outros, e ela diz qual falhou.
+- "Cancela os da faxina" e "já fiz esses dois" mexem em vários de uma vez: a Aegis lista, depois responde a todos. Um erro não desfaz os outros, e ela diz qual falhou. A lista de compras não entra nisso: ela não aparece na lista de tarefas da conversa, e dar horário, Feito, adiar ou cancelar nela pelas ferramentas de lembrete é recusado com a indicação de usar `shopping_list`. "Cancela todos" deixa a lista como estava e diz isso no resultado.
 - O aviso falado fica registrado na conversa, então "já fiz" funciona logo depois dele, sem listar antes.
 
 ### Regras que valem para todos os aparelhos
@@ -195,7 +196,7 @@ Aplicativos antigos (.52 e v0.10.0) não precisam mudar: a volta chega como uma 
 - Só vale o caminho novo quando a regra tem espera, horário mínimo, itens, insistência ou nasceu de um adiar. O celular só informa a chegada ou a saída; a tarefa espera no servidor e o trabalhador de lembretes decide.
 - A hora do toque é o maior entre (momento da chegada + espera) e o horário mínimo. Chegar de novo antes do toque **recomeça a contagem**. Sem espera pendente e com a chegada de menos de 5 minutos, toca na hora.
 - Quando a hora chega, o servidor olha a última posição do celular, de até 2 minutos. Se ela mostra que você **não está** no lugar (numa regra de chegada) ou que você **está** nele (numa regra de saída), não toca e espera a próxima chegada. Se confirma, ou se a posição é incerta, toca. Sem posição recente, pede uma ao celular e tenta de novo a cada minuto, até 30 vezes; depois espera a próxima chegada. A tarefa continua visível como "Esperando".
-- A regra de uma vez só termina sozinha depois que a tarefa acaba (tocou, ficou Feita ou foi cancelada). Uma regra "toda vez" continua.
+- A regra de uma vez só termina sozinha depois que a tarefa acaba (tocou, ficou Feita ou foi cancelada). Cancelar uma série enquanto uma ocorrência espera por um lugar também termina a regra e a libera no celular. Uma regra "toda vez" continua.
 - Para o celular não parar de vigiar, o servidor manda essas regras como repetidas. Por isso o celular precisa da versão nova (`geofence.monitor` versão 2): com um celular antigo, criar a regra é recusado com "Atualize a Aegis no celular para usar espera, horário mínimo, itens ou insistência por lugar", e nada é criado.
 - Limites: espera de 1 a 1440 minutos; horário mínimo só em regra de uma vez, no futuro.
 - Voltar o servidor à imagem anterior não é seguro com regra desse tipo ativa: cancele-as antes.
@@ -216,6 +217,8 @@ Hoje, quando o Android avisa uma chegada sem posição e a última posição tem
 - **Não testado em aparelho**: chegar e ficar; chegar, sair antes e voltar. O caminho real do Android (evento nativo, manifesto com versão 2, rearme ao sair) só foi verificado por leitura e por testes de lógica.
 - **Não verificado**: o modelo pedir `delayMinutes`, `notBefore` e `place` sozinho (exige chamadas pagas).
 ## Entrega 7: hábito abandonado
+
+Se a pergunta falhar, o toque que já aconteceu continua valendo e o servidor registra um aviso no log com o identificador da série (nunca o texto).
 
 - **Quando pergunta.** Logo depois do primeiro toque de uma ocorrência de série, o servidor conta os toques da série desde o último respondido com **Feito** (ou com um OK de antes da v0.11.0). Só **Vi** não conta como resposta, e a ocorrência que foi trocada pela do dia seguinte ("Sem resposta") conta como sem Feito. O que você cancelou não conta. Se são **5 ou mais** e o mais antigo tocou há **5 dias ou mais**, ela pergunta, uma vez, no chat: `"Remédio" está há dias sem Feito. Pauso?`. A frase é fixa, sem modelo, e chega como aviso proativo.
 - **Cinco toques em dois dias** (série de 3 por dia) não perguntam. Série pausada ou cancelada não pergunta.

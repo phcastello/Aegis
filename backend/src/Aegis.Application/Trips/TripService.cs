@@ -52,13 +52,21 @@ public sealed class TripService(ITripStore store, IEmailService email)
             items = items.Take(20).Select(i => new
             {
                 itemId = i.Id, trip = i.Trip, kind = i.Kind, title = i.Title, place = i.Place, code = i.Code, details = i.Details,
-                start = i.StartsLocal, startZone = i.StartZone, end = i.EndsLocal, endZone = i.EndZone, cancelled = i.Cancelled, check = i.Check,
+                start = i.StartsLocal, startZone = i.StartZone, end = i.EndsLocal, endZone = i.EndZone, startSay = Say(i.StartsLocal, i.StartZone), endSay = Say(i.EndsLocal, i.EndZone), cancelled = i.Cancelled, check = i.Check,
                 origin = i.MailId is null ? "você disse" : $"e-mail de {Domain(i.MailSender)}" + (i.MailAt is { } at ? $", {TimeZoneInfo.ConvertTime(at, zone).Day:00}/{TimeZoneInfo.ConvertTime(at, zone).Month:00}" : ""),
                 link = i.MailThread is null ? null : GmailLinks.ThreadUrl(i.MailThread)
             }),
             hasMore = items.Count > 20,
             missing = TripRules.Missing(items)
         };
+    }
+
+    // The time as she should say it: always with the city (from the zone id), so a wrong zone is noticed. The stored value is the place's own local time.
+    public static string? Say(string? local, string? zone)
+    {
+        if (local is null || local.Length < 10) return null;
+        var city = zone is null ? null : zone[(zone.LastIndexOf('/') + 1)..].Replace('_', ' ');
+        return $"{local[8..10]}/{local[5..7]}" + (local.Length >= 16 ? $" às {local[11..16]}" : "") + (city is null ? "" : $" em {city}");
     }
 
     public async Task<object> RemoveAsync(IReadOnlyList<Guid> itemIds, string? trip, CancellationToken ct) => new { removed = await store.RemoveAsync(itemIds, trip, ct) };

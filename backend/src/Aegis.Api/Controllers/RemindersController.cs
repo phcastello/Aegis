@@ -28,8 +28,8 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         if (v < 2) all = all.Where(r => r.DueAtUtc != Reminder.NoDue);
         var rows = await (v >= 2
             // Rang, seen, not delivered, waiting, untimed; then scheduled by time; then the history.
-            ? all.OrderBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && (r.AcknowledgedAt == null || r.SeenAt != null)
-                    ? (r.DueAtUtc == Reminder.NoDue ? (r.WaitRuleId != null ? 3 : 4) : r.Status == ReminderStatus.Failed ? 2 : r.AcknowledgedAt != null ? 1 : r.TriggeredAt != null ? 0 : 5) : 6)
+            ? all.OrderBy(Reminder.WithListedOpen<int>((r, open) => open
+                    ? (r.DueAtUtc == Reminder.NoDue ? (r.WaitRuleId != null ? 3 : 4) : r.Status == ReminderStatus.Failed ? 2 : r.AcknowledgedAt != null ? 1 : r.TriggeredAt != null ? 0 : 5) : 6))
                 .ThenBy(r => r.DoneAt == null && r.ExpiredAt == null && r.Status != ReminderStatus.Cancelled && r.AcknowledgedAt == null && r.TriggeredAt == null && r.DueAtUtc != Reminder.NoDue && r.Status != ReminderStatus.Failed ? (DateTimeOffset?)r.DueAtUtc : null)
             : all.OrderBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? 0 : 1)
                 .ThenBy(r => r.AcknowledgedAt == null && (r.Status == ReminderStatus.Scheduled || r.Status == ReminderStatus.Processing) ? (DateTimeOffset?)r.DueAtUtc : null))
@@ -83,7 +83,7 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
     // The screen and its offline queue: by item text, so repeating a tick later never conflicts.
     [HttpPost("shopping")] public async Task<IActionResult> Shopping(ShoppingRequest request, [FromServices] ReminderService reminders, CancellationToken ct)
     {
-        try { var (list, say) = await reminders.ShoppingAsync(null, request.Action, request.Items ?? [], ct); return Ok(new { say, reminder = list is null ? null : ReminderService.View(list) }); }
+        try { var (list, say) = await reminders.ShoppingAsync(null, request.Action, request.Items ?? [], ct, exact: true); return Ok(new { say, reminder = list is null ? null : ReminderService.View(list) }); }
         catch (ArgumentException e) { return BadRequest(new { code = "invalid_shopping", error = e.Message }); }
     }
     [HttpPost("{id:guid}/actions")] public async Task<IActionResult> Action(Guid id, ReminderActionRequest request, CancellationToken ct)

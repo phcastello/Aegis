@@ -196,6 +196,7 @@ public sealed class TripTests
         var shown = Saved(await f.Service.ShowAsync("Lisboa", default));
         Assert.Contains("e-mail de airline.example, 28/12", shown); Assert.Contains("https://mail.google.com/mail/#all/thread-m1", shown);
         Assert.Contains("\"code\":\"H-77821\"", shown);
+        Assert.Contains("em Sao Paulo", shown); Assert.Contains("em Lisbon", shown); // the time comes with its city, so a wrong zone is noticed
         Assert.Equal("reservas@airline.example", (await f.Db.TripItems.SingleAsync(i => i.Kind == "flight")).MailSender); // the address only, never the subject or body
     }
 
@@ -343,6 +344,14 @@ public sealed class TripTests
         var gone = await new TripRemoveTool(f.Service).ExecuteAsync(Json(new { itemIds = new[] { id } }), context);
         Assert.Contains("\"removed\":1", gone.Content);
         Assert.False((await new TripRemoveTool(f.Service).ExecuteAsync(Json(new { }), context)).Success);
+    }
+
+    [Fact]
+    public void TheTimeIsSaidTogetherWithTheCityOfItsZone()
+    {
+        Assert.Equal("10/01 às 08:40 em Sao Paulo", TripService.Say("2027-01-10T08:40", "America/Sao_Paulo"));
+        Assert.Equal("13/01 em Lisbon", TripService.Say("2027-01-13", "Europe/Lisbon"));
+        Assert.Equal("10/01 às 08:40", TripService.Say("2027-01-10T08:40", null)); Assert.Null(TripService.Say(null, "UTC"));
     }
 
     [Fact]

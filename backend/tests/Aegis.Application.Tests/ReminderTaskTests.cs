@@ -24,7 +24,7 @@ public sealed partial class ReminderTaskTests
     [Fact]
     public async Task PhaseFollowsTheTableInOrderAndOpenMeansTheSameInCodeAndQuery()
     {
-        using var f = new Fixture(); var now = f.Clock.GetUtcNow();
+        using var f = new Fixture(); f.Clock.Advance(TimeSpan.FromDays(120)); /* after 2027-01-02, so these rows are not backlog */ var now = f.Clock.GetUtcNow();
         Reminder Make() { var r = new Reminder("x", now.AddHours(1), "UTC", null, now); f.Db.Reminders.Add(r); return r; }
         var scheduled = Make();
         var rang = Make(); rang.BeginTrigger(now);
@@ -65,7 +65,7 @@ public sealed partial class ReminderTaskTests
     [Fact]
     public async Task SeenSilencesButTheTaskStaysOpenAndOnlyDoneOrSnoozeClosesIt()
     {
-        using var f = new Fixture(); var r = await f.Create(); f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
+        using var f = new Fixture(); f.Clock.Advance(TimeSpan.FromDays(120)); /* after 2027-01-02, so these rows are not backlog */ var r = await f.Create(); f.Clock.Advance(TimeSpan.FromHours(1)); await f.Processor.ProcessNextAsync();
         var ringing = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
         Assert.Equal("rang", ringing.Phase);
         Assert.True((await f.Actions.ApplyAsync(r.Id, Ask(ringing, "acknowledge"), default)).Applied);
@@ -92,6 +92,7 @@ public sealed partial class ReminderTaskTests
     public async Task ReopenBringsADoneTaskBackSeenAndSilent()
     {
         using var f = new Fixture(); var r = await f.Create();
+        f.Clock.Advance(TimeSpan.FromMinutes(90)); // the time has passed: nothing left to ring
         await f.Actions.ApplyAsync(r.Id, Ask(r, "done"), default);
         var done = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
         Assert.False((await f.Actions.ApplyAsync(r.Id, Ask(done, "reopen", revision: done.Revision - 1), default)).Applied);
@@ -100,6 +101,48 @@ public sealed partial class ReminderTaskTests
         Assert.Equal("seen", back.Phase); Assert.Null(back.DoneAt);
         f.Clock.Advance(TimeSpan.FromHours(3));
         Assert.Null(await f.Store.ClaimAsync(f.Clock.GetUtcNow(), default));
+    }
+
+    [Fact]
+    public async Task ReopenBeforeTheTimeSchedulesItAgainAtTheSameTimeAndItRings()
+    {
+        using var f = new Fixture(); var r = await f.Create(); var due = r.DueAtUtc;
+        await f.Actions.ApplyAsync(r.Id, Ask(r, "done"), default);
+        var done = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+        Assert.True((await f.Actions.ApplyAsync(r.Id, Ask(done, "reopen"), default)).Applied);
+        var back = await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == r.Id);
+        Assert.Equal("scheduled", back.Phase); Assert.Null(back.DoneAt); Assert.Equal(due, back.DueAtUtc); Assert.Equal(done.Generation + 1, back.Generation);
+        Assert.Null(await f.Store.ClaimAsync(f.Clock.GetUtcNow(), default));
+        f.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.NotNull(await f.Store.ClaimAsync(f.Clock.GetUtcNow(), default));
+    }
+
+    [Fact]
+    public async Task RowsThatRangBeforeTasksBeganAreHistoryNotOpenButCanStillBeDone()
+    {
+        using var f = new Fixture(); var old = DateTimeOffset.Parse("2026-12-20T12:00:00Z"); var recent = DateTimeOffset.Parse("2027-01-05T12:00:00Z");
+        Reminder Rang(DateTimeOffset at, bool fail = false) { var r = new Reminder("x", at, "UTC", null, at.AddHours(-1)); r.BeginTrigger(at); r.Finish(null, !fail, at); f.Db.Reminders.Add(r); return r; }
+        var oldRang = Rang(old); var oldFailed = Rang(old.AddDays(-1), fail: true); var newRang = Rang(recent);
+        var oldScheduled = new Reminder("x", old, "UTC", null, old.AddHours(-1)); f.Db.Reminders.Add(oldScheduled);
+        await f.Db.SaveChangesAsync();
+        Assert.Equal(["acknowledged", "acknowledged", "rang", "scheduled"], new[] { oldRang, oldFailed, newRang, oldScheduled }.Select(r => r.Phase));
+        Assert.Equal([oldScheduled.Id, newRang.Id], (await f.Store.ListAsync(null, null, 20, "open", recent, default)).Select(r => r.Id));
+        var controller = new RemindersController(f.Db, f.Store, f.Actions, f.Clock, new ReminderSeriesStore(f.Db, f.Clock));
+        // the v2 list puts the backlog last, behind open and scheduled rows
+        var ids = JsonSerializer.SerializeToElement(((OkObjectResult)await controller.List(default, v: 2)).Value).GetProperty("reminders").EnumerateArray().Select(x => x.GetProperty("reminderId").GetGuid()).ToArray();
+        Assert.Equal([newRang.Id, oldScheduled.Id, oldRang.Id, oldFailed.Id], ids);
+        Assert.True((await f.Actions.ApplyAsync(oldRang.Id, Ask(oldRang, "done"), default)).Applied);
+        Assert.Equal("done", (await f.Db.Reminders.AsNoTracking().SingleAsync(x => x.Id == oldRang.Id)).Phase);
+    }
+
+    [Fact]
+    public void ReopenOfASeriesOccurrenceBeforeItsTimeSchedulesItAgain()
+    {
+        var now = DateTimeOffset.Parse("2027-01-02T10:00:00Z");
+        var series = new ReminderSeries("x", "UTC", new ReminderRecurrenceRule { StartDate = "2027-01-03" }, null, now);
+        var occurrence = Reminder.ForSeries(series, series.Next(now)!, now); var due = occurrence.DueAtUtc;
+        occurrence.Done(now); occurrence.Reopen(now);
+        Assert.Equal("scheduled", occurrence.Phase); Assert.Equal(due, occurrence.DueAtUtc); Assert.Equal(2, occurrence.Generation);
     }
 
     [Fact]
@@ -222,7 +265,7 @@ public sealed partial class ReminderTaskTests
         var snoozed = await f.Db.Reminders.AsNoTracking().SingleAsync(r => r.Id == ids[2]);
         Assert.Equal(2, snoozed.Generation); Assert.Equal(f.Clock.GetUtcNow().AddMinutes(30), snoozed.DueAtUtc);
         Assert.True((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderIds = new[] { ids[0] }, action = "reopen" }), context)).Success);
-        Assert.Equal("seen", (await f.Db.Reminders.AsNoTracking().SingleAsync(r => r.Id == ids[0])).Phase);
+        Assert.Equal("scheduled", (await f.Db.Reminders.AsNoTracking().SingleAsync(r => r.Id == ids[0])).Phase); // its time has not come: it rings again
         Assert.True((await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { reminderIds = new[] { ids[0] }, action = "cancel" }), context)).Success);
         Assert.Equal("cancelled", (await f.Db.Reminders.AsNoTracking().SingleAsync(r => r.Id == ids[0])).Phase);
         // Invalid requests are refused as a whole.

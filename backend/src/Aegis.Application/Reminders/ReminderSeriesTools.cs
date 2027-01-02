@@ -91,6 +91,7 @@ public sealed class ReminderActionTool(ReminderService reminders, ReminderAction
         {
             try
             {
+                if (await reminders.IsShoppingAsync(id, ct)) throw new ReminderException("shopping_list", ReminderService.ShoppingRefusal + " Ela ficou como estava.");
                 await reminders.EnsureObservedAsync(context.ConversationId, id, ct);
                 var applied = true;
                 if (a.Action == "cancel") await reminders.ChangeAsync(context.ConversationId, id, null, null, true, ct);
