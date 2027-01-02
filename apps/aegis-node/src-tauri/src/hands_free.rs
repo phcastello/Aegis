@@ -69,6 +69,32 @@ fn call_record_control(operation: &str, arg: Option<&str>) -> Result<Option<(&'s
     }))
 }
 
+/// Closed controls of the "Teste de eco" screen (phone only). Only fixed words, one of three way names and one id ever reach the phone.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+fn echo_test_control(operation: &str, arg: Option<&str>) -> Result<Option<(&'static str, Value)>, HandsFreeError> {
+    let bad = || HandsFreeError::new("invalid_request");
+    let id = |value: Option<&str>| -> Result<String, HandsFreeError> {
+        let value = value.ok_or_else(bad)?;
+        if value == "all" || (value.len() == 36 && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) { Ok(value.to_string()) } else { Err(bad()) }
+    };
+    Ok(Some(match operation {
+        "echoTestState" => ("handsFreeEchoTestState", json!({})),
+        "echoTestPause" => ("handsFreeEchoTestPause", json!({})),
+        "echoTestEnd" => ("handsFreeEchoTestEnd", json!({})),
+        "echoTestList" => ("handsFreeEchoTestList", json!({})),
+        "echoTestSend" => ("handsFreeEchoTestSend", json!({})),
+        "echoTestClip" => ("handsFreeEchoTestClip", json!({"id": id(arg).and_then(|v| if v == "all" { Err(bad()) } else { Ok(v) })?})),
+        "echoTestDiscard" => ("handsFreeEchoTestDiscard", json!({"id": id(arg)?})),
+        "echoTestStart" => {
+            // Empty means: continue the paused way. Otherwise one of the three way names.
+            let Some(way) = arg.filter(|a| !a.is_empty()) else { return Ok(Some(("handsFreeEchoTestStart", json!({})))) };
+            if !matches!(way, "speaker_builtin" | "speaker_own" | "headphones") { return Err(bad()); }
+            ("handsFreeEchoTestStart", json!({"way": way}))
+        }
+        _ => return Ok(None),
+    }))
+}
+
 fn battery_auto_control(operation: &str) -> Result<(&'static str, Value), HandsFreeError> {
     match operation {
         "batteryAutoStart" => Ok(("handsFreeBatteryAutoStart", json!({"validation":false}))),
@@ -226,6 +252,8 @@ pub async fn node_hands_free(
     {
         let _ = (battery_mode, collection_enabled, collection_limit_mi_b, audio_kind, turn_id, assistant_message_id, speech_request_id, music_answer);
         return tauri::async_runtime::spawn_blocking(move || {
+            // The echo test measures the phone's speaker and microphone: a computer has no such screen.
+            if operation.starts_with("echoTest") { return Err(HandsFreeError::new("invalid_request")); }
             if operation.starts_with("callRecord") {
                 let (method, payload) = call_record_control(&operation, call_arg.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?;
                 return crate::desktop_call_record::operate(&app, method, &payload).map_err(HandsFreeError::new);
@@ -252,6 +280,9 @@ pub async fn node_hands_free(
         }
         op if op.starts_with("callRecord") => {
             call_record_control(op, call_arg.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
+        }
+        op if op.starts_with("echoTest") => {
+            echo_test_control(op, call_arg.as_deref())?.ok_or_else(|| HandsFreeError::new("invalid_request"))?
         }
         "state" => ("handsFreeState", json!({})),
         "conversationChanges" => ("conversationChanges", json!({})),
@@ -396,6 +427,29 @@ mod battery_tests {
 #[cfg(test)]
 mod music_test_tests {
     use super::*;
+    #[test]
+    fn only_closed_echo_test_operations_reach_the_phone() {
+        for (operation, method) in [("echoTestState", "handsFreeEchoTestState"), ("echoTestPause", "handsFreeEchoTestPause"), ("echoTestEnd", "handsFreeEchoTestEnd"),
+            ("echoTestList", "handsFreeEchoTestList"), ("echoTestSend", "handsFreeEchoTestSend")] {
+            assert_eq!(echo_test_control(operation, None).unwrap(), Some((method, json!({}))));
+        }
+        assert_eq!(echo_test_control("echoTestStart", None).unwrap(), Some(("handsFreeEchoTestStart", json!({}))));
+        assert_eq!(echo_test_control("echoTestStart", Some("")).unwrap(), Some(("handsFreeEchoTestStart", json!({}))));
+        for way in ["speaker_builtin", "speaker_own", "headphones"] {
+            assert_eq!(echo_test_control("echoTestStart", Some(way)).unwrap(), Some(("handsFreeEchoTestStart", json!({"way": way}))));
+        }
+        for wrong in ["speaker", "headphones|x", "../x", "SPEAKER_OWN"] {
+            assert_eq!(echo_test_control("echoTestStart", Some(wrong)).unwrap_err().code, "invalid_request", "{wrong}");
+        }
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(echo_test_control("echoTestClip", Some(id)).unwrap(), Some(("handsFreeEchoTestClip", json!({"id": id}))));
+        assert!(echo_test_control("echoTestClip", Some("all")).is_err());
+        assert_eq!(echo_test_control("echoTestDiscard", Some("all")).unwrap(), Some(("handsFreeEchoTestDiscard", json!({"id": "all"}))));
+        assert!(echo_test_control("echoTestDiscard", Some("../x")).is_err());
+        assert!(echo_test_control("echoTestDiscard", None).is_err());
+        assert_eq!(echo_test_control("callRecordState", None).unwrap(), None);
+    }
+
     #[test]
     fn only_closed_call_record_operations_reach_the_phone() {
         assert_eq!(call_record_control("callRecordState", None).unwrap(), Some(("handsFreeCallRecordState", json!({}))));

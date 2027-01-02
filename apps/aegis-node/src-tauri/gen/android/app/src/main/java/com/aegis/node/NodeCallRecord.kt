@@ -89,7 +89,7 @@ internal object NodeCallRecord {
 
     fun list(context: Context): String {
         val rows = JSONArray()
-        for (c in NodeWakeDataset.get(context).kept())
+        for (c in NodeWakeDataset.get(context).kept(false))
             rows.put(JSONObject().put("id", c.id).put("situation", c.situation).put("speaker", c.speaker)
                 .put("withCall", c.withCall).put("at", c.at).put("level", c.level).put("block", c.block))
         return JSONObject().put("clips", rows).toString()
@@ -101,9 +101,10 @@ internal object NodeCallRecord {
     /** [payload] has an id, or "all". */
     fun discard(context: Context, payload: String): String {
         val id = JSONObject(payload).optString("id")
-        NodeWakeDataset.get(context).discardKept(if (id == "all") null else listOf(id))
+        val dataset = NodeWakeDataset.get(context)
+        dataset.discardKept(if (id == "all") null else listOf(id), dataset.echoIds())
         return state(context)
     }
 
-    fun send(context: Context): String { NodeWakeDataset.get(context).releaseKept(); return state(context) }
+    fun send(context: Context): String { NodeWakeDataset.get(context).let { it.releaseKept(except = it.echoIds()) }; return state(context) }
 }
