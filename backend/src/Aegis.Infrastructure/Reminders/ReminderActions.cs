@@ -58,7 +58,10 @@ public sealed class ReminderActionStore(AegisDbContext db, ReminderStore reminde
             switch (request.Action)
             {
                 case "acknowledge": reminder.Acknowledge(now); break;
-                case "done": reminder.Done(now); break;
+                case "done":
+                    reminder.Done(now);
+                    if (reminder.SeriesId is { } seriesId && await db.Set<ReminderSeries>().SingleOrDefaultAsync(x => x.Id == seriesId, ct) is { HabitAskedAt: not null } habit) habit.ClearHabit();
+                    break;
                 case "reopen": reminder.Reopen(now); break;
                 case "tick" or "untick": reminder.Tick(request.Items!, request.Action == "tick", now); break;
                 default: if (request.Until is { } until) reminder.SnoozeTo(now, until); else reminder.Snooze(now, request.SnoozeMinutes); break;

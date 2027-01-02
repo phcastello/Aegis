@@ -19,6 +19,7 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
     {
         var claim = await store.ClaimAsync(clock.GetUtcNow(), ct); if (claim is null) return false;
         var (id, leaseId) = claim.Value;
+        Guid? habitSeries = null;
         var occurrence = await store.LockedAsync<Reminder?>(id, async r => {
             if (r.AcknowledgedAt is not null || !r.OwnsLease(leaseId)) return null;
             if ((r.DeliveryUntil ?? r.DueAtUtc.AddMinutes(10)) <= clock.GetUtcNow())
@@ -33,8 +34,11 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
                 metrics.RemindersTriggered.Add(1); metrics.ReminderTriggerDelay.Record(Math.Max(0, (clock.GetUtcNow() - r.DueAtUtc).TotalMilliseconds));
                 // Today's notice replaces yesterday's unanswered one. Only the first ring counts: returns and snoozes leave the others alone.
                 if (r.SeriesId is { } seriesId && r.Generation == 1 && r.Returns == 0)
+                {
+                    habitSeries = seriesId;
                     foreach (var old in await db.Reminders.Where(Reminder.OpenExpression).Where(o => o.SeriesId == seriesId && o.Id != id && o.DueAtUtc <= r.DueAtUtc && (o.TriggeredAt != null || o.Returns > 0)).ToListAsync(ct))
                         old.Expire(clock.GetUtcNow());
+                }
             }
             return r;
         }, ct);
@@ -142,6 +146,10 @@ public sealed class ReminderProcessor(AegisDbContext db, ReminderStore store, IN
             if (retry > (r.DeliveryUntil ?? r.DueAtUtc.AddMinutes(10))) retry = null;
             r.Finish(retry, accepted, clock.GetUtcNow()); if (r.Status == ReminderStatus.Failed) metrics.RemindersFailed.Add(1); return true;
         }, ct);
+        // After the first ring of a series occurrence, in its own transaction; a failure here never undoes the delivery.
+        if (habitSeries is { } watched)
+            try { await AbandonedHabit.AskIfAbandonedAsync(db, watched, clock.GetUtcNow(), ct); }
+            catch (Exception e) when (e is DbUpdateException or InvalidOperationException) { db.ChangeTracker.Clear(); }
         return true;
     }
     private async Task<ReminderRecipient> FreshRecipient(Guid id, CancellationToken ct)
