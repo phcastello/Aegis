@@ -1,0 +1,194 @@
+# Widget da tela inicial do Android (v0.11.0, entrega W1a)
+
+Um widget só, na tela inicial, que mostra **uma coisa por vez**: a que importa agora.
+Ele troca sozinho, funciona sem internet com a última cópia e tem o microfone sempre
+no mesmo canto. Nada aparece na tela de bloqueio. Vale para o Android 12 ou mais novo.
+
+O visual é o do esboço que você aprovou ("Curti. Entraria no lugar do Spotify"):
+fundo azul-marinho em degradê, escudo, rótulo colorido com bolinha, título grande,
+botão **Feito**, **+10 min**, a pílula **+2** e o rodapé discreto com o que vem depois.
+
+## O que esta entrega traz (W1a)
+
+| Já está | Fica para depois |
+|---|---|
+| Lembretes (urgente, comum, que não chegou, próximo nas 24 horas) | Viagem e agenda (W1b) |
+| Aviso importante não lido, com toque que abre a conversa | Lista de compras e o mercado (W2) |
+| As 72 frases dela, quando não há nada | |
+| Microfone, os três tamanhos e a cópia sem internet | |
+| A janelinha do **+N** | |
+
+A rota, a cópia e a ordem de escolha já têm lugar para viagem, agenda e compras: cada
+uma entra como uma fonte a mais, sem mexer no resto.
+
+## O que aparece, em ordem
+
+O celular percorre as faixas de cima para baixo e mostra a primeira que tiver algo.
+
+1. **Agora**: lembrete **urgente** que tocou. Fica aqui até você responder ou até 3 horas depois do primeiro toque.
+2. **Aviso**: o último aviso importante que você ainda não viu. Some quando você abre a conversa ou 6 horas depois.
+3. **Lembrete**: lembrete comum que tocou, ou o urgente que passou das 3 horas. Fica até 12 horas depois do primeiro toque. Se não chegou ao aparelho, o rótulo é **Não chegou**.
+4. **Hoje** ou **Amanhã**: o que vier primeiro nas próximas 24 horas.
+5. **A frase dela**: quando nada acima existe.
+
+Desempate: entre urgentes, o que tocou primeiro; entre avisos e lembretes já tocados, o
+mais recente; depois o identificador. A tela nunca fica alternando.
+
+O "primeiro toque" é guardado no celular. Cada volta do lembrete muda a hora dele no
+servidor, e isso não pode empurrar o lembrete de volta para a frente da fila.
+
+Tarefa sem horário e tarefa que você só viu **nunca aparecem sozinhas**. Ficam na
+janelinha do **+N**, no grupo "Sem horário", e não entram na conta do número.
+
+### O "+2"
+
+Conta as **outras** coisas que têm horário, no máximo "+9". Zero: não aparece. Tocar abre
+uma janela pequena por cima da tela inicial, igual nos três tamanhos, com os grupos
+**Agora**, **Próximas 24 horas** e **Sem horário**. Cada linha tem o mesmo **Feito** do
+widget. Tocar fora fecha. O número do widget e as linhas de "Agora" mais "Próximas 24
+horas" são sempre iguais, porque vêm da mesma conta.
+
+### O que cada situação mostra
+
+| Situação | Rótulo | Título | Detalhe | Botões |
+|---|---|---|---|---|
+| Urgente que tocou | AGORA (dourado) | o texto | "Insistindo desde 21:10" ou "tocou às 14:05" | Feito, +10 min |
+| Lembrete comum | LEMBRETE | o texto | "tocou às 09:00" | Feito, +10 min |
+| Lembrete que não chegou | NÃO CHEGOU | o texto | "era às 09:00" | Feito |
+| Aviso | AVISO · 12:04 (lilás) | o título do aviso | o corpo | nenhum; rodapé "Toque para abrir a conversa" |
+| Próxima coisa | HOJE ou AMANHÃ | o texto | "Hoje às 20:00" | nenhum; rodapé com o segundo da fila |
+| Frase dela | AEGIS (cinza) | a frase | | nenhum |
+
+- Lembrete com itens: o detalhe é o que falta ("estender as roupas, dar uma geral").
+- Aviso sem título próprio (o genérico "Aegis") usa a primeira frase do corpo.
+- O rodapé "Depois: **20:00** Água da Kali" mostra o segundo da fila que tem horário. Se for amanhã: "Amanhã, **10:00**: comprar a passagem".
+- Nada pisca, desliza, fala ou vibra.
+
+### Feito e +10 min
+
+- O botão leva o identificador, a revisão e a geração **do que foi desenhado**, e a tela em que foi desenhado. Se a tela já trocou, o toque é ignorado: o botão nunca fecha outra coisa.
+- Um toque até 700 ms depois de o principal mudar também é ignorado, para não pegar quem estava lendo a tela que sumiu.
+- **Feito** e **+10 min** usam a fila de respostas que já existe (a mesma da tela Lembretes). Sem rede, ficam na fila e vão depois. O item some na hora e fica escondido até terminar uma busca que começou depois do toque; enquanto a resposta espera na fila, uma busca não o traz de volta.
+- A notificação do lembrete sai da bandeja, e a próxima coisa aparece na mesma hora.
+- Esses toques não postam a notificação "ação pendente". O widget mostra "1 para enviar" no rodapé.
+- **Vi** e **Feito** dados na notificação, ou em outro aparelho, tiram o item do widget.
+
+## Os três tamanhos
+
+| | Chave no mapa (dp) | O que cabe |
+|---|---|---|
+| **Largo (5x2, ao adicionar)** | 290 x 130 | Rótulo e microfone em cima; título 22 sp, até 2 linhas; detalhe 14 sp; embaixo Feito, +10 min ou o rodapé, e o "+N" |
+| **Médio (3x2)** | 170 x 130 | Igual, sem "+10 min" nem "Depois"; título 18 sp, até 3 linhas |
+| **Faixa (5x1)** | 250 x 40 | Título 16 sp em uma linha, detalhe embaixo, "+N", Feito e microfone |
+
+- Tamanhos reais do Android: o sistema escolhe o desenho que cabe, sem acordar o aplicativo. Tudo o que se toca tem 48 dp.
+- Cantos iguais aos dos outros widgets (`system_app_widget_background_radius`). Uma aparência só, escura, de dia e de noite.
+- Os textos para leitor de tela dos botões são "Feito: o texto", "Adiar 10 minutos: o texto", "Falar com a Aegis" e "Mais 2 coisas".
+- Só tem widget no Android 12 ou mais novo (o mapa de tamanhos). O provedor fica desligado antes disso.
+- Na galeria de widgets, a prévia mostra o exemplo da cerveja. No Android 16 o widget pede para ficar fora da tela de bloqueio (`not_keyguard`).
+
+## Sem internet e dados velhos
+
+O widget desenha a partir de uma **cópia** (`widget-v1.json`, em área privada fora do
+backup, gravada de uma vez só). Outro aparelho, saída ou revogação apagam a cópia.
+
+O que se vê é a cópia, mais o que chegou por notificação, menos o que você já respondeu:
+
+- Lembrete que toca, retirada e aviso novo mudam a cópia **na hora**, antes de qualquer busca. Funcionam com a VPN caída.
+- Uma busca que começou antes de uma dessas mudanças é descartada e refeita uma vez, senão a resposta velha apagaria o que acabou de tocar.
+
+| Idade da cópia | O que você vê |
+|---|---|
+| até 2 horas | nada de diferente |
+| de 2 a 24 horas | "atualizado às 14:10", pequeno, no lugar do "Depois" |
+| mais de 24 horas | "sem conexão desde ontem, 14:10". Avisos somem; lembretes continuam, porque a hora deles ainda serve |
+| mais de 72 horas | "Sem conexão desde sexta. Toque para abrir." |
+| cópia com mais de 2 horas e nada para mostrar | "Sem conexão. O que eu sei é das 14:10." **Nunca a frase dela**: pareceria que está tudo em dia |
+
+Um lembrete agendado que passou da hora numa cópia velha mostra "era às 09:00", sem dizer que tocou.
+Se o servidor recusar a credencial (401), a fila espera e aparece "Abra a Aegis para entrar".
+
+## Quando atualiza
+
+**Redesenha, sem rede:** chegou notificação; você tocou; mudou a hora ou o fuso; e o alarme da
+próxima troca. É **um** alarme só (`setExact`, `RTC`, que não acorda o aparelho), marcado para
+o próximo instante em que algo muda. O novo substitui o antigo. O instante é sempre no futuro.
+
+**Busca** (`GET /api/nodes/widget`, com rede, um trabalho único com 2 segundos de espera; o novo substitui o antigo):
+widget adicionado; chegou notificação; você saiu do aplicativo; a fila foi enviada; você
+desbloqueou o celular e a cópia tem mais de 10 minutos (só com o mãos livres ligado, que é
+quem recebe esse aviso); e a cada 60 minutos. Se falhar, tenta mais uma vez em 30 segundos.
+
+**Sem widget na tela, não existe nada disso:** ao remover o último, o trabalho periódico, a
+busca e o alarme são cancelados; todo gatilho confere antes se há widget.
+
+O diagnóstico do aplicativo ganhou um contador sem textos, `widgetFetchesToday`. A meta é
+menos de 80 buscas num dia normal.
+
+## A rota
+
+`GET /api/nodes/widget`, política `NodeManagement`, sem parâmetros:
+
+```json
+{"now":"...","reminders":[],"shopping":null,"trips":[],"events":[],"eventsAt":null,"notice":null}
+```
+
+- `reminders`: os abertos que não esperam um lugar, agendados até 36 horas à frente, no máximo 60. Tocados e que falharam primeiro, depois por horário; sem horário por último. Usa o mesmo formato da tela Lembretes.
+- `notice`: a mensagem proativa mais nova, de conversa não lida, das últimas 6 horas, com o mesmo título e corpo da notificação.
+- `shopping`, `trips`, `events` e `eventsAt`: no formato final, mas vazios. W1b e W2 os preenchem.
+- Nenhuma migração.
+
+## O microfone
+
+Um toque abre uma tela transparente (`NodeWidgetVoiceActivity`) que decide e se fecha. É uma
+tela, e não um aviso em segundo plano, porque assim o Android considera a Aegis visível ao ligar o microfone.
+
+1. **Mãos livres pronto**: abre o painel dela, escutando, sem a palavra de ativação (o mesmo caminho do gesto do assistente na tela de bloqueio).
+2. **O aplicativo acabou de acordar** e o mãos livres é o assistente: espera até 1,5 segundo pelo serviço.
+3. **Qualquer outro caso** (mãos livres desligado, outro aplicativo gravando): abre a Aegis e começa a gravar, como o botão de gravar mensagem de voz.
+
+Dois toques em menos de 1 segundo valem um. Abrir o painel não custa nada; falar custa o mesmo de hoje.
+
+## Como as frases funcionam
+
+São 72: 36 de dia (das 5h às 17h) e 36 de noite, no relógio do celular. A linha é o número do
+dia (com o dia virando às 5h) módulo 36, mais 1. Cada uma volta só depois de **36 dias**,
+sem sorteio e sem guardar nada. As regras para mexer na lista estão no topo de `NodeWidgetLines.kt`:
+até 34 caracteres, nada sobre você, nada que diga que a agenda está vazia ou que tudo está feito,
+nada sobre ela estar olhando. Você não cortou nenhuma. Se quiser cortar, diga o número.
+
+## Peças
+
+| Arquivo | O que faz |
+|---|---|
+| `NodeWidgetState.kt` | A escolha, pura: recebe cópia, fila pendente, hora e fuso; devolve a tela, o "+N", as janelas e **o instante da próxima troca**. Cada fonte é um `WidgetSource`; viagem, agenda e compras entram na lista `sources` |
+| `NodeWidgetCopy.kt` | A cópia, as regras que a mudam e o arquivo |
+| `NodeWidgetLines.kt` | As 72 frases |
+| `NodeWidget.kt` | Provedor, alarme, busca, toques e o desenho (`RemoteViews`) |
+| `NodeWidgetActivities.kt` | A janelinha do "+N" e a tela do microfone |
+| `res/layout/widget_*.xml` | Os três desenhos e a prévia |
+
+Usa `RemoteViews` puro: o projeto não tem Compose, e três desenhos não pagam duas dependências
+e um compilador a mais. Nenhuma dependência nova, nenhuma permissão nova, nenhuma chamada paga.
+
+## Referências
+
+Todas da documentação oficial do Android: [layouts de widget com mapa de tamanho](https://developer.android.com/develop/ui/views/appwidgets/layouts),
+[ajuste fino e prévia](https://developer.android.com/develop/ui/views/appwidgets/enhance),
+[atualização periódica](https://developer.android.com/develop/ui/views/appwidgets/advanced),
+[alarmes](https://developer.android.com/develop/background-work/services/alarms) e
+[início de serviço com microfone a partir de um toque](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
+O sistema não aceita atualização periódica abaixo de 30 minutos, por isso a busca é de hora em hora.
+
+## O que só se prova no seu celular
+
+O widget **não foi visto renderizado** em aparelho nem em emulador nesta entrega: as regras
+e os valores dos desenhos foram conferidos linha a linha contra o esboço, e a lógica roda em teste.
+Falta, no celular:
+
+1. Os três tamanhos na grade da Samsung, sem corte, ao lado dos outros widgets (o 5x2 ocupa o lugar do Spotify). Os números de célula da Samsung diferem dos do Pixel.
+2. O microfone abrir com um toque, inclusive logo depois de reiniciar e com música tocando; e o caso do aplicativo frio.
+3. A troca na hora certa depois de horas com a tela apagada, e a Samsung deixar o widget atualizar com a economia de bateria normal. Se atrasar: Aegis em "Sem restrições".
+4. Medir um dia: o contador de buscas e o consumo antes e depois.
+5. A frase dela em peso normal (o esboço usa peso normal; aqui ela é pedida por um estilo de fonte, que só se vê no aparelho).
+6. Se você gosta das frases.

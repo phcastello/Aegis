@@ -2560,7 +2560,7 @@ watch(() => [conversationId.value, messages.value.length, selectedHasActiveTurn.
   if (target.load !== conversationLoad || target.id !== conversationId.value || focusNotificationMessage(target.messageId))
     pendingMessageFocus = null;
 }, { flush: 'post' });
-defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare, reminderOpportunityReceived, acceptNativeSpokenReminder });
+defineExpose({ openConversation: navigateToConversation, navigateNativeVoiceConversation, acceptNativeVoiceStream, conversationChanged, reconcileConversations, resetConversationChanges, prepareReminderAudio: voice.prepare, reminderOpportunityReceived, acceptNativeSpokenReminder, startRecording: toggleRecording });
 onMounted(() => {
   document.addEventListener('visibilitychange', spokenReminderVisibility);
   window.addEventListener('aegis-app-visibility', spokenReminderNativeVisibility);
