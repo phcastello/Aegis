@@ -16,7 +16,7 @@ A lista de compras não é um sistema novo. É a tarefa aberta, sem horário, ch
 
 Um bloco "Lista de compras" no topo de Lembretes, quando há itens: caixas grandes para marcar com uma mão, campo para adicionar e "Limpar comprados". A mesma tela serve para Android, Windows e Fedora.
 
-**Sem internet:** cada toque vale na hora na tela e fica guardado no aparelho (`localStorage`, chave `aegis.shopping.pending`). Sobe sozinho quando a conexão volta (evento `online`, ao abrir a tela e a cada 15 segundos). Vai por **texto do item**, nunca por posição, então repetir um toque ou mudar a lista por outro lado não dá conflito. Um toque recusado pelo servidor (texto inválido, lista cheia) é descartado; os demais continuam.
+**Sem internet:** cada toque vale na hora na tela e fica guardado no aparelho (`localStorage`, chave `aegis.shopping.pending`). Sobe sozinho quando a conexão volta (evento `online`, ao abrir a tela e a cada 15 segundos). Vai por **texto do item**, nunca por posição, então repetir um toque ou mudar a lista por outro lado não dá conflito. Um toque que o servidor recusou (texto inválido, lista cheia) é descartado e a lista é recarregada; os demais continuam. O aplicativo sabe que foi recusa pelo código que o servidor devolveu, não pelas palavras da mensagem: a parte nativa (`shopping_outcome`, em `node_domain_routes`) responde `{refused: true}`. Só falta de conexão ou problema com o acesso deste aparelho (desativado, revogado, autenticação) mantém a fila e espera.
 
 ## Rota
 
