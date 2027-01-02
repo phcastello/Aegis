@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
 using Aegis.Application.Reminders;
+using Aegis.Application.Runtime;
 using Aegis.Application.Common;
 using Aegis.Application.Llm;
 using Aegis.Application.Memory;
@@ -78,7 +79,7 @@ public sealed class ChatService(
         var promptResult = await BuildPromptForTurnAsync(
             conversation.Messages.Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id))
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(),
-            userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
+            userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken, request.TimeZoneId);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request);
 
         var receipts = new List<ToolReceipt>();
@@ -268,7 +269,7 @@ public sealed class ChatService(
         var promptResult = await BuildPromptForTurnAsync(
             conversation.Messages.Where(message => message.Id != userMessage.Id && !pending.Superseded.Contains(message.Id))
                 .OrderBy(message => message.CreatedAt).ThenBy(message => message.Id).ToList(),
-            userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken);
+            userContent, conversation.Id, request.IsHandsFree, userMessage, pending.Attachments, turnToken, request.TimeZoneId);
         promptResult = HandsFreeReply.AddOperationalContext(AddProactiveReplyReference(promptResult, replyToMessage), request,
             directReply: direct, decisionElsewhere: direct && defer);
         // Hands-free recall: local only and short. It runs after the prompt because both read through the same database context.
@@ -864,7 +865,8 @@ public sealed class ChatService(
         bool handsFree,
         ChatMessage userMessage,
         ChatAttachmentContent attachments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? deviceZoneId = null)
     {
         // Memory section 8: a message that repeats forgotten content reaches no model. Applied once, to the history all consumers read.
         if (memory is not null && history.Count > 0)
@@ -874,6 +876,7 @@ public sealed class ChatService(
         }
         using var timing = TurnLatencyProfile.Measure("chat.prepare", metrics?.ChatPreparationSeconds);
         var states = new List<string>();
+        if (RuntimeContextProvider.DeviceZoneNote(deviceZoneId, (clock ?? TimeProvider.System).GetUtcNow()) is { } zoneNote) states.Add(zoneNote);
         var email = (await TurnLatencyProfile.MeasureAsync("context.pending_email", () => dbContext.GetUnresolvedPendingEmailActionsAsync(conversationId, cancellationToken)))
             .FirstOrDefault(action => action.IsOpen() || action.MayHaveAppliedChanges);
         if (email is not null)

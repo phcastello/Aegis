@@ -13,6 +13,8 @@ public sealed class SendMessageRequest
     public Guid? ReplaceMessageId { get; init; }
 
     public string? Origin { get; init; }
+    // IANA zone of the device that sent the message; unknown or missing behaves as before.
+    public string? TimeZoneId { get; init; }
 
     public Guid? VoiceSessionId { get; init; }
 
