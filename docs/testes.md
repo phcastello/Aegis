@@ -51,6 +51,7 @@ npm run test:browser --prefix packages/aegis-client
 node apps/aegis-node/tests/update-notice-visual.mjs --output artifacts/maintenance/update-notice
 node apps/aegis-node/tests/places-browser.mjs
 node apps/aegis-node/tests/reminders-browser.mjs
+node apps/aegis-node/tests/reminder-tasks-browser.mjs
 node packages/aegis-client/tests/transcription-browser.mjs
 node packages/aegis-client/tests/ux-stream-browser.mjs
 node packages/aegis-client/tests/markdown-stream-browser.mjs
