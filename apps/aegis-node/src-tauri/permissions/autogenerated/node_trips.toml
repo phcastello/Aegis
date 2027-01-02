@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-trips"
+description = "Enables the node_trips command without any pre-configured scope."
+commands.allow = ["node_trips"]
+
+[[permission]]
+identifier = "deny-node-trips"
+description = "Denies the node_trips command without any pre-configured scope."
+commands.deny = ["node_trips"]

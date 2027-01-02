@@ -162,6 +162,8 @@ pub(crate) fn route(
                 format!("/reminder-series/{}/{action}", id(identifier)?),
             ));
         }
+        ("trips", "list") => return Ok((Method::GET, "/trips".into())),
+        ("trips", "remove") => return Ok((Method::DELETE, format!("/trips/{}", id(identifier)?))),
         ("places", "list") => return Ok((Method::GET, "/places".into())),
         ("places", "create") => return Ok((Method::POST, "/places".into())),
         ("places", "update") => return Ok((Method::PUT, format!("/places/{}", id(identifier)?))),
@@ -327,6 +329,18 @@ mod tests {
             json!([]),
         ] {
             assert!(route("reminders", "list", None, &mut payload.clone()).is_err());
+        }
+    }
+    #[test]
+    fn trips_only_list_and_remove_one_item_by_uuid() {
+        assert_eq!(route("trips", "list", None, &mut json!({})).unwrap(), (reqwest::Method::GET, "/trips".into()));
+        let item = uuid::Uuid::new_v4().to_string();
+        assert_eq!(route("trips", "remove", Some(item.clone()), &mut json!({})).unwrap(), (reqwest::Method::DELETE, format!("/trips/{item}")));
+        assert!(route("trips", "remove", None, &mut json!({})).is_err());
+        assert!(route("trips", "remove", Some("../nodes".into()), &mut json!({})).is_err());
+        assert!(route("trips", "remove", Some(uuid::Uuid::nil().to_string()), &mut json!({})).is_err());
+        for operation in ["create", "update", "settings", "/trips"] {
+            assert!(route("trips", operation, None, &mut json!({})).is_err());
         }
     }
     #[test]

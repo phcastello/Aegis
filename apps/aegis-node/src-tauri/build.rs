@@ -92,6 +92,7 @@ fn main() {
             "node_remove",
             "node_reminders",
             "node_places",
+            "node_trips",
             "node_custom_instructions",
             "node_ai_usage",
             "node_initiative",

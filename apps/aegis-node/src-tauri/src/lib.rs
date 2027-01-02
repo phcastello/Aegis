@@ -445,6 +445,7 @@ pub fn run() {
             node_commands::node_remove,
             node_domains::node_reminders,
             node_domains::node_places,
+            node_domains::node_trips,
             node_domains::node_custom_instructions,
             node_domains::node_ai_usage,
             node_domains::node_initiative,
