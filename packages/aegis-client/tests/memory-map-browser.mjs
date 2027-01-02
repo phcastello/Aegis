@@ -85,6 +85,23 @@ const clickMapButton = async page => {
   if (await expand.isVisible()) await expand.click();
   await page.locator('.memory-map-button').click();
 };
+// Largest colour step between the pixels just outside and just inside the list header's edges.
+const headerSeam = async page => {
+  const box = await page.locator('.list-head').boundingBox();
+  const shot = (await page.screenshot()).toString('base64');
+  return page.evaluate(async ({ shot, box }) => {
+    const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + shot)).blob());
+    const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext('2d');
+    draw.drawImage(image, 0, 0);
+    const ratio = image.width / innerWidth, at = (x, y) => draw.getImageData(Math.round(x * ratio), Math.round(y * ratio), 1, 1).data;
+    let step = 0;
+    const compare = (a, b) => { for (let c = 0; c < 3; c += 1) step = Math.max(step, Math.abs(a[c] - b[c])); };
+    for (const edge of [box.x, box.x + box.width]) for (const y of [box.y + 3, box.y + 8]) compare(at(edge - 5, y), at(edge + 5, y));
+    const middle = box.x + box.width / 2;
+    if (box.y >= 4) compare(at(middle, box.y - 3), at(middle, box.y + 3));
+    return step;
+  }, { shot, box });
+};
 const closeMap = async page => {
   await page.locator('.mm-close').click();
   await page.locator('.mm-root').waitFor({ state: 'detached' });
@@ -206,6 +223,9 @@ async function runMapSuite(platform, viewport) {
   // the list opens as a dialog, shows Sem ligação, closes with its button and gives the focus back
   await page.locator('#bList').click();
   await page.locator('#list h3', { hasText: 'Sem ligação' }).first().waitFor();
+  await page.waitForTimeout(700);
+  const seam = await headerSeam(page);
+  assert.ok(seam <= 4, `the list header blends into the sheet, no box behind the title (step of ${seam} levels)`);
   assert.equal(await page.evaluate(() => document.querySelector('#pill').closest('[inert]') !== null || document.querySelector('#pill').hasAttribute('inert')), true, 'map is inert under the list');
   await page.screenshot({ path: join(shots, `${platform}-list.png`) });
   await page.locator('#listClose').click();

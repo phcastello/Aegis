@@ -267,9 +267,11 @@ onBeforeUnmount(() => {
 .mm-root #more span{display:flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:16px;background:rgba(14,21,38,.72);border:1px solid var(--edge2);font-size:12.5px;font-weight:600;color:var(--accent-strong);backdrop-filter:blur(8px)}
 .mm-root #more:hover span{background:rgba(157,180,245,.18)}
 .mm-root #more.on{opacity:1;transform:none;visibility:visible;pointer-events:auto;transition:opacity .4s var(--ease) .55s,transform .5s var(--ease) .55s,visibility 0s}
-.mm-root #list{position:fixed;inset:0;z-index:50;overflow:auto;transform:scale(1.015);background:radial-gradient(120% 70% at 50% 0,#17213c 0,#0a1020 62%);padding:calc(env(safe-area-inset-top) + 8px) 18px calc(30px + env(safe-area-inset-bottom));opacity:0;transition:opacity .28s var(--ease),transform .4s var(--ease)}
+.mm-root #list{position:fixed;inset:0;z-index:50;overflow:hidden auto;transform:scale(1.015);background:radial-gradient(120% 70% at 50% 0,#17213c 0,#0a1020 62%);padding:calc(env(safe-area-inset-top) + 8px) 18px calc(30px + env(safe-area-inset-bottom));opacity:0;transition:opacity .28s var(--ease),transform .4s var(--ease)}
 .mm-root #list.on{opacity:1;transform:none}
-.mm-root .list-head{position:sticky;top:-8px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 10px;background:linear-gradient(#0d1426 70%,rgba(13,20,38,0))}
+.mm-root .list-head{position:sticky;top:-8px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 10px}
+/* The list scrolls under this header: it repeats the sheet's own background, edge to edge, so that no box shows behind the title. */
+.mm-root .list-head::before{content:"";position:absolute;z-index:-1;left:50%;top:-8px;bottom:-10px;width:100vw;margin-left:-50vw;background:radial-gradient(120% 70vh at 50% 0,#17213c 0,#0a1020 62%);-webkit-mask-image:linear-gradient(#000 80%,transparent);mask-image:linear-gradient(#000 80%,transparent);pointer-events:none}
 .mm-root .list-head h2{margin:0;font-size:22px;font-weight:600}
 .mm-root .list-head small{display:block;font-size:12.5px;font-weight:400;color:var(--quiet);margin-top:2px}
 .mm-root #list h3{display:flex;align-items:center;gap:8px;margin:22px 0 6px;font-size:11px;letter-spacing:.16em;color:var(--accent-strong);text-transform:uppercase}
