@@ -1,6 +1,6 @@
 [package]
 name = "aegis-node"
-version = "0.10.0"
+version = "0.11.0"
 description = "Aegis desktop and Android client"
 authors = ["Aegis contributors"]
 edition = "2021"

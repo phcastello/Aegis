@@ -11,6 +11,7 @@ export function getReleaseIdentity(value?: string | null) {
     '0.8': { codename: 'I Miss the Peace and Quiet', tagline: null },
     '0.9': { codename: 'Thinking Outside', tagline: null },
     '0.10': { codename: 'Glad You Didn’t Ask', tagline: null },
+    '0.11': { codename: 'I’m Not Your Mother', tagline: null },
   };
   const identity = family ? identities[family] : undefined;
   return {
