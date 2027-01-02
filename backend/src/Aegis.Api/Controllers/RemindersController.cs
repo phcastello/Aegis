@@ -200,3 +200,10 @@ public sealed class ScopedReminderActionsController(IReminderActionTokens tokens
         catch (ArgumentException) { return BadRequest(new { code = "invalid_action" }); }
     }
 }
+
+/// <summary>The home-screen widget's single read: reminders and the newest unread notice today; trips, events and shopping fill the same shape later.</summary>
+[ApiController, Route("api/nodes/widget"), Authorize(Policy = "NodeManagement"), ServiceFilter(typeof(NodeApiFilter))]
+public sealed class NodeWidgetController(NodeWidgetFeed feed) : ControllerBase
+{
+    [HttpGet] public async Task<IActionResult> Get(CancellationToken ct) => Ok(await feed.BuildAsync(ct));
+}

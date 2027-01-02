@@ -508,6 +508,7 @@ public static class DependencyInjection
         services.AddScoped<MemoryGraphRebuild>();
         services.AddHostedService<MemoryGraphProjectionWorker>();
         services.AddScoped<ReminderStore>();
+        services.AddScoped<NodeWidgetFeed>();
         services.AddScoped<ReminderSeriesStore>();
         services.AddScoped<IReminderSeriesStore, ReminderSeriesStore>();
         services.AddScoped<IReminderActionStore, ReminderActionStore>();
