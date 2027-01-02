@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changeSummary, snoozeOptions, snoozePayload } from '../.test-build/services/reminderSnooze.js';
+import { changeSummary, snoozeOptions, snoozePayload, whenLabel } from '../.test-build/services/reminderSnooze.js';
 
 const keys = now => snoozeOptions(now).map(option => option.key);
 test('"Hoje à noite" is offered until 20:00 and is gone after it; it stays at 00:30', () => {
@@ -19,6 +19,12 @@ test('minutes go as snoozeMinutes and a moment goes as until alone', () => {
   const [ten, , tonight] = snoozeOptions(new Date(2027, 0, 2, 12, 0));
   assert.deepEqual(snoozePayload(ten), { snoozeMinutes: 10 });
   assert.deepEqual(snoozePayload(tonight), { until: new Date(2027, 0, 2, 20, 0).toISOString() });
+});
+test('an option says "hoje", "amanhã" or the date, with the hour', () => {
+  const now = new Date(2026, 11, 31, 19, 59);
+  assert.equal(whenLabel(new Date(2026, 11, 31, 20, 9), now), 'hoje, 20:09');
+  assert.equal(whenLabel(new Date(2027, 0, 1, 9, 0), now), 'amanhã, 09:00');
+  assert.equal(whenLabel(new Date(2027, 0, 5, 18, 30), now), '05/01/2027, 18:30');
 });
 test('the summary of many changes says how many changed and how many did not', () => {
   assert.equal(changeSummary(3, 1), '3 mudaram. 1 não mudou.');

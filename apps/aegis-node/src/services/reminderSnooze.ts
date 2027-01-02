@@ -16,6 +16,13 @@ export function snoozeOptions(now: Date): SnoozeOption[] {
 // What goes on the wire: minutes, or an absolute instant (the server ignores snoozeMinutes when it gets `until`).
 export const snoozePayload = (option: { minutes?: number; when: Date }) => option.minutes ? { snoozeMinutes: option.minutes } : { until: option.when.toISOString() };
 
+// "hoje, 20:09", "amanhã, 09:00" or the date: what the owner reads on each option.
+export function whenLabel(when: Date, now: Date): string {
+  const time = when.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000);
+  return days === 0 ? `hoje, ${time}` : days === 1 ? `amanhã, ${time}` : `${when.toLocaleDateString('pt-BR')}, ${time}`;
+}
+
 export function changeSummary(changed: number, unchanged: number): string {
   return [changed ? `${changed} ${changed === 1 ? 'mudou' : 'mudaram'}.` : '', unchanged ? `${unchanged} ${unchanged === 1 ? 'não mudou' : 'não mudaram'}.` : ''].filter(Boolean).join(' ');
 }

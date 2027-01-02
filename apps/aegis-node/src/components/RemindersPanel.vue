@@ -205,7 +205,7 @@ async function action(item: Reminder, action: 'done' | 'acknowledge' | 'snooze' 
   await operation(async () => {
     const result = await sendAction(item, action, action === 'snooze' ? extra : {});
     if (result.pending) { notice.value = action === 'snooze' ? 'Adiamento salvo neste dispositivo e aguardando conexão. Ainda não há confirmação do servidor nem garantia de aviso pontual offline.' : 'Resposta salva neste dispositivo e aguardando confirmação do servidor.'; return false; }
-    notice.value = !result.applied ? 'Esta tarefa mudou em outro dispositivo. Sua ação não foi aplicada. Confira o estado atualizado na lista.' : action === 'done' ? 'Feito. A tarefa foi fechada; a retirada das outras cópias depende de conexão.' : action === 'acknowledge' ? 'Vista. O aviso ficou quieto e a tarefa continua aberta.' : action === 'reopen' ? 'A tarefa voltou como vista, sem tocar.' : 'Esta ocorrência foi adiada. A agenda da série continua igual.';
+    notice.value = !result.applied ? 'Esta tarefa mudou em outro dispositivo. Sua ação não foi aplicada. Confira o estado atualizado na lista.' : action === 'done' ? 'Feito. A tarefa foi fechada; a retirada das outras cópias depende de conexão.' : action === 'acknowledge' ? 'Vista. O aviso ficou quieto e a tarefa continua aberta.' : action === 'reopen' ? 'A tarefa voltou como vista, sem tocar.' : item.seriesId ? 'Esta ocorrência foi adiada. A agenda da série continua igual.' : 'Adiada.';
   });
 }
 async function cancelGeofence(item: Geofence) {
@@ -361,7 +361,8 @@ async function requestLocation(background: boolean) { await operation(async () =
 .reminder-item > .reminder-head { align-items: flex-start; padding: 0; min-height: 0; }
 .reminder-head .settings-row-text > span:not(.settings-row-subtitle) { display: flex; margin-top: 4px; }
 .reminder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 10px; }
-.reminder-selection { position: sticky; top: 0; z-index: 2; margin-bottom: 12px; background: var(--surface, inherit); }
+.reminder-selection { position: sticky; top: -28px; z-index: 2; margin-bottom: 12px; background: var(--surface, inherit); }
+@media (max-width: 620px) { .reminder-selection { top: -16px; } }
 .reminder-select { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .reminder-actions .reminder-done { margin-right: auto; }
 .reminder-actions .settings-icon-button { width: 44px; height: 44px; min-height: 44px; }
