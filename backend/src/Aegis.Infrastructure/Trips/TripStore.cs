@@ -12,8 +12,8 @@ namespace Aegis.Infrastructure.Trips;
 // Saves an item and adjusts its notices (ordinary reminders) in ONE transaction. It does not call ReminderService: that opens its own transaction per call.
 public sealed class TripStore(AegisDbContext db, IReminderStore reminders, TimeProvider clock) : ITripStore
 {
-    private sealed record Notice(Guid Id, string Kind, DateTimeOffset Until, DateTimeOffset Due);
-    private static List<Notice> Read(TripItem i) => i.NoticesJson is null ? [] : JsonSerializer.Deserialize<List<Notice>>(i.NoticesJson)!;
+    internal sealed record Notice(Guid Id, string Kind, DateTimeOffset Until, DateTimeOffset Due);
+    internal static List<Notice> Read(TripItem i) => i.NoticesJson is null ? [] : JsonSerializer.Deserialize<List<Notice>>(i.NoticesJson)!;
 
     // A refused item must leave nothing tracked: the same scope saves the next item of the call.
     public async Task<TripSaveResult> SaveAsync(Guid? itemId, TripFields f, TripSource? source, string? check, bool checkGiven, CancellationToken ct)

@@ -511,6 +511,7 @@ public static class DependencyInjection
         services.AddScoped<MemoryGraphRebuild>();
         services.AddHostedService<MemoryGraphProjectionWorker>();
         services.AddScoped<ReminderStore>();
+        services.AddSingleton<NodeWidgetCalendar>();
         services.AddScoped<NodeWidgetFeed>();
         services.AddScoped<ReminderSeriesStore>();
         services.AddScoped<Aegis.Infrastructure.Trips.TripStore>();

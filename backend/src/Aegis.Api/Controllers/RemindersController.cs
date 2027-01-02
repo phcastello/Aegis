@@ -208,7 +208,7 @@ public sealed class ScopedReminderActionsController(IReminderActionTokens tokens
     }
 }
 
-/// <summary>The home-screen widget's single read: reminders and the newest unread notice today; trips, events and shopping fill the same shape later.</summary>
+/// <summary>The home-screen widget's single read: reminders, trips, a cached copy of the calendar and the newest unread notice; shopping fills the same shape later.</summary>
 [ApiController, Route("api/nodes/widget"), Authorize(Policy = "NodeManagement"), ServiceFilter(typeof(NodeApiFilter))]
 public sealed class NodeWidgetController(NodeWidgetFeed feed) : ControllerBase
 {

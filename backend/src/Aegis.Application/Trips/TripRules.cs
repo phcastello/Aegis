@@ -38,6 +38,8 @@ public static class TripRules
     }
     private static DateTime? Local(string? value) => value is { Length: 16 } ? DateTime.ParseExact(value, "yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture) : null;
     private static DateTimeOffset At(DateTime local, string zone) => ReminderCalendar.ResolveLocal(local, Zone(zone));
+    // The instant an item with an hour starts; null when it has no hour or no zone.
+    public static DateTimeOffset? StartsAt(TripItem i) => Local(i.StartsLocal) is { } s && i.StartZone is { } z ? At(s, z) : null;
     public static string Hm(DateTime t) => t.Minute == 0 ? $"{t.Hour}h" : $"{t.Hour}h{t.Minute:00}";
 
     // Every notice the item should have; those whose moment already ended are left out. A due in the past is the caller's decision.

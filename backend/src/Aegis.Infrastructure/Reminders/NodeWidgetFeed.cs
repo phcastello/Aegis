@@ -1,17 +1,22 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
+using System.Text.Json;
 using Aegis.Application.Reminders;
+using Aegis.Application.Trips;
 using Aegis.Domain.Entities;
 using Aegis.Infrastructure.Persistence;
 using Aegis.Infrastructure.Sentinels;
+using Aegis.Infrastructure.Trips;
 using Microsoft.EntityFrameworkCore;
 namespace Aegis.Infrastructure.Reminders;
 
-/// <summary>What the Android home-screen widget reads: one answer with a fixed shape. Trips, calendar and shopping join as more fields later, never as another route.</summary>
-public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock)
+/// <summary>What the Android home-screen widget reads: one answer with a fixed shape. Shopping joins as one more field later, never as another route.</summary>
+public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock, NodeWidgetCalendar calendar)
 {
     public const int MaximumReminders = 60;
-    public static readonly TimeSpan ReminderHorizon = TimeSpan.FromHours(36), NoticeWindow = TimeSpan.FromHours(6);
+    // The same naming the API uses, so a reminder serialised here has the fields of the Reminders screen.
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    public static readonly TimeSpan ReminderHorizon = TimeSpan.FromHours(36), NoticeWindow = TimeSpan.FromHours(6), TripLookback = TimeSpan.FromHours(1);
 
     public async Task<object> BuildAsync(CancellationToken ct)
     {
@@ -21,8 +26,33 @@ public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock)
             .Where(r => r.WaitRuleId == null && (r.DueAtUtc <= horizon || r.DueAtUtc == Reminder.NoDue))
             .OrderBy(r => r.TriggeredAt != null || r.Status == ReminderStatus.Failed ? 0 : r.DueAtUtc == Reminder.NoDue ? 2 : 1)
             .ThenBy(r => r.DueAtUtc).ThenBy(r => r.Id).Take(MaximumReminders).ToArrayAsync(ct);
-        return new { now, reminders = rows.Select(ReminderService.View), shopping = (object?)null, trips = Array.Empty<object>(), events = Array.Empty<object>(), eventsAt = (DateTimeOffset?)null, notice = await NoticeAsync(now, ct) };
+        // A trip's own notices ("Hora de ir...") are the trip card, not a second line: each carries the item it belongs to.
+        var items = await db.TripItems.AsNoTracking().ToArrayAsync(ct);
+        var owners = items.SelectMany(i => TripStore.Read(i).Select(n => (n.Id, Item: i.Id, n.Kind))).GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First());
+        // Events: null when there is no copy yet, so the phone keeps the ones it has. Reading Google is the cache's business, never this request's.
+        var copy = await calendar.ReadAsync(ct);
+        return new
+        {
+            now, reminders = rows.Select(r => Shape(r, owners)), shopping = (object?)null, trips = Trips(items, now),
+            events = copy is null ? null : NodeWidgetCalendar.Select(copy.Events, now), eventsAt = copy?.At, notice = await NoticeAsync(now, ct),
+        };
     }
+
+    private static object Shape(Reminder r, Dictionary<Guid, (Guid Id, Guid Item, string Kind)> owners)
+    {
+        var node = JsonSerializer.SerializeToNode(ReminderService.View(r), Web)!.AsObject();
+        if (owners.TryGetValue(r.Id, out var owner)) { node["tripItemId"] = owner.Item; node["tripNotice"] = owner.Kind; }
+        return node;
+    }
+
+    private static DateTimeOffset? StartOf(TripItem i) { try { return TripRules.StartsAt(i); } catch (Exception e) when (e is ArgumentException or FormatException) { return null; } }
+
+    // Items that have an hour and start from an hour ago to 36 hours ahead. No booking code and nothing from the e-mail: the widget never needs them.
+    private static object[] Trips(IEnumerable<TripItem> items, DateTimeOffset now) => items.Where(i => !i.Cancelled).Select(i => (Item: i, Start: StartOf(i))).Where(x => x.Start is { } s && s >= now - TripLookback && s <= now + ReminderHorizon).OrderBy(x => x.Start).ThenBy(x => x.Item.Id).Take(30).Select(x => (object)new
+    {
+        id = x.Item.Id, kind = x.Item.Kind, title = x.Item.Title, place = x.Item.Place, details = x.Item.Details, startsLocal = x.Item.StartsLocal,
+        startZone = x.Item.StartZone, startsAt = x.Start!.Value.ToUniversalTime(), leadMinutes = x.Item.LeadMinutes, check = x.Item.Check,
+    }).ToArray();
 
     // The newest proactive message that was sent as a notification in the last 6 h and is still unread: same title and body as the notification.
     // A proactive message with no notification row (a spoken reminder's record) is not a notice: it would show a made-up line about a reminder already on the widget.
