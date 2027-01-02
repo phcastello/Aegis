@@ -285,6 +285,25 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(paths=changed, environment=sorted(environment), same=new == after):
                 self.assertFalse(dev.reconciled_voice_switches(changed, old, new, environment))
 
+    def test_reviewed_tts_placeholder_requires_exact_change_and_own_address(self):
+        after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+        self.assertEqual(after.count(dev.TTS_PLACEHOLDER), 1)
+        before = after.replace(dev.TTS_PLACEHOLDER, "http://voice.test:8001")
+        paths, env = ["docker-compose.yml"], {"AEGIS_TTS_BASE_URL": "http://voice.test:8001"}
+        self.assertTrue(dev.reconciled_tts_placeholder(paths, before, after, env))
+        cases = [
+            (paths, before, after, {}),
+            (paths, before, after, {"AEGIS_TTS_BASE_URL": dev.TTS_PLACEHOLDER}),
+            (["docker-compose.private.yml"], before, after, env),
+            (paths + ["docker-compose.private.yml"], before, after, env),
+            (paths, before, after + "\n", env),
+            (paths, before, before.replace("voice.test", "other.test"), env),
+            (paths, after, after, env),
+        ]
+        for changed, old, new, environment in cases:
+            with self.subTest(paths=changed, environment=environment, same=new == after):
+                self.assertFalse(dev.reconciled_tts_placeholder(changed, old, new, environment))
+
     def test_reviewed_github_token_passthrough_requires_exact_change_and_unset_runtime(self):
         after = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
         line = "      AEGIS_GITHUB_TOKEN: ${AEGIS_GITHUB_TOKEN:-}\n"

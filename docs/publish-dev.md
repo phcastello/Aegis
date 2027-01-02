@@ -60,6 +60,9 @@ Desligar um deles é uma mudança da instalação, como a troca de provedor: a v
 `false` precisa estar no Compose e no `.env` reais, e a API precisa ser recriada com a
 imagem publicada. Publicar não leva as duas linhas ao Compose da instalação.
 
+O publicador também reconhece a troca do endereço padrão da voz em `docker-compose.yml`
+por um exemplo neutro, desde que a API em execução tenha o próprio `AEGIS_TTS_BASE_URL`.
+
 Sem migrations pendentes, não há backup, restauração de ensaio nem execução do
 migrador. Migration pendente precisa de revisão exata em `SAFE_MIGRATIONS` no
 script. Nome ou palavras como AddColumn não provam segurança. A revisão considera Up, dados e

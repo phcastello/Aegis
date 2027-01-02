@@ -260,6 +260,19 @@ def reconciled_voice_switches(paths, before, after, runtime_env):
             and not any(key in runtime_env for key in ("AEGIS_VOICE_DIRECT_REPLY", "AEGIS_VOICE_PREWARM")))
 
 
+TTS_PLACEHOLDER = "http://tts.example.internal:8001"
+
+
+def reconciled_tts_placeholder(paths, before, after, api_env):
+    """Allow only the speech address default becoming a neutral example, while the installation has its own address."""
+    line = r"(?m)^      AEGIS_TTS_BASE_URL: \$\{AEGIS_TTS_BASE_URL:-(http://[^}\s]+)\}$"
+    old = re.findall(line, before)
+    running = api_env.get("AEGIS_TTS_BASE_URL", "")
+    return (paths == ["docker-compose.yml"] and len(old) == 1 and old[0] != TTS_PLACEHOLDER and
+            running.startswith("http") and running != TTS_PLACEHOLDER and
+            after == before.replace("${AEGIS_TTS_BASE_URL:-" + old[0] + "}", "${AEGIS_TTS_BASE_URL:-" + TTS_PLACEHOLDER + "}"))
+
+
 def reconciled_github_token(paths, before, after, runtime_env):
     """Allow only the reviewed pass-through of the owner's GitHub token into the API container."""
     old = "      AEGIS_VOICE_PREWARM: ${AEGIS_VOICE_PREWARM:-true}\n"
@@ -624,6 +637,8 @@ class PrivateHost:
                         reviewed_change = "voice-switches-on-by-default-and-unset"
                     elif reconciled_github_token(paths, before, after, self.api_env):
                         reviewed_change = "github-token-passthrough-to-api"
+                    elif reconciled_tts_placeholder(paths, before, after, self.api_env):
+                        reviewed_change = "tts-address-default-made-neutral-with-own-address-set"
                     else:
                         settings = self.source / "backend/src/Aegis.Api/appsettings.json"
                         if settings.is_file() and reconciled_web_search_defaults(
