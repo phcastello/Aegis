@@ -385,7 +385,7 @@ public sealed class Reminder : AuditableEntity
     {
         if (TriggeredAt is null && Status is (ReminderStatus.Scheduled or ReminderStatus.Paused))
         {
-            Status = ReminderStatus.Cancelled; CancelledAt = now;
+            Status = ReminderStatus.Cancelled; CancelledAt = now; ClearWaiting(); // a place wait must end, so its rule is released on the phone
             // Cancelling a series must retain an explicit occurrence tombstone.
             IsException |= exception; Revision++; Touch(now);
         }
