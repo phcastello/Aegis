@@ -104,7 +104,9 @@ const REASONS: Record<string, string> = {
   silenced: 'Outro aplicativo pegou o microfone. Continue quando ele largar.',
   unexpected: 'Algo deu errado no meio da gravação. A escuta voltou ao normal; o que foi gravado ficou guardado.'
 };
-export const reasonText = (code: string | null): string => REASONS[code ?? ''] ?? REASONS.unexpected;
+/** On a computer the same words say "computador" where the phone's say "celular". */
+export const forDevice = (text: string, desktop: boolean): string => (desktop ? text.replace(/celular/g, 'computador') : text);
+export const reasonText = (code: string | null, desktop = false): string => forDevice(REASONS[code ?? ''] ?? REASONS.unexpected, desktop);
 
 const SENDS: Record<string, string> = {
   waiting: 'Esperando conexão ou enviando.', sent: 'Tudo enviado para o seu servidor.',
@@ -112,7 +114,7 @@ const SENDS: Record<string, string> = {
   server_old: 'O servidor ainda não é a versão que recebe estas gravações. Atualize o servidor; elas ficam guardadas aqui e sobem sozinhas depois.',
   queue_full: 'A fila do celular encheu. Jogue fora o que não quiser guardar.', rejected: 'O servidor recusou uma das gravações.'
 };
-export const sendText = (status: string): string => SENDS[status] ?? '';
+export const sendText = (status: string, desktop = false): string => forDevice(SENDS[status] ?? '', desktop);
 
 export function clipName(clip: KeptClip): string {
   return `${label(SITUATIONS, clip.situation)} · ${label(SPEAKERS, clip.speaker)} · ${clip.withCall ? 'Aegis' : 'outras coisas'}`;

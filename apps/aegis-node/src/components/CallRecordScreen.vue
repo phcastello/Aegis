@@ -4,11 +4,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   callRecordClip, callRecordDiscard, callRecordEnd, callRecordList, callRecordPause, callRecordSend, callRecordStart, callRecordState,
-  blockText, clipName, COUNTS, label, QUIET_DB, reasonText, sendText, SITUATIONS, SPEAKERS, WORDS,
+  blockText, clipName, COUNTS, forDevice, label, QUIET_DB, reasonText, sendText, SITUATIONS, SPEAKERS, WORDS,
   type CallRecordState, type CallSituation, type CallSpeaker, type CallWord, type KeptClip
 } from '../services/callRecord';
 
-const props = defineProps<{ permissionGranted: boolean; modelReady: boolean }>();
+const props = defineProps<{ permissionGranted: boolean; modelReady: boolean; platform?: 'android' | 'windows' | 'linux' }>();
+/** A computer has no vibration, and the recording works without the detector installed. */
+const desktop = props.platform === 'windows' || props.platform === 'linux';
+const dev = (text: string): string => forDevice(text, desktop);
 const emit = defineEmits<{ close: [] }>();
 
 const state = ref<CallRecordState | null>(null);
@@ -31,15 +34,15 @@ const running = computed(() => state.value?.status === 'running');
 const record = computed(() => state.value?.record ?? null);
 const open = computed(() => Boolean(record.value && record.value.done < record.value.target));
 const step = computed(() => state.value?.step ?? null);
-const blocker = computed(() => !props.permissionGranted ? reasonText('no_permission') : !props.modelReady ? reasonText('no_model') : state.value && !state.value.collection ? reasonText('no_collection') : '');
-const sending = computed(() => sendText(state.value?.sendStatus ?? ''));
+const blocker = computed(() => !props.permissionGranted ? reasonText('no_permission', desktop) : !props.modelReady && !desktop ? reasonText('no_model') : state.value && !state.value.collection ? reasonText('no_collection', desktop) : '');
+const sending = computed(() => sendText(state.value?.sendStatus ?? '', desktop));
 const prompt = computed(() => {
   const asking = record.value ? record.value.withCall : word.value === 'aegis';
   switch (step.value?.kind) {
-    case 'ready': return { big: 'Prepare-se', small: 'Deixe o celular onde ele fica e vá para o lugar da situação. Já vai começar.' };
+    case 'ready': return { big: 'Prepare-se', small: dev('Deixe o celular onde ele fica e vá para o lugar da situação. Já vai começar.') };
     case 'ask': case 'lead': return { big: 'Prepare-se', small: 'A gravação já começou. Só fale quando aparecer “Agora”.' };
     case 'call': return { big: asking ? 'Agora: diga “Aegis”' : 'Agora: diga outra coisa', small: asking ? 'Fale como falaria de verdade.' : 'Uma frase curta do dia a dia, sem dizer “Aegis”.' };
-    case 'rest': return { big: 'Aguarde', small: 'A próxima chamada vem com uma vibração. Nenhum som toca, para não entrar na gravação.' };
+    case 'rest': return { big: 'Aguarde', small: desktop ? 'A próxima chamada vem logo. Nenhum som toca, para não entrar na gravação.' : 'A próxima chamada vem com uma vibração. Nenhum som toca, para não entrar na gravação.' };
     default: return { big: 'Preparando…', small: '' };
   }
 });
@@ -141,7 +144,7 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="sending" class="call-record-note" role="status">{{ sending }}</p>
       <p v-if="(state?.waiting ?? 0) > 0" class="call-record-note">{{ state?.waiting }} esperando para subir.</p>
-      <p v-if="failed" class="call-record-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
+      <p v-if="failed" class="call-record-warn" role="alert">{{ dev('Não consegui falar com o celular agora. Tente de novo.') }}</p>
       <div class="call-record-actions">
         <button type="button" class="call-record-big call-record-go" :disabled="!clips.length" @click="send">Enviar tudo ({{ clips.length }})</button>
         <button type="button" class="call-record-big" :disabled="!clips.length" @click="discard(clips.map(clip => clip.id))">Jogar tudo fora</button>
@@ -151,7 +154,7 @@ onBeforeUnmount(() => {
 
     <template v-else-if="!accepted">
       <p class="call-record-note">Isto grava o ambiente em volta: tudo o que o microfone ouvir durante cada chamada, não só a sua voz.</p>
-      <p class="call-record-note">Eu peço uma chamada a cada poucos segundos com uma vibração curta, nunca com som. As gravações ficam no celular até você ouvir e mandar para o seu servidor, só para treinar a palavra “Aegis”. Você apaga tudo em “Amostras e coleta”.</p>
+      <p class="call-record-note">Eu peço uma chamada a cada poucos segundos {{ desktop ? 'só pela tela' : 'com uma vibração curta' }}, nunca com som. As gravações ficam {{ desktop ? 'no computador' : 'no celular' }} até você ouvir e mandar para o seu servidor, só para treinar a palavra “Aegis”. Você apaga tudo em “Amostras e coleta”.</p>
       <div class="call-record-actions">
         <button type="button" class="call-record-big call-record-go" @click="accepted = true">Entendi, quero gravar</button>
         <button type="button" class="call-record-big" @click="emit('close')">Voltar</button>
@@ -160,7 +163,7 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <p v-if="state?.status === 'finished'" class="call-record-note" role="status">Terminei o bloco. A escuta da Aegis já voltou ao normal.</p>
-      <p v-else-if="state && state.status !== 'idle' && state.reason" class="call-record-warn" role="alert">{{ reasonText(state.reason) }}</p>
+      <p v-else-if="state && state.status !== 'idle' && state.reason" class="call-record-warn" role="alert">{{ reasonText(state.reason, desktop) }}</p>
       <template v-if="open && record">
         <p class="call-record-note">Bloco parado: {{ label(SITUATIONS, record.situation) }}, {{ label(SPEAKERS, record.speaker) }}, {{ record.withCall ? 'a palavra Aegis' : 'outras coisas' }}. {{ record.done }} de {{ record.target }} chamadas guardadas.</p>
       </template>
@@ -190,9 +193,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </template>
-      <p v-if="!(state?.status === 'finished') && !open" class="call-record-note">A cada chamada o celular vibra uma vez. Diga a palavra com calma, cerca de um segundo e meio depois da vibração, quando aparecer “Agora” na tela; longe da tela, conte só pela vibração. Deixe a tela ligada: {{ count }} chamadas levam cerca de {{ blockText(count) }} e você pode pausar e continuar.</p>
+      <p v-if="!(state?.status === 'finished') && !open" class="call-record-note">{{ desktop ? 'A cada chamada a tela mostra “Prepare-se”. Diga a palavra com calma, cerca de um segundo e meio depois, quando aparecer “Agora” na tela.' : 'A cada chamada o celular vibra uma vez. Diga a palavra com calma, cerca de um segundo e meio depois da vibração, quando aparecer “Agora” na tela; longe da tela, conte só pela vibração.' }} Deixe a tela ligada: {{ count }} chamadas levam cerca de {{ blockText(count) }} e você pode pausar e continuar.</p>
       <p v-if="blocker" class="call-record-warn" role="alert">{{ blocker }}</p>
-      <p v-if="failed" class="call-record-warn" role="alert">Não consegui falar com o celular agora. Tente de novo.</p>
+      <p v-if="failed" class="call-record-warn" role="alert">{{ dev('Não consegui falar com o celular agora. Tente de novo.') }}</p>
       <div class="call-record-actions">
         <button type="button" class="call-record-big call-record-go" :disabled="working || Boolean(blocker)" @click="start(!open)">{{ open ? 'Continuar' : 'Começar a gravar' }}</button>
         <button v-if="open" type="button" class="call-record-big" @click="endBlock">Encerrar bloco</button>
