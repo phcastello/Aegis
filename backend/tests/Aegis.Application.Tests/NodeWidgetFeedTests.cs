@@ -41,6 +41,21 @@ public sealed class NodeWidgetFeedTests
         Assert.Equal(JsonValueKind.Null, body.GetProperty("shopping").ValueKind); Assert.Equal(0, body.GetProperty("trips").GetArrayLength()); Assert.Equal(0, body.GetProperty("events").GetArrayLength());
     }
 
+    private static void Notified(AegisDbContext db, Conversation c, ChatMessage m, DateTimeOffset now) =>
+        db.Set<ProactiveNotification>().Add(new() { MessageId = m.Id, ConversationId = c.Id, CreatedAt = now, NextAttemptAt = now, State = "accepted" });
+
+    [Fact]
+    public async Task AProactiveMessageThatWasNeverSentAsANotificationIsNotANotice()
+    {
+        using var db = Db(); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
+        var conversation = new Conversation("c"); db.Conversations.Add(conversation);
+        var spoken = conversation.AddProactiveMessage("Lembrete: tirar o lixo", now.AddMinutes(-2)); // what a spoken reminder leaves behind
+        await db.SaveChangesAsync();
+        Assert.Equal(JsonValueKind.Null, (await Get(db, clock)).GetProperty("notice").ValueKind);
+        Notified(db, conversation, spoken, now); await db.SaveChangesAsync();
+        Assert.Equal(spoken.Id, (await Get(db, clock)).GetProperty("notice").GetProperty("messageId").GetGuid());
+    }
+
     [Fact]
     public async Task TheNoticeIsTheNewestUnreadProactiveMessageOfTheLastSixHours()
     {
@@ -48,6 +63,7 @@ public sealed class NodeWidgetFeedTests
         var conversation = new Conversation("c"); db.Conversations.Add(conversation);
         var old = conversation.AddProactiveMessage("velho", now.AddHours(-7));
         var fresh = conversation.AddProactiveMessage("novo", now.AddMinutes(-30));
+        Notified(db, conversation, old, now); Notified(db, conversation, fresh, now);
         await db.SaveChangesAsync();
         var notice = (await Get(db, clock)).GetProperty("notice");
         Assert.Equal(fresh.Id, notice.GetProperty("messageId").GetGuid()); Assert.Equal(conversation.Id, notice.GetProperty("conversationId").GetGuid());
@@ -62,7 +78,7 @@ public sealed class NodeWidgetFeedTests
         using var db = Db(); var clock = new ReminderTests.TestClock(); var now = clock.GetUtcNow();
         var conversation = new Conversation("c"); db.Conversations.Add(conversation);
         conversation.AddMessage("user", "oi", now.AddMinutes(-5));
-        var message = conversation.AddProactiveMessage("aviso", now.AddMinutes(-10));
+        var message = conversation.AddProactiveMessage("aviso", now.AddMinutes(-10)); Notified(db, conversation, message, now);
         await db.SaveChangesAsync();
         Assert.Equal(message.Id, (await Get(db, clock)).GetProperty("notice").GetProperty("messageId").GetGuid());
         conversation.MarkProactiveRead(message.ProactiveSequence!.Value); await db.SaveChangesAsync();

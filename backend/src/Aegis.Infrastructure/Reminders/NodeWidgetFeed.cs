@@ -24,13 +24,15 @@ public sealed class NodeWidgetFeed(AegisDbContext db, TimeProvider clock)
         return new { now, reminders = rows.Select(ReminderService.View), shopping = (object?)null, trips = Array.Empty<object>(), events = Array.Empty<object>(), eventsAt = (DateTimeOffset?)null, notice = await NoticeAsync(now, ct) };
     }
 
-    // The newest proactive message that became a notification in the last 6 h and is still unread: same title and body as the notification.
+    // The newest proactive message that was sent as a notification in the last 6 h and is still unread: same title and body as the notification.
+    // A proactive message with no notification row (a spoken reminder's record) is not a notice: it would show a made-up line about a reminder already on the widget.
     private async Task<object?> NoticeAsync(DateTimeOffset now, CancellationToken ct)
     {
         var since = now - NoticeWindow;
         var row = await (from m in db.ChatMessages.AsNoTracking()
                          join c in db.Conversations.AsNoTracking() on m.ConversationId equals c.Id
                          where m.IsProactive && m.CreatedAt >= since && m.CreatedAt <= now && c.DeletedAt == null && m.ProactiveSequence > c.ReadProactiveSequence
+                               && db.Set<ProactiveNotification>().Any(n => n.MessageId == m.Id)
                          orderby m.CreatedAt descending, m.Id
                          select new { m.Id, m.ConversationId, m.MetadataJson, m.CreatedAt }).FirstOrDefaultAsync(ct);
         if (row is null) return null;
