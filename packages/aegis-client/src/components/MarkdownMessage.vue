@@ -9,6 +9,7 @@ import { isGoogleAuthorizationLink } from '../services/emailConnectionLinks';
 import { renderWebResearchMarkdown, type ResearchLink } from '../services/webResearchPresentation';
 import { isUsableResearchFavicon } from '../services/researchSites';
 import { formatVideoTime, parseVideoCitation, type VideoCitation } from '../services/chatVideo';
+import { parseMessageLink } from '../services/conversationSearch';
 import type { ChatAttachment, WebResearch } from '../types/chat';
 import WebSourceIcon from './WebSourceIcon.vue';
 
@@ -57,6 +58,15 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
     ] : null;
     return renderer.renderToken(tokens, index, options);
   }
+  if (href && /^aegis-message:/i.test(href)) {
+    // A valid reference becomes a button that opens the conversation at the message; an invalid one is plain text.
+    const tag = parseMessageLink(href) ? 'button' : 'span';
+    const end = tokens.findIndex((token, position) => position > index && token.type === 'link_close');
+    if (end >= 0) tokens[end].tag = tag;
+    link.tag = tag;
+    link.attrs = tag === 'button' ? [['class', 'message-link'], ['type', 'button'], ['data-message-link', href]] : null;
+    return renderer.renderToken(tokens, index, options);
+  }
   // The OAuth callback must return to this app tab so its connection result is visible.
   const citation = tokens[index].attrGet('class')?.split(' ').includes('web-research-link');
   tokens[index].attrSet('target', !citation && isGoogleAuthorizationLink(tokens[index].attrGet('href')) ? '_self' : '_blank');
@@ -80,7 +90,7 @@ const linkError = ref<string | null>(null);
 
 const renderedResearch = computed(() => {
   const content = props.animateChanges
-    ? props.content.replace(/(\[[^\]\r\n]+\])\(aegis-video:[^)\r\n]*$/i, '$1')
+    ? props.content.replace(/(\[[^\]\r\n]+\])\(aegis-(?:video|message):[^)\r\n]*$/i, '$1')
     : props.content;
   return renderWebResearchMarkdown(markdown, content, props.webResearch);
 });
@@ -157,6 +167,13 @@ function clickMessage(event: MouseEvent): void {
   if (video) {
     const citation = parseVideoCitation(video.dataset.videoCitation ?? '');
     if (citation && props.resolveVideo?.(citation)) emit('openVideo', citation);
+    return;
+  }
+  const messageLink = event.target instanceof Element
+    ? event.target.closest<HTMLButtonElement>('button[data-message-link]') : null;
+  const target = messageLink ? parseMessageLink(messageLink.dataset.messageLink ?? '') : null;
+  if (target) {
+    window.dispatchEvent(new CustomEvent('aegis-conversation-open', { detail: target }));
     return;
   }
   const group = citationGroup(event.target);
@@ -401,6 +418,16 @@ function wrapAnimatedText(textNode: Text, start: number, end: number, elapsed: n
   vertical-align: baseline;
   cursor: pointer;
 }
+.markdown-message :deep(.message-link) {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.markdown-message :deep(.message-link:focus-visible) { outline: 2px solid var(--accent); }
 .markdown-message :deep(.video-citation:hover) { background: var(--surface-raised); }
 .markdown-message :deep(.video-citation:focus-visible) { outline: 2px solid var(--accent); }
 .markdown-message :deep(.web-citation-cluster) {

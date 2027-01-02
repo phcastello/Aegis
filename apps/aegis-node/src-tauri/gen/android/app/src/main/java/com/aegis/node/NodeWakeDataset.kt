@@ -131,12 +131,16 @@ internal class NodeWakeDataset private constructor(private val context: Context)
 
     private fun keptDirectory() = epoch?.let { File(root, it) }
     @Synchronized fun kept(): List<KeptCall> = keptCalls(keptDirectory())
+    /** The clips of one screen: the echo test's, or everything else. */
+    @Synchronized fun kept(echo: Boolean): List<KeptCall> = kept().filter { it.echo == echo }
     @Synchronized fun keptAudio(id: String): String? = keptDirectory()?.let { keptWav(it, id) }
-    @Synchronized fun discardKept(ids: Collection<String>?) { keptDirectory()?.let { removeKept(it, ids) } }
+    @Synchronized fun discardKept(ids: Collection<String>?, except: Collection<String> = emptySet()) { keptDirectory()?.let { removeKept(it, ids, except) } }
+    /** The ids of the echo test's clips, which every other screen must leave alone. */
+    @Synchronized fun echoIds(): Set<String> = kept(true).map { it.id }.toSet()
     /** Queues every reviewed clip for the normal upload. Returns how many. */
-    @Synchronized fun releaseKept(): Int {
+    @Synchronized fun releaseKept(only: Collection<String>? = null, except: Collection<String> = emptySet()): Int {
         val token = epoch ?: return 0
-        val ids = promoteKept(File(root, token))
+        val ids = promoteKept(File(root, token), only, except)
         if (ids.isNotEmpty()) { state("waiting"); ids.forEach { schedule(token, it) } }
         return ids.size
     }
@@ -219,7 +223,8 @@ internal fun wakeDatasetQueueFiles(directory: File?): WakeDatasetQueueFiles {
 }
 
 /** What the owner sees of a kept clip. Never audio. */
-internal data class KeptCall(val id: String, val situation: String, val speaker: String, val withCall: Boolean, val at: Long, val level: Double, val block: String = "")
+/** For an echo recording ([echo]) the situation is the way, the speaker the part and the block the phrase, so the two screens never show each other's clips. */
+internal data class KeptCall(val id: String, val situation: String, val speaker: String, val withCall: Boolean, val at: Long, val level: Double, val block: String = "", val echo: Boolean = false)
 
 private fun writeFile(target: File, data: ByteArray) {
     val tmp = File(target.parentFile, target.name + ".tmp")
@@ -233,14 +238,14 @@ private fun writeFile(target: File, data: ByteArray) {
 internal fun writeKept(directory: File, info: KeptCall, payload: ByteArray) {
     writeFile(File(directory, info.id + ".keep"), payload)
     val json = JSONObject().put("id", info.id).put("situation", info.situation).put("speaker", info.speaker)
-        .put("withCall", info.withCall).put("at", info.at).put("level", info.level).put("block", info.block)
+        .put("withCall", info.withCall).put("at", info.at).put("level", info.level).put("block", info.block).put("echo", info.echo)
     writeFile(File(directory, info.id + ".info"), json.toString().toByteArray())
 }
 
 internal fun keptCalls(directory: File?): List<KeptCall> = directory?.listFiles().orEmpty()
     .filter { it.extension == "info" && File(it.parent, it.nameWithoutExtension + ".keep").isFile }
     .mapNotNull { runCatching { JSONObject(it.readText()).let { j -> KeptCall(j.getString("id"), j.getString("situation"),
-        j.getString("speaker"), j.getBoolean("withCall"), j.getLong("at"), j.getDouble("level"), j.optString("block")) } }.getOrNull() }
+        j.getString("speaker"), j.getBoolean("withCall"), j.getLong("at"), j.getDouble("level"), j.optString("block"), j.optBoolean("echo")) } }.getOrNull() }
     .sortedBy { it.at }
 
 /** The WAV of one kept clip as base64, for the player in the review screen. */
@@ -251,17 +256,18 @@ internal fun keptWav(directory: File, id: String): String? {
 }
 
 /** Null means every kept clip. */
-internal fun removeKept(directory: File, ids: Collection<String>?) {
+internal fun removeKept(directory: File, ids: Collection<String>?, except: Collection<String> = emptySet()) {
     for (file in directory.listFiles().orEmpty()) {
         if (file.extension != "keep" && file.extension != "info") continue
+        if (file.nameWithoutExtension in except) continue
         if (ids == null || file.nameWithoutExtension in ids) file.delete()
     }
 }
 
 /** Turns every `.keep` into a `.json` ready for upload and drops the `.info`. */
-internal fun promoteKept(directory: File): List<String> {
+internal fun promoteKept(directory: File, only: Collection<String>? = null, except: Collection<String> = emptySet()): List<String> {
     val ids = mutableListOf<String>()
-    for (file in directory.listFiles().orEmpty().filter { it.extension == "keep" }) {
+    for (file in directory.listFiles().orEmpty().filter { it.extension == "keep" && (only == null || it.nameWithoutExtension in only) && it.nameWithoutExtension !in except }) {
         val ready = File(directory, file.nameWithoutExtension + ".json")
         if (file.renameTo(ready)) { ids.add(file.nameWithoutExtension); File(directory, file.nameWithoutExtension + ".info").delete() }
     }
@@ -321,7 +327,7 @@ internal class WakeDatasetConsentWindow {
 
 /** Owns only a detected candidate's short context and bounded post-decision samples. */
 internal class WakeDatasetClip(val epoch: String, val decision: Long, private val context: ShortArray,
-    private val metadata: JSONObject, val id: String = UUID.randomUUID().toString()) {
+    private val metadata: JSONObject, val id: String = UUID.randomUUID().toString(), private val reference: ShortArray? = null) {
     var disposition = "candidate"
     var commandDisposition = "unknown"
     private var post = ShortArray(48000)
@@ -342,7 +348,7 @@ internal class WakeDatasetClip(val epoch: String, val decision: Long, private va
     fun payload(): JSONObject {
         val result = JSONObject().put("schemaVersion", 1).put("disposition", disposition).put("commandDisposition", commandDisposition)
         for (key in listOf("activatedAt", "groupId", "origin", "appVersion", "build", "modelVersion", "modelSha256",
-            "instantaneousScore", "decisionScore", "verifierScore", "block", "distance", "musicKind", "level", "withCall", "situation", "speaker"))
+            "instantaneousScore", "decisionScore", "verifierScore", "block", "distance", "musicKind", "level", "withCall", "situation", "speaker", "echoWay", "echoPart", "phrase", "momentMs"))
             if (!metadata.isNull(key)) result.put(key, metadata.get(key))
         fun audio(name: String, digest: String, pcm: ShortArray, samples: Int) {
             val wav = handsFreeWav(pcm, samples)
@@ -350,9 +356,10 @@ internal class WakeDatasetClip(val epoch: String, val decision: Long, private va
             result.put(digest, MessageDigest.getInstance("SHA-256").digest(wav).joinToString("") { "%02x".format(it) })
         }
         audio("wav", "sha256", context, context.size)
+        reference?.let { audio("referenceWav", "referenceSha256", it, it.size) }
         if (length > 0) audio("postWav", "postSha256", post, length)
         return result
     }
     fun verifierScore(value: Float?) { if (value != null && value.isFinite()) metadata.put("verifierScore", value.toDouble()) }
-    fun clear() { context.fill(0); post.fill(0) }
+    fun clear() { context.fill(0); post.fill(0); reference?.fill(0) }
 }

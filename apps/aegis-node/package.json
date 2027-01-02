@@ -1,7 +1,7 @@
 {
   "name": "aegis-node",
   "private": true,
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
     "test:hands-free-settings-browser": "node tests/hands-free-settings-browser.mjs",
     "test:music-test-browser": "node tests/music-test-browser.mjs",
     "test:call-record-browser": "node tests/call-record-browser.mjs",
+    "test:echo-test-browser": "node tests/echo-test-browser.mjs",
     "test:call-record-desktop-browser": "node tests/call-record-desktop-browser.mjs",
     "test:update-screen-browser": "node tests/update-screen-browser.mjs",
     "test:usage-screen-browser": "node tests/usage-screen-browser.mjs",

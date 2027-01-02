@@ -53,9 +53,11 @@ public static class DependencyInjection
         services.AddScoped<MemoryClaimIngestionService>();
         services.AddScoped<IAegisTool, MemoryRememberTool>();
         services.AddScoped<IAegisTool, MemorySearchTool>();
+        services.AddScoped<IAegisTool, Aegis.Application.Chat.ConversationSearchTool>();
         services.AddScoped<IAegisTool, MemoryUpdateTool>();
         services.AddScoped<IAegisTool, MemoryForgetTool>();
         services.AddScoped<IAegisTool, ReminderCreateTool>();
+        services.AddScoped<IAegisTool, ShoppingListTool>();
         services.AddScoped<IAegisTool, ReminderListTool>();
         services.AddScoped<IAegisTool, ReminderUpdateTool>();
         services.AddScoped<IAegisTool, ReminderSeriesCreateTool>();

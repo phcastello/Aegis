@@ -41,13 +41,21 @@ test('the 0.10 family uses Glad You Didn’t Ask for stable, preview and patch b
   }
 });
 
+test('the 0.11 family uses I’m Not Your Mother for stable, preview and patch builds', () => {
+  for (const version of ['0.11.0', '0.11.0-unstable.1', '0.11.1', '0.11.1+build.2']) {
+    assert.deepEqual(getReleaseIdentity(version), {
+      version, versionLabel: `v${version}`, codename: 'I’m Not Your Mother', tagline: null,
+    });
+  }
+});
+
 test('missing or unrelated metadata never impersonates a known installed release', () => {
   for (const value of [undefined, null, '', 'unknown', 'vv0.7.1', '0.07.1', '0.7.1-01', '0.08.0', '0.8.0-01', '0.8.0-', '0.8', '0.8.0.1']) {
     assert.deepEqual(getReleaseIdentity(value), {
       version: null, versionLabel: 'Versão indisponível', codename: 'Codinome indisponível', tagline: null,
     });
   }
-  for (const version of ['0.6.9', '0.11.0', '1.7.1', '1.8.0', '0.80.0']) {
+  for (const version of ['0.6.9', '0.99.0', '1.7.1', '1.8.0', '0.80.0']) {
     assert.deepEqual(getReleaseIdentity(version), {
       version, versionLabel: `v${version}`, codename: 'Codinome indisponível', tagline: null,
     });

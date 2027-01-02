@@ -1,5 +1,6 @@
 // Copyright (C) 2026-2027 Pedro Hasson Castello. All rights reserved.
 
+import type { SearchResponse } from './conversationSearch';
 import type {
   ChatAttachment,
   ChatStreamHandlers,
@@ -333,6 +334,10 @@ export async function getConversations(limit = 30, cursor?: string | null, signa
   }
 
   return requestJson<ConversationPage>(`/api/chat/conversations?${params.toString()}`, { cache: 'no-store', signal });
+}
+
+export async function searchConversations(query: string, signal?: AbortSignal): Promise<SearchResponse> {
+  return requestJson<SearchResponse>(`/api/chat/search?q=${encodeURIComponent(query)}`, { cache: 'no-store', signal });
 }
 
 export async function renameConversation(

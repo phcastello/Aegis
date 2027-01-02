@@ -7,6 +7,7 @@ namespace Aegis.Application.Reminders;
 public interface IReminderStore
 {
     Task<bool> HasNotificationNodeAsync(CancellationToken ct);
+    Task<Guid?> FindShoppingListAsync(CancellationToken ct);
     Task AddAsync(Reminder reminder, CancellationToken ct);
     Task<IReadOnlyList<Reminder>> ListAsync(DateTimeOffset? from, DateTimeOffset? to, int limit, string state, DateTimeOffset now, CancellationToken ct);
     Task<T> LockedAsync<T>(Guid id, Func<Reminder, Task<T>> action, CancellationToken ct);

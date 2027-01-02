@@ -193,6 +193,24 @@ public sealed class ChatController(IChatService chatService, IVoiceService voice
             : Conflict();
     }
 
+    [HttpGet("search")]
+    public async Task<IActionResult> Search([FromServices] IConversationSearch search, [FromQuery] string? q = null, [FromQuery] int limit = 30,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var terms = ConversationSearchText.Terms((q ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (terms.Count == 0) return Ok(new { hits = Array.Empty<object>(), more = false });
+        try
+        {
+            var result = await search.SearchAsync(terms, all: true, limit, null, cancellationToken);
+            return Ok(new { hits = result.Hits, more = result.More });
+        }
+        catch (ConversationSearchTimeoutException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "A busca demorou. Tente de novo." });
+        }
+    }
+
     [HttpGet("conversations/{conversationId:guid}")]
     public async Task<ActionResult<ConversationResponse>> GetConversation(
         Guid conversationId,

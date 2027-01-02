@@ -78,6 +78,14 @@
   public java.lang.String handsFreeCallRecordClip(java.lang.String);
   public java.lang.String handsFreeCallRecordDiscard(java.lang.String);
   public java.lang.String handsFreeCallRecordSend(java.lang.String);
+  public java.lang.String handsFreeEchoTestState(java.lang.String);
+  public java.lang.String handsFreeEchoTestStart(java.lang.String);
+  public java.lang.String handsFreeEchoTestPause(java.lang.String);
+  public java.lang.String handsFreeEchoTestEnd(java.lang.String);
+  public java.lang.String handsFreeEchoTestList(java.lang.String);
+  public java.lang.String handsFreeEchoTestClip(java.lang.String);
+  public java.lang.String handsFreeEchoTestDiscard(java.lang.String);
+  public java.lang.String handsFreeEchoTestSend(java.lang.String);
 }
 -keep class com.aegis.node.MicroWakeWordNative { *; }
 -keep class com.aegis.node.HandsFreeSpeechVadNative { *; }

@@ -44,7 +44,7 @@ public sealed class ReminderSeriesService(IReminderSeriesStore store, IReminderS
         return item;
     }
     public static object View(ReminderSeries s) => View(s, null);
-    public static object View(ReminderSeries s, DateTimeOffset? nextDueAt) => new { seriesId = s.Id, s.Text, s.TimeZoneId, rule = s.Rule(), s.Status, s.Revision, s.DeliveryPolicy, s.GeneratedCount, nextDueAt, urgent = s.Urgent, items = s.Items.Select((i, n) => new { number = n + 1, text = i.Text, done = false }) };
+    public static object View(ReminderSeries s, DateTimeOffset? nextDueAt) => new { seriesId = s.Id, s.Text, s.TimeZoneId, rule = s.Rule(), s.Status, s.Revision, s.DeliveryPolicy, s.GeneratedCount, nextDueAt, urgent = s.Urgent, habitAskedAt = s.HabitAskedAt, items = s.Items.Select((i, n) => new { number = n + 1, text = i.Text, done = false }) };
     public static object PageView(ReminderSeriesPage page) => new { series = page.Series.Select(s => View(s, page.NextDueAt.TryGetValue(s.Id, out var due) ? due : null)), page.HasMore, page.NextOffset };
 }
 

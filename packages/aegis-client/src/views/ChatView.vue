@@ -2519,9 +2519,13 @@ async function openDestination({ id, messageId }: ConversationDestination): Prom
   if (!messageId || disposed || revision !== destinationRevision || conversationLoad !== load || conversationId.value !== id) return;
   await nextTick();
   if (disposed || revision !== destinationRevision || conversationLoad !== load) return;
-  if (!focusNotificationMessage(messageId) && selectedHasActiveTurn.value) {
-    pendingMessageFocus = { id, messageId, load };
-    conversationChanged(id);
+  if (!focusNotificationMessage(messageId)) {
+    if (selectedHasActiveTurn.value) {
+      pendingMessageFocus = { id, messageId, load };
+      conversationChanged(id);
+    } else if (!contexts.get(id)?.messages.some(message => (message.serverId ?? message.id) === messageId)) {
+      errorMessage.value = 'Essa mensagem não está mais aqui.';
+    }
   }
 }
 function navigateToConversation(id: string, messageId?: string): void {
@@ -2731,6 +2735,7 @@ onBeforeUnmount(() => {
         @close="setSidebarOpen(false)"
         @new-conversation="startNewConversation"
         @open-conversation="openConversation"
+        @open-hit="navigateToConversation"
         @rename-conversation="requestRenameConversation"
         @info-conversation="infoTarget = $event"
         @request-delete-conversation="requestDeleteConversation"

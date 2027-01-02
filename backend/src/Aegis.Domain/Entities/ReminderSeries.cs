@@ -186,6 +186,9 @@ public sealed class ReminderSeries : AuditableEntity
         CheckRevision(expectedRevision); if (state is not ("active" or "paused" or "cancelled") || Status == "cancelled") throw new ArgumentException("Estado de série inválido.");
         if (state == "active") { ResumeAfter = now; LastMaterializedAt = now; } Status = state; Revision++; Touch(now);
     }
+    // Abandoned habit: asked once; a "Feito" on any occurrence clears the stamp so only a new abandonment asks again.
+    public void AskHabit(DateTimeOffset now) => HabitAskedAt = now;
+    public void ClearHabit() => HabitAskedAt = null;
     public void MarkSkipped(DateTimeOffset now) { Revision++; Touch(now); }
     public void CheckRevision(int revision) { if (revision != Revision) throw new InvalidOperationException("series_revision_conflict"); }
 }

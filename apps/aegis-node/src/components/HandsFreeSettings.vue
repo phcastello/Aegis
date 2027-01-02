@@ -8,6 +8,7 @@ import { useHandsFreeSettings } from '../composables/useHandsFreeSettings';
 import WakeDatasetReview from './WakeDatasetReview.vue';
 import MusicTestScreen from './MusicTestScreen.vue';
 import CallRecordScreen from './CallRecordScreen.vue';
+import EchoTestScreen from './EchoTestScreen.vue';
 import { callRecordState } from '../services/callRecord';
 import SettingsIcon from '@aegis/client/components/SettingsIcon.vue';
 
@@ -75,6 +76,7 @@ const deleteArmed = ref(false);
 const reviewingWakeDataset = ref(false);
 const musicTestOpen = ref(false);
 const callRecordOpen = ref(false);
+const echoTestOpen = ref(false);
 /** Clips of "Gravar chamadas" waiting for review live in the collection's folder: turning the collection off deletes them. */
 const keptWaiting = ref(0);
 async function refreshKept(): Promise<void> {
@@ -175,6 +177,17 @@ onBeforeUnmount(() => { mounted = false; stopVoiceEvents?.(); clearInterval(coll
           <SettingsIcon :name="musicTestOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
         </div>
         <MusicTestScreen v-if="musicTestOpen" :permission-granted="state.permissionGranted" :model-ready="state.modelReady" @close="musicTestOpen = false" />
+        </template>
+        <template v-if="props.platform === 'android'">
+        <div class="settings-row">
+          <span class="settings-row-icon"><SettingsIcon name="mic" /></span>
+          <div class="settings-row-text">
+            <button type="button" class="settings-row-title settings-row-action" :aria-expanded="echoTestOpen" :disabled="!canConfigure" @click="echoTestOpen = !echoTestOpen">Teste de eco</button>
+            <span class="settings-row-subtitle">Veja se o celular separa a sua voz da dela enquanto ela fala. Uns 6 minutos.</span>
+          </div>
+          <SettingsIcon :name="echoTestOpen ? 'chevron-down' : 'chevron-right'" class="hf-chevron" />
+        </div>
+        <EchoTestScreen v-if="echoTestOpen" :permission-granted="state.permissionGranted" @close="echoTestOpen = false" />
         </template>
         <div class="settings-row">
           <span class="settings-row-icon"><SettingsIcon name="mic" /></span>

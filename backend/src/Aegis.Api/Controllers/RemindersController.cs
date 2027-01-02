@@ -79,6 +79,13 @@ public sealed class RemindersController(AegisDbContext db, ReminderStore store, 
         catch (InvalidOperationException) { return Conflict(new { code = "revision_conflict", error = "O lembrete mudou. Atualize a tela." }); }
         catch (ArgumentException) { return Conflict(new { code = "not_open", error = "Esta tarefa já está fechada." }); }
     }
+    public sealed record ShoppingRequest(string Action, string[]? Items = null);
+    // The screen and its offline queue: by item text, so repeating a tick later never conflicts.
+    [HttpPost("shopping")] public async Task<IActionResult> Shopping(ShoppingRequest request, [FromServices] ReminderService reminders, CancellationToken ct)
+    {
+        try { var (list, say) = await reminders.ShoppingAsync(null, request.Action, request.Items ?? [], ct); return Ok(new { say, reminder = list is null ? null : ReminderService.View(list) }); }
+        catch (ArgumentException e) { return BadRequest(new { code = "invalid_shopping", error = e.Message }); }
+    }
     [HttpPost("{id:guid}/actions")] public async Task<IActionResult> Action(Guid id, ReminderActionRequest request, CancellationToken ct)
     {
         try { return Ok(await actions.ApplyAsync(id, request, ct)); }

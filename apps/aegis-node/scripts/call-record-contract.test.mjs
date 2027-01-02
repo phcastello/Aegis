@@ -38,7 +38,7 @@ test('the block hears what the wake word listening hears, asks without any sound
   const control = android('NodeCallRecord');
   assert.ok(control.includes('dataset.keep('));
   assert.doesNotMatch(control, /dataset\.persist\(/);
-  assert.match(control, /fun send\(context: Context\): String \{ NodeWakeDataset\.get\(context\)\.releaseKept\(\)/);
+  assert.match(control, /fun send\(context: Context\): String \{ NodeWakeDataset\.get\(context\)\.let \{ it\.releaseKept\(except = it\.echoIds\(\)\) \}/);
 });
 
 test('the screen is reachable only from the Android hands-free settings, never starts by itself and records nothing in the page', () => {

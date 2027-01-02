@@ -331,6 +331,14 @@ class MainActivity : TauriActivity() {
   fun handsFreeCallRecordClip(payload:String):String=NodeCallRecord.clip(this,payload)
   fun handsFreeCallRecordDiscard(payload:String):String=NodeCallRecord.discard(this,payload)
   fun handsFreeCallRecordSend(payload:String):String=NodeCallRecord.send(this)
+  fun handsFreeEchoTestState(payload:String):String=NodeEchoTest.state(this)
+  fun handsFreeEchoTestStart(payload:String):String=NodeEchoTest.start(this,payload)
+  fun handsFreeEchoTestPause(payload:String):String=NodeEchoTest.pause(this)
+  fun handsFreeEchoTestEnd(payload:String):String=NodeEchoTest.end(this)
+  fun handsFreeEchoTestList(payload:String):String=NodeEchoTest.list(this)
+  fun handsFreeEchoTestClip(payload:String):String=NodeEchoTest.clip(this,payload)
+  fun handsFreeEchoTestDiscard(payload:String):String=NodeEchoTest.discard(this,payload)
+  fun handsFreeEchoTestSend(payload:String):String=NodeEchoTest.send(this)
   // Leaving the app or turning the screen off ends the test: the microphone is not ours in the background.
   override fun onStop(){NodeHandsFreeMusicTest.stop("left",false);super.onStop()}
   fun handsFreeCollectionConfigure(payload:String):String=NodeHandsFree.configureCollection(this,payload)
